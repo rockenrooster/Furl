@@ -122,10 +122,11 @@ fn bases(c: &mut Content, rng: &mut Rng) -> (Vec<Base>, usize) {
     let small_groups = SmallGroups::of(2);
     list.push(make_base("versions, packed as well", &with_packed, Maximum, ""));
     drop(small_groups);
-    for b in list.iter().filter(|b| b.name.starts_with("packed") || b.name.ends_with("as well")) {
-        let again: usize = b.model.index.groups.iter().map(|g| g.remakes.len()).sum();
-        watch::check(again != 0, format!("only {again} streams of \"{}\" are made again", b.name));
-    }
+    // the usual level leaves some that peculiar packers have made as they are, and now and then all of them
+    let again = |b: &Base| b.model.index.groups.iter().map(|g| g.remakes.len()).sum::<usize>();
+    let packed: usize = list.iter().filter(|b| b.name.starts_with("packed")).map(again).sum();
+    let as_well: usize = list.iter().filter(|b| b.name.ends_with("as well")).map(again).sum();
+    watch::check(packed != 0 && as_well != 0, format!("only {packed} and {as_well} streams are made again"));
     for b in &list[list.len() - 4..] {
         let far = b.model.index.groups.iter().filter(|g| g.far_copies().next().is_some()).count();
         watch::check(far >= 2, format!("only {far} groups of \"{}\" copy from others", b.name));

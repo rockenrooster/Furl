@@ -30,7 +30,9 @@ fn can_map(file: c_int) -> Option<u64> {
     }
     let mut s: libc::statfs = unsafe { core::mem::zeroed() };
     let known = unsafe { fstatfs(file, &mut s) } == 0 && GOOD.contains(&(s.f_type as u32));
-    known.then(|| s.f_bavail.saturating_mul(s.f_bsize as u64))
+    // one that has no limit but the memory says nothing
+    let free = if s.f_blocks == 0 { u64::MAX } else { s.f_bavail.saturating_mul(s.f_frsize as u64) };
+    known.then_some(free)
 }
 fn unmap(at: *mut u8, bytes: usize) {
     unsafe { munmap(at.cast(), bytes) };
