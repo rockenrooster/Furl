@@ -189,6 +189,34 @@ program of 56 MB with the same files in it once more, and another program, packe
 - **How long to search.** Most streams take less than five places for every byte of content then, some pictures and packages 30. More than 48 is refused, or a small archive could keep a reader busy for minutes.
 - **Lines of pictures.** PNG subtracts neighbours from each other before it packs. To undo that as well would save another 9 % of pictures (7.50 to 6.83 MB in a trial with 10.7 MB). Not done yet: it takes another field in the format.
 
+## Photographs
+
+Measured on the 36 photographs of `media` (29.08 MB, 28 baseline with a mark after every row of units and 1 bit per dot, 8 progressive; two of them twice) and,
+to check it, on 765 pictures that belong to programs of a PC (74.7 MB, 81 progressive). Lepton is Microsoft's port to Rust. "Of the scan" is without
+the heads of the files.
+
+| | 36 photographs | 765 others | one thread, pack / unpack | 32 threads |
+|---|---:|---:|---:|---:|
+| 7-Zip -mx9, Furl 1.4 -3 | 25.54, 25.57 MB | | | |
+| Lepton | 21.65 | 59.97 | 7 / 6 MB/s | 55 / 60 |
+| Furl's own coder, every picture by itself | 20.38 of the scan | 57.44 of the scan | 7 / 8 MB/s | 138 / 156 |
+
+- **What it is made of.** Lepton's contexts with single adaptive bits, or symbols of four bits whose models are mixed? The first try with the latter, and three simple contexts for each, was
+  already within 2.5 % of Lepton. What made the difference, in percent of the first 28: to know that the last number of a block is not zero 1.2; the size and sign of the edges
+  (coefficients of the first row and column) from the neighbours' borders 2.3; the mean from both borders and seven neighbours with a filter that tunes itself 3.1; to code the inner
+  numbers first, so that the guesses for the edges know them, 1.1; more neighbours in the block itself 0.5.
+- **What hardly matters:** finer classes for large numbers 0.05 %, another rule for how quickly models learn 0.3, weights that learn at every symbol instead of every eighth 0.1 to 0.2, the
+  second component as a neighbour of the third 0.1.
+- **Fewer models.** One model for each symbol instead of three or four: 3 % larger for the first set, 5 for the second, whose pictures are small, and only a third quicker.
+- **The file's own pairs** of run and size, the 15 most frequent as one symbol, with what the neighbours have from there on as context: 78 % of the first set and 84 of the second,
+  against 70.5 and 77.9 %, with a little more than half as many symbols.
+- **Parts.** Cut into parts of 256 KB that know nothing of each other 1.3 % larger, of 600 KB 0.5 %. Small pictures that share a block: 0.6 to 0.9 % smaller.
+- **Progressive pictures.** All 89 were written exactly as libjpeg does it: runs of ended blocks as long as possible, and nothing else has to be remembered.
+- **In step.** Silesia has four small JPEG pictures inside of `mozilla`. Taking them out made the archive 1.4 % larger at first, because all numbers of 16 bits behind them moved by an odd
+  number of bytes. With other bytes behind a picture that fill it up to a multiple of 16 nothing is lost.
+- **What slows it down.** 350 ns for a block of 2.5 bytes, one third of it in models that are not in the first cache. Four times the memory for the rows above, or half of it, made no
+  difference; to swap 16 KB for every unit made it a third slower.
+
 ## The program in front of self-extracting archives
 
 `Furl.sfx` is Furl's own small window with the decoders. Every such archive has it inside, so its size counts: 7-Zip's has 214 KB, WinRAR's 481 KB.

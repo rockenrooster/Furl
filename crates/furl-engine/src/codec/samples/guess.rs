@@ -65,6 +65,7 @@ unsafe fn looks_signed(data: *const u8, places: &[usize], s: &Shape) -> bool {
     let back = usize::from(s.width) * usize::from(s.channels);
     let (mut plain, mut folded) = (0u64, 0u64);
     for at in places {
+        let at = at + s.skip as usize;
         for i in (0..WINDOW).step_by(usize::from(s.width)) {
             let (a, b) = (value_at(data.add(at + i), s), value_at(data.add(at + i - back), s));
             plain += u64::from((a - b).unsigned_abs());

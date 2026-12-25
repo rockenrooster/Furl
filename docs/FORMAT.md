@@ -15,6 +15,7 @@ One method does not suit everything, so Furl looks at the data first and sends e
 | Tables | binary data with many short patterns | reversed, long repeats out, block sort and run coder |
 | Programs | machine code and everything else | operands of x86 code are taken out and coded by models of their own, the rest goes through LZ with context-mixed literals |
 | Pictures and sound | uncompressed samples | every sample is predicted by a filter that tunes itself; the errors are coded |
+| Photographs | JPEG pictures, also inside of other files | their Huffman code is undone, the coefficients get models that know the blocks around, and the same Huffman code is made again |
 | Stored | already compressed or encrypted data | as it is, or through the quick codec where a few percent can still be saved (many photographs) |
 
 Level -1 takes a shorter way: words, operands and samples as above, but everything except pictures and sound goes through a
@@ -142,6 +143,25 @@ they are. A token is a byte that says how many literals come, how long the copy 
 one of the last three (1, 4 and 8 in the beginning). Lists are plain, a single repeated byte, or coded with one to eight
 Huffman codes of up to 10 bits, where the byte before says which one to use; four streams are decoded side by side.
 
+**Photos** (codec 6; version 4 only). Parts of JPEG pictures (`codec/jpeg`), each a piece, one coded after the other by models that remember
+all before it. A part is some rows of units (MCUs) of a scan, from the byte with its first bit up to the one with the first bit of the next part;
+the head of the file is not in there but goes with other data. For every piece there is first
+
+- a byte: 0 the same head as before, 1 the same but for width, height and restart interval, which follow, 2 a head follows, 3 a head and the
+  scans of a picture that comes in several. A head has the number of components (+ 8 if their names follow each, + 16 if progressive), width,
+  height, restart interval, for each component its sampling factors and tables in two bytes, then the tables that are used: quantisation (0:
+  bytes, 1: words, 2 and more: quality 1 to 100 of the usual tables), Huffman codes (0: counts and symbols follow as in the file, 1 to 4: the
+  examples of the standard, 255: none).
+- a byte with flags: 1 the scan ends here, 2 bytes are filled up with ones, 4 the mark for the end of the picture follows, 8 to 32 how many bits
+  of the first byte belong to what comes before, 64 so many other bytes come behind it (a number, at most 15; pictures inside of other files take up a
+  multiple of 16 bytes, so that what follows stays in step). Then the first row and how many there are, those bits, the means (DC) of the
+  last blocks before, and the other bytes.
+
+After all of these come segments (3 bytes with the size, then the data) of about 48,000 symbols. They stand for the coefficients of one block after the other, in the order
+of the units: the number of the last one that is not zero, the inner ones, the edges (first row and column), the mean. Everything that is written in only one way
+in the file is made again from that; pictures that do it differently are not taken. Of a picture with several scans all coefficients are restored
+first, then all scans are written from them, with the heads between them as they were.
+
 **Stored** (codec 0). The bytes themselves.
 
 ## Transforms
@@ -235,6 +255,7 @@ that size, the remainder is noise and goes out as it is.
 | Sorted block | 16 MB |
 | LZ block | 4 MB |
 | Quick block | 1 MB |
+| Block of photos | 16 MB; 2^19 blocks of 8 x 8 for a picture with several scans |
 | Copy distance inside a lane | 1 GB |
 | Path | 32,000 characters, no `..`, no characters Windows does not allow |
 

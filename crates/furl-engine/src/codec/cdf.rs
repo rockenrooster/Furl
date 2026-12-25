@@ -5,7 +5,7 @@
 //! from many contexts costs a handful of instructions per 4-bit symbol.
 use core::arch::x86_64::*;
 
-use crate::base::{Plain, SLACK, likely, load, store};
+use crate::base::{Plain, SLACK, likely, load, store, unlikely};
 
 pub const PROB_BITS: u32 = 15;
 pub const PROB_ONE: u32 = 1 << PROB_BITS;
@@ -284,6 +284,7 @@ impl Spread {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct RansReader<const STATES: usize> {
     x: [u32; STATES],
     p: *const u8,
@@ -336,6 +337,27 @@ impl<const STATES: usize> RansReader<STATES> {
         self.refill(state, x >> n);
         x & ((1 << n) - 1)
     }
+    /// One of two symbols. `p`: probability of 0 in 1/32768, not too close to either end.
+    #[inline(always)]
+    pub unsafe fn flag_in(&mut self, state: usize, p: u32) -> u32 {
+        let x = self.x[state];
+        let v = x & (PROB_ONE - 1);
+        let s = v >= p;
+        let (start, freq) = if s { (p, PROB_ONE - p) } else { (0, p) };
+        self.refill(state, freq.wrapping_mul(x >> PROB_BITS).wrapping_add(v).wrapping_sub(start));
+        s.into()
+    }
+    /// The next state becomes the first one, for those that let them take turns.
+    #[inline(always)]
+    pub fn turn(&mut self) {
+        let first = self.x[0];
+        let mut i = 1;
+        while i < STATES {
+            self.x[i - 1] = self.x[i];
+            i += 1;
+        }
+        self.x[STATES - 1] = first;
+    }
     #[inline(always)]
     unsafe fn refill(&mut self, state: usize, x: u32) {
         let more = x << 16 | u32::from(load::<u16>(self.p));
@@ -347,6 +369,13 @@ impl<const STATES: usize> RansReader<STATES> {
     #[inline(always)]
     pub fn overrun(&self) -> bool {
         self.p > self.end
+    }
+    /// For those that cannot check so often: to be called after every symbol. It never gets farther than this, and stays `overrun()`.
+    #[inline(always)]
+    pub fn stay_near(&mut self) {
+        if unlikely(self.p > self.end) {
+            self.p = self.end.wrapping_add(1);
+        }
     }
     pub fn finished_cleanly(&self) -> bool {
         self.p == self.end && self.x.iter().all(|x| *x == RANS_LOW)
@@ -373,6 +402,7 @@ impl Coded {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Collector<const STATES: usize> {
     begin: *mut Coded,
     p: *mut Coded,
@@ -407,6 +437,12 @@ impl<const STATES: usize> Collector<STATES> {
     #[inline(always)]
     pub unsafe fn bits_in(&mut self, state: usize, v: u32, n: u32) {
         self.p.write(Coded::raw(v, n, state));
+        self.p = self.p.add(1);
+    }
+    #[inline(always)]
+    pub unsafe fn flag_in(&mut self, state: usize, p: u32, s: u32) {
+        let (start, freq) = if s != 0 { (p, PROB_ONE - p) } else { (0, p) };
+        self.p.write(Coded::new(start, freq, state));
         self.p = self.p.add(1);
     }
     pub fn len(&self) -> usize {

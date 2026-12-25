@@ -11,6 +11,7 @@ use super::classify::{
 };
 use super::group::{BlockSink, FilePart, Job, Owner, RawBytes, pack_small};
 use super::index::{Block, Codec, Lane, LiveMap, Piece, Repeat};
+use super::photos::Photo;
 use crate::base::bytes::ByteWriter;
 use crate::base::capture;
 use crate::base::hash::hash_leaf;
@@ -123,17 +124,19 @@ pub enum Slot {
     MatchedText,
     Table,
     Samples,
+    Photos,
     Code,
     Dense,
     Stored,
 }
 impl Slot {
-    pub const ALL: [Slot; 8] = [
+    pub const ALL: [Slot; 9] = [
         Slot::Dictionary,
         Slot::Text,
         Slot::MatchedText,
         Slot::Table,
         Slot::Samples,
+        Slot::Photos,
         Slot::Code,
         Slot::Dense,
         Slot::Stored,
@@ -141,10 +144,11 @@ impl Slot {
 }
 impl Slot {
     /// With text at the end: the first blocks can go to the file while it is still being packed.
-    pub const TEXT_LAST: [Slot; 8] = [
+    pub const TEXT_LAST: [Slot; 9] = [
         Slot::Dictionary,
         Slot::Table,
         Slot::Samples,
+        Slot::Photos,
         Slot::Code,
         Slot::Dense,
         Slot::Stored,
@@ -246,6 +250,8 @@ pub struct Pieces<'a> {
     pub sequence: &'a Sequence<'a>,
     /// Repeats that were not taken out.
     pub left: &'a [Repeat],
+    /// They have a lane of their own. All of them are live.
+    pub photos: &'a [Photo],
 }
 
 /// What becomes of neighbouring pieces of binary data. Programs go to LZ without questions, for the others a sample is
@@ -287,23 +293,39 @@ pub const NEVER: u64 = !0;
 pub type Certain<'a> = &'a mut dyn FnMut(&[Party], &mut [Work]) -> Res;
 
 impl<'a> Pieces<'a> {
-    /// What is left between the repeats, neighbours of the same kind joined.
+    /// What is left between the repeats and the photos, neighbours of the same kind joined.
     pub fn extents(&self, survey: &Survey) -> Vec<Extent> {
         let mut out: Vec<Extent> = Vec::new();
+        let mut photos = self.photos.iter().peekable();
         for c in survey.cells() {
-            let offset = self.live.live_at(c.offset);
-            let size = self.live.live_at(c.end()) - offset;
-            if size == 0 {
-                continue;
-            }
             let look = c.look();
-            let prose = if look == Look::Prose { size } else { 0 };
-            match out.last_mut() {
-                Some(last) if last.look == look || (last.look.is_text() && look.is_text()) => {
-                    last.size += size;
-                    last.prose += prose;
+            let mut at = c.offset;
+            while at < c.end() {
+                while photos.next_if(|x| x.end() <= at).is_some() {}
+                // up to the next photo, or to the end of the one that is here
+                let (stop, is_photo) = match photos.peek() {
+                    Some(x) if x.at <= at => (x.end(), true),
+                    Some(x) => (x.at, false),
+                    None => (u64::MAX, false),
+                };
+                let stop = stop.min(c.end());
+                let offset = self.live.live_at(at);
+                let size = if is_photo { 0 } else { self.live.live_at(stop) - offset };
+                at = stop;
+                if size == 0 {
+                    continue;
                 }
-                _ => out.add(Extent { offset, size, look, prose }),
+                let prose = if look == Look::Prose { size } else { 0 };
+                match out.last_mut() {
+                    Some(last)
+                        if (last.look == look || (last.look.is_text() && look.is_text()))
+                            && last.offset + last.size == offset =>
+                    {
+                        last.size += size;
+                        last.prose += prose;
+                    }
+                    _ => out.add(Extent { offset, size, look, prose }),
+                }
             }
         }
         out
@@ -616,7 +638,7 @@ pub fn lanes_for(symbols: usize) -> usize {
     (symbols >> 14).clamp(1, bwt::MAX_LANES)
 }
 /// One behind the other, in memory that outlasts the task.
-fn joined(parts: &[&[u8]]) -> Buffer<u8> {
+pub fn joined(parts: &[&[u8]]) -> Buffer<u8> {
     let _lasting = outside();
     let mut out = Buffer::with_size(parts.iter().map(|p| p.len()).sum());
     let mut at = 0;
