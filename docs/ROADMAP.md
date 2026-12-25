@@ -4,8 +4,9 @@ What is being done, what comes next, and what was decided on the way, so that an
 stand in `RESEARCH.md`, those that these tasks come from in `RESEARCH-2026-12-24.md`.
 
 **The goal.** One level, `-2` (the default), that makes smaller archives than 7-Zip -mx9 and packs and unpacks faster than zstd at its default. It is not
-reached everywhere and may not be for a long time: it is the direction for every decision, not a condition for being done. `-3` is for the smallest size
-but stays many times faster than 7-Zip, `-1` is for speed. Where `-2` is far ahead on one side, that lead is spent on the other.
+reached everywhere and may not be for a long time: it is the direction for every decision, not a condition for being done. Where `-2` is far ahead on one side, that lead is spent on the other.
+
+**The other levels** (the owner on 25 December 2026). `-3` may be slower than zstd, but has to be much smaller than 7-Zip and still much faster than it. `-1` has to beat zstd at its default always: smaller, and faster in both directions.
 
 **Rules for this work.** Changes are judged by every data set, not by the total, and confirmed on data that was not used for tuning. What does not deliver is
 written down with its numbers and left out. New versions open every archive that a released version has made; older versions of Furl do not have to open
@@ -24,6 +25,24 @@ new ones. Pushing and releasing is left to the owner.
 | 6 | Drive images | under way, branch `snapshots` |
 | 7 | Vulkan as an experiment | done and merged: unpacking 1 GB of text 1.3 to 1.5 times as fast, 3 GB 1.7 to 1.8 times, so it stays |
 | 8 | A release for Linux (added by the owner while the others were under way) | done and merged: engine, command line tool, tests, fuzzer and package. Never tried on a PC that runs Linux itself, only in WSL |
+
+What the goals for the other levels leave to do, after the tasks above:
+
+| | | state |
+|---|---|---|
+| 9 | `-1` always ahead of zstd | measured on 25 December (34 sets, in turns). Smaller in 33 of them, by 0.4 to 49 %, and quicker to pack in all. Two gaps: many small SVG files get 7 % larger than with zstd, as blocks of a megabyte know nothing of each other, and folders of many small files unpack no quicker than with tar, or slower (go: 9.7 instead of 4.7 s), because of the virus scanner |
+| 10 | `-3` much smaller than 7-Zip everywhere | against `-mx9`: 11 to 52 % smaller on eleven sets, but no better on source code of Go (-0.3 %, as a tar file +1.2 %) and on `bigfolder2` (-0.3 %). There is a lot of time to spend: `-3` packs ten to sixty times as fast. See the research list |
+
+## Research list
+
+- **Context mixing at the speed of a block sort: [CompressionAlgo](https://github.com/Dizzident/CompressionAlgo)** (found by the owner on 25 December 2026). An engine in C that tries on samples how to read data (text, records, columns of numbers, rows of a picture, sound, streams of DEFLATE)
+  and foretells it with a dozen contexts whose guesses are mixed, much of it with AVX2. Its author's own numbers, not checked here: 101 files that it was not made with, a megabyte of each at most, come out 4.5 % larger than with paq8px, which takes thousands of times as long. On whole
+  files it is 10.9 % behind paq8px, on programs and source code 35 to 58 %. One large file is packed at 17 to 61 MB/s on 12 threads and unpacked at 18 to 150, one thread does 5 to 50.
+  - *What it would mean for `-3`.* The twelve files of Silesia one by one: 32.7 MB there, 41.8 with Furl `-3`, so 22 % less. Star catalogue -54 %, database -36, chemical tables -33, source code (samba) -28, programs (mozilla) -21, dictionary -13, English prose -11, a DLL -7.
+  - *The price.* Mixing takes as long to unpack as to pack. Furl `-3` unpacks Silesia at 540 MB/s now, 7-Zip at 125.
+  - *What to take from it.* Ideas, but no code and no tables: the project has no licence. Its findings (`prototype/FINDINGS.md`) say what each idea was worth and what was tried in vain. Early versions lost data, as the author says.
+  - *First step.* A codec of our own on the models of `cdf.rs`, with a match model, contexts of one to six bytes and words, and two layers of mixing, tried in the lab on the recorded blocks of go, go.tar, py and samba. It is worth going on if source code gets 10 % smaller than with `-3` now, with
+    packing at least ten times as fast as 7-Zip and unpacking no slower than 7-Zip. Numbers in columns (star catalogue, database) are the second step.
 
 ## Decisions
 
