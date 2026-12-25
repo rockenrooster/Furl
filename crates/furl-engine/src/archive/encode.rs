@@ -84,7 +84,7 @@ pub fn encode_group(
         if level == Level::Store {
             store_all(&pieces, from.scratch, owner)?;
         } else if from.thorough {
-            encode_thoroughly(&pieces, from.scratch, survey, level, &words.get()?, owner)?;
+            encode_thoroughly(&pieces, from.scratch, survey, level, from.much, &words.get()?, owner)?;
         } else {
             encode_directly(&pieces, from, owner, view, survey, level, words)?;
         }

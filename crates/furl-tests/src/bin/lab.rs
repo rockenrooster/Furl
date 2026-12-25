@@ -248,7 +248,8 @@ fn sizes(a: &Args) {
     let pool = Pool::new(a.threads as u32).unwrap_or_else(|_| stop("there are no threads"));
     let far: Vec<Option<lz::FarIndex>> = (records.iter())
         .map(|(_, r)| match r.test {
-            Test::Lz(effort) if effort != lz::Effort::Quick => {
+            // a quick one that stands alone comes from the direct way
+            Test::Lz(effort) if effort != lz::Effort::Quick || r.blocks.len() > 1 => {
                 let borders: Vec<usize> = [0].into_iter().chain(r.blocks.iter().map(|b| b.1)).collect();
                 unsafe { lz::FarIndex::new(&r.bytes, &borders, effort, &pool, Priority::Urgent) }.ok()
             }

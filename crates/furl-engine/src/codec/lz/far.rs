@@ -24,6 +24,8 @@ use crate::base::{Buffer, Res, Sent, load, log2_floor, store, unlikely};
 // that well which of them go on for long.
 const NEAR_SHORT: u32 = 1 << 14;
 const NEAR_LONG: u32 = 1 << 11;
+/// The quick search has a single table, which has forgotten most of what is farther back.
+const NEAR_QUICK: u32 = 1 << 16;
 const CHUNK_BITS: u32 = 17; // chunks are small enough to spread evenly over the threads
 const MIN_PARTITION_BITS: u32 = 6;
 const MAX_PARTITION_BITS: u32 = 12;
@@ -556,7 +558,7 @@ impl FarIndex {
             }
         }
         // the smaller the rows, the more samples; some four thousand of them are a good number for a partition
-        let row = if effort == Effort::Fast { 4 } else { 2 };
+        let row = if effort <= Effort::Fast { 4 } else { 2 };
         let partition_bits =
             log2_floor(((stream.len() >> 13) / row) as u32).clamp(MIN_PARTITION_BITS, MAX_PARTITION_BITS);
         type Sampler = unsafe fn(*const u8, usize, &mut Chunk, u32, &mut Scratch);
@@ -581,8 +583,8 @@ impl FarIndex {
             index.ends.add(index.finds.len());
             Ok(())
         };
-        if effort == Effort::Fast {
-            look(sample::<4, 8>, NEAR_LONG)?;
+        if effort <= Effort::Fast {
+            look(sample::<4, 8>, if effort == Effort::Quick { NEAR_QUICK } else { NEAR_LONG })?;
             return Ok(index);
         }
         // The latest place with the same six bytes is the nearest one, that with the same sixteen often better. To look

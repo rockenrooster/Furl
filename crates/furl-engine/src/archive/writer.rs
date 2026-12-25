@@ -460,8 +460,11 @@ impl<'a> Writer<'a> {
 
         let bytes: u64 = sources.iter().map(|s| s.found.size).sum();
         let level = works.options.level;
-        let small = bytes <= (sources.len() as u64).saturating_mul(PATIENCE.file.load(Ordering::Relaxed));
-        let thorough = level == Level::Maximum || (level == Level::Balanced && small);
+        let no_larger_than =
+            |limit: &AtomicU64| bytes <= (sources.len() as u64).saturating_mul(limit.load(Ordering::Relaxed));
+        let small = no_larger_than(&PATIENCE.file);
+        let much = !small && bytes > most_in_one(bytes, false) && no_larger_than(&PATIENCE.folder);
+        let thorough = level == Level::Maximum || (level == Level::Balanced && (small || much));
 
         let mut order: Vec<(Vec<u16>, usize)> =
             heap::gather(sources.iter().enumerate().map(|(i, s)| (sort_key(&s.found), i)));
@@ -477,11 +480,8 @@ impl<'a> Writer<'a> {
         }
         // whether it takes more than one group; these may have something in common
         let room = if thorough { GROUP_SIZES.thorough.load(Ordering::Relaxed) } else { most_together() };
-        let several = if level == Level::Maximum {
-            bytes > GROUP_SIZES.usual.load(Ordering::Relaxed) || bytes + works.packed_contents(&sources)? > room
-        } else {
-            bytes > most_in_one(bytes)
-        };
+        let several = bytes > most_in_one(bytes, thorough)
+            || (level == Level::Maximum && bytes + works.packed_contents(&sources)? > room);
         if several && level != Level::Store && lock(&works.earlier).is_none() {
             *lock(&works.earlier) = Some(Earlier::new(bytes)?);
         }
@@ -623,7 +623,7 @@ impl<'a> Writer<'a> {
                         }
                     }
                     let _tell = Tell(mine.nearly_done.clone());
-                    works.encode(&mine, loaded, sources, thorough)
+                    works.encode(&mine, loaded, sources, thorough, much)
                 })?;
                 flights.push_back((flight, group));
                 next = reading.map(Aside::get).transpose()?;
@@ -737,10 +737,11 @@ impl Packed {
 fn opens_files(level: Level) -> bool {
     matches!(level, Level::Balanced | Level::Maximum)
 }
-/// How much of the files that are left comes into one group at the quick levels. A little that is left over would take as long as much of it.
-fn most_in_one(left: u64) -> u64 {
+/// How much of the files that are left comes into one group. The direct way takes a little that would be left over along, because that would take
+/// as long as much of it; the thorough one would need too much memory.
+fn most_in_one(left: u64, thorough: bool) -> u64 {
     let usual = GROUP_SIZES.usual.load(Ordering::Relaxed);
-    if left <= usual / 4 * 5 { left } else { usual }
+    if left <= usual / 4 * if thorough { 4 } else { 5 } { left } else { usual }
 }
 /// How much files, contents and notes of a group may take together.
 fn most_together() -> u64 {
@@ -926,7 +927,7 @@ impl Reading<'_> {
             }
         }
         let before = *cutter;
-        let parts = &cutter.take(0, most_in_one(self.left), u64::MAX)[..];
+        let parts = &cutter.take(0, most_in_one(self.left, self.thorough), u64::MAX)[..];
         let last = cutter.is_done();
         let size = size_of_parts(parts);
         let alone = parts.len() == 1 && size as u64 >= GROUP_SIZES.worth_mapping.load(Ordering::Relaxed) && !store;
@@ -1599,7 +1600,7 @@ impl Works<'_> {
         }
     }
 
-    fn encode(&self, f: &Flight, loaded: Loaded, sources: &[Source], thorough: bool) -> Res<Group> {
+    fn encode(&self, f: &Flight, loaded: Loaded, sources: &[Source], thorough: bool, much: bool) -> Res<Group> {
         let Loaded { size, opened, remakes, holes, memory, parts, survey, repeats, far, words, unread, .. } = loaded;
         let scratch = matches!(memory, Memory::Own(_));
         let (bytes, owner, mut view) = match memory {
@@ -1655,6 +1656,7 @@ impl Works<'_> {
             last: f.last,
             alone: f.alone,
             thorough,
+            much,
             nearly_done: &|| f.nearly_done.give(),
         };
         let job = Job { pool: self.pool, stop: self.stop, bytes_done: &self.status.bytes_done };

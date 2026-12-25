@@ -18,7 +18,7 @@ use crate::base::pool::Priority;
 use crate::base::{Apart, Buffer, Res, SLACK, trace};
 use crate::codec::text::words::Dictionary;
 use crate::codec::text::{lzp, wide};
-use crate::codec::{bwt, exe, lz, runs, samples};
+use crate::codec::{bwt, exe, lz, quick, runs, samples};
 
 // How text is divided between sorting and LZ. A sample does not show what a block of several megabytes does for sorting,
 // nor what LZ finds farther away. In prose the first counts more, elsewhere the second.
@@ -45,7 +45,8 @@ struct Tuning {
     // Shortest repeats taken out before sorting.
     text_repeat: u32,
     table_repeat: u32,
-    effort: lz::Effort,
+    /// Of the blocks for LZ. The quick one sees nothing outside of its block, so that has to come from the index.
+    search: lz::Effort,
     /// How much of a piece of text is tried in different ways, and from how many places that comes. If it is one, that is the middle.
     text_trial: usize,
     trial_parts: usize,
@@ -60,7 +61,7 @@ const MAXIMUM: Tuning = Tuning {
     sorted_part: M,
     text_repeat: 192,
     table_repeat: 64,
-    effort: lz::Effort::Thorough,
+    search: lz::Effort::Thorough,
     text_trial: M / 2,
     trial_parts: 16,
 };
@@ -75,13 +76,16 @@ const STANDARD: Tuning = Tuning {
     sorted_part: M / 2,
     text_repeat: 192,
     table_repeat: 64,
-    effort: lz::Effort::Normal,
+    search: lz::Effort::Normal,
     text_trial: 128 * 1024,
     trial_parts: 1,
 };
 
 /// For values that come again all over the group, if there is nothing else to be found: then a quick search will do.
-const SCATTERED: Tuning = Tuning { least_lz_block: M / 2, lz_block: M, effort: lz::Effort::Fast, ..STANDARD };
+const SCATTERED: Tuning = Tuning { least_lz_block: M / 2, lz_block: M, search: lz::Effort::Quick, ..STANDARD };
+/// For the standard level, if there is so much in many files that it takes several groups. Tar reads one file after the other, so with this Furl
+/// still is quicker than tar and zstd, and the archive gets a sixth smaller than if every block was on its own.
+const MUCH: Tuning = Tuning { least_lz_block: M, lz_block: M, search: lz::Effort::Quick, ..STANDARD };
 
 /// What becomes of `now`, when a quarter of the data had `less`, if there is 2^(more / 16) times as much of it: the same factor again for
 /// every four times as much. Square roots are exact, unlike powers, so that all machines come to the same result.
@@ -412,7 +416,7 @@ impl<'a> Coder<'a> {
     fn guess(&self, w: &Work) -> Price {
         let (data, trial, parts) = (w.data(), self.t.text_trial, self.t.trial_parts);
         let mut space = self.trial_space.take();
-        let mut per_byte = |size| try_text(data, size, parts, self.t.effort, &mut space);
+        let mut per_byte = |size| try_text(data, size, parts, self.t.search, &mut space);
         let mut price = per_byte(trial);
         // Samples from everywhere tell about the whole piece, and one from the middle about its surroundings.
         let more = match parts {
@@ -519,19 +523,20 @@ impl<'a> Coder<'a> {
         // unpack. Smaller blocks cost it nothing.
         let block = (total / 64).clamp(self.t.least_lz_block, self.t.lz_block);
         let most = |i: usize| if works[i].percent > 80 { block.min(M) } else { block };
+        let limit = if self.t.search == lz::Effort::Quick { quick::MAX_BLOCK } else { lz::MAX_BLOCK };
         let (mut borders, mut first) = (vec![0], vec![0]);
         for i in 0..works.len() {
             let size = starts[i + 1] - borders.last().unwrap();
             let last = i + 1 == works.len();
             let next = if last { 0 } else { starts[i + 2] - starts[i + 1] };
-            if last || size + next / 2 > most(i).min(most(i + 1)) || size + next > lz::MAX_BLOCK {
+            if last || size + next / 2 > most(i).min(most(i + 1)) || size + next > limit {
                 borders.add(starts[i + 1]);
                 first.add(i + 1);
             }
         }
         let far = {
             let _span = trace::span("(far, wall)");
-            unsafe { lz::FarIndex::new(&stream, &borders, self.t.effort, job.pool, Priority::Urgent) }?
+            unsafe { lz::FarIndex::new(&stream, &borders, self.t.search, job.pool, Priority::Urgent) }?
         };
         let n = borders.len() - 1;
         sequence.expect(slot, n)?;
@@ -549,7 +554,7 @@ impl<'a> Coder<'a> {
             let mut room = core::mem::take(&mut space.hints);
             let hints = far.matches(b, &mut room);
             let packed =
-                unsafe { lz::encode(stream.ptr(), begin, end, hints, self.t.effort, coded.mut_ptr(), &mut space) };
+                unsafe { lz::encode(stream.ptr(), begin, end, hints, self.t.search, coded.mut_ptr(), &mut space) };
             space.hints = room;
             if capture::wanted() {
                 sizes[b].store(if packed == 0 { end - begin } else { packed } as u32, Ordering::Relaxed);
@@ -570,8 +575,11 @@ impl<'a> Coder<'a> {
             sequence.put(slot, b, block, Payload::Own(payload))
         })?;
         if capture::wanted() {
-            let name =
-                format!("{}.{}", if self.t.effort == lz::Effort::Thorough { "lz3" } else { "lz2" }, name_of(lane));
+            let name = format!(
+                "lz{}.{}",
+                if self.t.search == lz::Effort::Quick { 1 } else { self.t.search as u32 },
+                name_of(lane)
+            );
             let sizes = sizes.iter().map(|x| x.load(Ordering::Relaxed));
             let numbers: Vec<u32> = borders.iter().map(|b| *b as u32).chain(sizes).collect();
             capture::put(&name, &numbers, &stream);
@@ -596,7 +604,7 @@ impl<'a> Coder<'a> {
             let mut payload = samples_payload(w.data(), &shape, &mut coded, &mut space)?;
             // Which of two channels comes first makes no difference for most sounds. But after something else, like the headers
             // in a tar file, the filter recovers much sooner in one of the orders, and only trying tells in which.
-            if self.t.effort == lz::Effort::Thorough && shape.channels == 2 && shape.row == 0 {
+            if self.t.search == lz::Effort::Thorough && shape.channels == 2 && shape.row == 0 {
                 shape.skip += u32::from(shape.width);
                 let other = samples_payload(w.data(), &shape, &mut coded, &mut space)?;
                 if other.len() < payload.len() {
@@ -638,7 +646,8 @@ impl<'a> Coder<'a> {
         let arenas = Stock::new();
         arenas.expect(works.len());
         let whole = usize::MAX;
-        let parties = p.decide(survey, &mut works, |w, _| w.data(), whole, 2 * CELL, self.t.effort, &arenas, None)?;
+        let effort = self.t.search.max(lz::Effort::Fast); // the quick one stands for the direct way there
+        let parties = p.decide(survey, &mut works, |w, _| w.data(), whole, 2 * CELL, effort, &arenas, None)?;
         let mut out = Binaries::default();
         for x in parties {
             let to = match x.fate {
@@ -768,10 +777,15 @@ pub fn store_all(p: &Pieces, scratch: bool, owner: Arc<Owner>) -> Res {
     coder.stored_lane(works)
 }
 
+/// `much`: see `RawGroup::much`.
 pub fn encode_thoroughly(
-    p: &Pieces, scratch: bool, survey: &Survey, level: Level, words: &Dictionary, owner: Arc<Owner>,
+    p: &Pieces, scratch: bool, survey: &Survey, level: Level, much: bool, words: &Dictionary, owner: Arc<Owner>,
 ) -> Res {
-    let tuning = if level == Level::Maximum { &MAXIMUM } else { &STANDARD };
+    let tuning = match level {
+        Level::Maximum => &MAXIMUM,
+        _ if much => &MUCH,
+        _ => &STANDARD,
+    };
     Coder::new(p, tuning, scratch, None).run(survey, words, owner)
 }
 
