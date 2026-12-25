@@ -222,7 +222,7 @@ impl<'a> ZipWriter<'a> {
     fn pack(&self, found: &Found, job: &mut Job, turns: &Turns, pool: &Pool) -> Res {
         const STEP: usize = 1 << 20;
         // The listing of a folder can be behind.
-        let opened = File::open(&found.source).and_then(|f| f.size().map(|size| (f, size)));
+        let opened = File::open_source(&found.source).and_then(|f| f.size().map(|size| (f, size)));
         let (file, now) = match opened {
             Ok(x) => x,
             Err(e) => {

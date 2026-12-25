@@ -7,11 +7,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
-use windows_sys::Win32::System::SystemServices::{IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK};
 
 use super::names::{native, wildcard_match};
 use super::{error_of, last_error, ticks};
@@ -70,6 +69,7 @@ struct Folder {
 struct Listing {
     entries: Vec<Found>,
     folders: Vec<Arc<Folder>>,
+    skipped: Vec<Skipped>,
     problem: Option<Skipped>,
 }
 struct Scan<'a> {
@@ -123,22 +123,26 @@ impl Scan<'_> {
                     attributes: d.dwFileAttributes,
                     folder: is_folder,
                 };
-                // links to folders are recorded as empty folders, not followed
-                let link = d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-                    && matches!(d.dwReserved0, IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT);
-                if is_folder && !link {
-                    // what the listing says about a folder can be older than the folder
-                    if let Some(own) = attributes_of(&x.source) {
-                        x.modified = ticks(own.ftLastWriteTime);
+                let reparse = d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+                if reparse && !is_folder {
+                    let path = x.source;
+                    l.skipped.push(Skipped { reason: error_of(ERROR_ACCESS_DENIED, &path), path });
+                } else {
+                    // links to folders are recorded as empty folders, not followed
+                    if is_folder && !reparse {
+                        // what the listing says about a folder can be older than the folder
+                        if let Some(own) = attributes_of(&x.source) {
+                            x.modified = ticks(own.ftLastWriteTime);
+                        }
+                        let (path, name) = (x.source.clone(), x.name.clone());
+                        l.folders.add(Arc::new(Folder { path, name, listing: OnceLock::new() }));
                     }
-                    let (path, name) = (x.source.clone(), x.name.clone());
-                    l.folders.add(Arc::new(Folder { path, name, listing: OnceLock::new() }));
+                    if !self.note(&x) {
+                        l.folders.clear();
+                        return l;
+                    }
+                    l.entries.add(x);
                 }
-                if !self.note(&x) {
-                    l.folders.clear();
-                    return l;
-                }
-                l.entries.add(x);
             }
             if unsafe { FindNextFileW(search.0, &mut d) } == 0 {
                 break;
@@ -169,6 +173,7 @@ fn collect(folder: Arc<Folder>, found: &mut Vec<Found>, skipped: &mut Vec<Skippe
     let mut open = vec![folder];
     while let Some(folder) = open.pop() {
         let Some(listing) = Arc::into_inner(folder).and_then(|f| f.listing.into_inner()) else { continue };
+        skipped.extend(listing.skipped);
         skipped.extend(listing.problem);
         found.add_each(listing.entries);
         open.add_each(listing.folders.into_iter().rev());
@@ -197,6 +202,11 @@ pub fn scan(
         name = name.replace('\\', "/");
         name.truncate(name.trim_end_matches('/').len());
         let is_folder = d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+        let reparse = d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        if reparse && !is_folder {
+            skipped.push(Skipped { reason: error_of(ERROR_ACCESS_DENIED, &source), path: source });
+            continue;
+        }
         let f = Found {
             source: source.clone(),
             name: name.clone(),
@@ -209,7 +219,7 @@ pub fn scan(
             scan.note(&f);
             found.push(f);
         }
-        if is_folder && !scan.cancelled.load(Ordering::Relaxed) {
+        if is_folder && !reparse && !scan.cancelled.load(Ordering::Relaxed) {
             let root = Arc::new(Folder { path: source, name, listing: OnceLock::new() });
             {
                 let agenda = Agenda::new(pool);

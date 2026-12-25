@@ -258,7 +258,7 @@ fn add_files(out: &mut dyn Writer, found: &[Found], task: &Task) -> Res {
             }
             let read = || {
                 let mut data = heap::filled(0, f.size as usize + 1);
-                let n = File::open(&f.source)?.read_at(0, &mut data)?;
+                let n = File::open_source(&f.source)?.read_at(0, &mut data)?;
                 data.truncate(n);
                 Ok(data)
             };
@@ -286,7 +286,7 @@ fn add_files(out: &mut dyn Writer, found: &[Found], task: &Task) -> Res {
                 out.put(&data)?;
             } else {
                 // nobody else may change it while it is read: its size stands in front of its content
-                let opened = File::open_still(&f.source).or_else(|_| File::open(&f.source));
+                let opened = File::open_source_still(&f.source).or_else(|_| File::open_source(&f.source));
                 let (file, size) = match opened.and_then(|f| f.size().map(|size| (f, size))) {
                     Ok(x) => x,
                     Err(e) => {

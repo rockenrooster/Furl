@@ -96,7 +96,7 @@ fn leave_out_unreadable(
     let replaces = heap::gather(found.iter().map(|f| !f.folder && names.contains(&io::lower(&f.name))));
     pool.each_of(&mut problems, Priority::Normal, |i, problem| {
         if replaces[i] {
-            *problem = File::open(&found[i].source).err();
+            *problem = File::open_source(&found[i].source).err();
         }
         Ok(())
     })?;

@@ -68,6 +68,8 @@ const MOST: usize = 1 << 30;
 pub struct File {
     handle: OwnedHandle,
     path: PathBuf,
+    /// Open this path itself, never a reparse-point target.
+    no_follow: bool,
     /// A second handle through which several threads can read at the same time, opened when the first one asks.
     together: OnceLock<Option<OwnedHandle>>,
 }
@@ -81,16 +83,30 @@ impl File {
         if h == INVALID_HANDLE_VALUE { None } else { Some(unsafe { OwnedHandle::from_raw_handle(h) }) }
     }
     pub fn open(path: &Path) -> Result<Self> {
-        Self::open_shared(path, Self::ALL)
+        Self::open_shared(path, Self::ALL, false)
     }
     /// Nobody else can change the file while it is open; fails if somebody could at the moment.
     pub fn open_still(path: &Path) -> Result<Self> {
-        Self::open_shared(path, FILE_SHARE_READ | FILE_SHARE_DELETE)
+        Self::open_shared(path, FILE_SHARE_READ | FILE_SHARE_DELETE, false)
     }
-    fn open_shared(path: &Path, share: u32) -> Result<Self> {
-        let h = Self::open_handle(&native(path), GENERIC_READ, share, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN);
+    /// Opens a file selected for an archive without following a reparse point at its path.
+    pub fn open_source(path: &Path) -> Result<Self> {
+        Self::open_shared(path, Self::ALL, true)
+    }
+    /// The source-file counterpart of `open_still()`.
+    pub fn open_source_still(path: &Path) -> Result<Self> {
+        Self::open_shared(path, FILE_SHARE_READ | FILE_SHARE_DELETE, true)
+    }
+    fn open_shared(path: &Path, share: u32, no_follow: bool) -> Result<Self> {
+        let flags =
+            FILE_FLAG_SEQUENTIAL_SCAN | if no_follow { FILE_FLAG_OPEN_REPARSE_POINT } else { 0 };
+        let h = Self::open_handle(&native(path), GENERIC_READ, share, OPEN_EXISTING, flags);
         let handle = h.ok_or_else(|| last_error(path))?;
-        Ok(Self { handle, path: path.to_path_buf(), together: OnceLock::new() })
+        if no_follow && attributes_of_handle(handle.as_raw_handle(), path)? & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            let detail = "A file-system link cannot be added to an archive.";
+            return Err(Error::new(Errc::AccessDenied, detail, path));
+        }
+        Ok(Self { handle, path: path.to_path_buf(), no_follow, together: OnceLock::new() })
     }
     /// Fails with `Errc::AlreadyExists` unless `replace`.
     pub fn create(path: &Path, replace: bool) -> Result<Self> {
@@ -116,7 +132,7 @@ impl File {
             handle = make();
         }
         match handle {
-            Some(handle) => Ok(Self { handle, path, together }),
+            Some(handle) => Ok(Self { handle, path, no_follow: false, together }),
             None => Err(last_error(&path)),
         }
     }
@@ -189,8 +205,17 @@ impl File {
     fn parallel(&self) -> Option<&OwnedHandle> {
         let open = || {
             // By its name, like any other program would. Some drivers get rarer ways wrong.
-            let flags = FILE_FLAG_OVERLAPPED | FILE_FLAG_SEQUENTIAL_SCAN;
+            let flags = FILE_FLAG_OVERLAPPED
+                | FILE_FLAG_SEQUENTIAL_SCAN
+                | if self.no_follow { FILE_FLAG_OPEN_REPARSE_POINT } else { 0 };
             let other = Self::open_handle(&native(&self.path), GENERIC_READ, Self::ALL, OPEN_EXISTING, flags)?;
+            if self.no_follow
+                && attributes_of_handle(other.as_raw_handle(), &self.path).ok()?
+                    & FILE_ATTRIBUTE_REPARSE_POINT
+                    != 0
+            {
+                return None;
+            }
             // somebody may have put another file in its place
             let mine = id_of(self.raw())?;
             (id_of(other.as_raw_handle()) == Some(mine)).then_some(other)
@@ -230,6 +255,15 @@ impl File {
         }
         Ok(())
     }
+}
+
+fn attributes_of_handle(h: HANDLE, path: &Path) -> Result<u32> {
+    let mut info = FILE_BASIC_INFO::default();
+    let size = size_of::<FILE_BASIC_INFO>() as u32;
+    if unsafe { GetFileInformationByHandleEx(h, FileBasicInfo, (&raw mut info).cast(), size) } == 0 {
+        return Err(last_error(path));
+    }
+    Ok(info.FileAttributes)
 }
 
 /// Which file on which disk.
@@ -641,6 +675,48 @@ mod tests {
         let view = View::of(&f, 70_001, 1_000_000).unwrap();
         assert!(unsafe { core::slice::from_raw_parts(view.data(), view.len()) } == &data[70_001..1_070_001]);
         assert!(View::of(&f, 0, data.len() as u64 + 1).is_none());
+    }
+
+    #[test]
+    fn source_links_are_not_read() {
+        let folder = Folder::new("source-links");
+        let selected = folder.0.join("selected");
+        std::fs::create_dir(&selected).unwrap();
+        let regular = selected.join("regular.txt");
+        std::fs::write(&regular, b"ordinary").unwrap();
+
+        let mut ordinary = [0; 8];
+        let file = File::open_source(&regular).unwrap();
+        assert_eq!(file.read_at(0, &mut ordinary).unwrap(), ordinary.len());
+        assert_eq!(&ordinary, b"ordinary");
+
+        let secret = folder.0.join("secret.txt");
+        std::fs::write(&secret, b"not selected").unwrap();
+        let link = selected.join("linked.txt");
+        if std::os::windows::fs::symlink_file(&secret, &link).is_err() {
+            return;
+        }
+
+        let pool = crate::base::pool::Pool::new(2).unwrap();
+        let (found, skipped) = scan(&[selected.clone().into()], &[], &pool, &|_| true).unwrap();
+        assert!(found.iter().any(|f| f.source == regular));
+        assert!(!found.iter().any(|f| f.source == link));
+        assert_eq!(
+            (skipped.len(), &skipped[0].path, skipped[0].reason.code),
+            (1, &link, Errc::AccessDenied)
+        );
+        assert_eq!(File::open_source(&link).err().unwrap().code, Errc::AccessDenied);
+        let (found, skipped) = scan(&[link.clone().into()], &[], &pool, &|_| true).unwrap();
+        assert!(found.is_empty());
+        assert_eq!((skipped.len(), &skipped[0].path), (1, &link));
+
+        let changed = selected.join("changed.txt");
+        std::fs::write(&changed, b"ordinary").unwrap();
+        let (found, skipped) = scan(&[changed.clone().into()], &[], &pool, &|_| true).unwrap();
+        assert_eq!((found.len(), skipped.len()), (1, 0));
+        std::fs::remove_file(&changed).unwrap();
+        std::os::windows::fs::symlink_file(&secret, &changed).unwrap();
+        assert_eq!(File::open_source(&changed).err().unwrap().code, Errc::AccessDenied);
     }
 
     #[test]
