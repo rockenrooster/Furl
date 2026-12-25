@@ -378,7 +378,7 @@ impl<'a> Coder<'a> {
                 // every piece belongs to one block
                 let own = unsafe { works.part(s.works.start, s.works.len()) };
                 let (block, payload) = self.sort_and_code(s, own, lane, helpers)?;
-                sequence.put(slot, i, block, payload)?;
+                sequence.put(slot, i, block, Payload::Own(payload))?;
             }
             Ok(())
         })
@@ -515,8 +515,9 @@ impl<'a> Coder<'a> {
             w.release();
             Ok(())
         })?;
-        // What hardly shrinks takes several times as long, also to unpack. Smaller blocks cost it nothing.
-        let block = (total / 32).clamp(self.t.least_lz_block, self.t.lz_block);
+        // Two rounds of work for many threads, so that they come to an end together. What hardly shrinks takes several times as long, also to
+        // unpack. Smaller blocks cost it nothing.
+        let block = (total / 64).clamp(self.t.least_lz_block, self.t.lz_block);
         let most = |i: usize| if works[i].percent > 80 { block.min(M) } else { block };
         let (mut borders, mut first) = (vec![0], vec![0]);
         for i in 0..works.len() {
@@ -566,7 +567,7 @@ impl<'a> Coder<'a> {
             let payload = matched_payload(&stream[begin..end], &coded[..packed], &sides);
             let block = Pieces::finish(Codec::Lz, lane, heap::gather(own.iter().map(|w| w.piece)), &payload);
             job.done(bytes);
-            sequence.put(slot, b, block, payload)
+            sequence.put(slot, b, block, Payload::Own(payload))
         })?;
         if capture::wanted() {
             let name =
@@ -610,7 +611,7 @@ impl<'a> Coder<'a> {
             let block = Pieces::finish(Codec::Samples, Lane::Samples, vec![w.piece], &payload);
             job.done(w.piece.size.into());
             w.release();
-            sequence.put(Slot::Samples, i, block, payload)
+            sequence.put(Slot::Samples, i, block, Payload::Own(payload))
         })
     }
 
@@ -695,7 +696,7 @@ impl<'a> Coder<'a> {
             let pieces: Vec<Piece> = heap::gather(own.iter().map(|w| w.piece));
             let block = Pieces::finish(Codec::Stored, Lane::Stored, pieces, &payload);
             job.done(bytes as u64);
-            sequence.put(Slot::Stored, b, block, payload)
+            sequence.put(Slot::Stored, b, block, Payload::Own(payload))
         })
     }
 

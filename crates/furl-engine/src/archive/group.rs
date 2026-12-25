@@ -152,12 +152,20 @@ pub struct Patience {
     /// A stream with more content for a packed byte than this stays closed.
     pub ratio: AtomicU64,
 }
+impl Patience {
+    /// Whether text gets the thorough way in a group whose rest does not, see `text`. Its steps take long one after the other. So if there is so much
+    /// of something else that all threads are busy with it for longer, that would only keep them waiting in the end.
+    pub fn has_little_text(&self, text: u64, size: u64) -> bool {
+        const MUCH: u64 = 128 << 20;
+        text != 0 && text <= self.text.load(Ordering::Relaxed) && (size <= MUCH || text >= size / 4)
+    }
+}
 pub static PATIENCE: Patience = Patience {
     text: AtomicU64::new(64 << 20),
     file: AtomicU64::new(48 << 10),
     packed: AtomicU64::new(64 << 20),
-    content: AtomicU64::new(24 << 20),
-    share: AtomicU64::new(4),
+    content: AtomicU64::new(16 << 20),
+    share: AtomicU64::new(8),
     ratio: AtomicU64::new(64),
 };
 

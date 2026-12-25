@@ -20,13 +20,14 @@ use super::opened::{self, Hands, Opened, Placed, Thrift, Unfinished};
 use super::other::content_of_zip;
 use super::progress::Status;
 use super::repeats::{Pair, RepeatFinder, Window};
+use super::tar;
 use crate::base::aside::Aside;
 use crate::base::bytes::ByteWriter;
 use crate::base::hash::{HASH_LEAF, hash_combine, hash_leaf};
 use crate::base::heap::{self, Roomy};
 use crate::base::memory::{Arena, Stock, goodbye};
 use crate::base::per_thread::PerThread;
-use crate::base::pool::{Pool, Priority, lock, wait};
+use crate::base::pool::{Pool, Priority, attempt, lock, wait};
 use crate::base::{Apart, Buffer, Fault, Res, trace};
 use crate::codec::text::words::WordCounter;
 use crate::*;
@@ -706,6 +707,12 @@ struct Draft {
     near: Vec<Pair>,
     opened: Opened,
 }
+/// What comes of a look for something packed in files.
+enum Looked {
+    Opened(Box<Loaded>),
+    /// There is nothing, and nothing has happened. A single big file is still mapped.
+    Nothing(Option<(File, View)>),
+}
 /// Files that consist of streams of DEFLATE for the most part.
 #[derive(Clone, Copy)]
 enum Packed {
@@ -791,9 +798,13 @@ impl Reading<'_> {
     }
     /// A group that lies inside one big file. Quick levels only look at samples of it for now. Whoever needs all of a piece
     /// reads it then: to look at everything here would give the system much work with the pages of the view.
-    fn map(&self, p: &PartRef, last: bool, earlier: Option<&mut Earlier>) -> Res<Option<Loaded>> {
+    /// `still`: if it has been mapped already.
+    fn map(
+        &self, p: &PartRef, last: bool, still: Option<(File, View)>, earlier: Option<&mut Earlier>,
+    ) -> Res<Option<Loaded>> {
         let (s, size) = (self.source(p), p.size as usize);
-        let Some((file, view)) = self.stay(p.source, p.file_offset, p.size) else { return Ok(None) };
+        let still = still.or_else(|| self.stay(p.source, p.file_offset, p.size));
+        let Some((file, view)) = still else { return Ok(None) };
         let whole = FilePart { offset: 0, size: p.size, file_offset: p.file_offset };
         let survey = Survey::new(&[whole], size, !self.thorough);
         let mut repeats = RepeatFinder::new(size);
@@ -919,16 +930,18 @@ impl Reading<'_> {
         let last = cutter.is_done();
         let size = size_of_parts(parts);
         let alone = parts.len() == 1 && size as u64 >= GROUP_SIZES.worth_mapping.load(Ordering::Relaxed) && !store;
+        let mut still = None;
         if (alone && self.is_worth_opening(parts[0].source)) || (self.thorough && !store) {
             if let Some(earlier) = &mut earlier {
                 *cutter = before;
                 return self.fill_up(cutter, earlier);
             }
-            if let Some(loaded) = self.open_alone(parts, last, alone)? {
-                return Ok(loaded);
+            match self.open_alone(parts, last, alone)? {
+                Looked::Opened(loaded) => return Ok(*loaded),
+                Looked::Nothing(view) => still = view,
             }
         }
-        if alone && let Some(loaded) = self.map(&parts[0], last, earlier.as_deref_mut())? {
+        if alone && let Some(loaded) = self.map(&parts[0], last, still, earlier.as_deref_mut())? {
             return Ok(loaded);
         }
         // Whether the disk allows mappings must not make a difference for the archive, so this group gets the same look as if it
@@ -945,11 +958,13 @@ impl Reading<'_> {
         raw.resize(size);
         raw.clear_slack();
         let planned = planned(parts);
-        let survey = Survey::new(&planned, size, !self.thorough);
+        let mut survey = Survey::new(&planned, size, !self.thorough);
         let mut repeats = (!store && earlier.is_none()).then(|| RepeatFinder::new(size));
+        // With what is opened everything is looked at once more, so if there is going to be something, nobody looks now.
+        let later = opens && parts.iter().any(|p| Packed::by_name(&self.source(p).found.name).is_some());
         let filling = Filling {
             base: raw.ptr(),
-            missing: if samples || store {
+            missing: if samples || store || later {
                 Vec::new()
             } else {
                 heap::gather((0..size).step_by(HASH_LEAF).map(|at| AtomicU64::new(HASH_LEAF.min(size - at) as u64)))
@@ -989,6 +1004,9 @@ impl Reading<'_> {
         if let Some(earlier) = &mut earlier {
             let again = earlier.find(&pieces, &there, works.pool, self.priority)?;
             (far, near) = (again.far, again.near);
+        }
+        if opened.is_empty() && later {
+            survey = self.look(RawBytes::new(raw.ptr(), size), &planned, repeats.as_ref())?;
         }
         if !opened.is_empty() {
             let draft = Draft { memory: Memory::Own(raw), size, files: planned, there, far, near, opened };
@@ -1037,7 +1055,8 @@ impl Reading<'_> {
         Ok((all, placed))
     }
     fn look(&self, raw: RawBytes, files: &[FilePart], repeats: Option<&RepeatFinder>) -> Res<Survey> {
-        let survey = Survey::new(files, raw.len(), false);
+        // samples will do if there is much of it
+        let survey = Survey::new(files, raw.len(), !self.thorough && raw.len() > 128 << 20);
         self.works.pool.each(raw.len().div_ceil(Survey::STRETCH), self.priority, |i| {
             self.works.check()?;
             let _span = trace::span("look");
@@ -1070,8 +1089,8 @@ impl Reading<'_> {
     fn hands<'x>(&'x self, check: &'x (dyn Fn() -> Res + Sync)) -> Hands<'x> {
         Hands { pool: self.works.pool, priority: self.priority, check }
     }
-    /// If there is only one group, it can be that there is something packed in its files. None if not, and nothing has happened then.
-    fn open_alone(&self, parts: &[PartRef], last: bool, alone: bool) -> Res<Option<Loaded>> {
+    /// If there is only one group, it can be that there is something packed in its files.
+    fn open_alone(&self, parts: &[PartRef], last: bool, alone: bool) -> Res<Looked> {
         let check = || self.works.check();
         let hands = self.hands(&check);
         let size = size_of_parts(parts);
@@ -1086,9 +1105,19 @@ impl Reading<'_> {
         if alone {
             still = self.stay(parts[0].source, parts[0].file_offset, parts[0].size);
             if let Some((_, view)) = &still {
-                match opened::find(RawBytes::new(view.data(), size), &planned(parts), None, room, thrift, &hands) {
-                    Err(Fault::DiskFailed) => return Ok(None),
-                    Ok(found) if found.is_empty() => return Ok(None),
+                let bytes = RawBytes::new(view.data(), size);
+                // a TAR file tells whether there is anything in it that says that it is packed
+                let is_packed = |name: &str| Packed::by_name(name).is_some();
+                if thrift.is_some() && parts[0].file_offset == 0 && !is_packed(&self.source(&parts[0]).found.name) {
+                    match attempt(|| Ok(tar::has_member(unsafe { bytes.all() }, is_packed))) {
+                        Err(Fault::DiskFailed) => return Ok(Looked::Nothing(None)),
+                        Ok(Some(false)) => return Ok(Looked::Nothing(still)),
+                        other => _ = other?,
+                    }
+                }
+                match opened::find(bytes, &planned(parts), None, room, thrift, &hands) {
+                    Err(Fault::DiskFailed) => return Ok(Looked::Nothing(None)),
+                    Ok(found) if found.is_empty() => return Ok(Looked::Nothing(still)),
                     other => found = Some(other?),
                 }
             }
@@ -1108,7 +1137,7 @@ impl Reading<'_> {
         opened.add(found.open(bytes, &there, behind_files(&mut raw, behind), &hands)?);
         let draft =
             Draft { memory: Memory::Own(raw), size, files: planned(parts), there, opened, ..Default::default() };
-        self.finish(draft, last, None).map(Some)
+        Ok(Looked::Opened(Box::new(self.finish(draft, last, None)?)))
     }
     /// Puts what has been opened behind the files of a group, and looks at all of it.
     fn finish(&self, draft: Draft, last: bool, earlier: Option<&mut Earlier>) -> Res<Loaded> {

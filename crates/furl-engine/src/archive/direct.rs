@@ -387,15 +387,15 @@ impl<'a> Direct<'a> {
             let arena = self.arenas.take();
             let _use = unsafe { arena.enter() };
             match t.way {
-                Way::Sorted => (self.sort(t, own)?, Codec::Sorted),
-                Way::Strong => (self.matches(t, own), Codec::Lz),
-                Way::Quick => (self.matches(t, own), Codec::Quick),
-                Way::Samples => (self.predict(&mut own[0])?, Codec::Samples),
+                Way::Sorted => (Payload::Own(self.sort(t, own)?), Codec::Sorted),
+                Way::Strong => (Payload::Own(self.matches(t, own)), Codec::Lz),
+                Way::Quick => (Payload::Own(self.matches(t, own)), Codec::Quick),
+                Way::Samples => (Payload::Own(self.predict(&mut own[0])?), Codec::Samples),
                 Way::Stored => (self.store_as_it_is(t, own), Codec::Stored),
             }
         };
         let pieces: Vec<Piece> = heap::gather(own.iter().map(|w| w.piece));
-        let block = Pieces::finish(codec, t.lane, pieces, &payload);
+        let block = Pieces::finish(codec, t.lane, pieces, payload.bytes());
         self.p.job.done(t.size);
         self.p.sequence.put(slot, place, block, payload)
     }
@@ -581,13 +581,24 @@ impl<'a> Direct<'a> {
         payload
     }
 
-    fn store_as_it_is(&self, t: &Task, own: Own) -> Buffer<u8> {
+    fn store_as_it_is(&self, t: &Task, own: Own) -> Payload {
         let _span = trace::span("stored");
         let _lasting = outside();
+        own.iter_mut().for_each(|w| w.piece.coded = w.piece.size);
+        // nothing has to be copied if it lies in memory in one piece
+        let begin = own[0].piece.offset;
+        let is_one = own.iter().try_fold(begin, |at, w| (w.piece.offset == at).then_some(at + u64::from(w.piece.size)));
+        if self.read.is_none()
+            && let Some(at) = is_one.and_then(|end| self.p.live.in_one_piece(begin, end - begin))
+        {
+            let there = RawBytes::new(unsafe { self.p.raw.ptr().add(at as usize) }, t.size as usize);
+            let owner = own[0].owner.clone().expect("nobody keeps the group's memory");
+            Self::let_go(own);
+            return Payload::There(there, owner);
+        }
         let (mut payload, mut room) = (Buffer::<u8>::with_size(t.size as usize), Buffer::new());
         let mut done = 0;
         for w in &mut *own {
-            w.piece.coded = w.piece.size;
             let to = &mut payload[done..done + w.piece.size as usize];
             match self.read {
                 Some(read) if w.leaf.is_none() => self.copy(read, w.piece.offset, to),
@@ -596,7 +607,7 @@ impl<'a> Direct<'a> {
             done += to.len();
         }
         Self::let_go(own);
-        payload
+        Payload::Own(payload)
     }
 
     // ---- checksums of what comes from a file
@@ -673,7 +684,7 @@ impl<'a> Direct<'a> {
         self.arenas.expect(1 << 20); // so that none is given up before it is known how many it takes
         let (plain, binary): (Vec<Extent>, Vec<Extent>) = p.extents(survey).into_iter().partition(|e| e.look.is_text());
         let amount: u64 = plain.iter().map(|e| e.size).sum();
-        let little = self.manner.strong && from.alone && amount != 0 && amount <= PATIENCE.text.load(Ordering::Relaxed);
+        let little = self.manner.strong && from.alone && PATIENCE.has_little_text(amount, p.live.size());
         // What had to be tried first goes before the rest, because it is worked on before the rest as well.
         const TRIED: Slot = Slot::Table;
         const CERTAIN: Slot = Slot::Code;
@@ -745,7 +756,8 @@ impl<'a> Direct<'a> {
                 self.arenas.expect_at_most(self.to_begin.load(Ordering::Acquire).max(0) as usize);
             }
             self.filters.expect(others.tasks.len());
-            let priority = if gap { Priority::High } else { Priority::Normal };
+            // blocks of little text take longer than all others
+            let priority = if gap && !little { Priority::High } else { Priority::Normal };
             for w in &mut scattered {
                 w.owner = Some(owner.clone());
             }

@@ -54,7 +54,7 @@ impl Way {
         PATIENCE.text.store(if self == Much { 0 } else { 64 << 20 }, Relaxed);
         PATIENCE.packed.store(if self == Much { 0 } else { 64 << 20 }, Relaxed);
         // as usual, or as if it took no time to open what is packed
-        let [content, share, ratio] = if self == Much { [24 << 20, 4, 64] } else { [1 << 30, 1, u64::MAX] };
+        let [content, share, ratio] = if self == Much { [16 << 20, 8, 64] } else { [1 << 30, 1, u64::MAX] };
         PATIENCE.content.store(content, Relaxed);
         PATIENCE.share.store(share, Relaxed);
         PATIENCE.ratio.store(ratio, Relaxed);

@@ -34,5 +34,5 @@ new ones. Pushing and releasing is left to the owner.
 - **The version is 1.5.0 from here on**, because `Furl.sfx` is told from older ones by that number.
 - **Linux: the command line tool and the engine first.** The app is made of Direct2D, DirectComposition and Explorer, none of which is there.
 - **Where the time of `-2` goes into files that are packed already** (task 3). Finding out what a packer did and doing it again takes 80 ns for every byte of content, on
-  one thread, and saves about a fifth of the packed bytes. So `-2` opens the streams with the least content for a packed byte first, up to 24 MB and a quarter of the files'
+  one thread, and saves about a fifth of the packed bytes. So `-2` opens the streams with the least content for a packed byte first, up to 16 MB and an eighth of the files'
   size, and none with more than 64 times as much. `-3` opens everything as before.
