@@ -647,7 +647,7 @@ pub mod unlikely {
                 let bytes = u.bytes();
                 let bytes = &stream[bytes.start as usize..bytes.end as usize];
                 let mut same = vec![0; u.size as usize];
-                let made = take_notes(&stream, u, &mut same, &mut 0, i % 2 != 0).filter(|_| !bytes.is_empty());
+                let made = take_notes(&stream, u, &mut same, &mut 0, i % 2 != 0, false).filter(|_| !bytes.is_empty());
                 let to = raw.len() as u64;
                 let Some(made) = made else {
                     raw.extend(bytes);

@@ -37,7 +37,7 @@ fn check(bytes: &[u8], packed: &[u8], unit: u64, known: Option<usize>) -> Vec<(u
         assert_eq!(all.len() as u64, u.at);
         assert_eq!(u.window, all[all.len().saturating_sub(WINDOW)..]);
         let mut content = vec![0; u.size as usize];
-        let n = note(&data, u, &mut content, &mut manner, i != 0 || known.is_some());
+        let n = note(&data, u, &mut content, &mut manner, i != 0 || known.is_some(), false);
         let mut same = vec![1; u.size as usize];
         assert!(unpack(&data, u, &mut same) && same == content);
         all.extend(&content);
@@ -174,7 +174,7 @@ fn notes_that_make_no_sense() {
     let packed = packer.pack(&bytes, &mut c.rng);
     let units = follow(&packed, u64::MAX, u64::MAX);
     let mut content = vec![0; bytes.len()];
-    let notes = note(&packed, &units[0], &mut content, &mut 0, false).expect("not that strange");
+    let notes = note(&packed, &units[0], &mut content, &mut 0, false, false).expect("not that strange");
     let mut to = vec![0; packed.len()];
     assert!(play(&notes, &bytes, 0, &mut to) && to == packed);
     let mut same = 0;
@@ -301,7 +301,7 @@ fn freeze() {
         let (mut count, first) = (0u32, numbers.len());
         for u in follow(&stream, 20_000, u64::MAX) {
             let mut content = vec![0; u.size as usize];
-            let Some(notes) = note(&stream, &u, &mut content, &mut { manner }, true) else { continue };
+            let Some(notes) = note(&stream, &u, &mut content, &mut { manner }, true, false) else { continue };
             let packed = &stream[u.bytes().start as usize..u.bytes().end as usize];
             let sizes = [u.at as usize, u.size as usize, u.window.len(), notes.len(), packed.len()];
             numbers.extend(sizes.map(|x| x as u32).into_iter().chain([hash_bytes(packed) as u32]));

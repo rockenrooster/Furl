@@ -53,6 +53,11 @@ impl Way {
         PATIENCE.file.store(if matches!(self, Little | Much) { 0 } else { 48 << 10 }, Relaxed);
         PATIENCE.text.store(if self == Much { 0 } else { 64 << 20 }, Relaxed);
         PATIENCE.packed.store(if self == Much { 0 } else { 64 << 20 }, Relaxed);
+        // as usual, or as if it took no time to open what is packed
+        let [content, share, ratio] = if self == Much { [24 << 20, 4, 64] } else { [1 << 30, 1, u64::MAX] };
+        PATIENCE.content.store(content, Relaxed);
+        PATIENCE.share.store(share, Relaxed);
+        PATIENCE.ratio.store(ratio, Relaxed);
         at_level(self.level())
     }
 }
@@ -301,6 +306,45 @@ fn groups_that_copy_from_others() {
         KEEP_AT_MOST.store(u64::MAX, Relaxed);
     }
 }
+/// Lists of keys look random, and no sample shows that the same ones come again all over them. They must not keep what is random
+/// indeed from going out as it is.
+#[test]
+fn lists_of_keys() {
+    let _alone = alone();
+    let (s, mut c) = (Scratch::new("keys"), Content::new("keys"));
+    let (folder, archive) = (s.join("in"), s.join("a.furl"));
+    let random = c.make(Kind::Random, 5 << 20);
+    save(folder.join("random.bin"), &random);
+    for (width, numbered) in [(16, false), (32, false), (24, true)] {
+        let values = c.make(Kind::Random, 16384 * width);
+        let mut list = Vec::new();
+        for i in 0..200_000u32 {
+            let at = c.rng.below(16384) * width;
+            list.extend_from_slice(&values[at..at + width]);
+            if numbered {
+                list.extend_from_slice(&i.to_le_bytes());
+            }
+        }
+        save(folder.join("list.bin"), &list);
+        for way in [Balanced, Little, Much, Maximum] {
+            let what = format!("{way:?}, {width} bytes{}", if numbered { " and a number" } else { "" });
+            let packed = good(pack(&archive, &folder, &way.options()), &what).bytes_packed as usize;
+            assert!(packed > random.len(), "{what}");
+            // the values themselves, and three bytes for each time that one comes
+            let most = values.len() + 200_000 * if numbered { 6 } else { 3 };
+            assert!(packed - random.len() < most, "{what}: {} bytes for {}", packed - random.len(), list.len());
+            let a = good(open_with(&archive, ""), &what);
+            good(a.check(), &what);
+            assert!(good(a.whole(0), &what) == list && good(a.whole(1), &what) == random, "{what}");
+        }
+        if !numbered {
+            let _small = SmallGroups::of(2);
+            for way in [Balanced, Maximum] {
+                round_trip(&s, &folder, &way.options(), &format!("{way:?}, {width} bytes, small groups"));
+            }
+        }
+    }
+}
 /// If the first files of a group have too much content, it takes fewer of them. Files below a megabyte are never cut, so half of
 /// these two is both of them once more.
 #[test]
@@ -432,6 +476,27 @@ fn files_that_are_packed_already() {
             KEEP_AT_MOST.store(u64::MAX, Relaxed);
         }
     }
+    // The standard level opens no more than it has time for, and first what has the least content for its packed bytes.
+    let content: usize = 4 * contents.iter().map(Vec::len).sum::<usize>();
+    let options = Much.options();
+    let mut before = 0;
+    for part in [0, content / 5, content / 2, content] {
+        PATIENCE.content.store(part as u64, Relaxed);
+        PATIENCE.share.store(u64::MAX, Relaxed);
+        round_trip(&s, &folder, &options, &format!("content of {part} bytes"));
+        good(pack(&archive, &folder, &options), "some");
+        let opened = good(open_with(&archive, ""), "some").info().bytes_opened;
+        assert!(
+            if part == 0 { opened == 0 } else { opened > before },
+            "{opened} bytes opened, {before} with less content"
+        );
+        before = opened;
+    }
+    for (ratio, opens) in [(1, false), (100, true)] {
+        PATIENCE.ratio.store(ratio, Relaxed);
+        good(pack(&archive, &folder, &options), "ratio");
+        assert_eq!(good(open_with(&archive, ""), "ratio").info().bytes_opened != 0, opens);
+    }
 }
 /// Streams that are longer than a group, some with a thousand times as much content.
 #[test]
@@ -463,7 +528,7 @@ fn long_streams() {
             // zeros does not fit into them.
             let share = match megabytes {
                 0 => 97,
-                4 | 5 if name != "zeros.gz" => 60,
+                4 if name != "zeros.gz" => 60,
                 _ => 0,
             };
             assert!(opened >= size / 100 * share, "{what}: {opened} bytes opened of {size}");

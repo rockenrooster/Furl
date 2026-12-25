@@ -29,6 +29,35 @@ Written while Furl was in C++ (up to version 1.1.1). The Rust version works the 
 - Only repeats of 192 bytes and more are taken out before the sort. From shorter ones on the sort would be quicker (up to
   13 % of the time of `-2`), but the result larger.
 
+- **How much a trial needs to see.** A trial of the whole piece (2 MB at `-3`) chooses best, but a sixth of the time went there. 512 KB from the middle, and 128 KB for the
+  trend, choose another way for 111 of 397 pieces of the packages and 2 of 32 of the C headers, which made both 0.4 % larger: such a piece holds files that have little
+  in common, and the trend was carried on to four times the sample, however large the piece was. The same 512 and 128 KB in 16 parts from all over the piece, with
+  the trend carried on to its real size, choose like the whole piece in all 16 sets. By how many percent the ratio of both ways is off, for pieces of more than 700 KB,
+  in the middle and for the worst tenth: 2.5 and 11 from the middle of the piece, 1.0 and 3.7 from all over it. With 384 KB some choices change (0.05 to 0.3 %), with 256 it
+  depends on luck. Archives keep their size, also of five more sets that had no part in this (sources of Go and Rust, documents), and packing takes less time: 11 to 16 % for
+  Python's source code as folder and tar file, for headers and Go, 10 to 14 % of the processor time for Silesia.
+- The same for the small trial of `-2` (128 KB) changes nothing for most sets, makes JSON 0.55 % smaller, JavaScript 0.5 % and the documents of Rust packages 0.3 % larger. These
+  are near ties. So that level keeps its sample from the middle.
+- What single pieces really cost when they go the other way shows that LZ is better for headers than even the trial of the whole piece says, by 10 to 20 KB per megabyte: they repeat
+  each other over many megabytes. Still, the choices were wrong for only 7 of 311 pieces in twelve sets, and only three of these cost more than 3 KB (3, 9 and 23), so that is not worth more effort.
+
+## Values that come again far away
+
+A table of 65,536 random values of 16 bytes, a million times one of them: `-3` left that at 100 % and `-2` at 93 (7-Zip 19.4 %), because nothing in 128 KB comes twice.
+
+- **To notice it.** While the first look at a group is taken, eight bytes are remembered at some places that are chosen by what stands there (an eighth of all that is not text, one place in 256), and
+  how many of them stand somewhere else in the group, more than 64 KB away. Lists of 12 to 64 bytes, with 1,000 to 400,000 values: 34 to 81 %. Random data 0, photographs up to 2.1 %, parts
+  of Silesia that hardly shrink 4.1. Binary data in general has much that comes again as well (Silesia up to 49 %, packages 45), but shrinks to less than half in the trial. So the limit is 5 % for what is hopeless in the trial, and
+  25 % if half or more is left there: that is how lists look that have a number beside each value.
+- **What it costs.** One place in 64 took 4 to 7 % of the processor time for random data. With one in 256 the difference is lost in the noise: -0.2 and -0.8 % for random data, +1.5 and -0.5 % for photographs (41 runs in turns).
+- **At `-2`** such pieces leave the usual blocks, which know nothing of each other, and go through LZ as one stream. The normal search took 0.15 s for 16 MB. As there is nothing else to be found, one look for
+  eight bytes in every fourth place and the fast parser do as well: 0.07 s and 1 % more. If there are numbers beside the values that makes it 49 % larger, so then the normal search stays.
+
+| 16.8 MB each | before `-2` / `-3` | now `-2` / `-3` | 7-Zip -mx5 | zstd |
+|---|---|---|---:|---:|
+| values of 16 bytes | 92.9 / 100 % | 19.7 / 19.5 % | 19.4 % | 70.2 % |
+| values of 32 bytes | 95.5 / 100 % | 20.8 / 20.5 % | 19.2 % | 78.4 % |
+
 ## LZ
 
 - The coder spends as many bits as LZMA's for the same choice of matches. What counts is the choice.

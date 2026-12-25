@@ -17,6 +17,7 @@ mod parse;
 pub use coder::encode_sequences;
 pub use coder::{decode, encode, resolve};
 pub use far::FarIndex;
+pub use parse::log2_16;
 
 use super::cdf::{Cdf16, Coded};
 use crate::base::{Buffer, Plain};
