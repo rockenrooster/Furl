@@ -44,9 +44,16 @@ Performance: wrap every timing run and every program that keeps all processors b
 [--memory GB] -- command`: one at a time on this machine, a little above normal priority, and ended after 90 seconds. It also undoes
 the lowest disk and memory priority that programs started from a background session inherit, with which timings mean nothing and
 tests seem to hang while the disk is busy.
+**After a change to a codec** `python tools/lab.py sizes --tests runs,lz2,...` shows within seconds what every set gains or loses, to the byte: it replays what the
+archiver has handed to each codec (recorded with `lab.py record`, once more whenever something before the codec has changed). `python tools/lab.py keep NAME` and
+`python tools/pairs.py OLD NEW` compare the speed of two builds, block by block in turns, to half a percent. `python tools/same.py A.exe B.exe` tells whether
+two builds make the same archives. The size-only profile (`cargo sizes`) is up to 6 % off in speed: never time with it.
+`bench/sets.json` lists the test data: `tune` for choosing, `check` only for confirming what was chosen. It lies in `S:\furl-test` (`FURL_DATA`), master copies in `corpora\`;
+`python tools/corpora.py check` tells whether it is what it was, `restore` brings it back.
 `cargo run --release -p furl-tests --bin bench -- files...` times every codec by itself. With a furl.exe built with `--features trace`,
 `FURL_TRACE=log.txt furl.exe a x.furl input`, then `python tools/trace.py log.txt`, shows what every thread did when.
-`python bench/compare.py input...` compares size, time and memory with 7-Zip and zstd. For small steps
+`python bench/compare.py input...` compares size, time and memory with 7-Zip and zstd, and says for every set whether `-2` reaches the goal; with `--quick` it takes
+the results of the others from `bench/others.json`. For small steps
 `python bench/ab.py a 9 silesia.tar "old\furl.exe -2" "new\furl.exe -2"` lets builds take turns, the only way to see a few percent on a busy PC.
 It also shows whether archives have the size they had.
 
