@@ -37,6 +37,10 @@ pub struct Draft {
     pub repeated: String,
     /// Of an archive that unpacks itself: path in there of the file that is opened then.
     pub open_after: String,
+    /// It is to keep versions, if it can.
+    pub versions: bool,
+    /// It becomes another version of this archive, which is all that there is to say about name, folder and password.
+    pub next_of: Option<PathBuf>,
 }
 impl Draft {
     pub fn new(settings: &Settings) -> Self {
@@ -46,6 +50,25 @@ impl Draft {
     pub fn kind(&self) -> &'static FormatInfo {
         let format = format_of(Path::new(&self.name)).unwrap_or(self.format);
         find_format(format).unwrap_or(&CREATABLE_FORMATS[0])
+    }
+    /// For another version of an archive that is open.
+    pub fn next_version(archive: &Path, level: Level, password: &str) -> Self {
+        Self {
+            name: name_of(archive),
+            name_typed: true,
+            folder: archive.parent().unwrap_or(Path::new("")).into(),
+            folder_typed: true,
+            level: if level == Level::Store { Level::default() } else { level },
+            protect: !password.is_empty(),
+            password: password.into(),
+            repeated: password.into(),
+            versions: true,
+            next_of: Some(archive.into()),
+            ..Default::default()
+        }
+    }
+    pub fn keeps_versions(&self) -> bool {
+        self.versions && self.kind().format == Format::Furl
     }
     pub fn unpacks_itself(&self) -> bool {
         self.kind().format == Format::SelfExtracting
@@ -110,6 +133,9 @@ impl Draft {
         }
     }
     pub fn target(&self) -> PathBuf {
+        if let Some(archive) = &self.next_of {
+            return archive.clone();
+        }
         let mut file = self.name.clone();
         if format_of(Path::new(&file)).is_none() {
             file += self.kind().extension;
@@ -141,7 +167,8 @@ impl Draft {
             ..Default::default()
         };
         let inputs = self.items.iter().map(|item| item.path.clone().into()).collect();
-        let work = Work { kind: JobKind::Create, archive: archive.into(), inputs, options, ..Default::default() };
+        let kind = if self.keeps_versions() { JobKind::Snapshot } else { JobKind::Create };
+        let work = Work { kind, archive: archive.into(), inputs, options, ..Default::default() };
         JobPlan { work, subject: name_of(archive), stripes: simplify(&stripes, MOST_STRIPES), ..Default::default() }
     }
 }
@@ -248,6 +275,25 @@ mod tests {
             assert_eq!(d.file_of(inside).is_some(), there, "{inside}");
         }
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn versions() {
+        let mut d = draft(&[("C:\\a\\b", true)]);
+        d.suggest(&Settings::default());
+        let kind = |d: &Draft| d.plan(&d.target(), 1).work.kind;
+        assert_eq!(kind(&d), JobKind::Create);
+        d.versions = true;
+        assert_eq!(kind(&d), JobKind::Snapshot);
+        d.choose(Format::Zip);
+        assert!(!d.keeps_versions() && kind(&d) == JobKind::Create, "only Furl's own kind can do that");
+
+        let mut next = Draft::next_version(Path::new("D:\\x\\a.furl"), Level::Maximum, "secret");
+        next.items = d.items.clone();
+        next.suggest(&Settings::default());
+        let plan = next.plan(&next.target(), 1);
+        assert_eq!((plan.work.archive, plan.work.kind), ("D:\\x\\a.furl".into(), JobKind::Snapshot));
+        assert_eq!((plan.work.options.level, &plan.work.options.password[..]), (Level::Maximum, "secret"));
     }
 
     #[test]

@@ -1312,7 +1312,10 @@ impl Reading<'_> {
             let most_here = if is_limited { most_coded } else { most_of_all };
             let left = most_here.saturating_sub(end + opened.size());
             let lead = self.go_on(&parts[0], &good, unfinished.as_ref());
-            let found = match opens_files(works.options.level) {
+            // a snapshot looks into the same files as an ordinary archive would
+            let opens = opens_files(works.options.level)
+                && (works.older.is_none() || parts.iter().any(|p| self.is_worth_opening(p.source)));
+            let found = match opens {
                 true => opened::find(raw, &good, lead, left, &hands)?,
                 false => opened::Found::nothing(),
             };

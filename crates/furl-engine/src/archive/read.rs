@@ -41,7 +41,9 @@ pub fn open(path: &Path, password: &str, version: Option<u32>, stop: &StopToken)
     };
     if let Some(book) = &c.book {
         info.versions = heap::gather(book.versions.iter().map(|v| v.about.clone()));
-        info.version = version.or(info.versions.last().map(|v| v.number)).unwrap_or(0);
+        let last = info.versions.last().map(|v| v.number);
+        info.version = version.or(last).unwrap_or(0);
+        info.can_change = info.version == last.unwrap_or(0);
         info.damaged = book.lost_the_newest;
     }
     if c.start != 0 {
@@ -364,8 +366,7 @@ impl Kind for Own {
     fn all_there_is(&self) -> Res<Option<Vec<Item>>> {
         let Some(book) = self.c.book.as_ref().filter(|_| self.whole) else { return Ok(None) };
         if book.lost_the_newest {
-            let what = "The newest version in there is damaged. The older ones can still be tested one by one.";
-            return Err(Error::new(Errc::Unsupported, what, self.c.file.path()).into());
+            return Err(Error::new(Errc::Corrupt, "The newest version is damaged.", self.c.file.path()).into());
         }
         let mut files: BTreeMap<u64, Item> = BTreeMap::new();
         for k in 0..book.versions.len() {

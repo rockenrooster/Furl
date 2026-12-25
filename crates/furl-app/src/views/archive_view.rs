@@ -4,10 +4,11 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use furl_engine::{Format, StopToken};
+use furl_engine::{Format, StopToken, Version};
 
 use super::archive_list::{ArchiveList, HEADER};
 use super::dialogs::{confirm, info_dialog};
+use super::versions_sheet::versions_sheet;
 use super::{DragFiles, View};
 use crate::base::format;
 use crate::base::geom::*;
@@ -183,6 +184,8 @@ pub struct ArchiveView {
     delete: Rc<Button>,
     test: Rc<Button>,
     info: Rc<Button>,
+    /// Only for Furl's own archives.
+    versions: Rc<Button>,
     search: Rc<TextField>,
     up: Rc<Button>,
     crumbs: Rc<Breadcrumb>,
@@ -211,6 +214,7 @@ impl ArchiveView {
             delete: Button::new("Delete", Icon::Delete, Look::Ghost),
             test: Button::new("Test", Icon::Test, Look::Ghost),
             info: Button::new("Info", Icon::Info, Look::Ghost),
+            versions: Button::new("Versions", Icon::History, Look::Ghost),
             search: TextField::new("Search", "Search the archive"),
             up: Button::new("", Icon::Up, Look::Ghost),
             crumbs: Breadcrumb::new(),
@@ -238,6 +242,7 @@ impl ArchiveView {
             (&self.delete, "delete", "Delete from the archive  (Del)", Self::delete_selection),
             (&self.test, "test", "Read everything and check it  (F5)", |view: &Self| view.app().test_archive()),
             (&self.info, "info", "", Self::show_info),
+            (&self.versions, "versions", "What was in it before, and what comes next", Self::show_versions),
         ] {
             WidgetExt::add(self, button.clone()).set_tag(tag);
             button.set_tooltip(tip);
@@ -325,17 +330,31 @@ impl ArchiveView {
         self.search.enable(something);
         self.add.enable(info.can_change && ready);
         self.info.enable(true);
+        self.versions.show(info.format == Format::Furl);
+        self.versions.enable(ready);
         let only_read = self.only_read();
         self.add.set_tooltip(if info.can_change { "" } else { &only_read });
         self.delete.set_tooltip(if info.can_change { "Delete from the archive  (Del)" } else { &only_read });
         // What kind of archive it is goes without saying for Furl's own.
         let own = info.format == Format::Furl;
         let mut facts = if own { String::new() } else { format!("{}: ", info.format_name) };
+        if let Some(old) = self.old_version(&model) {
+            facts = format!("Version {} from {}: ", old.number, format::date(old.created));
+        }
         if something {
             let (before, after) = (info.bytes_unpacked, info.bytes_packed);
             let files = format::plural(info.files.into(), "file", "files");
-            facts += &format!("{files}, {}, packed to {}", format::size(before), format::size(after));
-            let saved = format::saved_text(before, after);
+            facts += &format!("{files}, {}", format::size(before));
+            // these all share what they have in common, so there is nothing to say about a single one
+            let versions = format::plural(info.versions.len() as u64, "version", "versions");
+            let saved = match info.versions.len() {
+                0 => {
+                    facts += &format!(", packed to {}", format::size(after));
+                    format::saved_text(before, after)
+                }
+                _ if !info.can_change => String::new(),
+                _ => format!("{versions} packed to {}", format::size(after)),
+            };
             if !saved.is_empty() {
                 facts += &format!(", {saved}");
             }
@@ -349,7 +368,9 @@ impl ArchiveView {
         if info.encrypted {
             facts += ", protected";
         }
-        if info.damaged {
+        if info.damaged && !info.versions.is_empty() {
+            facts += ". There is a newer version, but it is damaged";
+        } else if info.damaged {
             facts += ". Damaged, something may be missing";
         }
         self.texts.borrow_mut().facts = facts;
@@ -380,7 +401,8 @@ impl ArchiveView {
             self.list.swap_model(model);
         }
         // Looking around stays possible; everything that needs the file waits for model_ready().
-        [&self.extract, &self.add, &self.delete, &self.test].iter().for_each(|b| b.enable(false));
+        let all = [&self.extract, &self.add, &self.delete, &self.test, &self.versions];
+        all.iter().for_each(|b| b.enable(false));
     }
 
     // ---- where we are
@@ -670,7 +692,11 @@ impl ArchiveView {
         } else {
             format!("That is {}, {bytes} unpacked.", format::plural(totals.files, "file", "files"))
         };
-        let note = note + " Files outside the archive are not touched. This cannot be undone.";
+        let earlier = match model.info().versions.is_empty() {
+            true => "This cannot be undone.",
+            false => "Earlier versions keep what they have.",
+        };
+        let note = format!("{note} Files outside the archive are not touched. {earlier}");
         let delete = when(&self.app, move |app: &App| app.delete_from_archive(paths.clone()));
         let title = format!("Delete {what} from this archive?");
         confirm(&self.ui(), &title, &note, ("Delete", Look::Danger), "Cancel", delete);
@@ -680,6 +706,16 @@ impl ArchiveView {
             self.ui().open(info_dialog(&model, &self.session.path));
         }
     }
+    fn show_versions(&self) {
+        if let Some(model) = self.model().filter(|_| self.ready()) {
+            self.ui().open(versions_sheet(&self.app(), &self.session, &model));
+        }
+    }
+    /// What is on screen is not the latest one.
+    fn old_version(&self, model: &ArchiveModel) -> Option<Version> {
+        let info = model.info();
+        info.versions.iter().rev().skip(1).find(|v| v.number == info.version).cloned()
+    }
     fn can_change(&self) -> bool {
         self.model().is_some_and(|m| m.info().can_change)
     }
@@ -687,6 +723,9 @@ impl ArchiveView {
     fn only_read(&self) -> String {
         let Some(model) = self.model() else { return String::new() };
         let info = model.info();
+        if self.old_version(&model).is_some() {
+            return "Only the latest version can be changed".into();
+        }
         if info.format == Format::Other {
             return format!("{} archives can only be read", info.format_name);
         }
@@ -718,8 +757,9 @@ impl View for ArchiveView {
         if self.model().is_some() {
             self.model_ready();
         } else {
-            let all = [&self.extract, &self.add, &self.delete, &self.test, &self.info, &self.up];
+            let all = [&self.extract, &self.add, &self.delete, &self.test, &self.info, &self.versions, &self.up];
             all.iter().for_each(|b| b.enable(false));
+            self.versions.show(false); // nobody knows yet what it is
             self.search.enable(false);
         }
         if !self.ready() {
@@ -733,7 +773,7 @@ impl View for ArchiveView {
             );
         }
     }
-    /// One step at a time: the search, the selection, then the archive itself.
+    /// One step at a time: the search, the selection, an old version, then the archive itself.
     fn back(&self) {
         if !self.search.is_empty() {
             self.search.set_text("");
@@ -742,6 +782,8 @@ impl View for ArchiveView {
         } else if self.list.selected_count() > 0 {
             self.list.select_none();
             self.selection_changed();
+        } else if self.model().is_some_and(|m| self.old_version(&m).is_some()) {
+            self.app().show_version(None);
         } else {
             self.app().show_home();
         }
@@ -841,9 +883,12 @@ impl Widget for ArchiveView {
         let mut tools = r.cut_top(32.0, 6.0);
         self.extract.place(tools.cut_left(self.extract.measure(0.0).w, 10.0));
         // On a narrow window the search field gives way first, then the labels stay and it stops at a usable width.
-        self.search.place(tools.cut_right((tools.w * 0.36).clamp(170.0, 300.0), 12.0));
-        for button in [&self.add, &self.delete, &self.test, &self.info] {
-            button.place(tools.cut_left(button.measure(0.0).w, 2.0));
+        let buttons = [&self.add, &self.delete, &self.test, &self.info, &self.versions];
+        let buttons = buttons.into_iter().filter(|b| b.visible()).map(|b| (b, b.measure(0.0).w));
+        let rest = tools.w - buttons.clone().map(|(_, w)| w + 2.0).sum::<f32>() - 10.0;
+        self.search.place(tools.cut_right((tools.w * 0.36).min(rest).clamp(170.0, 300.0), 12.0));
+        for (button, w) in buttons {
+            button.place(tools.cut_left(w, 2.0));
         }
 
         let mut path = r.cut_top(32.0, 2.0);

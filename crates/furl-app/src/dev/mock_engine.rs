@@ -15,6 +15,7 @@
 //! any.exe       the same, but for
 //! program.exe   a program without anything in it
 //! links.*       has something in it that would get lost, so it cannot be changed whatever its kind
+//! *versions*    keeps 14 versions; the older ones have fewer files
 //! *quick*       jobs take 0.3 s instead of 4 s
 //! *clean*       jobs without conflicts and skipped files
 //! ```
@@ -504,6 +505,8 @@ struct Nature {
 struct Memory {
     edits: HashMap<String, Edits>,
     created: HashMap<String, Nature>,
+    /// Of those that keep any, as soon as somebody has asked.
+    versions: HashMap<String, Vec<Version>>,
 }
 fn memory() -> MutexGuard<'static, Memory> {
     static MEMORY: OnceLock<Mutex<Memory>> = OnceLock::new();
@@ -523,6 +526,73 @@ fn name_of(format: Format, path: &Path) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let name = name[name.len() - extension_length(&name) + 1..].to_uppercase();
     if name == "RAR" { "RAR 5".into() } else { name.replacen('.', ", ", 1) }
+}
+
+/// Those files that were there then.
+fn at_that_time(created: u64) -> impl Fn(&&Entry) -> bool {
+    move |e| e.is_folder() || e.modified <= created
+}
+fn count_up(v: &mut Version, entries: &[Entry]) {
+    (v.files, v.folders, v.bytes) = (0, 0, 0);
+    for e in entries.iter().filter(at_that_time(v.created)) {
+        v.files += u32::from(!e.is_folder());
+        v.folders += u32::from(e.is_folder());
+        v.bytes += e.size;
+    }
+}
+/// One every nine days.
+fn make_versions() -> Vec<Version> {
+    let (count, mut before) = (14, 0);
+    let version = |number: u32| {
+        let created = LATEST + 3 * DAY - u64::from(count - number) * 9 * DAY - u64::from(number % 5) * DAY / 11;
+        let mut v = Version { number, created, ..Default::default() };
+        count_up(&mut v, project());
+        for e in project().iter().filter(|e| e.modified > before && e.modified <= created) {
+            v.read += e.size;
+            v.added += e.packed;
+        }
+        before = created;
+        match number {
+            4 => v.comment = "Before the move to the new renderer".into(),
+            9 => v.left_out = 2,
+            12 => (v.read, v.added) = (0, 7),
+            _ => {}
+        }
+        v
+    };
+    (1..=count).map(version).collect()
+}
+/// Empty if it keeps none.
+fn versions_of(path: &Path) -> Vec<Version> {
+    let named = says(path, "versions") && format_of(path) == Some(Format::Furl);
+    let mut memory = memory();
+    match memory.versions.get(&lower(path)) {
+        Some(known) => known.clone(),
+        None if named => memory.versions.entry(lower(path)).or_insert(make_versions()).clone(),
+        None => Vec::new(),
+    }
+}
+pub fn keeps_versions(path: &Path) -> Option<bool> {
+    let own = format_of(path) == Some(Format::Furl) && !says(path, "broken");
+    own.then(|| !versions_of(path).is_empty())
+}
+/// Adds one to those that there are.
+fn add_version(path: &Path, read: u64, added: u64, comment: &str) -> Version {
+    let mut all = versions_of(path);
+    if all.is_empty() {
+        // what was in there so far
+        let mut first = Version { number: 1, created: LATEST + 3 * DAY, ..Default::default() };
+        count_up(&mut first, project());
+        (first.read, first.added) = (first.bytes, first.bytes / 7);
+        all.push(first);
+    }
+    let last = all.last().unwrap();
+    let mut v = Version { number: last.number + 1, created: last.created + 9 * DAY, read, added, ..Default::default() };
+    v.comment = comment.into();
+    count_up(&mut v, project());
+    all.push(v.clone());
+    memory().versions.insert(lower(path), all);
+    v
 }
 
 fn below(entry: &str, folder: &str) -> bool {
@@ -619,6 +689,16 @@ impl MockArchive {
             info.bytes_deduplicated = info.bytes_unpacked / 37;
         }
         Self { path: path.into(), info, entries }
+    }
+    fn with_versions(mut self, versions: Vec<Version>, shown: u32) -> Self {
+        let last = versions.last().unwrap().number;
+        self.info.format_version = 4;
+        self.info.comment.clear();
+        self.info.can_change = shown == last;
+        self.info.damaged = says(&self.path, "lost");
+        self.info.bytes_packed = 26_000 + versions.iter().map(|v| v.added).sum::<u64>();
+        (self.info.versions, self.info.version) = (versions, shown);
+        self
     }
     fn files_in(&self, which: &[u32]) -> Vec<u32> {
         let all = 0..self.entries.len() as u32;
@@ -746,7 +826,7 @@ pub fn is_archive(path: &Path) -> bool {
     is_archive_name(&path.to_string_lossy())
         || (format_of(path) == Some(Format::SelfExtracting) && stem_of(path) != "program")
 }
-pub fn open(path: &Path, password: &str, _: &StopToken) -> Result<Box<dyn Archive>> {
+pub fn open(path: &Path, password: &str, version: Option<u32>, _: &StopToken) -> Result<Box<dyn Archive>> {
     let stem = stem_of(path);
     if !is_archive(path) {
         return failed(Errc::NotAnArchive, "No known signature at the start.", path, 0);
@@ -772,8 +852,21 @@ pub fn open(path: &Path, password: &str, _: &StopToken) -> Result<Box<dyn Archiv
         "empty" => Vec::new(),
         _ => project().to_vec(),
     };
-    apply_edits(path, &mut entries);
-    Ok(Box::new(MockArchive::new(path, entries, nature.format, !nature.password.is_empty())))
+    let (versions, encrypted) = (versions_of(path), !nature.password.is_empty());
+    let Some(last) = versions.last() else {
+        apply_edits(path, &mut entries);
+        return Ok(Box::new(MockArchive::new(path, entries, nature.format, encrypted)));
+    };
+    let shown = version.unwrap_or(last.number);
+    let Some(v) = versions.iter().find(|v| v.number == shown) else {
+        return failed(Errc::NotFound, "There is no such version.", path, 0);
+    };
+    if shown == last.number {
+        apply_edits(path, &mut entries);
+    } else {
+        entries.retain(|e| at_that_time(v.created)(&e));
+    }
+    Ok(Box::new(MockArchive::new(path, entries, nature.format, encrypted).with_versions(versions, shown)))
 }
 
 pub fn settings_of(archive: &Path) -> Settings {
@@ -838,8 +931,72 @@ pub fn create(
     stats.seconds = start.elapsed().as_secs_f64();
     stats.archive = if says(archive, "taken") { numbered_archive(archive, 2) } else { archive.into() };
     let nature = Nature { format, password: options.password.clone(), open_after: options.open_after.clone() };
-    memory().created.insert(lower(&stats.archive), nature);
+    let mut memory = memory();
+    memory.versions.remove(&lower(&stats.archive));
+    memory.created.insert(lower(&stats.archive), nature);
     Ok(stats)
+}
+
+pub fn snapshot(
+    archive: &Path, inputs: &[Input], options: &CreateOptions, progress: Option<ProgressFn<'_>>, stop: &StopToken,
+) -> Result<Stats> {
+    let there = archive.exists() || !versions_of(archive).is_empty() || memory().created.contains_key(&lower(archive));
+    if !there {
+        let mut stats = create(archive, inputs, options, progress, stop)?;
+        let mut v = Version { number: 1, created: LATEST + 3 * DAY, ..Default::default() };
+        count_up(&mut v, project());
+        (v.read, v.added, v.bytes) = (stats.bytes_in, stats.bytes_packed, stats.bytes_in);
+        v.left_out = stats.skipped.len() as u32;
+        memory().versions.insert(lower(&stats.archive), vec![v.clone()]);
+        stats.version = Some(v);
+        return Ok(stats);
+    }
+    if says(archive, "full") {
+        return failed(Errc::DiskFull, "There is not enough space on the disk.", archive, 112);
+    }
+    if options.password != nature_of(archive).password {
+        let code = if options.password.is_empty() { Errc::PasswordRequired } else { Errc::WrongPassword };
+        return failed(code, "", archive, 0);
+    }
+    let (start, read, names) = (Instant::now(), 903_646, project());
+    let work = Work {
+        phase: Phase::Compressing,
+        total: read,
+        ratio: 0.2,
+        files: 50,
+        seconds: duration_for(archive, 1.2),
+        progress,
+        stop,
+    };
+    if !work.run(|i| names[i as usize * 31 % names.len()].path.clone(), |_| true) {
+        return cancelled();
+    }
+    let v = add_version(archive, read, 3_153, &options.comment);
+    Ok(Stats {
+        bytes_in: read,
+        bytes_packed: v.added,
+        files: 50,
+        seconds: start.elapsed().as_secs_f64(),
+        archive: archive.into(),
+        version: Some(v),
+        ..Default::default()
+    })
+}
+pub fn forget(
+    archive: &Path, numbers: &[u32], _: &CreateOptions, progress: Option<ProgressFn<'_>>, stop: &StopToken,
+) -> Result<Stats> {
+    let (start, mut all) = (Instant::now(), versions_of(archive));
+    all.retain(|v| !numbers.contains(&v.number));
+    if all.is_empty() {
+        return failed(Errc::InvalidArgument, "One version has to stay.", archive, 0);
+    }
+    let (total, seconds) = (40 << 20, duration_for(archive, 0.9));
+    let work = Work { phase: Phase::Compressing, total, ratio: 0.2, files: 0, seconds, progress, stop };
+    if !work.run(|_| String::new(), |_| true) {
+        return cancelled();
+    }
+    memory().versions.insert(lower(archive), all);
+    Ok(Stats { seconds: start.elapsed().as_secs_f64(), archive: archive.into(), ..Default::default() })
 }
 
 pub fn update(
@@ -894,5 +1051,9 @@ pub fn update(
         edits.added.push(name);
     }
     stats.seconds = start.elapsed().as_secs_f64();
+    drop(memory);
+    if !versions_of(archive).is_empty() {
+        stats.version = Some(add_version(archive, stats.bytes_in, stats.bytes_packed, ""));
+    }
     Ok(stats)
 }

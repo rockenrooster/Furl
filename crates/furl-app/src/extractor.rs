@@ -75,7 +75,7 @@ fn complain(text: &str) {
 }
 fn unpack_silently(path: &Path, wishes: &Wishes) -> Result<(), Error> {
     let stop = StopToken::new();
-    let archive = engine::open(path, &wishes.password, &stop)?;
+    let archive = engine::open(path, &wishes.password, None, &stop)?;
     let folder = wishes.folder.clone().unwrap_or_else(|| suggested_folder_of(path, archive.entries()));
     let stats = archive.extract(&[], &folder, &ExtractOptions::default(), NO_PROGRESS, &stop)?;
     stats.skipped.first().map_or(Ok(()), |s| Err(s.reason.clone()))

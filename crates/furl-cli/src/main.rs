@@ -498,7 +498,15 @@ fn test(o: &Options) -> Code {
     };
     let r = match o.watch(|progress| a.test(progress, stop())) {
         Ok(r) => r,
-        Err(e) => return fail(e),
+        Err(e) => {
+            if let Some(last) = a.info().versions.last().filter(|_| a.info().damaged) {
+                complain!(
+                    "furl: there is a newer version than number {}, but it is damaged. -v tests one of the others",
+                    last.number
+                );
+            }
+            return fail(e);
+        }
     };
     if !o.quiet {
         let verdict = if a.info().has_checksums {

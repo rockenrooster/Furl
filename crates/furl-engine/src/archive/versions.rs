@@ -3,14 +3,13 @@
 use core::sync::atomic::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use super::container::{Container, HEADER_SIZE, Header};
 use super::contents::thread_count;
 use super::create::{Going, kind_of_new, leave_out_names, make_unique};
 use super::index::{Group, Item};
 use super::io::{self, File, Found};
-use super::ledger::{Book, Edition, FIRST_DATA, Ledger, Scribe, new_header, put_in_order, settle, turn_page};
+use super::ledger::{Book, Edition, FIRST_DATA, Scribe, Undo, new_header, put_in_order, settle, turn_page};
 use super::older::{Older, Prints, write_prints};
 use super::progress::{Status, reporting};
 use super::writer::{Place, Writer, Written};
@@ -31,36 +30,14 @@ enum What<'a> {
     Changes(&'a UpdateRequest),
 }
 
-/// Reads the beginning of a file: whether it is an archive that keeps versions.
-pub fn keeps_versions(path: &Path) -> bool {
+/// Reads the beginning of a file: whether it is an archive that keeps versions. None: it is none of Furl's own kind at all.
+pub fn keeps_versions(path: &Path) -> Option<bool> {
     let mut head = [0; HEADER_SIZE];
-    let read = File::open(path).and_then(|f| f.read_at(0, &mut head));
-    read.is_ok_and(|n| Header::unpack(&head[..n], path).is_ok_and(|h| h.keeps_versions))
+    let n = File::open(path).ok()?.read_at(0, &mut head).ok()?;
+    Some(Header::unpack(&head[..n], path).ok()?.keeps_versions)
 }
 pub fn refused(why: &str, path: &Path) -> Fault {
     Error::new(Errc::InvalidArgument, why, path).into()
-}
-
-/// Cuts an archive to the size that it had, unless everything went well.
-pub struct Undo {
-    file: Arc<File>,
-    size: Option<u64>,
-}
-impl Undo {
-    pub fn new(file: Arc<File>, size: u64) -> Self {
-        Self { file, size: Some(size) }
-    }
-    pub fn not_needed(&mut self) {
-        self.size = None;
-    }
-}
-impl Drop for Undo {
-    fn drop(&mut self) {
-        if let Some(size) = self.size {
-            // Nobody has to rely on it: the next version goes there, whatever there is.
-            let _ = self.file.set_size(size);
-        }
-    }
 }
 
 /// Files that were found, sorted out by what is known about them.
@@ -270,7 +247,7 @@ impl Work<'_> {
             stats.skipped.push(Skipped { path: target.into(), reason: Error::new(Errc::Unsupported, why, target) });
         }
         let end = book.map(|b| [b.ledger.end, b.ledger.stream, b.ledger.held]);
-        let mut undo = there.as_ref().zip(end).map(|(c, end)| Undo::new(c.file.clone(), end[0]));
+        let _undo = there.as_ref().zip(book).map(|(c, book)| Undo::new(c.file.clone(), &book.ledger));
         let mut older = Older::new(there.as_ref());
         let mut sorted = self.sort_out(found, there.as_ref(), &mut older)?;
         staying.iter().for_each(|x| older.takes(x));
@@ -318,7 +295,7 @@ impl Work<'_> {
         };
         status.phase(Phase::Finishing);
         let base = sorted.base.as_ref().map(|(k, list)| (*k, &list[..]));
-        let finished = finish(&mut there, written, kept, about, options, &items, base, prints, &mut undo, &pool, stop)?;
+        let finished = finish(&mut there, written, kept, about, options, &items, base, prints, &pool, stop)?;
         let v = finished.version;
         (stats.files, stats.folders, stats.bytes_in) = (v.files, v.folders, v.bytes);
         (stats.archive, stats.bytes_packed) = (finished.archive, finished.size);
@@ -339,8 +316,7 @@ struct Finished {
 #[expect(clippy::too_many_arguments)]
 fn finish(
     there: &mut Option<Container>, mut written: Written, kept: usize, mut about: Version, options: &CreateOptions,
-    items: &[Item], base: Option<(usize, &[Item])>, prints: Option<Prints>, undo: &mut Option<Undo>, pool: &Pool,
-    stop: &StopToken,
+    items: &[Item], base: Option<(usize, &[Item])>, prints: Option<Prints>, pool: &Pool, stop: &StopToken,
 ) -> Res<Finished> {
     let _span = trace::span("(finish version)");
     let mut groups: Vec<Group> = Vec::new();
@@ -397,12 +373,7 @@ fn finish(
     }
     let archive = match written.out.settle()? {
         Place::Same(file) => {
-            let turned = turn_page(&file, ledger, &cipher);
-            // If writing the page has failed, nobody knows which one counts: then everything stays for both of them.
-            if turned.is_ok() || Ledger::is_there(&file, ledger.count) {
-                undo.iter_mut().for_each(Undo::not_needed);
-            }
-            turned?;
+            turn_page(&file, ledger, &cipher)?;
             // what an interrupted run has left behind
             if file.size()? > ledger.end {
                 let _ = file.set_size(ledger.end);

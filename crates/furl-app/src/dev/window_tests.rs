@@ -1125,7 +1125,7 @@ impl<'a> Test<'a> {
         {
             // How much of the wait is ours: the engine's part is made up here anyway.
             let stop = StopToken::new();
-            let Ok(archive) = crate::engine::open(huge, "", &stop) else { return };
+            let Ok(archive) = crate::engine::open(huge, "", None, &stop) else { return };
             let start = Instant::now();
             let model = ArchiveModel::build(archive, &stop).unwrap();
             let entries = format::count(model.len() as u64);
@@ -1492,6 +1492,7 @@ impl<'a> Test<'a> {
             self.pause(0.8);
             self.click("done");
         };
+        let keep_versions = Cell::new(false);
         let pack = |name: &str, password: &str| {
             app.show_home();
             self.pause(0.2);
@@ -1508,6 +1509,7 @@ impl<'a> Test<'a> {
                 d.protect = !password.is_empty();
                 d.password = password.into();
                 d.repeated = password.into();
+                d.versions = keep_versions.get();
             }
             create.create();
         };
@@ -1581,7 +1583,7 @@ impl<'a> Test<'a> {
         r.check(self.until(10.0, || self.shows("Secret.furl")), "and opens with the right one");
         self.pause(0.3);
 
-        let mut broken = load(file);
+        let mut broken = load(file.clone());
         let middle = broken.len() / 2;
         broken[middle] = !broken[middle];
         std::fs::write(base.join("Damaged.furl"), broken).unwrap();
@@ -1591,6 +1593,79 @@ impl<'a> Test<'a> {
         self.pause(0.3);
         app.show_home();
         self.pause(0.3);
+
+        // Versions: the folder as it was, although it has changed since then.
+        let versions = || app.model().map_or(Vec::new(), |m| m.info().versions.clone());
+        let shown = |version: u32, of: usize| {
+            let there = || self.settled(app.model().map_or(0, |m| m.info().files)) && versions().len() == of;
+            self.until(20.0, || there() && app.model().unwrap().info().version == version)
+        };
+        let letter = from.join("docs\\Letter.txt");
+        keep_versions.set(true);
+        pack("Diary", "Slack water");
+        keep_versions.set(false);
+        self.finished(30.0);
+        done();
+        let diary = base.join("Diary.furl");
+        app.open_archive(&diary);
+        self.until(10.0, || self.modal());
+        self.type_in("Slack water");
+        self.key(key::ENTER);
+        r.check(shown(1, 1), "an archive that keeps versions has a first one");
+        let (before, old) = (size(&diary), load(letter.clone()));
+        write(from.join("docs\\Letter.txt"), 61_000, true);
+        self.pause(0.3);
+        app.new_version();
+        self.pause(0.3);
+        let items = app.draft_or_new().borrow().items.iter().map(|i| i.path.clone()).collect::<Vec<_>>();
+        r.check(items == [from.clone()], "the next one gets the same folder");
+        self.click("create");
+        let headline = self.finished(30.0);
+        r.check(
+            headline.starts_with("Furled in") && size(&diary) < before + 40_000,
+            format!("and takes only what has changed: {}", format::size(size(&diary) - before)),
+        );
+        done();
+        r.check(shown(2, 2), "the archive is there again with both");
+        app.show_version(Some(1));
+        r.check(shown(1, 2), "the first one can still be opened");
+        self.extract(base.join("then"), "Diary.furl");
+        self.finished(30.0);
+        done();
+        r.check(load(base.join("then\\Things\\docs\\Letter.txt")) == old, "and has the letter as it was");
+        app.show_version(None);
+        shown(2, 2);
+        self.extract(base.join("now"), "Diary.furl");
+        self.finished(30.0);
+        done();
+        r.check(same(&from, &base.join("now\\Things")), "the latest one has it as it is");
+        app.forget_versions(vec![1]);
+        r.check(shown(2, 1), "a version can be deleted while the archive is open");
+        app.test_archive();
+        r.check(self.finished(30.0) == "No problems found", "and what is left passes its test");
+        done();
+        self.pause(0.3);
+
+        // One that has kept none so far, while it is on screen
+        self.open(&file);
+        app.new_version();
+        self.pause(0.3);
+        app.go_back();
+        r.check(shown(0, 0), "going back from the form shows the archive again");
+        app.new_version();
+        self.pause(0.3);
+        self.click("create");
+        self.finished(30.0);
+        done();
+        r.check(shown(2, 2), "an ordinary archive begins to keep versions");
+        app.show_version(Some(1));
+        shown(1, 2);
+        let letters = app.model().map_or(Vec::new(), |m| {
+            let archive = m.archive().unwrap();
+            let at = archive.entries().iter().position(|e| e.path.ends_with("Letter.txt")).unwrap();
+            archive.read(at as u32, u64::MAX).unwrap_or_default()
+        });
+        r.check(letters == old, "with what was in it as the first");
 
         // The same with archives of other kinds.
         for kind in [Format::Zip, Format::SevenZip, Format::TarGz, Format::TarZst, Format::Tar] {

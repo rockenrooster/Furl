@@ -11,6 +11,7 @@ use super::selftest::Report;
 use super::stage::{Setup, Stage};
 use crate::base::geom::*;
 use crate::core::app::Wishes;
+use crate::core::job::JobKind;
 use crate::core::settings::Settings;
 use crate::shell::explorer::pretend::Pretend;
 use crate::shell::explorer::{self, RegistryStore, RegistryValue};
@@ -26,13 +27,15 @@ use crate::views::home_view::HomeView;
 use crate::views::job_view::JobView;
 use crate::views::opening_view::OpeningView;
 use crate::views::unfurl_view::UnfurlView;
+use crate::views::versions_sheet::{ONE_STAYS, VersionList};
 
-pub const ALL: [(&str, fn(&Report)); 8] = [
+pub const ALL: [(&str, fn(&Report)); 9] = [
     ("command-line", command_line),
     ("small-window", small_window),
     ("self-extracting", self_extracting),
     ("formats", formats),
     ("other-archives", other_archives),
+    ("versions", versions),
     ("explorer", explorer_switches),
     ("updates", updates),
     ("labels", labels),
@@ -833,6 +836,310 @@ fn formats(r: &Report) {
     there.iter().for_each(|name| _ = std::fs::remove_file(folder.join(name)));
     _ = std::fs::remove_dir(&folder);
     s.app.show_home();
+}
+
+/// Archives that keep what was in them before.
+fn versions(r: &Report) {
+    r.section("Versions");
+    let s = stage();
+    let said = listen(&s);
+    let facts = || s.app.view().unwrap().value();
+    let info = || s.app.model().map_or_else(Default::default, |m| m.info().clone());
+    let list = || s.find("version-list").expect("the list of versions");
+    let row = |i: usize| list().as_a::<VersionList>().unwrap().row_label(i);
+    let count = || list().as_a::<VersionList>().unwrap().count();
+    let selected = || (0..count()).filter(|&i| list().as_a::<VersionList>().unwrap().selected(i)).count();
+    let sheet = || {
+        s.click("versions");
+        s.advance(0.3);
+    };
+    // until this one is on screen, and nothing goes on any more
+    let settle = |version: u32| {
+        let attached = || s.app.model().is_some_and(|m| m.archive().is_some());
+        s.wait_for(|| !s.app.working() && attached() && info().version == version);
+        s.advance(0.4);
+    };
+
+    open(&s, "D:\\Backups\\Harbour.zip");
+    r.check(!shows(&s, "versions"), "archives of other kinds have none");
+    open(&s, "D:\\Backups\\Harbour.furl");
+    sheet();
+    r.check(
+        shows(&s, "versions-sheet") && s.app.ui.find("version-list").is_none() && enabled(&s, "new-version"),
+        "an archive without versions offers to begin with them",
+    );
+    escape(&s);
+    let path = "D:\\Backups\\quick clean versions.furl";
+    open(&s, path);
+    r.check(facts().contains(", 14 versions packed to "), "one that keeps them says how many");
+    s.focus("versions");
+    s.key(key::SPACE);
+    s.advance(0.3);
+    r.check(
+        count() == 14 && has_focus(&s, "version-list") && row(0).starts_with("Version 14, on screen, "),
+        "the list starts with the latest one, which is on screen",
+    );
+    r.check(
+        row(5).contains(", 2 could not be read") && row(10).contains("Before the move") && row(2).contains("nothing"),
+        "and says what is special about a version",
+    );
+    r.check(enabled(&s, "open-version") && enabled(&s, "delete-versions"), "one of them can be opened and deleted");
+
+    // Looking into one
+    (0..4).for_each(|_| _ = s.key(key::DOWN));
+    s.key(key::ENTER);
+    settle(10);
+    r.check(
+        !s.app.ui.modal() && facts().starts_with("Version 10 from ") && info().files < 2615,
+        "Enter opens it, and the page says which one it is",
+    );
+    let why = "Only the latest version can be changed";
+    let notes = || vec![PathBuf::from("D:\\x\\a.txt")];
+    said.borrow_mut().clear();
+    r.check(
+        !enabled(&s, "add")
+            && s.find("add").unwrap().tooltip() == why
+            && !s.app.drag_over(notes())
+            && *said.borrow() == why,
+        "nothing can be added to it",
+    );
+    s.app.add_to_archive(notes(), None);
+    s.app.delete_from_archive(vec!["docs".into()]);
+    r.check(!s.app.working(), "nor deleted in there, also not in another way");
+    s.app.extract_into(Vec::new(), String::new(), "D:\\x".into(), "it".into());
+    r.check(finished(&s).starts_with("Unfurled in"), "but it can be extracted");
+    s.click("done");
+    s.advance(0.4);
+    r.check(facts().starts_with("Version 10 from "), "and is still there afterwards");
+    sheet();
+    r.check(row(4).starts_with("Version 10, on screen, ") && list().item(4).selected, "the list starts there now");
+    escape(&s);
+    escape(&s);
+    settle(14);
+    r.check(info().version == 14 && facts().contains("14 versions"), "Escape goes back to the latest one");
+    escape(&s);
+    r.check(s.app.view_as::<HomeView>().is_some(), "and then to the start page");
+
+    // Extracting without looking
+    open(&s, path);
+    sheet();
+    s.key(key::DOWN);
+    s.click("extract-version");
+    settle(13);
+    let asked = s.host.asked_for_folder.get() == 1;
+    r.check(asked && finished(&s).starts_with("Unfurled in"), "a version can be extracted from the list");
+    s.click("done");
+    s.app.show_version(Some(77));
+    s.wait_for(|| s.app.ui.modal());
+    r.check(info().version == 13, "one that is not there leaves the page as it is");
+    escape(&s);
+    s.app.show_version(None);
+    settle(14);
+
+    // Deleting
+    sheet();
+    s.key_with(key::of('A'), Mods::CTRL);
+    r.check(
+        selected() == 14
+            && !enabled(&s, "delete-versions")
+            && !enabled(&s, "open-version")
+            && s.find("delete-versions").unwrap().tooltip() == ONE_STAYS,
+        "not all of them can go",
+    );
+    s.key(key::DELETE);
+    r.check(s.app.ui.find("yes").is_none(), "also not with the keyboard");
+    s.key(key::HOME);
+    s.key(key::DOWN);
+    s.key_with(key::DOWN, Mods::SHIFT);
+    r.check(selected() == 2 && !enabled(&s, "extract-version"), "several can be selected");
+    s.key(key::DELETE);
+    s.advance(0.3);
+    let asked = top(&s).unwrap().label();
+    s.click("cancel");
+    s.advance(0.3);
+    r.check(asked == "Delete 2 versions?" && info().versions.len() == 14, "the question can be answered with no");
+    sheet();
+    s.key(key::DOWN);
+    s.key_with(key::DOWN, Mods::SHIFT);
+    s.key(key::DELETE);
+    s.click("yes");
+    let work = s.app.last_work.borrow().clone();
+    let numbers: BTreeSet<u32> = work.versions.iter().copied().collect();
+    r.check(
+        s.app.working()
+            && work.kind == JobKind::Forget
+            && numbers == BTreeSet::from([12, 13])
+            && !enabled(&s, "versions"),
+        "or with yes",
+    );
+    settle(14);
+    r.check(
+        info().versions.len() == 12 && info().version == 14 && *said.borrow() == "Deleted 2 versions",
+        "then these two are gone, and the others are still there",
+    );
+    s.app.show_version(Some(11));
+    settle(11);
+    s.app.forget_versions(vec![10]);
+    settle(11);
+    r.check(info().version == 11 && info().versions.len() == 11, "deleting another one leaves the page where it is");
+    s.app.forget_versions(vec![11]);
+    settle(14);
+    r.check(
+        info().version == 14 && *said.borrow() == "Deleted version 11",
+        "when the one on screen goes, the latest takes its place",
+    );
+
+    // Another one
+    s.app.settings.borrow_mut().remember_sources(Path::new(path), vec!["S:\\x\\Harbour".into()]);
+    sheet();
+    s.click("new-version");
+    s.advance(0.4);
+    let form = || create_view(&s);
+    r.check(
+        form().label() == "New version" && !enabled(&s, "name") && !enabled(&s, "folder") && !shows(&s, "protect"),
+        "a new version has the name and the place of its archive",
+    );
+    let items = s.app.draft_or_new().borrow().items.iter().map(|i| i.path.clone()).collect::<Vec<_>>();
+    r.check(items == [PathBuf::from("S:\\x\\Harbour")], "what goes in is what went in the last time");
+    escape(&s);
+    settle(14);
+    r.check(s.app.view_as::<ArchiveView>().is_some() && s.app.draft.borrow().is_none(), "Escape leaves it at that");
+    s.app.new_version();
+    s.advance(0.3);
+    form().create();
+    let kind = s.app.last_work.borrow().kind;
+    s.app.cancel_job();
+    s.wait_for(|| !s.app.working());
+    s.advance(0.3);
+    r.check(
+        kind == JobKind::Snapshot
+            && *said.borrow() == "Cancelled. The archive is as it was."
+            && form().label() == "New version",
+        "cancelling brings the form back",
+    );
+    form().create();
+    let summary = {
+        let headline = finished(&s);
+        r.check(headline.starts_with("Furled in"), "it is added");
+        job_view(&s).unwrap().summary()
+    };
+    r.check(
+        summary == "Version 15. 882 KB were new or had changed and take up 3.1 KB",
+        "and the result says what it took",
+    );
+    s.click("done");
+    settle(15);
+    r.check(info().version == 15 && facts().contains("11 versions"), "the archive is back on screen with it");
+    s.app.add_to_archive(notes(), None);
+    settle(16);
+    r.check(info().version == 16, "adding a file makes a version as well");
+    s.focus("files");
+    s.key(key::DOWN);
+    s.key(key::DELETE);
+    let note = top(&s).unwrap().value();
+    r.check(note.contains("Earlier versions keep"), "nobody has to be afraid of deleting one");
+    escape(&s);
+
+    // From the start
+    let temp = std::env::temp_dir().join(format!("furl-selftest-versions-{}", std::process::id()));
+    std::fs::create_dir_all(&temp).unwrap();
+    let begin = |name: &str| {
+        s.app.show_home();
+        s.app.show_create(Vec::new());
+        create_view(&s).add_ready("D:\\x\\Harbour", true, Default::default());
+        let draft = s.app.draft_or_new();
+        {
+            let mut d = draft.borrow_mut();
+            (d.folder, d.folder_typed, d.name, d.name_typed) = (temp.clone(), true, name.into(), true);
+        }
+        s.advance(0.3);
+    };
+    let pick = |letter: &str| {
+        s.focus("format");
+        s.key(key::SPACE);
+        s.type_in(letter);
+        s.key(key::ENTER);
+        s.advance(0.3);
+    };
+    begin("quick clean new");
+    r.check(
+        enabled(&s, "keep-versions") && !is_on(&s, "keep-versions"),
+        "a new archive keeps none unless it is told to",
+    );
+    s.click("keep-versions");
+    s.advance(0.3);
+    pick("z");
+    r.check(
+        !enabled(&s, "keep-versions")
+            && !is_on(&s, "keep-versions")
+            && s.find("keep-versions").unwrap().label() == "Keep versions. Not with ZIP, only with Furl",
+        "other kinds say that they cannot",
+    );
+    pick("f");
+    r.check(is_on(&s, "keep-versions"), "and going back to Furl brings the choice back");
+    s.click("protect");
+    s.advance(0.3);
+    s.type_in("Slack water");
+    s.key(key::TAB);
+    s.type_in("Slack water");
+    create_view(&s).create();
+    let kind = s.app.last_work.borrow().kind;
+    r.check(kind == JobKind::Snapshot && finished(&s).starts_with("Furled in"), "the first version is made");
+    r.check(job_view(&s).unwrap().summary().contains(" became "), "and told like any new archive");
+    let new = temp.join("quick clean new.furl");
+    let sources = s.app.settings.borrow().sources_of(&new).map(<[_]>::to_vec);
+    r.check(sources == Some(vec!["D:\\x\\Harbour".into()]), "what went in is remembered for the next one");
+    s.click("open");
+    s.wait_for(|| s.app.ui.modal());
+    s.type_in("Slack water");
+    s.click("ok");
+    settle(1);
+    r.check(info().versions.len() == 1 && facts().contains(", 1 version packed to "), "it opens with its password");
+    s.app.new_version();
+    s.advance(0.3);
+    create_view(&s).create();
+    let secret = s.app.last_work.borrow().options.password.clone();
+    r.check(secret == "Slack water" && finished(&s).starts_with("Furled in"), "which the next version gets by itself");
+    s.click("open");
+    settle(2);
+    r.check(info().version == 2 && !s.app.ui.modal(), "and nobody is asked for it again");
+
+    // There is an archive with that name.
+    let there = |name: &str| std::fs::write(temp.join(name), "x").unwrap();
+    let question = |name: &str, wanted: bool| {
+        there(&format!("{name}.furl"));
+        begin(name);
+        if wanted {
+            s.click("keep-versions");
+        }
+        create_view(&s).create();
+        s.advance(0.3);
+        top(&s).unwrap()
+    };
+    let buttons = |w: &Rc<dyn Widget>| -> Vec<String> {
+        let of = |w: &Rc<dyn Widget>| w.as_a::<Button>().filter(|b| b.visible()).map(|b| b.text());
+        w.children().iter().filter_map(of).collect()
+    };
+    let all = buttons(&question("quick clean old versions", false));
+    r.check(all == ["Add version", "Keep both", "Replace", "Cancel"], "one with versions can get another one");
+    s.click("add-version");
+    let work = s.app.last_work.borrow().clone();
+    r.check(
+        work.kind == JobKind::Snapshot && work.archive == temp.join("quick clean old versions.furl"),
+        "which is the first choice",
+    );
+    r.check(finished(&s).starts_with("Furled in"), "and works");
+    let all = buttons(&question("quick clean old versions", true));
+    r.check(all == ["Add version", "Keep both", "Cancel"], "whoever wants versions is not offered to replace them");
+    escape(&s);
+    let all = buttons(&question("quick clean plain", true));
+    r.check(all[0] == "Add version", "an archive without versions can begin with them");
+    escape(&s);
+    let all = buttons(&question("broken", true));
+    r.check(all == ["Keep both", "Cancel"], "what is no archive cannot");
+    escape(&s);
+    s.app.show_home();
+    _ = std::fs::remove_dir_all(&temp);
 }
 
 /// Archives that others have made.

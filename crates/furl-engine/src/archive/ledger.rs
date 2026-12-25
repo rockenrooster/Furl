@@ -125,14 +125,16 @@ impl Ledger {
         page[..8].copy_from_slice(&check.to_le_bytes());
         Ok(page)
     }
-    /// Whether the page with this count is in the file, complete. If nobody can tell, it may be.
-    pub fn is_there(file: &File, count: u64) -> bool {
-        let mut page = [0; PAGE];
-        let place = Self { count, ..Default::default() }.place();
-        match file.read_at(place, &mut page) {
-            Ok(_) => page[..8] == hash_leaf(&page[8..], 0).to_le_bytes() && page[8..16] == count.to_le_bytes(),
-            Err(_) => true,
+    /// Whether there is a page in the file that is newer than the one with this count, and complete. If nobody can tell, there may be.
+    fn is_newer(file: &File, count: u64) -> bool {
+        let mut pages = [0; 2 * PAGE];
+        if file.read_at(PAGE as u64, &mut pages).is_err() {
+            return true;
         }
+        pages.chunks(PAGE).any(|page| {
+            let number = |i: usize| u64::from_le_bytes(page[i..i + 8].try_into().unwrap());
+            number(0) == hash_leaf(&page[8..], 0) && number(8) > count
+        })
     }
     /// None if this page was never written, or not completely.
     fn unpack(page: &[u8], cipher: Option<&Cipher>, path: &Path) -> Res<Option<Self>> {
@@ -174,6 +176,26 @@ impl Ledger {
         }
         all.sort_by_key(|x| core::cmp::Reverse(x.count));
         if all.is_empty() { Err(fault.unwrap_or_else(|| corrupt(file.path()))) } else { Ok(all) }
+    }
+}
+/// Cuts an archive to the size that it had if nothing has come of what was written behind it. That can end in many ways, also in the middle
+/// of a page or by unwinding, and whoever cuts off what a page knows of has destroyed the archive. So the file itself has to say.
+pub struct Undo {
+    file: Arc<File>,
+    size: u64,
+    count: u64,
+}
+impl Undo {
+    pub fn new(file: Arc<File>, before: &Ledger) -> Self {
+        Self { file, size: before.end, count: before.count }
+    }
+}
+impl Drop for Undo {
+    fn drop(&mut self) {
+        if !Ledger::is_newer(&self.file, self.count) {
+            // Nobody has to rely on it: the next version goes there, whatever there is.
+            let _ = self.file.set_size(self.size);
+        }
     }
 }
 /// Makes a page the one that counts. Everything that it knows of has been written by then: somebody looks whether it can be read, because
@@ -294,6 +316,9 @@ impl Book {
     ) -> Res<Self> {
         let mut book = Self::default();
         refuse(ledger.end >= FIRST_DATA && ledger.end <= file_size - start)?;
+        // before anybody asks for the memory
+        let sheets = [&ledger.versions, &ledger.groups, &ledger.prints].into_iter().flatten();
+        refuse(sheets.into_iter().all(|s| s.at >= FIRST_DATA && s.at.saturating_add(s.size) <= ledger.end))?;
         for sheet in &ledger.versions {
             let data = read_sheet(file, start, sheet, cipher)?;
             let before = book.versions.len();
@@ -329,7 +354,7 @@ impl Book {
         all
     }
 
-    fn write_versions(all: &[Edition]) -> Vec<u8> {
+    pub fn write_versions(all: &[Edition]) -> Vec<u8> {
         let mut w = ByteWriter::new();
         w.number(all.len() as u64);
         for v in all {

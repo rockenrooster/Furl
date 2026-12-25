@@ -412,7 +412,7 @@ pub fn update(
     archive: &Path, request: &UpdateRequest, options: &CreateOptions, progress: Option<ProgressFn<'_>>,
     stop: &StopToken,
 ) -> Result<Stats> {
-    if super::versions::keeps_versions(archive) {
+    if super::versions::keeps_versions(archive) == Some(true) {
         return super::versions::change(archive, request, options, progress, stop);
     }
     write_archive(archive, &request.add, options, progress, stop, Some(request))

@@ -18,12 +18,12 @@ use super::encode::encode_group;
 use super::group::{FilePart, Job, Owner, PATIENCE, RawBytes, RawGroup};
 use super::index::{Group, Item, LiveMap, Remake, Repeat, group_at};
 use super::io::{File, FrontToBack};
-use super::ledger::{Book, Edition, FIRST_DATA, Ledger, PayloadPiece, Scribe, pieces_of};
+use super::ledger::{Book, Edition, FIRST_DATA, Ledger, PayloadPiece, Scribe, Undo, pieces_of};
 use super::older::{Prints, note, write_prints};
 use super::progress::{Status, reporting};
 use super::read::{Kept, restore};
 use super::repeats::RepeatFinder;
-use super::versions::{Undo, refused};
+use super::versions::refused;
 use crate::base::heap::{self, Roomy};
 use crate::base::memory::Stock;
 use crate::base::pool::{Pool, Priority, attempt};
@@ -137,7 +137,7 @@ impl Work<'_> {
         self.status.phase(Phase::Compressing);
         let pool = Pool::new(thread_count(self.options.threads))?;
         let file = &c.file;
-        let mut undo = Undo::new(file.clone(), book.ledger.end);
+        let _undo = Undo::new(file.clone(), &book.ledger);
         let write = |at: u64, data: &[u8]| -> Res { Ok(file.write_at(at, data)?) };
         let (at, serial) = (book.ledger.end, book.ledger.next_serial);
         let mut scribe = Scribe { write: &write, cipher: c.cipher.as_deref(), pool: &pool, at, serial };
@@ -190,12 +190,7 @@ impl Work<'_> {
         }
         new.ledger.next_serial = scribe.serial;
         self.check()?;
-        let first = new.ledger.count + 1;
-        let turned = new.rewrite(scribe.at, &groups, file, &c.cipher, &pool);
-        if turned.is_ok() || Ledger::is_there(file, first) {
-            undo.not_needed();
-        }
-        turned?;
+        new.rewrite(scribe.at, &groups, file, &c.cipher, &pool)?;
         // From here on the versions are gone. Whoever cancels now gets less space back, but the next one who tries gets the rest.
         self.status.phase(Phase::Finishing);
         self.close_gaps(&mut new, &mut groups, file, &c.cipher, &pool)?;
