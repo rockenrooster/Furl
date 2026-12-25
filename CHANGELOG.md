@@ -17,6 +17,11 @@ What is new in each version, for people who use Furl. The app shows these lines 
   driver for Vulkan 1.3. Every block that comes from the card is checked, and without a card everything works as before. `furl --no-card` does without it.
 - New archives can only be opened by Furl 1.5 and later; earlier versions say that they were made by a newer one. This version opens all that earlier ones have made.
 
+## 1.4.2
+
+- Fixed: Furl could crash while it extracted large folders, usually after a few seconds. That happened if something in a later part of the archive also
+  occurs in a big file (100 MB and more) further in front. Nothing is wrong with such archives: this version extracts them.
+
 ## 1.4.1
 
 - "Furl here" in the right-click menu no longer makes self-extracting archives after you have made one in the app. That choice is for one archive only
