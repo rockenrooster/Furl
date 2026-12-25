@@ -3,6 +3,7 @@ use super::classify::Survey;
 use super::direct::encode_directly;
 use super::group::{BlockSink, FilePart, Job, PATIENCE, RawGroup, Repeats};
 use super::index::{Group, LiveMap, Repeat};
+use super::photos;
 use super::pieces::{Pieces, Sequence, Slot, choose_words, least_count};
 use super::repeats::{Reach, RepeatFinder, Ways};
 use super::thorough::{encode_thoroughly, store_all};
@@ -27,6 +28,12 @@ pub fn encode_group(
     // a little of it is ready later than the rest
     let order = if !from.thorough && text < size / 4 { Slot::TEXT_LAST } else { Slot::ALL };
     let sequence = Sequence::new(sink, job.pool, order);
+    // nobody else copies to or from there
+    let mut closed: Vec<Repeat> = heap::list(far.len() + from.holes.len());
+    closed.extend_from_slice(far);
+    closed.extend_from_slice(from.holes);
+    closed.sort_unstable_by_key(|r| r.to);
+    let closed = &closed[..];
     let copies = std::thread::scope(|scope| -> Res<Vec<Repeat>> {
         // Nothing depends on both, so they share the time. Whoever counts keeps the data: after an error elsewhere nobody
         // else might need them any more.
@@ -37,7 +44,10 @@ pub fn encode_group(
                 let _span = trace::span("dictionary");
                 return Dictionary::build(from.words, survey.every(), least_count(text), job.pool);
             }
-            if level == Level::Store { Ok(Dictionary::default()) } else { unsafe { choose_words(raw, survey, &job) } }
+            if level == Level::Store {
+                return Ok(Dictionary::default());
+            }
+            unsafe { choose_words(raw, survey, closed, &job) }
         })?;
         let one_stream =
             from.thorough || (level == Level::Balanced && from.alone && PATIENCE.has_little_text(text, size));
@@ -45,17 +55,17 @@ pub fn encode_group(
             text: if one_stream { Reach::ONE_STREAM } else { Reach::SMALL_BLOCKS },
             other: if from.thorough { Reach::EVERYTHING } else { Reach::ALONE },
         };
-        // nobody else copies to or from there
-        let mut closed: Vec<Repeat> = heap::list(far.len() + from.holes.len());
-        closed.extend_from_slice(far);
-        closed.extend_from_slice(from.holes);
-        closed.sort_unstable_by_key(|r| r.to);
+        // Only the highest level has time for photos.
+        let mut photos = if level == Level::Maximum { photos::find(raw, files, &job)? } else { Vec::new() };
         let mut found = match repeats {
-            Some(x) => unsafe { x.find(raw, files, survey, ways, &closed, job.pool) }?,
+            Some(x) => unsafe { x.find(raw, files, survey, ways, closed, job.pool) }?,
             None => Repeats::default(),
         };
+        if !photos.is_empty() {
+            photos::keep_whole(&mut found.taken, &photos);
+        }
         if !closed.is_empty() {
-            found.taken.add_all(&closed);
+            found.taken.add_all(closed);
             found.taken.sort_unstable_by_key(|r| r.to);
         }
         job.done(found.taken.iter().map(|r| r.size).sum());
@@ -80,7 +90,9 @@ pub fn encode_group(
         copies.sort_unstable_by_key(|r| r.to);
 
         let live = LiveMap::new(&copies, size);
-        let pieces = Pieces { raw, files, live, job, sequence: &sequence, left: &found.left };
+        // some are copies of others, and what earlier groups have can end anywhere
+        photos.retain(|x| live.in_one_piece(live.live_at(x.at), x.size) == Some(x.at));
+        let pieces = Pieces { raw, files, live, job, sequence: &sequence, left: &found.left, photos: &photos };
         if level == Level::Store {
             store_all(&pieces, from.scratch, owner)?;
         } else if from.thorough {

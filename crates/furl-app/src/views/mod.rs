@@ -10,6 +10,7 @@ pub mod settings_sheet;
 pub mod title_bar;
 pub mod unfurl_view;
 pub mod update_sheet;
+pub mod versions_sheet;
 
 use std::path::PathBuf;
 

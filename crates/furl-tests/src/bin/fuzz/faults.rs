@@ -11,7 +11,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_CRC, ERROR_DISK_FULL, ERROR_NOT_ENOUGH_MEMORY, ERROR_NOT_READY, ERROR_SHARING_VIOLATION,
     EXCEPTION_ACCESS_VIOLATION, EXCEPTION_IN_PAGE_ERROR, HANDLE, HMODULE, INVALID_HANDLE_VALUE, SetLastError,
 };
-use windows_sys::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
+use windows_sys::Win32::Storage::FileSystem::{FileEndOfFileInfo, WIN32_FIND_DATAW};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, IMAGE_NT_HEADERS64,
 };
@@ -81,6 +81,40 @@ fn hit(name: &'static str) -> bool {
     true
 }
 
+/// What has been done to a file, in this order. Before a flush the system does it in any order, or not at all if the power fails.
+#[derive(Clone)]
+pub enum Op {
+    Write(u64, Vec<u8>),
+    Size(u64),
+    Flush,
+}
+static RECORDS: AtomicBool = AtomicBool::new(false);
+static JOURNAL: Mutex<Vec<Op>> = Mutex::new(Vec::new());
+/// From here on everything is written down that is written to files, whichever these are.
+pub fn record() {
+    JOURNAL.lock().unwrap().clear();
+    RECORDS.store(true, Relaxed);
+}
+pub fn recorded() -> Vec<Op> {
+    RECORDS.store(false, Relaxed);
+    std::mem::take(&mut JOURNAL.lock().unwrap())
+}
+unsafe fn write_down(name: &str, a: &[usize]) {
+    let op = match name {
+        "WriteFile" if a[4] != 0 => {
+            let place = (*(a[4] as *const OVERLAPPED)).Anonymous.Anonymous;
+            let bytes = std::slice::from_raw_parts(a[1] as *const u8, a[2]);
+            // however much that is, it is not the engine that asks for this memory
+            let copy = heap::prepared(|| bytes.to_vec());
+            Op::Write(u64::from(place.OffsetHigh) << 32 | u64::from(place.Offset), copy)
+        }
+        "SetFileInformationByHandle" if a[1] == FileEndOfFileInfo as usize => Op::Size(*(a[2] as *const u64)),
+        "FlushFileBuffers" => Op::Flush,
+        _ => return,
+    };
+    JOURNAL.lock().unwrap().push(op);
+}
+
 /// Calls f(place) for every place in the table that holds this function.
 unsafe fn each_place(name: &str, mut f: impl FnMut(*mut *const c_void)) {
     let base = GetModuleHandleW(null()).cast::<u8>().cast_const();
@@ -128,6 +162,9 @@ macro_rules! lead {
                     SetLastError($error);
                     return $result;
                 }
+                if RECORDS.load(Relaxed) {
+                    write_down(stringify!($name), &[$($a as usize),*]);
+                }
                 ORIGINAL.get().unwrap()($($a),*)
             }
             pub unsafe fn install() {
@@ -148,6 +185,7 @@ lead! {
         INVALID_HANDLE_VALUE, ERROR_SHARING_VIOLATION;
     CreateFileMappingW(f: HANDLE, security: Any, protect: u32, high: u32, low: u32, name: *const u16) -> HANDLE,
         null_mut(), ERROR_NOT_ENOUGH_MEMORY;
+    FlushFileBuffers(f: HANDLE) -> BOOL, 0, ERROR_CRC;
     GetFileSizeEx(f: HANDLE, size: *mut i64) -> BOOL, 0, ERROR_NOT_READY;
     SetFileInformationByHandle(f: HANDLE, class: i32, what: Any, size: u32) -> BOOL, 0, ERROR_DISK_FULL;
     MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> BOOL, 0, ERROR_ACCESS_DENIED;

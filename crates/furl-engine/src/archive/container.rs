@@ -2,7 +2,7 @@
 //!
 //! ```text
 //!   0  signature "FURL" 1A 0D 0A, format version
-//!   8  flags: 1 = encrypted
+//!   8  flags: 1 = encrypted, 2 = keeps versions, see `ledger.rs`: then there is something else behind the header
 //!  12  rounds of the password function
 //!  16  position of the index     24  its size     32  its checksum
 //!  40  salt (16 bytes)
@@ -12,11 +12,13 @@
 //!
 //! All positions count from the signature: an archive that unpacks itself lies behind a program, see `program.rs`.
 use std::path::Path;
+use std::sync::Arc;
 
 use super::crypto::Cipher;
 use super::decode::{unpack_parts, unpack_small};
 use super::index::{FIRST_VERSION, Group, Index, LATEST_VERSION};
 use super::io::File;
+use super::ledger::{Book, is_book, pieces_of};
 use super::program::archive_behind;
 use crate::base::hash::hash_leaf;
 use crate::base::{Buffer, Fault, Res};
@@ -40,6 +42,7 @@ pub fn corrupt(path: &Path) -> Fault {
 pub struct Header {
     pub version: u8,
     pub encrypted: bool,
+    pub keeps_versions: bool,
     pub rounds: u32,
     pub index_at: u64,
     pub index_size: u64,
@@ -51,6 +54,7 @@ impl Default for Header {
         Self {
             version: LATEST_VERSION,
             encrypted: false,
+            keeps_versions: false,
             rounds: PASSWORD_ROUNDS,
             index_at: 0,
             index_size: 0,
@@ -64,7 +68,7 @@ impl Header {
         let mut h = [0; HEADER_SIZE];
         h[..7].copy_from_slice(&SIGNATURE);
         h[7] = self.version;
-        h[8..12].copy_from_slice(&u32::from(self.encrypted).to_le_bytes());
+        h[8..12].copy_from_slice(&(u32::from(self.encrypted) | u32::from(self.keeps_versions) << 1).to_le_bytes());
         h[12..16].copy_from_slice(&self.rounds.to_le_bytes());
         h[16..24].copy_from_slice(&self.index_at.to_le_bytes());
         h[24..32].copy_from_slice(&self.index_size.to_le_bytes());
@@ -89,12 +93,13 @@ impl Header {
             return Err(corrupt(path));
         }
         let flags = u32_at(8);
-        if flags > 1 {
+        if flags > if h[7] < LATEST_VERSION { 1 } else { 3 } {
             return Err(error(Errc::UnsupportedVersion, path));
         }
         let header = Self {
             version: h[7],
             encrypted: flags & 1 != 0,
+            keeps_versions: flags & 2 != 0,
             rounds: u32_at(12),
             index_at: u64_at(16),
             index_size: u64_at(24),
@@ -104,23 +109,33 @@ impl Header {
         if header.encrypted && (header.rounds == 0 || header.rounds > MOST_ROUNDS) {
             return Err(corrupt(path));
         }
+        if header.keeps_versions && !is_book(&header) {
+            return Err(corrupt(path));
+        }
         Ok(header)
     }
 }
 
 /// An archive file opened for reading.
 pub struct Container {
-    pub file: File,
+    pub file: Arc<File>,
     /// Where the archive begins in there.
     pub start: u64,
     pub header: Header,
     pub file_size: u64,
-    pub cipher: Option<Cipher>,
+    pub cipher: Option<Arc<Cipher>>,
     pub index: Index,
+    /// If it keeps versions.
+    pub book: Option<Box<Book>>,
 }
 impl Container {
     pub fn open(path: &Path, password: &str, stop: &StopToken) -> Res<Self> {
-        let file = File::open(path)?;
+        Self::of(File::open(path)?, password, None, stop)
+    }
+    /// `which`: a version, if it keeps several. The latest one if there is no number.
+    pub fn of(file: File, password: &str, which: Option<u32>, stop: &StopToken) -> Res<Self> {
+        let file = Arc::new(file);
+        let path = file.path();
         let file_size = file.size()?;
         let mut head = [0; HEADER_SIZE];
         let mut got = file.read_at(0, &mut head)?;
@@ -142,7 +157,17 @@ impl Container {
             if password.is_empty() {
                 return Err(error(Errc::PasswordRequired, path));
             }
-            cipher = Some(Cipher::new(password, &header.salt, header.rounds)?);
+            cipher = Some(Arc::new(Cipher::new(password, &header.salt, header.rounds)?));
+        }
+        if header.keeps_versions {
+            let index = Index::default();
+            let mut c = Self { start, header, file_size, cipher, index, book: None, file: file.clone() };
+            c.open_book(which)?;
+            return Ok(c);
+        }
+        if let Some(n) = which {
+            let detail = format!("There is no version {n}: this archive does not keep any.");
+            return Err(Error::new(Errc::InvalidArgument, detail, path).into());
         }
         // the checksum covers the stored bytes, so damage and a wrong password can be told apart
         let mut packed = Buffer::<u8>::with_size(size as usize);
@@ -169,15 +194,21 @@ impl Container {
             Index::parse(&unpack(groups)?, &unpack(items)?, at, packed_items, header.version)
         };
         let Some(index) = parse() else { return Err(corrupt(path)) };
-        Ok(Self { file, start, header, file_size, cipher, index })
+        Ok(Self { start, header, file_size, cipher, index, book: None, file: file.clone() })
+    }
+    /// Nothing but groups, whose payloads nobody asks for.
+    #[cfg(test)]
+    pub fn for_tests(groups: Vec<Group>) -> Self {
+        let file = Arc::new(File::open(&std::env::current_exe().unwrap()).unwrap());
+        let index = Index { groups, ..Default::default() };
+        Self { file, start: 0, header: Header::default(), file_size: 0, cipher: None, index, book: None }
     }
     /// Reads and, if needed, decrypts the payload of a block.
     pub fn read(&self, group: &Group, block: usize) -> Res<Buffer<u8>> {
         let plain_size = group.blocks[block].size as usize;
         let size = plain_size + if self.cipher.is_some() { Cipher::OVERHEAD } else { 0 };
         let mut stored = Buffer::<u8>::with_size(size);
-        let at = stored_at(group, block, self.cipher.is_some());
-        if self.file.read(self.start + at, &mut stored, true)? != size {
+        if !self.read_payload(group, stored_from(group, block, self.cipher.is_some()), &mut stored)? {
             return Err(corrupt(self.file.path()));
         }
         if let Some(cipher) = &self.cipher {
@@ -190,6 +221,25 @@ impl Container {
         stored.clear_slack();
         Ok(stored)
     }
+    /// Bytes of a group's payload as they are stored, from one of them on. False if not all of them are there.
+    pub fn read_payload(&self, g: &Group, from: u64, to: &mut [u8]) -> Res<bool> {
+        if g.cuts.is_empty() {
+            return Ok(self.file.read(self.start + g.at + from, to, true)? == to.len());
+        }
+        let mut done = 0;
+        for p in pieces_of(g, self.cipher.is_some()) {
+            let skip = (from + done as u64).saturating_sub(p.from);
+            if skip >= p.size || done == to.len() {
+                continue;
+            }
+            let n = (to.len() - done).min((p.size - skip) as usize);
+            if self.file.read(self.start + p.at + skip, &mut to[done..done + n], true)? != n {
+                return Ok(false);
+            }
+            done += n;
+        }
+        Ok(done == to.len())
+    }
 }
 
 // Encrypted payloads are longer than the block says; blocks lie one behind the other.
@@ -199,8 +249,9 @@ const fn overhead(blocks: usize, encrypted: bool) -> u64 {
 pub fn stored_size(g: &Group, encrypted: bool) -> u64 {
     g.size + overhead(g.blocks.len(), encrypted)
 }
-pub fn stored_at(g: &Group, block: usize, encrypted: bool) -> u64 {
-    g.at + g.blocks[block].at + overhead(block, encrypted)
+/// Where a block begins in the payload of its group as it is stored.
+pub fn stored_from(g: &Group, block: usize, encrypted: bool) -> u64 {
+    g.blocks[block].at + overhead(block, encrypted)
 }
 /// Ties encrypted data to its place in the stream, so blocks cannot be swapped.
 pub const fn cipher_context(group_start: u64, block: usize) -> u64 {

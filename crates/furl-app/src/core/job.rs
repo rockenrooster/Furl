@@ -7,7 +7,7 @@ use furl_engine::*;
 
 use super::archive_model::ArchiveModel;
 use super::worker::{Inbox, Sender};
-use crate::engine::{create, update};
+use crate::engine::{create, forget, snapshot, update};
 use crate::gfx::roll::Stripe;
 use crate::ui::host::Host;
 
@@ -15,10 +15,20 @@ use crate::ui::host::Host;
 pub enum JobKind {
     #[default]
     Create,
+    /// Another version of what is in an archive, or the first one.
+    Snapshot,
     Extract,
     Test,
     Add,
     Remove,
+    /// Versions.
+    Forget,
+}
+impl JobKind {
+    /// It comes from the form for new archives.
+    pub fn creates(self) -> bool {
+        matches!(self, Self::Create | Self::Snapshot)
+    }
 }
 
 /// What the engine needs to know.
@@ -26,9 +36,11 @@ pub enum JobKind {
 pub struct Work {
     pub kind: JobKind,
     pub archive: PathBuf,
-    /// Create, add.
+    /// Create, snapshot, add.
     pub inputs: Vec<Input>,
     pub remove: Vec<String>,
+    /// Forget: their numbers.
+    pub versions: Vec<u32>,
     pub options: CreateOptions,
     /// Extract, test.
     pub source: Option<Arc<ArchiveModel>>,
@@ -254,6 +266,8 @@ impl Runner {
         };
         match w.kind {
             JobKind::Create => create(&w.archive, &w.inputs, &w.options, progress, stop),
+            JobKind::Snapshot => snapshot(&w.archive, &w.inputs, &w.options, progress, stop),
+            JobKind::Forget => forget(&w.archive, &w.versions, &w.options, progress, stop),
             JobKind::Add | JobKind::Remove => {
                 let request = UpdateRequest { add: w.inputs.clone(), remove: w.remove.clone(), comment: None };
                 update(&w.archive, &request, &w.options, progress, stop)

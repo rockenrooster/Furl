@@ -67,6 +67,8 @@ const GATHER_MORE: f64 = 1.0;
 pub struct Session {
     pub path: PathBuf,
     pub password: RefCell<String>,
+    /// One of those that the archive keeps, if not the latest one.
+    pub version: Cell<Option<u32>>,
     /// None while loading.
     pub model: RefCell<Option<Arc<ArchiveModel>>>,
     /// Path being browsed, "" at the top.
@@ -105,6 +107,13 @@ pub struct Wishes {
     pub leave_closed: bool,
 }
 
+/// All that is at the top of an archive, if it still lies beside it: that is where most archives are made.
+fn beside(archive: &Path, model: &ArchiveModel) -> Option<Vec<PathBuf>> {
+    let folder = archive.parent()?;
+    let top: Vec<PathBuf> = model.children(ROOT).iter().map(|&id| folder.join(model.name(id))).collect();
+    (!top.is_empty() && top.iter().all(|path| path.exists())).then_some(top)
+}
+
 /// The job that is running.
 struct Current {
     job: Job,
@@ -113,6 +122,8 @@ struct Current {
     stripes: Vec<Stripe>,
     quiet: bool,
     failure: String,
+    /// Where the files of a new version come from.
+    sources: Vec<PathBuf>,
     then: Option<Box<dyn FnOnce(&Result<Stats>)>>,
 }
 
@@ -267,6 +278,9 @@ impl App {
         });
         app
     }
+    pub fn weak(&self) -> Weak<Self> {
+        self.me.clone()
+    }
     /// The window goes last.
     pub fn host(&self) -> Rc<dyn Host> {
         self.host.upgrade().expect("the window is gone")
@@ -392,16 +406,30 @@ impl App {
         }
     }
     pub fn open_archive(&self, path: &Path) {
-        self.load(path, "", Then::Browse, "");
+        self.load(path, "", None, Then::Browse, "");
     }
     pub fn open_and_extract(&self, path: &Path) {
-        self.load(path, "", Then::ExtractAsk, "");
+        self.load(path, "", None, Then::ExtractAsk, "");
     }
     /// After it was changed on disk.
     pub fn reload_archive(&self, toast: &str) {
         let session = self.session.borrow().clone();
         if let Some(s) = session {
-            self.load(&s.path, &s.password.borrow(), Then::Browse, toast);
+            self.load(&s.path, &s.password.borrow(), s.version.get(), Then::Browse, toast);
+        }
+    }
+    /// What the open archive had then. None: the latest version.
+    pub fn show_version(&self, version: Option<u32>) {
+        self.load_version(version, Then::Browse);
+    }
+    /// Asks where to.
+    pub fn extract_version(&self, version: Option<u32>) {
+        self.load_version(version, Then::ExtractAsk);
+    }
+    fn load_version(&self, version: Option<u32>, then: Then) {
+        let session = self.session.borrow().clone();
+        if let Some(s) = session.filter(|_| !self.working()) {
+            self.load(&s.path, &s.password.borrow(), version, then, "");
         }
     }
     pub fn show_settings(&self) {
@@ -455,14 +483,14 @@ impl App {
         let path = self.session.borrow().as_ref()?.path.clone();
         self.model().filter(|m| m.archive().is_some()).map(|m| (path, m))
     }
-    fn is_open(&self, path: &Path) -> bool {
+    pub fn is_open(&self, path: &Path) -> bool {
         self.session.borrow().as_ref().is_some_and(|s| s.path == path)
     }
-    fn load(&self, path: &Path, password: &str, then: Then, toast: &str) {
+    fn load(&self, path: &Path, password: &str, version: Option<u32>, then: Then, toast: &str) {
         type Opened = std::result::Result<Arc<ArchiveModel>, Error>;
         let (file, secret) = (path.to_path_buf(), password.to_string());
         let work = move |stop: &StopToken| -> Option<Opened> {
-            match engine::open(&file, &secret, stop) {
+            match engine::open(&file, &secret, version, stop) {
                 Ok(archive) => ArchiveModel::build(archive, stop).map(Ok),
                 Err(e) => Some(Err(e)),
             }
@@ -471,8 +499,8 @@ impl App {
         let done = move |opened: Opened| {
             let Some(app) = me.upgrade() else { return };
             match opened {
-                Ok(model) => app.loaded(&file, &secret, model, then, &toast),
-                Err(e) => app.load_failed(&e, &file, then),
+                Ok(model) => app.loaded(&file, &secret, version, model, then, &toast),
+                Err(e) => app.load_failed(&e, &file, version, then),
             }
         };
         self.opener.run(&*self.host(), work, done);
@@ -504,9 +532,11 @@ impl App {
         *self.session.borrow_mut() = Some(Session::new(path));
         self.show_archive();
     }
-    fn loaded(&self, path: &Path, password: &str, model: Arc<ArchiveModel>, then: Then, toast: &str) {
+    fn loaded(
+        &self, path: &Path, password: &str, version: Option<u32>, model: Arc<ArchiveModel>, then: Then, toast: &str,
+    ) {
         self.ui.cancel_timers(self.load_timer);
-        if then != Then::Unfurl && !EXTRACTOR {
+        if then != Then::Unfurl && version.is_none() && !EXTRACTOR {
             self.remember(path, &model);
         }
         if !self.is_open(path) {
@@ -514,6 +544,7 @@ impl App {
         }
         let Some(session) = self.session.borrow().clone() else { return };
         *session.password.borrow_mut() = password.into();
+        session.version.set(version);
         *session.model.borrow_mut() = Some(model);
         match then {
             Then::ExtractHere => {
@@ -547,15 +578,15 @@ impl App {
             self.ui.after(0.05, self.load_timer, ask);
         }
     }
-    fn load_failed(&self, e: &Error, path: &Path, then: Then) {
+    fn load_failed(&self, e: &Error, path: &Path, version: Option<u32>, then: Then) {
         self.ui.cancel_timers(self.load_timer);
         let name = name_of(path);
-        // A view that was waiting for this archive has nothing to show now. One that shows another archive stays.
+        // A view that was waiting for this archive has nothing to show now. One that shows another archive stays, or another version.
         let place = path.to_path_buf();
         let give_up = when(&self.me, move |app: &Self| {
             if app.one_task.get() {
                 app.host().close_window();
-            } else if app.view().is_none() || app.is_open(&place) {
+            } else if app.view().is_none() || (app.is_open(&place) && app.open_model().is_none()) {
                 app.show_home();
             }
         });
@@ -563,7 +594,7 @@ impl App {
             let (me, path) = (self.me.clone(), path.to_path_buf());
             let again = move |password: String| {
                 if let Some(app) = me.upgrade() {
-                    app.load(&path, &password, then, "");
+                    app.load(&path, &password, version, then, "");
                 }
             };
             self.ui.open(password_dialog(&name, e.code == Errc::WrongPassword, again, give_up));
@@ -660,13 +691,17 @@ impl App {
         };
         let JobPlan { work, subject, stripes, quiet, failure, then, .. } = plan;
         let kind = work.kind;
+        let sources = match kind {
+            JobKind::Snapshot => work.inputs.iter().map(|input| input.source.clone()).collect(),
+            _ => Vec::new(),
+        };
         #[cfg(feature = "dev")]
         {
             let source = None; // it must not keep the archive open
             *self.last_work.borrow_mut() = Work { source, ..work.clone() };
         }
         let job = Job::start(&*host, work, listener);
-        *self.job.borrow_mut() = Some(Current { job, kind, subject, stripes, quiet, failure, then });
+        *self.job.borrow_mut() = Some(Current { job, kind, subject, stripes, quiet, failure, sources, then });
         host.set_busy(true);
         self.updates_changed();
     }
@@ -703,7 +738,7 @@ impl App {
     }
     fn job_done(&self, result: Result<Stats>) {
         let Some(current) = self.job.take() else { return };
-        let Current { job, kind, stripes, quiet, failure, then, .. } = current;
+        let Current { job, kind, stripes, quiet, failure, sources, then, .. } = current;
         drop(job); // its thread has nothing left to do
         let host = self.host();
         host.set_busy(false);
@@ -741,24 +776,36 @@ impl App {
             if self.small.get() {
                 return host.close_window();
             }
-            let create = kind == JobKind::Create;
-            if create {
+            if kind.creates() {
                 self.show_create(Vec::new())
             } else {
                 self.show_archive()
             }
-            let text = if create { "Cancelled. No archive was left behind." } else { "Cancelled" };
+            let next = self.draft.borrow().as_ref().is_some_and(|d| d.borrow().next_of.is_some());
+            let text = match kind.creates() {
+                true if next => "Cancelled. The archive is as it was.",
+                true => "Cancelled. No archive was left behind.",
+                false => "Cancelled",
+            };
             return self.ui.toast(text, Icon::None);
         }
         match &result {
-            Ok(stats) if kind == JobKind::Create => {
-                self.settings.borrow_mut().remember(Recent {
+            Ok(stats) if kind.creates() => {
+                // of an archive with versions: what the new one has, and all that the archive takes up
+                let on_disk = || std::fs::metadata(&stats.archive).map_or(stats.bytes_packed, |m| m.len());
+                let version = stats.version.as_ref();
+                let mut settings = self.settings.borrow_mut();
+                settings.remember(Recent {
                     path: stats.archive.clone(),
-                    size: stats.bytes_in,
-                    packed: stats.bytes_packed,
+                    size: version.map_or(stats.bytes_in, |v| v.bytes),
+                    packed: version.map_or(stats.bytes_packed, |_| on_disk()),
                     opened: format::now(),
                     stripes: simplify(&stripes, 8),
                 });
+                if version.is_some() {
+                    settings.remember_sources(&stats.archive, sources);
+                }
+                drop(settings);
                 self.save_settings();
             }
             Ok(stats) if stats.skipped.is_empty() && self.open_unpacked() => return host.close_window(),
@@ -793,7 +840,7 @@ impl App {
         self.settings.borrow_mut().close_after = if wishes.at_once { Some(0) } else { None };
         let password = wishes.password.clone();
         *self.wishes.borrow_mut() = Some(wishes);
-        self.load(path, &password, Then::Unfurl, "");
+        self.load(path, &password, None, Then::Unfurl, "");
     }
     pub fn went_well(&self) -> bool {
         self.went_well.get()
@@ -885,12 +932,28 @@ impl App {
             ..Default::default()
         });
     }
-    /// Adding and deleting rewrite the archive file, which must not be open while that happens. The view goes on showing a copy
-    /// of the contents until the new ones are loaded.
+    /// Closes the file of the open archive, if it is this one, as soon as nobody needs what is returned any more. The view goes on
+    /// showing a copy of the contents until somebody loads it again.
+    pub fn let_go(&self, archive: &Path) -> std::sync::Weak<ArchiveModel> {
+        let session = self.session.borrow().clone();
+        let (Some(session), Some((_, model))) = (session, self.open_model().filter(|(path, _)| path == archive)) else {
+            return Default::default();
+        };
+        let held = Arc::downgrade(&model);
+        *session.model.borrow_mut() = Some(model.detached());
+        drop(model);
+        if let Some(view) = self.view_as::<ArchiveView>() {
+            view.model_detached();
+        }
+        held
+    }
+    /// Adding and deleting rewrite the archive file, which must not be open while that happens.
     fn change_archive(&self, work: Work, toast: String) {
-        let (Some(view), Some((archive, model))) = (self.view_as::<ArchiveView>(), self.open_model()) else { return };
+        let Some((archive, model)) = self.open_model().filter(|_| self.view_as::<ArchiveView>().is_some()) else {
+            return;
+        };
         let Some(session) = self.session.borrow().clone() else { return };
-        if self.working() || !model.info().can_change {
+        if self.working() || !(model.info().can_change || work.kind == JobKind::Forget) {
             return;
         }
         let options = CreateOptions {
@@ -899,10 +962,8 @@ impl App {
             ..self.with_threads()
         };
         let (stripes, subject) = (model.stripes().to_vec(), name_of(&archive));
-        let work = Work { archive, options, wait_for: Arc::downgrade(&model), ..work };
-        *session.model.borrow_mut() = Some(model.detached());
         drop(model);
-        view.model_detached();
+        let work = Work { wait_for: self.let_go(&archive), archive, options, ..work };
         let me = self.me.clone();
         let then = move |result: &Result<Stats>| {
             let Some(app) = me.upgrade() else { return };
@@ -922,6 +983,32 @@ impl App {
             then: Some(Box::new(then)),
             ..Default::default()
         });
+    }
+    /// Takes versions out of the open archive.
+    pub fn forget_versions(&self, numbers: Vec<u32>) {
+        let toast = match &numbers[..] {
+            [] => return,
+            [one] => format!("Deleted version {one}"),
+            all => format!("Deleted {} versions", format::count(all.len() as u64)),
+        };
+        if let Some(session) = &*self.session.borrow()
+            && session.version.get().is_some_and(|shown| numbers.contains(&shown))
+        {
+            session.version.set(None);
+        }
+        self.change_archive(Work { kind: JobKind::Forget, versions: numbers, ..Default::default() }, toast);
+    }
+    /// The form for new archives, but what comes out of it becomes another version of the open one.
+    pub fn new_version(&self) {
+        if EXTRACTOR || self.working() {
+            return;
+        }
+        let (Some(session), Some(model)) = (self.session.borrow().clone(), self.model()) else { return };
+        let known = self.settings.borrow().sources_of(&session.path).map(<[_]>::to_vec);
+        let sources = known.or_else(|| beside(&session.path, &model)).unwrap_or_default();
+        let draft = Draft::next_version(&session.path, model.info().level, &session.password.borrow());
+        *self.draft.borrow_mut() = Some(Rc::new(RefCell::new(draft)));
+        self.show_create(sources);
     }
     /// Into the folder on screen, or the one given.
     pub fn add_to_archive(&self, paths: Vec<PathBuf>, into: Option<String>) {
@@ -1296,7 +1383,7 @@ impl App {
         if then != Then::Browse {
             self.be_small();
         }
-        self.load(&paths[0], "", then, "");
+        self.load(&paths[0], "", None, then, "");
     }
     /// For a single job from the right-click menu.
     pub fn be_small(&self) {
@@ -1389,7 +1476,7 @@ impl App {
             let job = self.job.borrow();
             let Some(c) = &*job else { return };
             let verb = match c.kind {
-                JobKind::Create => "creating",
+                JobKind::Create | JobKind::Snapshot => "creating",
                 JobKind::Extract => "extracting",
                 JobKind::Test => "testing",
                 _ => "changing",

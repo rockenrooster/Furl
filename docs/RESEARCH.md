@@ -189,6 +189,34 @@ program of 56 MB with the same files in it once more, and another program, packe
 - **How long to search.** Most streams take less than five places for every byte of content then, some pictures and packages 30. More than 48 is refused, or a small archive could keep a reader busy for minutes.
 - **Lines of pictures.** PNG subtracts neighbours from each other before it packs. To undo that as well would save another 9 % of pictures (7.50 to 6.83 MB in a trial with 10.7 MB). Not done yet: it takes another field in the format.
 
+## Photographs
+
+Measured on the 36 photographs of `media` (29.08 MB, 28 baseline with a mark after every row of units and 1 bit per dot, 8 progressive; two of them twice) and,
+to check it, on 765 pictures that belong to programs of a PC (74.7 MB, 81 progressive). Lepton is Microsoft's port to Rust. "Of the scan" is without
+the heads of the files.
+
+| | 36 photographs | 765 others | one thread, pack / unpack | 32 threads |
+|---|---:|---:|---:|---:|
+| 7-Zip -mx9, Furl 1.4 -3 | 25.54, 25.57 MB | | | |
+| Lepton | 21.65 | 59.97 | 7 / 6 MB/s | 55 / 60 |
+| Furl's own coder, every picture by itself | 20.38 of the scan | 57.44 of the scan | 7 / 8 MB/s | 138 / 156 |
+
+- **What it is made of.** Lepton's contexts with single adaptive bits, or symbols of four bits whose models are mixed? The first try with the latter, and three simple contexts for each, was
+  already within 2.5 % of Lepton. What made the difference, in percent of the first 28: to know that the last number of a block is not zero 1.2; the size and sign of the edges
+  (coefficients of the first row and column) from the neighbours' borders 2.3; the mean from both borders and seven neighbours with a filter that tunes itself 3.1; to code the inner
+  numbers first, so that the guesses for the edges know them, 1.1; more neighbours in the block itself 0.5.
+- **What hardly matters:** finer classes for large numbers 0.05 %, another rule for how quickly models learn 0.3, weights that learn at every symbol instead of every eighth 0.1 to 0.2, the
+  second component as a neighbour of the third 0.1.
+- **Fewer models.** One model for each symbol instead of three or four: 3 % larger for the first set, 5 for the second, whose pictures are small, and only a third quicker.
+- **The file's own pairs** of run and size, the 15 most frequent as one symbol, with what the neighbours have from there on as context: 78 % of the first set and 84 of the second,
+  against 70.5 and 77.9 %, with a little more than half as many symbols.
+- **Parts.** Cut into parts of 256 KB that know nothing of each other 1.3 % larger, of 600 KB 0.5 %. Small pictures that share a block: 0.6 to 0.9 % smaller.
+- **Progressive pictures.** All 89 were written exactly as libjpeg does it: runs of ended blocks as long as possible, and nothing else has to be remembered.
+- **In step.** Silesia has four small JPEG pictures inside of `mozilla`. Taking them out made the archive 1.4 % larger at first, because all numbers of 16 bits behind them moved by an odd
+  number of bytes. With other bytes behind a picture that fill it up to a multiple of 16 nothing is lost.
+- **What slows it down.** 350 ns for a block of 2.5 bytes, one third of it in models that are not in the first cache. Four times the memory for the rows above, or half of it, made no
+  difference; to swap 16 KB for every unit made it a third slower.
+
 ## The program in front of self-extracting archives
 
 `Furl.sfx` is Furl's own small window with the decoders. Every such archive has it inside, so its size counts: 7-Zip's has 214 KB, WinRAR's 481 KB.
@@ -226,3 +254,37 @@ program of 56 MB with the same files in it once more, and another program, packe
   already: touched as needed 30.5 ms, `PrefetchVirtualMemory` 30.4, `VirtualLock` 65.3, `MEM_RESET` and used again 25.2. So keep it.
 - With all threads at work an eighth of the time goes into fresh pages. Most of that is the memory itself, which is busy; to have
   other threads touch the pages beforehand changes nothing.
+
+## The graphics card
+
+At `-3` more than half of the time that it takes to unpack text goes into undoing block sorts of 16 MB, and that is waiting for memory. A graphics card waits for thousands of places at a time. All of this with a Radeon RX 9070 XT beside a
+Ryzen 9 5950X and 1.07 GB of text: 53 blocks with 803 MB of symbols.
+
+- **What there is to gain.** Had undoing the sort no price but the two copies to the card and back, 1.69 s would become 0.79, with the files written 1.91 would become 0.90.
+- **More starting points** were the idea to begin with. A block has 256, and the card needs thousands at a time to be quick. 1,024 of them make the archive 0.11 % larger, 4,096 0.54 %, at the level that is there for size. The
+  processor gets a little from them, too: 1.38 s with 1,024 instead of 1.60, and no more with 4,096.
+- **Steps of four instead.** From the table with the next row of every row the card makes one with the row four steps on and the four characters in between. For that every row reads three times at random, but none waits for
+  another one, and a card is good at that: 0.7 ms for 16 MB. The walk takes a quarter of the time then, 5.5 ms, and 256 chains are enough. So the format stays as it is, and old archives get quicker as well.
+- **One block** takes 0.8 ms to get there, 0.2 for counting, 0.2 for the first table, 0.7 and 5.5 as above, and 0.8 for the way back: 1.2 GB/s. With two to eight side by side it is 1.7 to 2.3, the first attempt made 0.68. That is far from
+  the 100 ms that a card may be kept from the screen. If a block should ever take longer, the card gets no more of them.
+- **How many side by side.** 3 GB with four places on the card: 1.15 times as fast as without, with eight: 1.6 times. A place takes 225 MB there, all together a third of the card's memory at most.
+- **To open it takes 0.2 to 0.5 s,** as the driver compiles what it is given, and nobody waits for that: the processor has begun long before. As soon as the card is there it takes over blocks that still wait for their turn, the last ones
+  first. Without that the first one came after 0.57 s, although the card had been ready for 0.37. To close it takes 0.1 s, which `furl.exe` leaves to the system.
+- **Whether it is right.** A driver can be wrong, and the checksum of a file comes too late to do it in another way. So every chain has to end where the next one begins, and every character has to be there as often as
+  before. That takes 19 ms for each block, in four parts. All blocks came back right, also with groups of 32 votes, which cards by others have.
+- **What the processor does alone** got better by the way. 53 blocks were decoded side by side, longest part first, so all of them were ready to be unsorted at the same time, and most threads had nothing else to do from then on. Now one block
+  comes after the other if there are more than the caches take at once: 6 % less time (15 and 7 pairs), 13 to 21 % at best. Few or small blocks keep the old order, which is better for them.
+
+| Seconds, best / middle | before | without the card | with it | |
+|---|---:|---:|---:|---:|
+| 1 GB of text, tested | 1.78 / 2.20 | 1.86 / 1.99 | 1.21 / 1.28 | 1.5 times as fast |
+| the same, files written | 1.92 / 2.57 | 1.74 / 2.07 | 1.18 / 1.26 | 1.5 |
+| 3.2 GB, tested | 4.75 / 5.74 | 4.44 / 4.94 | 2.59 / 2.61 | 1.7 |
+
+(In turns, every run a new process, on a PC with other things to do. The last column compares the best with those without the card.)
+
+It was to be kept if unpacking as a whole became 1.25 times as fast. That is so from about a gigabyte of text on. Below 700 MB of symbols nobody asks the card, as it would hardly be there in time. The price is 0.3 GB more memory in use, and 2.2 GB
+more that Windows counts as given away, so it has to be there: with less than 4 GB left the card stays out of it. Only cards with memory of their own are asked, as graphics that are part of a processor share its memory, which is
+what everybody waits for.
+
+Not tried: the sort itself while packing, and other codecs. Their models adapt after every symbol, so that they cannot be cut into thousands of chains without another format.

@@ -85,6 +85,9 @@ pub struct Piece {
     size: u32,
 }
 impl Piece {
+    pub fn print(&self) -> [u64; 2] {
+        self.print
+    }
     pub fn at(&self) -> u64 {
         self.at.into()
     }
@@ -93,10 +96,17 @@ impl Piece {
     }
 }
 /// A piece of an earlier one.
-struct Known {
+#[derive(Clone, Copy)]
+pub struct Known {
     print: Print,
     /// Among all that groups have.
     at: u64,
+}
+impl Known {
+    /// The same content lies there as in this piece.
+    pub fn as_in(p: &Piece, at: u64) -> Self {
+        Self { print: p.print, at }
+    }
 }
 
 /// Cuts contents into pieces. Any number of threads can do that at the same time.
@@ -110,7 +120,10 @@ impl Knife {
 
     /// `bytes`: a file, or what lies between two multiples of `STEP` in one. `at`: where they are in the group.
     pub fn cut(&self, bytes: &[u8], at: u64, out: &mut Vec<Piece>) {
-        Cutting { knife: self, endless: false }.go_on(bytes, at, true, out);
+        Cutting::by(self.average).go_on(bytes, true, |from, to| out.add(self.piece(bytes, from, to, at)));
+    }
+    fn piece(&self, bytes: &[u8], from: usize, to: usize, at: u64) -> Piece {
+        Piece { print: self.prints.of(&bytes[from..to]), at: at as u32 + from as u32, size: (to - from) as u32 }
     }
     /// The same for a stretch that comes in small steps, so that they stay in the cache. `read` fills a buffer with what
     /// follows. False if it cannot do that.
@@ -119,7 +132,7 @@ impl Knife {
         mut read: impl FnMut(&mut [u8]) -> bool,
     ) -> bool {
         const READ: usize = 256 << 10;
-        let mut cutting = Cutting { knife: self, endless: false };
+        let mut cutting = Cutting::by(self.average);
         room.resize(READ + self.average * 17); // with the longest piece that has not come to an end
         let (mut have, mut done) = (0, 0);
         while done + have < size {
@@ -128,24 +141,34 @@ impl Knife {
                 return false;
             }
             have += n;
-            let used = cutting.go_on(&room[..have], at + done as u64, done + have == size, out);
+            let bytes = &room[..have];
+            let add = |from, to| out.add(self.piece(bytes, from, to, at + done as u64));
+            let used = cutting.go_on(bytes, done + have == size, add);
             room.copy_within(used..have, 0);
             (done, have) = (done + used, have - used);
         }
         true
     }
 }
+/// Cuts a stretch like a file, into pieces of `average` bytes, a power of two times `AVERAGE`. The same content is cut at the same places
+/// whoever does it, today or in ten years: archives that keep versions rely on it, or they would store everything once more.
+pub fn cut_by(average: usize, bytes: &[u8], add: impl FnMut(usize, usize)) {
+    Cutting::by(average).go_on(bytes, true, add);
+}
 /// A stretch on its way under the knife.
-struct Cutting<'a> {
-    knife: &'a Knife,
+struct Cutting {
+    average: usize,
     /// There was no place to cut for so long that this piece is not one.
     endless: bool,
 }
-impl Cutting<'_> {
+impl Cutting {
+    fn by(average: usize) -> Self {
+        Self { average, endless: false }
+    }
     /// Cuts as much as can be told without knowing what follows, and returns how much that is. What is left has to come once
     /// more, with something behind it. `last`: nothing follows.
-    fn go_on(&mut self, bytes: &[u8], at: u64, last: bool, out: &mut Vec<Piece>) -> usize {
-        let Knife { prints, average } = self.knife;
+    fn go_on(&mut self, bytes: &[u8], last: bool, mut found: impl FnMut(usize, usize)) -> usize {
+        let average = self.average;
         let (least, most) = (average / 4, average * 16);
         const { assert!(AVERAGE as usize / 4 > WINDOW + 32) }; // so nobody looks beyond the end
         let mut add = |from: usize, to: usize, endless: bool| {
@@ -153,11 +176,11 @@ impl Cutting<'_> {
             // space as it is. Neither do very small files.
             let size = to - from;
             if !endless && size <= most && size >= SHORTEST as usize / 2 {
-                out.add(Piece { print: prints.of(&bytes[from..to]), at: at as u32 + from as u32, size: size as u32 });
+                found(from, to);
             }
         };
         // one in 64 positions is chosen, and of these one in so many
-        let one_in = *average as u64 / 64 - 1;
+        let one_in = average as u64 / 64 - 1;
         // the last piece is not to be a tiny one
         let end = bytes.len().saturating_sub(least);
         let (mut from, mut i) = (0, least);
@@ -299,6 +322,21 @@ impl Earlier {
         let of_each = total / average / LISTS as u64;
         let lists = heap::gather((0..LISTS).map(|_| List::with_room_for((of_each + of_each / 8 + 64) as usize)));
         Ok(Self { knife, lists, starts: Vec::new() })
+    }
+    /// Tells what lies in groups that nobody has seen go by, because they come from an older version of the archive. Every one of these
+    /// places has to be its group's own, and `starts` are the beginnings of all these groups.
+    pub fn learn(&mut self, known: &[Known], pool: &Pool, priority: Priority) -> Res {
+        pool.each_of(&mut self.lists, priority, |k, list| {
+            let mine = || known.iter().filter(|x| List::of(&x.print) == k);
+            list.make_room(mine().count());
+            mine().for_each(|x| {
+                list.look_up(&x.print, x.at);
+            });
+            Ok(())
+        })
+    }
+    pub fn has_begun(&mut self, starts: impl Iterator<Item = u64>) {
+        self.starts.add_each(starts);
     }
     /// How many bytes of these pieces are known, or come more than once among them.
     pub fn count_known(&self, pieces: &[Vec<Piece>], pool: &Pool, priority: Priority) -> Res<u64> {

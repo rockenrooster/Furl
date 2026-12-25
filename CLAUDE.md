@@ -24,7 +24,7 @@ cargo test --profile quick -p furl-tests --test formats rar        a single one
 cargo clippy --workspace --all-targets        and again with --features furl-app/mock,furl-tests/fuzz, and with -p furl-app --features
                                  extractor; then cargo fmt --all
 python tools/fuzz.py             the stages of the fuzzer side by side, 40 seconds each
-cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|formats]
+cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|versions|formats]
                                  hostile archives with valid checksums, and a system that fails: memory, system calls, single
                                  pages of mapped files; a failure prints the command that repeats it
 cargo run --profile quick -p furl-app --features mock [-- --selftest [--only NAME] | -- --shot SCENE|all OUT]
@@ -37,7 +37,7 @@ cargo test -p furl-app -- --ignored --nocapture online       the updater asks th
 ```
 
 Unit tests stand beside what they test. `crates/furl-tests/tests` looks at the engine from outside: `archives` (whole archives through
-the public interface), `codecs` (each by itself), `formats` (archives of other kinds: made here, by hand, old, hostile and
+the public interface), `versions` (archives that keep them), `codecs` (each by itself), `formats` (archives of other kinds: made here, by hand, old, hostile and
 damaged) and `inside` (pool, memory, mapped files). `FURL_TESTS=long` makes them thorough, `FURL_SEED=5` gives them other
 contents, `FURL_WITHOUT_7ZIP=1` leaves everything to the library of Windows.
 
@@ -100,17 +100,32 @@ was wrong. `opened::find` follows the streams and decides, `Found::open` takes t
 are in `group::PATIENCE`): streams with the least content for a packed byte come first, their sizes come from headers, and contents go right behind the files. A group has two sizes then: `raw_size` is what belongs to files, `whole()` all it has in memory; `start` counts the first, `held` the second, and far copies
 count in `held`. For files of made-up packers in tests there are `Kind::Packed`, `Packer` and `Wrap`.
 
+**Photographs** (`photos.rs`, `codec/jpeg`). `-3` looks for JPEG pictures, also inside of other files, and undoes their Huffman code. `jpeg::find` cuts a scan into parts of some rows that can be made again by themselves; each is a
+piece of the lane for photos. `jpeg::encode` makes every part again while it codes it and compares: a block that does not come out the same is stored as it is. `bits.rs` reads and writes the code, `head.rs` has the tables, `scans.rs` pictures that come in several scans
+(progressive ones), `model.rs` the kernel. Pictures for tests come from `furl_tests::Camera`.
+
 **Unpacking** (`read.rs`, `decode.rs`): blocks are read when their turn comes. If a group lies inside one big file the
 results go straight into a mapping of it; one thread touches its pages ahead of the others, and finished parts are let go of while
 others are still in work (`Needed`). Otherwise data goes to its file as soon as it is there. The order of work is up to an `Agenda`
 (`base/agenda.rs`): the longest tasks first, but whatever a finished one leads to before the next long one, and block sorts as soon as an L3
 cache has room for their tables; threads with nothing else to do join them. There are no phases with a wait at their end.
 
+**The graphics card** (`card`) helps to undo block sorts if an archive has 700 MB of symbols or more in blocks of at least 4 MB (`LIMITS`). It is opened by a thread of its own while the job goes on (`Help`), and
+gets blocks as soon as it is there: `Decoder::send_to_card`, `wait_for_card`. Every block that comes back is checked, and after the first mistake the processor does it all. `Helper` is what the unpacker knows of it; `vulkan.rs` is the real
+one, and `Pretended`, in the tests and the fuzzer, makes all kinds of mistakes. What runs on the card is `unsort.comp`. After a change to it, compile it with the SDK of Vulkan, and commit both:
+`glslc --target-env=vulkan1.3 -O unsort.comp -o unsort.spv`. Programs have to ask for all this with `allow_card()`: `Furl.sfx` does not, and so has none of it inside.
+
 **Other kinds of archives** (`archive/other`). `Contents` (`contents.rs`) is what all opened archives have in common: choosing
 files, safe names, writing to disk. `read.rs` has Furl's own kind, `open.rs` the others: `zip_archive.rs` reads ZIP itself, `windows.rs` goes
 through the libarchive of Windows (`library.rs`, loaded when needed; GZIP is unpacked by `codec/deflate.rs`), `borrowed.rs` through 7z.dll
 (`seven_zip.rs`), the one beside the program or that of an installed 7-Zip, which comes first for 7z and RAR. `write.rs` creates and
 changes them. `ParallelPacker` (`pack.rs`) lets the library's single-threaded coders work on parts side by side and joins the results.
+
+**Versions** (`ledger.rs`, `versions.rs`, `older.rs`, `forget.rs`). An archive that keeps versions grows in place: `ledger.rs` has the two pages that take turns, the sheets, and `Book`, all that is known of
+versions. `versions.rs` makes another one, for `snapshot()` as well as for `update()`: `sort_out` finds what has not changed by size and date, the rest goes through the `Writer`, always by way of
+`fill_up`. There `Older` says what earlier versions have of these files: whole files under any name (`find_whole` unpacks the old one and compares), large pieces by fingerprints, and what lies in between by
+comparing it with the older self of the file byte by byte (`OldFile`). `forget.rs` takes versions out: `what_is_needed` goes through the groups from the last one on, `renew` packs one once more
+in place, `close_gaps` moves payloads. Whatever such an archive is changed by, `turn_page` is the only thing that makes it count.
 
 **Self-extracting archives** are a program with an archive behind it (`archive/program.rs`); `Container::start` says where that begins, and all
 positions in the index count from there. The program is `Furl.sfx`, which lies beside Furl's own: furl-app built with the feature `extractor` and the
@@ -148,8 +163,14 @@ works for everybody who uses the PC. All it wants to have done in Explorer or to
   need not open new ones, so archives always have the latest version of the format. Whoever changes what a codec expects of its data does that for the latest `Vintage`
   (`index.rs`) alone. Once a released version has made archives with that one, it takes another.
 - Notes only make sense together with exactly the guesses of `foresight.rs`: never change what a manner in `MANNERS` does, nor their order. `frozen_notes` finds out. New ones come at the end. Nobody copies from bytes that are made again, not even other groups (`Batch::sort_out`, `Index::parse`), as they come into being last.
+- A photo is taken only if it can be written in one way: what `Reading` and `BitReader` accept has to be what `Writing` and `BitWriter` make of it. Whoever teaches one of them something teaches the other.
+- What goes to a lane of its own from the middle of other data leaves a gap of a multiple of 16 bytes (`Part::more`), so that the numbers behind it stay in step with those before.
 - A file that has lost a part must never pass for complete. `Source::is_complete` compares what has been read of it with what should have been, at every
   part and in the end, and ends the job if there is no known reason. Whoever brings contents into a group in a new way has to count them there.
+- In an archive that keeps versions nobody writes to a place that one of the two pages knows of, or whose page may still be the one that counts. First everything new, then `flush()`, then the page, then
+  `flush()`: that is `turn_page()`. Before something is overwritten that the current state no longer needs, both pages have to know the new state (`Book::rewrite`). The end of the file is only cut by `Undo`, which looks at
+  the pages itself, because the code may be unwinding, or behind what the current page knows of. `torn_writes`, `killed_at_any_moment` and `cargo fuzz --only attacks` (from "the power fails" on) try all of that.
+- Fingerprints that are kept for later versions (`older.rs`) are of pieces that are their group's own from the first byte to the last. How `cut_by()` cuts must not change: old ones would find nothing any more.
 - Fingerprints stand for contents that nobody can compare any more. Pieces are only remembered if their bytes really go into the archive. Whatever
   has been read for them and cannot be read again later ends the job (`Works::lost`), because other groups may rely on it.
 - Whoever reads a group's memory holds a copy of `RawGroup::owner` as long as it does, also in threads that count or look at samples:

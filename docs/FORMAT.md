@@ -15,6 +15,7 @@ One method does not suit everything, so Furl looks at the data first and sends e
 | Tables | binary data with many short patterns | reversed, long repeats out, block sort and run coder |
 | Programs | machine code and everything else | operands of x86 code are taken out and coded by models of their own, the rest goes through LZ with context-mixed literals |
 | Pictures and sound | uncompressed samples | every sample is predicted by a filter that tunes itself; the errors are coded |
+| Photographs | JPEG pictures, also inside of other files | their Huffman code is undone, the coefficients get models that know the blocks around, and the same Huffman code is made again |
 | Stored | already compressed or encrypted data | as it is, or through the quick codec where a few percent can still be saved (many photographs) |
 
 Level -1 takes a shorter way: words, operands and samples as above, but everything except pictures and sound goes through a
@@ -33,7 +34,7 @@ both when packing and when unpacking.
 | At | Size | |
 |---:|---:|---|
 | 0 | 8 | signature `46 55 52 4C 1A 0D 0A`, format version `01` to `04` |
-| 8 | 4 | flags: 1 = encrypted |
+| 8 | 4 | flags: 1 = encrypted, 2 = keeps versions, see "Archives that keep versions" (version 4) |
 | 12 | 4 | rounds of the password function |
 | 16 | 8 | position of the index |
 | 24 | 8 | its size |
@@ -42,7 +43,8 @@ both when packing and when unpacking.
 | 56 | 8 | checksum of the 56 bytes before |
 | 64 | | payload of the groups, block after block, then the index |
 
-A new archive is written to a temporary file and renamed when it is complete, so there is never a half-written one.
+A new archive is written to a temporary file and renamed when it is complete, so there is never a half-written one. The same goes for an archive that
+is changed, unless it keeps versions.
 
 **Versions.** Furl reads all versions and writes the latest one, 4, since 1.5. Older versions of Furl say that such an archive was made by
 a newer one. Up to 1.4 an archive had the first version that could say all there was to say: version 2 (Furl 1.3) as soon as a
@@ -51,7 +53,8 @@ another order, allows larger groups, and packs long metadata in parts. Version 3
 was packed in a file had been opened, see "Streams that are made again". Everything else is the same in these three.
 
 Version 4 has all that version 3 has, and in front of the position of its payload every group has a byte that says for which *vintage* of the codecs
-its blocks were made: 0 for those of Furl up to 1.4, 1 for the current ones. Groups of an older archive stay as they are when it is changed, so
+its blocks were made: 0 for those of Furl up to 1.4, 1 for the current ones. Behind the size of its payload stands how many cuts that has: none but in
+archives that keep versions. Groups of an older archive stay as they are when it is changed, so
 both can stand next to each other.
 
 Checksums are 64 bits, not cryptographic (`base/hash.rs`); of those of the blocks the index keeps the lower 32. They cover
@@ -114,6 +117,50 @@ of far copies count in the same way, so contents can be copied from other groups
 bytes it restores, how many bytes it has inside the block, and which transforms were applied, in this order: 16 = UTF-16
 narrowed (then the size after that follows), 1 = reversed, 2 = words, 4 = repeats removed, 8 = operands taken out.
 
+## Archives that keep versions
+
+`archive/ledger.rs`, `archive/older.rs`; version 4 only
+
+Such an archive has a version of its contents for every snapshot that was made. Any of them can be opened, the latest one is what everybody sees who does not
+ask for another. It is not written once and for all, but grows in place, and so that nothing can go wrong with that it looks different behind its header:
+
+| At | Size | |
+|---:|---:|---|
+| 0 | 64 | header as above with flag 2, position and size of the index 4096. Nobody ever writes there again |
+| 4096 | 4096 | first page |
+| 8192 | 4096 | second page |
+| 12288 | | payloads of groups, and sheets, in any order |
+
+**Pages.** Eight bytes with the checksum of the rest, eight with a count, four with the size of what follows, then six numbers and lists: the end of the
+stream, the end of all that groups have in memory, the number of the next version, that of the next sheet, where the next data goes, and three shelves:
+versions, groups, fingerprints. A shelf says how many sheets there are on it, 24 at most, and for each its position, its size, its checksum (8 bytes), its number, and how
+large it was before it was packed. Of the two pages that one counts whose checksum is right and whose count is higher. A change writes everything new behind what the current page
+knows of, makes sure that the disk has it, and then writes the other page (count modulo 2 says which) with the next count. So the current state is always there, whatever happens
+to that page while it is being written. If the newer page is right but what it tells of is not, the older one still counts, but the archive is damaged, and Furl says so.
+
+**Sheets** are packed like half an index in version 2 and never change. No two in an archive ever have the same number, not even when one is gone.
+
+- *Versions:* how many, then for each: its number, the time when its files were listed, level, comment, numbers of files and folders, bytes in all files, in those that
+  were new or had changed, and that came into the archive for it, how many files could not be read, how many versions before it the one lies that its list is told as a difference
+  to (0: the list is complete), and the sheet with that list.
+- *Lists:* how many entries of the other version's list have gone, which (as gaps between them), then the new ones like the second half of an index. A list is in the order of the
+  stream; folders and empty files come before that, by name.
+- *Groups:* like the first half of an index, without what stands there in front of the groups. The first group of a sheet counts its place in memory from 0.
+- *Fingerprints:* how many, the gaps between them, their sizes, and of each the first 24 bytes of SHA-256. A fingerprint stands for a piece of a group, 64 KB on average, that is the
+  group's own from the first byte to the last, so that a later group can copy it. Pieces are cut at places that depend on the content alone, and at every multiple of
+  4 MB in a file (`cut_by()` in `earlier.rs`). Files below 64 KB have none.
+
+Whoever adds something writes it on a sheet of its own, together with what stands on the last sheets of that shelf if they have at most twice as much on them. So there are never many.
+
+**Groups** are as in all archives. Versions have them in common: a file that has not changed stays at its place in the stream, and a new version adds groups with nothing but
+what is new, which copy the rest from older ones. No place in the stream is used a second time. Payloads may lie anywhere, also in several pieces: the cuts of a group
+say from which byte of its payload on, as it is stored, it goes on at which position. Nothing may overlap, neither payloads nor sheets.
+
+**When versions go**, groups go that no other one needs. One that is needed in part only can be packed once more: it keeps its place in the stream, and what nobody needs is a
+hole. Far copies from there that nobody needs any more become holes as well. What lies at the end of the file then moves to where others have gone.
+
+Encryption seals payloads as always, sheets with their number and pages with their count as authenticated context.
+
 ## Blocks
 
 `archive/pieces.rs`, `archive/direct.rs` and `archive/thorough.rs` write them, `archive/decode.rs` reads them.
@@ -141,6 +188,25 @@ rests of literal runs, rests of lengths, literals, distance classes, and in the 
 they are. A token is a byte that says how many literals come, how long the copy is, and whether its distance is new or
 one of the last three (1, 4 and 8 in the beginning). Lists are plain, a single repeated byte, or coded with one to eight
 Huffman codes of up to 10 bits, where the byte before says which one to use; four streams are decoded side by side.
+
+**Photos** (codec 6; version 4 only). Parts of JPEG pictures (`codec/jpeg`), each a piece, one coded after the other by models that remember
+all before it. A part is some rows of units (MCUs) of a scan, from the byte with its first bit up to the one with the first bit of the next part;
+the head of the file is not in there but goes with other data. For every piece there is first
+
+- a byte: 0 the same head as before, 1 the same but for width, height and restart interval, which follow, 2 a head follows, 3 a head and the
+  scans of a picture that comes in several. A head has the number of components (+ 8 if their names follow each, + 16 if progressive), width,
+  height, restart interval, for each component its sampling factors and tables in two bytes, then the tables that are used: quantisation (0:
+  bytes, 1: words, 2 and more: quality 1 to 100 of the usual tables), Huffman codes (0: counts and symbols follow as in the file, 1 to 4: the
+  examples of the standard, 255: none).
+- a byte with flags: 1 the scan ends here, 2 bytes are filled up with ones, 4 the mark for the end of the picture follows, 8 to 32 how many bits
+  of the first byte belong to what comes before, 64 so many other bytes come behind it (a number, at most 15; pictures inside of other files take up a
+  multiple of 16 bytes, so that what follows stays in step). Then the first row and how many there are, those bits, the means (DC) of the
+  last blocks before, and the other bytes.
+
+After all of these come segments (3 bytes with the size, then the data) of about 48,000 symbols. They stand for the coefficients of one block after the other, in the order
+of the units: the number of the last one that is not zero, the inner ones, the edges (first row and column), the mean. Everything that is written in only one way
+in the file is made again from that; pictures that do it differently are not taken. Of a picture with several scans all coefficients are restored
+first, then all scans are written from them, with the heads between them as they were.
 
 **Stored** (codec 0). The bytes themselves.
 
@@ -235,7 +301,9 @@ that size, the remainder is noise and goes out as it is.
 | Sorted block | 16 MB |
 | LZ block | 4 MB |
 | Quick block | 1 MB |
+| Block of photos | 16 MB; 2^19 blocks of 8 x 8 for a picture with several scans |
 | Copy distance inside a lane | 1 GB |
+| Sheets on a shelf | 24 |
 | Path | 32,000 characters, no `..`, no characters Windows does not allow |
 
 A reader must treat every number in an archive as hostile. `Index::parse` checks ranges, sums and orders before anything is

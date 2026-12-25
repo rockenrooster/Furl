@@ -9,9 +9,14 @@ pub mod archive;
 #[doc(hidden)]
 pub mod base;
 #[doc(hidden)]
+pub mod card;
+#[doc(hidden)]
 pub mod codec;
 
 pub use api::*;
 pub use archive::create::{create, update};
+pub use archive::forget::forget;
 pub use archive::io::wildcard_match as matches;
-pub use archive::open;
+pub use archive::versions::snapshot;
+pub use archive::{open, open_version};
+pub use card::{Program as ProgramWithCard, allow as allow_card};

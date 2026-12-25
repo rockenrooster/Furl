@@ -30,6 +30,8 @@ pub struct Found {
     pub modified: u64,
     pub attributes: u32,
     pub folder: bool,
+    /// What an earlier version of the archive has of it: where that begins in the stream, and its size.
+    pub older: Option<(u64, u64)>,
 }
 
 /// The time as archives want it.
@@ -122,6 +124,7 @@ impl Scan<'_> {
                     modified: ticks(d.ftLastWriteTime),
                     attributes: d.dwFileAttributes,
                     folder: is_folder,
+                    older: None,
                 };
                 // links to folders are recorded as empty folders, not followed
                 let link = d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -204,6 +207,7 @@ pub fn scan(
             modified: ticks(d.ftLastWriteTime),
             attributes: d.dwFileAttributes,
             folder: is_folder,
+            older: None,
         };
         if !name.is_empty() {
             scan.note(&f);

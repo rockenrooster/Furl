@@ -375,7 +375,7 @@ fn inside(k: &Block, payload: &[u8], stream: &mut Bytes) -> Bytes {
     let n = k.content() as usize;
     match k.codec {
         Codec::Stored => payload.to_vec(),
-        Codec::Samples => Bytes::new(),
+        Codec::Samples | Codec::Photos => Bytes::new(),
         Codec::Sorted => unsort_block(payload),
         Codec::Dictionary => unpack_small(payload).unwrap_or_else(|| die("a good dictionary cannot be read", 1)),
         Codec::Quick => {

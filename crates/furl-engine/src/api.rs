@@ -392,6 +392,8 @@ pub struct CreateOptions {
     /// When there is a file with the archive's name in the end, it stays, and the archive gets a number:
     /// `Stats::archive`. Otherwise it is replaced.
     pub keep_existing: bool,
+    /// For archives that keep versions: reads all files, also those whose size and date are as before.
+    pub read_all: bool,
 }
 impl Default for CreateOptions {
     fn default() -> Self {
@@ -405,6 +407,7 @@ impl Default for CreateOptions {
             skip_unreadable: true,
             open_after: String::new(),
             keep_existing: false,
+            read_all: false,
         }
     }
 }
@@ -427,6 +430,8 @@ pub struct Stats {
     pub skipped: Vec<Skipped>,
     /// What was made or changed.
     pub archive: PathBuf,
+    /// If the archive keeps versions: the one that was added.
+    pub version: Option<Version>,
 }
 
 /// Adds, replaces and removes entries. What is not touched is not compressed again, except in 7z and TAR archives.
@@ -470,6 +475,26 @@ impl Entry {
     }
 }
 
+/// One of the versions that an archive keeps of its contents.
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+pub struct Version {
+    /// They are counted from 1 on, and no number is ever given to another one.
+    pub number: u32,
+    /// FILETIME, UTC: when its files were listed.
+    pub created: u64,
+    pub comment: String,
+    pub files: u32,
+    pub folders: u32,
+    /// Of all its files.
+    pub bytes: u64,
+    /// Of those that were new then or had changed.
+    pub read: u64,
+    /// What the archive had to take in for it.
+    pub added: u64,
+    /// Files that could not be read then.
+    pub left_out: u32,
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct MethodShare {
     /// For example "Text", "Executable", "Stored".
@@ -508,6 +533,10 @@ pub struct ArchiveInfo {
     pub created: u64,
     pub comment: String,
     pub methods: Vec<MethodShare>,
+    /// The versions that it keeps of its contents, from the oldest one on. Empty for all archives that do not.
+    pub versions: Vec<Version>,
+    /// The number of the one that everything else here and the entries are about.
+    pub version: u32,
 }
 impl Default for ArchiveInfo {
     fn default() -> Self {
@@ -530,6 +559,8 @@ impl Default for ArchiveInfo {
             created: 0,
             comment: String::new(),
             methods: Vec::new(),
+            versions: Vec::new(),
+            version: 0,
         }
     }
 }

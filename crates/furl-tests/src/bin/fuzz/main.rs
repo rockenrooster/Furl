@@ -3,7 +3,7 @@
 //! or report success when something is missing or wrong.
 //!
 //! ```text
-//! cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|formats] [--case N] [--from N]
+//! cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|versions|formats] [--case N] [--from N]
 //!            [--threads N] [--processors N] [--patience SECONDS] [--memory MB] [--folder PATH] [--keep] [--stay]
 //!
 //! --processors  stay on so many       --patience, --memory  what a case may take      --folder  where to work
@@ -12,6 +12,7 @@
 //! attacks   archives made by hand, one for every trick that came to mind, and a system that fails
 //! codecs    spoiled input for each decoder on its own, between pages that nobody may touch
 //! archives  random damage to the blocks, index, header and names of whole archives
+//! versions  the same for archives that keep versions, and the power fails while one is added or taken out
 //! formats   ZIP, TAR, GZIP and 7z files put together from random parts; FURL_WITHOUT_7ZIP=1 as for the tests
 //! ```
 //!
@@ -24,6 +25,7 @@ mod faults;
 mod formats;
 mod model;
 mod vandal;
+mod versions;
 mod watch;
 
 use std::process::exit;
@@ -36,8 +38,9 @@ use furl_engine::archive::io;
 use furl_engine::archive::program::{MARK, PLACE};
 use furl_engine::archive::read::KEEP_AT_MOST;
 use furl_engine::base::memory;
+use furl_engine::card::Program;
 use furl_tests::handmade::program;
-use furl_tests::{Content, Kind, Packer, Rng, SmallGroups, Wrap};
+use furl_tests::{Content, Kind, Mistake, Packer, Pretended, Rng, SmallGroups, Wrap};
 
 use desk::{Desk, Expected};
 use model::{Base, NewFile, honestly, make_base, unlikely, write};
@@ -75,7 +78,8 @@ fn bases(c: &mut Content, rng: &mut Rng) -> (Vec<Base>, usize) {
         of("programs, fast", 4, 700_000, &[Program], Fast),
         of("sound and pictures", 6, 400_000, &[Sound, Picture], Balanced),
         of("random", 6, 100_000, &[Random], Balanced),
-        of("photographs", 4, 1_200_000, &[Dense], Balanced),
+        of("dense", 4, 1_200_000, &[Dense], Balanced),
+        of("photographs", 6, 250_000, &[Photos], Maximum),
         of("repeats", 8, 200_000, &[Repeats, Zeros], Balanced),
         of("mixed", 20, 100_000, &all, Fast),
         of("mixed, smallest", 8, 150_000, &all, Maximum),
@@ -182,6 +186,13 @@ fn archives(seconds: f64) {
     run_cases("archives", seconds, |rng| {
         // what later groups need is kept, or restored again
         KEEP_AT_MOST.store(if rng.one_in(2) { 0 } else { u64::MAX }, Relaxed);
+        // sorted blocks go to a graphics card, one that may make mistakes
+        let mistakes = Mistake::ALL.into_iter().filter(|m| *m != Mistake::Late).collect::<Vec<_>>();
+        let how = rng.one_in(2).then(|| *rng.pick(&mistakes));
+        let _card = how.map(|how| Pretended::card(Some(how), 0, Program::GoesOn { note: None }));
+        if let Some(how) = how {
+            note(format!("with a card, mistake: {how:?}"));
+        }
         if rng.one_in(8) {
             note("an unlikely archive");
             memory::trim();
@@ -282,9 +293,10 @@ fn main() {
         }
     };
     stage("attacks", 0.0, &|_| attacks::run());
-    stage("codecs", 0.25, &codecs::run);
-    stage("archives", 0.5, &archives);
-    stage("formats", 0.25, &formats::run);
+    stage("codecs", 0.2, &codecs::run);
+    stage("archives", 0.4, &archives);
+    stage("versions", 0.2, &versions::run);
+    stage("formats", 0.2, &formats::run);
     let (failed, checks, seconds) = (watch::failures(), watch::checks(), start.elapsed().as_secs_f64());
     if failed != 0 {
         println!("{failed} of {checks} checks FAILED, {seconds:.1} s");

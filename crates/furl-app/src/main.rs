@@ -243,6 +243,9 @@ fn run() -> i32 {
     {
         return code;
     }
+    // the extractor never comes here, and so has nothing of that in it
+    let note = local_folder().map(|folder| folder.join("graphics card.txt"));
+    furl_engine::allow_card(furl_engine::ProgramWithCard::GoesOn { note });
     // for trying things out without touching the real ones
     let settings = take(&mut arguments, "--settings").map(PathBuf::from).or_else(Settings::default_file);
     let warp = arguments.iter().position(|a| a == "--warp").map(|i| arguments.remove(i));
