@@ -9,14 +9,14 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, FreeLibrary};
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 use windows_sys::Win32::System::LibraryLoader::*;
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW};
 use windows_sys::core::{GUID, s, w};
 
 use super::Receiver;
-use super::library::{KIND_MASK, LINK, wide_at};
+use super::library::{FILE, FOLDER, KIND_MASK, LINK, wide_at};
 use super::volumes::Volumes;
 use crate::archive::io::{self, File};
 use crate::base::heap;
@@ -195,8 +195,14 @@ struct Texts {
 }
 static TEXTS: OnceLock<Texts> = OnceLock::new();
 fn make_text(s: &str) -> Text {
-    let wide: Vec<u16> = s.encode_utf16().collect();
-    TEXTS.get().map_or(null_mut(), |t| unsafe { (t.make)(wide.as_ptr(), wide.len() as u32) })
+    let count = s.encode_utf16().count();
+    let Ok(len) = u32::try_from(count) else { return null_mut() };
+    let mut wide: Vec<u16> = Vec::new();
+    if heap::prepared(|| wide.try_reserve_exact(count)).is_err() {
+        return null_mut();
+    }
+    wide.extend(s.encode_utf16());
+    TEXTS.get().map_or(null_mut(), |t| unsafe { (t.make)(wide.as_ptr(), len) })
 }
 
 /// PROPVARIANT, as far as it is used here.
@@ -308,16 +314,16 @@ impl FileStream {
     }
     unsafe extern "system" fn seek(this: This, offset: i64, origin: u32, position: *mut u64) -> Status {
         let o = object::<Self, 0>(this);
-        let from = match origin {
-            0 => 0,
-            1 => o.at as i64,
-            2 => o.file.size() as i64,
+        let base = match origin {
+            0 => 0u64,
+            1 => o.at,
+            2 => o.file.size(),
             _ => return INVALID_FUNCTION,
         };
-        if offset < -from {
-            return NEGATIVE_SEEK;
-        }
-        o.at = (from + offset) as u64;
+        let Some(next) = base.checked_add_signed(offset) else {
+            return if offset < 0 { NEGATIVE_SEEK } else { INVALID_FUNCTION };
+        };
+        o.at = next;
         if !position.is_null() {
             *position = o.at;
         }
@@ -332,6 +338,9 @@ struct Password {
 }
 impl Password {
     unsafe fn give(&self, out: *mut Text) -> Status {
+        if out.is_null() {
+            return E_ABORT;
+        }
         self.asked.store(true, Ordering::Relaxed);
         *out = null_mut();
         if self.text.is_empty() {
@@ -416,7 +425,9 @@ impl Opening {
         })
     }
     unsafe extern "system" fn ask(this: This, out: *mut Text) -> Status {
-        object::<Self, 2>(this).password.give(out)
+        let o = object::<Self, 2>(this);
+        let trouble = o.trouble.clone();
+        trouble.guard(|| Ok(o.password.give(out)))
     }
 }
 
@@ -460,7 +471,7 @@ impl Extraction {
         let trouble = o.trouble.clone();
         trouble.guard(|| {
             o.current = None;
-            if mode > 1 {
+            if !matches!(mode, 0 | 1) {
                 return Ok(S_OK); // passed over on the way to something else
             }
             (*o.receiver).begin(index)?;
@@ -502,7 +513,9 @@ impl Extraction {
         })
     }
     unsafe extern "system" fn ask(this: This, out: *mut Text) -> Status {
-        object::<Self, 1>(this).password.give(out)
+        let o = object::<Self, 1>(this);
+        let trouble = o.trouble.clone();
+        trouble.guard(|| Ok(o.password.give(out)))
     }
 }
 
@@ -665,7 +678,7 @@ impl SevenZip {
         if HIDDEN.load(Ordering::Relaxed) {
             return None;
         }
-        LIBRARY.get_or_init(|| [own_folder(), installed_at()].into_iter().flatten().find_map(Self::load)).as_ref()
+        LIBRARY.get_or_init(|| [installed_at(), own_folder()].into_iter().flatten().find_map(Self::load)).as_ref()
     }
     /// For tests: from now on there is none.
     pub fn hide() {
@@ -677,8 +690,12 @@ impl SevenZip {
         unsafe {
             let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
             let module = LoadLibraryExW(name.as_ptr(), null_mut(), flags);
+            if module.is_null() {
+                return None;
+            }
             let texts = LoadLibraryExW(w!("oleaut32.dll"), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
-            if module.is_null() || texts.is_null() {
+            if texts.is_null() {
+                FreeLibrary(module);
                 return None;
             }
             type Any = unsafe extern "system" fn() -> isize;
@@ -687,7 +704,10 @@ impl SevenZip {
                 size: transmute::<Any, _>(GetProcAddress(texts, s!("SysStringLen")).unwrap()),
                 free: transmute::<Any, _>(GetProcAddress(texts, s!("SysFreeString")).unwrap()),
             });
-            let create = GetProcAddress(module, s!("CreateObject"))?;
+            let Some(create) = GetProcAddress(module, s!("CreateObject")) else {
+                FreeLibrary(module);
+                return None;
+            };
             Some(Self { create: transmute::<Any, CreateObject>(create) })
         }
     }
@@ -763,12 +783,15 @@ impl SevenZip {
         for i in 0..count {
             let attributes = property(i, ATTRIBUTES).number().unwrap_or(0) as u32;
             let mode = property(i, UNIX_MODE).number().map_or(attributes >> 16, |mode| mode as u32);
+            let kind = mode & KIND_MASK;
+            let special = kind != 0 && kind != FILE && kind != FOLDER;
             items.push(Item {
                 name: property(i, PATH).text(),
                 folder: property(i, IS_FOLDER).yes(),
                 // some entries only say that a file has to go
                 link: !property(i, LINK_TO).text().is_empty()
-                    || mode & KIND_MASK == LINK
+                    || kind == LINK
+                    || special
                     || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
                     || property(i, REMOVES).yes(),
                 encrypted: property(i, ENCRYPTED).yes(),

@@ -19,10 +19,28 @@ impl Volumes {
     /// All of them that lie next to the first one.
     pub fn open(path: &Path) -> Result<Self> {
         let mut v = Self::single(path)?;
-        let mut n = 2;
-        while is_first(path) && n < 1000 {
+        const MAX_VOLUMES: u32 = 100_000;
+        let mut n = 2u32;
+        while is_first(path) {
+            if n > MAX_VOLUMES {
+                return Err(crate::Error::new(
+                    Errc::InvalidArgument,
+                    "This archive has too many volumes.",
+                    path,
+                ));
+            }
             match File::open(&path.with_extension(format!("{n:03}"))) {
-                Err(e) if e.code == Errc::NotFound => break,
+                Err(e) if e.code == Errc::NotFound => {
+                    let next = path.with_extension(format!("{:03}", n + 1));
+                    if next.exists() {
+                        return Err(crate::Error::new(
+                            Errc::NotFound,
+                            format!("Volume {n:03} is missing."),
+                            path.with_extension(format!("{n:03}")),
+                        ));
+                    }
+                    break;
+                }
                 file => v.add(file?)?,
             }
             n += 1;

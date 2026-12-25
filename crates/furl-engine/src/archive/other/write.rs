@@ -439,9 +439,9 @@ pub fn write(mut task: Task) -> Res<Written> {
         let zip = ZipWriter::new(new.file(), task.options.level, task.status, task.stop);
         let mut comment = task.comment.as_ref().unwrap_or(&task.options.comment).clone().into_bytes();
         if let Some((listed, going)) = &listed {
-            let old = File::open(task.target)?;
-            let directory = ZipDirectory::read(&old)
-                .ok_or_else(|| Error::new(Errc::Unsupported, "This ZIP archive cannot be changed.", task.target))?;
+            let Some((old, directory)) = listed.kind.zip_parts() else {
+                return Err(Error::new(Errc::Unsupported, "This ZIP archive cannot be changed.", task.target).into());
+            };
             if task.comment.is_none() {
                 comment = directory.comment.clone();
             }
@@ -457,7 +457,7 @@ pub fn write(mut task: Task) -> Res<Written> {
                     Belongs::ReplacedBy(_) => false,
                 };
                 if stays {
-                    zip.copy(&old, e, directory.record(e), true)?;
+                    zip.copy(old, e, directory.record(e), true)?;
                 }
             }
         }

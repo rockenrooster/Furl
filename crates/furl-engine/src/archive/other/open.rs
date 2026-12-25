@@ -40,6 +40,12 @@ impl Other {
     pub fn items_in_zip(&self) -> Option<&[Belongs]> {
         if let Other::Zip(a) = self { Some(&a.catalog.belongs) } else { None }
     }
+    pub fn zip_parts(&self) -> Option<(&File, &ZipDirectory)> {
+        match self {
+            Other::Zip(z) => Some((&z.file, &z.directory)),
+            _ => None,
+        }
+    }
     /// Goes through the items that are `wanted` (one flag for each), folders among them, in the order of the archive.
     pub fn walk(&self, list: &Listing, wanted: &[bool], receiver: &mut dyn Receiver, stop: &StopToken) -> Res {
         match self {
@@ -75,7 +81,6 @@ fn other<K>(c: Contents<K>, which: fn(K) -> Other) -> Contents<Other> {
 
 pub fn open(path: &Path, password: &str, stop: &StopToken) -> Res<Contents<Other>> {
     let file = File::open(path)?;
-    let seven = SevenZip::get();
     let mut head = [0; 6];
     // programs that unpack themselves are what lies in them
     file.read_at(archive_behind(&file)?.map_or(0, |b| b.start), &mut head)?;
@@ -86,7 +91,7 @@ pub fn open(path: &Path, password: &str, stop: &StopToken) -> Res<Contents<Other
         // Windows itself packs large files in a way that its own library cannot unpack
         let known = |method: u16| matches!(method, 0 | 8 | 9 | 12 | 14 | 93 | 95 | 99);
         rare = directory.entries.iter().any(|e| !known(directory.record(e).method()));
-        if !rare || seven.is_none() {
+        if !rare || SevenZip::get().is_none() {
             return Ok(other(zip_archive::open(path, file, directory, password, stop)?, Other::Zip));
         }
     }
@@ -94,7 +99,7 @@ pub fn open(path: &Path, password: &str, stop: &StopToken) -> Res<Contents<Other
     // 7-Zip knows its own archives and RAR best, and unpacks them with several threads.
     let first = rare || head == *b"7z\xbc\xaf\x27\x1c" || head == *b"Rar!\x1a\x07";
     let borrow = |library| Ok(other(borrowed::open(library, path, password, stop)?, Other::Borrowed));
-    if first && let Some(library) = seven {
+    if first && let Some(library) = SevenZip::get() {
         match borrow(library) {
             Err(Fault::Error(e)) if matches!(e.code, Errc::NotAnArchive | Errc::Unsupported) => {}
             done => return done,
@@ -107,13 +112,13 @@ pub fn open(path: &Path, password: &str, stop: &StopToken) -> Res<Contents<Other
     let perhaps = matches!(why.code, Errc::Corrupt | Errc::Unsupported | Errc::NotAnArchive);
     // of GZIP 7-Zip only knows what the last bytes say, and when they are damaged that can be anything
     let is_gzip = head.starts_with(b"\x1f\x8b");
-    match seven {
-        Some(library) if !first && perhaps && !is_gzip => match borrow(library) {
+    match if !first && perhaps && !is_gzip { SevenZip::get() } else { None } {
+        Some(library) => match borrow(library) {
             Err(Fault::Error(e)) if !matches!(e.code, Errc::PasswordRequired | Errc::WrongPassword) => {
                 Err(Fault::Error(why))
             }
             done => done,
         },
-        _ => Err(Fault::Error(why)),
+        None => Err(Fault::Error(why)),
     }
 }

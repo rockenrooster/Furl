@@ -18,8 +18,8 @@ pub struct ZipArchive {
     pub catalog: Catalog,
     path: PathBuf,
     password: String,
-    file: File,
-    directory: ZipDirectory,
+    pub(crate) file: File,
+    pub(crate) directory: ZipDirectory,
     /// By entry.
     facts: Vec<ZipFacts>,
     /// By item.
@@ -103,8 +103,11 @@ impl ZipArchive {
         job.pool.each(readers, Priority::Normal, |_| {
             let mut r = Reader::open(&self.path, &self.password, job.stop, Manner::default())?;
             for (entry, taken) in taken.iter().enumerate() {
-                if !r.next()? {
-                    return Err(Fault::Damaged);
+                match r.next() {
+                    Ok(true) => {}
+                    Ok(false) => return Err(Fault::Damaged),
+                    Err(Fault::Error(e)) if matches!(e.code, Errc::Corrupt | Errc::Unsupported) => return Ok(()),
+                    Err(fault) => return Err(fault),
                 }
                 let Some(&i) = wanted.get(&(entry as u32)) else { continue };
                 if taken.swap(true, Ordering::Relaxed) {
@@ -130,8 +133,8 @@ impl ZipArchive {
                     Ok(()) => outcome.close(i, got == size && (got != 0 || limit.is_some()))?,
                     Err(Fault::Error(e)) => {
                         match e.code {
-                            Errc::Unsupported => outcome.refuse(i, *e)?,
-                            Errc::Corrupt | Errc::WrongPassword => outcome.close(i, false)?,
+                            Errc::Unsupported | Errc::WrongPassword => outcome.refuse(i, *e)?,
+                            Errc::Corrupt => outcome.close(i, false)?,
                             _ => return Err(Fault::Error(e)),
                         }
                         if r.is_lost() {

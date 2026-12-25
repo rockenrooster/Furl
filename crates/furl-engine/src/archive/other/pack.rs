@@ -72,6 +72,15 @@ struct Collected {
 // Used by one thread at a time.
 unsafe impl Send for Written {}
 unsafe extern "C" fn collect(_: *mut Handle, this: *mut c_void, data: *const c_void, n: usize) -> i64 {
+    if n == 0 {
+        return 0;
+    }
+    if data.is_null() {
+        return -1;
+    }
+    let Ok(ret) = i64::try_from(n) else {
+        return -1;
+    };
     let out = &mut *this.cast::<Collected>();
     // nothing unwinds through the library
     if n > out.data.capacity() - out.data.len() && heap::prepared(|| out.data.try_reserve(n)).is_err() {
@@ -79,7 +88,7 @@ unsafe extern "C" fn collect(_: *mut Handle, this: *mut c_void, data: *const c_v
         return -1;
     }
     out.data.extend_from_slice(core::slice::from_raw_parts(data.cast(), n));
-    n as i64
+    ret
 }
 impl Written {
     pub fn new() -> Res<Self> {

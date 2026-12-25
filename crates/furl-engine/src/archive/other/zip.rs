@@ -447,9 +447,9 @@ pub fn headers_agree(file: &File, entry: &ZipEntry, record: Record) -> Res<bool>
     if u16_at(&l, 6) & 8 != 0 {
         return Ok(true); // checksum and sizes follow behind the data
     }
-    Ok([0, 4, 8].iter().all(|i| {
+    Ok([0, 4, 8].iter().all(|&i| {
         let (x, y) = (u32_at(&l, 14 + i), u32_at(c, 16 + i));
-        x == y || x == FULL || y == FULL // all bits set: the number stands elsewhere
+        x == y || (i != 0 && (x == FULL || y == FULL)) // all bits set: the size stands elsewhere
     }))
 }
 

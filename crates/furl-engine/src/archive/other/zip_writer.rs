@@ -204,6 +204,8 @@ impl<'a> ZipWriter<'a> {
             b.0[place..place + 4].copy_from_slice(&v.to_le_bytes());
         }
         if !large.0.is_empty() {
+            let needed = u16::from_le_bytes([b.0[6], b.0[7]]).max(45);
+            b.0[6..8].copy_from_slice(&needed.to_le_bytes());
             b.field(LARGE, &large.0);
         }
         let extra = u16::try_from(b.0.len() - begin).map_err(|_| Fault::Damaged)?;

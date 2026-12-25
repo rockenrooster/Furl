@@ -84,16 +84,33 @@ pub fn password_bytes(password: &str) -> Vec<Vec<u8>> {
     for code_page in [ansi, CP_UTF8, oem] {
         let mut s = password.as_bytes().to_vec();
         if code_page != CP_UTF8 {
+            if wide.len() > (i32::MAX / 4) as usize {
+                continue;
+            }
+            let forbids_best_fit = matches!(code_page, 42 | 50220..=50229 | 54936 | 57002..=57011 | 65000);
             s = vec![0; wide.len() * 4];
             let (n, room, mut lossy) = (wide.len() as i32, s.len() as i32, 0);
             let n = unsafe {
-                let (flags, to) = (WC_NO_BEST_FIT_CHARS, s.as_mut_ptr());
-                WideCharToMultiByte(code_page, flags, wide.as_ptr(), n, to, room, null(), &mut lossy)
+                let to = s.as_mut_ptr();
+                if forbids_best_fit {
+                    WideCharToMultiByte(code_page, 0, wide.as_ptr(), n, to, room, null(), null_mut())
+                } else {
+                    WideCharToMultiByte(code_page, WC_NO_BEST_FIT_CHARS, wide.as_ptr(), n, to, room, null(), &mut lossy)
+                }
             };
             if n <= 0 || lossy != 0 {
                 continue;
             }
             s.truncate(n as usize);
+            if forbids_best_fit {
+                let mut back = vec![0u16; wide.len() + 1];
+                let got = unsafe {
+                    MultiByteToWideChar(code_page, 0, s.as_ptr(), n, back.as_mut_ptr(), back.len() as i32)
+                };
+                if got <= 0 || &back[..got as usize] != wide.as_slice() {
+                    continue;
+                }
+            }
         }
         if !ways.contains(&s) {
             ways.push(s);
@@ -396,17 +413,19 @@ unsafe extern "C" fn read(_: *mut Handle, this: *mut c_void, data: *mut *const c
 }
 unsafe extern "C" fn seek(_: *mut Handle, this: *mut c_void, offset: i64, whence: c_int) -> i64 {
     let input = &(*this.cast::<Source>()).input;
-    let from = match whence {
-        0 => 0,
-        1 => input.at.load(Ordering::Relaxed) as i64,
-        _ => input.file.size() as i64,
+    let base = match whence {
+        0 => 0u64,
+        1 => input.at.load(Ordering::Relaxed),
+        2 => input.file.size(),
+        _ => return FATAL.into(),
     };
+    const MAX_POS: u64 = 1 << 60;
     // before the beginning is an error, behind the end is not: nothing is there to be read
-    if offset < -from || offset > 1 << 60 {
+    let Some(next) = base.checked_add_signed(offset).filter(|&p| p <= MAX_POS) else {
         return FATAL.into();
-    }
-    input.at.store((from + offset) as u64, Ordering::Relaxed);
-    from + offset
+    };
+    input.at.store(next, Ordering::Relaxed);
+    next as i64
 }
 unsafe extern "C" fn skip(_: *mut Handle, this: *mut c_void, n: i64) -> i64 {
     let input = &(*this.cast::<Source>()).input;
@@ -752,8 +771,10 @@ impl Reader {
             if seconds <= -UNTIL_1970 || seconds > 900_000_000_000 {
                 return 0;
             }
-            let parts = i64::from((self.lib.entry_mtime_nsec)(self.entry) / 100);
-            ((seconds + UNTIL_1970) * 10_000_000 + parts) as u64
+            let nsec = (self.lib.entry_mtime_nsec)(self.entry).clamp(0, 999_999_999);
+            let parts = i64::from(nsec / 100);
+            let total = (seconds + UNTIL_1970) * 10_000_000 + parts;
+            if total < 0 { 0 } else { total as u64 }
         }
     }
     /// Read-only, hidden, system.
@@ -767,7 +788,7 @@ impl Reader {
     }
     /// Where it begins in what is packed as a whole; after the last one: where all of them end.
     pub fn begin(&self) -> u64 {
-        unsafe { (self.lib.read_header_position)(self.a) as u64 }
+        unsafe { (self.lib.read_header_position)(self.a) }.max(0) as u64
     }
 
     /// The content of the entry, piece by piece and without gaps, as long as `take(offset, data)` returns true. When it

@@ -7,7 +7,7 @@ use super::catalog::{Belongs, Catalog, Handover, Outcome, Parcel, SMALL, name_wi
 use super::reader::{Manner, Reader, tidy_name};
 use super::volumes::Volumes;
 use crate::archive::contents::{Contents, Kind, Listing, Request};
-use crate::archive::index::Item;
+use crate::archive::index::{Item, MOST_RAW};
 use crate::archive::io::File;
 use crate::base::heap::{self, Roomy, RoomyTable};
 use crate::base::{Fault, Res};
@@ -92,6 +92,7 @@ fn read_list(path: &Path, password: &str, stop: &StopToken, no_directory: bool, 
     // For further names of the same file: the entry, and the one that its content comes with; links have none.
     let mut by_name: HashMap<String, (u32, Option<u32>)> = HashMap::new();
     let mut checked = false;
+    let mut monotonic = true;
     while next_of_damaged(&mut r, !a.sizes.is_empty(), &mut a.damage)? {
         let encrypted = r.is_encrypted();
         info.encrypted |= encrypted;
@@ -143,7 +144,13 @@ fn read_list(path: &Path, password: &str, stop: &StopToken, no_directory: bool, 
                 Some(size) => item.size = size,
                 // nobody knows before everything has been unpacked
                 None => r.content(|at, data| {
-                    item.size = at + data.len() as u64;
+                    let Some(next) = at.checked_add(data.len() as u64) else {
+                        return Err(Fault::Damaged);
+                    };
+                    if next > MOST_RAW {
+                        return Err(Fault::Damaged);
+                    }
+                    item.size = next;
                     Ok(true)
                 })?,
             }
@@ -153,8 +160,12 @@ fn read_list(path: &Path, password: &str, stop: &StopToken, no_directory: bool, 
                 r.content(|_, _| Ok(false))?;
             }
         }
+        let pos = r.begin();
+        if a.begins.last().is_some_and(|&prev| pos < prev) {
+            monotonic = false;
+        }
         a.sizes.add(item.size);
-        a.begins.add(r.begin());
+        a.begins.add(pos);
         // in TAR archives a backslash is a letter like any other
         a.catalog.add(&name, !is_tar(r.format()), item, 0)?;
     }
@@ -176,8 +187,8 @@ fn read_list(path: &Path, password: &str, stop: &StopToken, no_directory: bool, 
     info.has_checksums = r.has_checksums();
     // TAR archives are copied as they are. Of 7z only files and folders are. A ZIP file that comes here has peculiarities,
     // see `ZipDirectory::read()`.
-    info.can_change =
-        is_tar(info.format) || (info.format == Format::SevenZip && a.links.is_empty() && a.twins.is_empty());
+    info.can_change = monotonic
+        && (is_tar(info.format) || (info.format == Format::SevenZip && a.links.is_empty() && a.twins.is_empty()));
     if no_directory && info.format == Format::Zip && !r.is_packed() && a.damage.is_none() {
         a.damage = corrupt();
     }
@@ -250,7 +261,10 @@ impl WindowsArchive {
                     }
                     return Err(refuse("Something follows behind the end of this archive, so it cannot be changed."));
                 }
-                let up_to = |end: u64| (end - at).min(data.len() as u64) as usize;
+                let up_to = |end: u64| end.saturating_sub(at).min(data.len() as u64) as usize;
+                if self.begins[e + 1] < at {
+                    return Err(Fault::Damaged);
+                }
                 let mut n = up_to(self.begins[e + 1]);
                 if at < until {
                     n = n.min(up_to(until));
@@ -273,7 +287,9 @@ impl WindowsArchive {
                             put(&header)?;
                         }
                         if b"gxXKLNVA".contains(&kind) {
-                            let size = tar_size(header[124..136].try_into().unwrap());
+                            let Some(size) = tar_size(header[124..136].try_into().unwrap()) else {
+                                return Err(Fault::Damaged);
+                            };
                             let size = size.checked_next_multiple_of(TAR_BLOCK as u64).unwrap_or(u64::MAX);
                             until = (at + n as u64).saturating_add(size);
                             look = until;
@@ -437,11 +453,14 @@ impl WindowsArchive {
     }
 }
 /// Digits, or a binary number with a mark in front.
-fn tar_size(field: [u8; 12]) -> u64 {
+fn tar_size(field: [u8; 12]) -> Option<u64> {
     if field[0] & 0x80 != 0 {
-        return field.iter().enumerate().fold(0, |n, (i, &b)| n << 8 | u64::from(if i == 0 { b & 0x7f } else { b }));
+        if field[0] & 0x40 != 0 || field[0] != 0x80 || field[1..4] != [0, 0, 0] {
+            return None;
+        }
+        return Some(field[4..].iter().fold(0u64, |n, &b| n << 8 | u64::from(b)));
     }
-    field.iter().filter(|b| (b'0'..=b'7').contains(b)).fold(0, |n, b| n * 8 + u64::from(b - b'0'))
+    Some(field.iter().filter(|b| (b'0'..=b'7').contains(b)).fold(0, |n, b| n * 8 + u64::from(b - b'0')))
 }
 
 impl Kind for WindowsArchive {
@@ -479,8 +498,10 @@ impl Kind for WindowsArchive {
 mod tests {
     #[test]
     fn sizes_in_tar_headers() {
-        assert_eq!(super::tar_size(*b"00000001750\0"), 0o1750);
-        assert_eq!(super::tar_size(*b" 17 \0\0\0\0\0\0\0\0"), 0o17);
-        assert_eq!(super::tar_size([0x80, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2]), (1 << 32) + 2);
+        assert_eq!(super::tar_size(*b"00000001750\0"), Some(0o1750));
+        assert_eq!(super::tar_size(*b" 17 \0\0\0\0\0\0\0\0"), Some(0o17));
+        assert_eq!(super::tar_size([0x80, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2]), Some((1 << 32) + 2));
+        assert_eq!(super::tar_size([0xc0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]), None);
+        assert_eq!(super::tar_size([0x80, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), None);
     }
 }
