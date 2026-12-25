@@ -9,6 +9,10 @@ rustflags = [
     "-C", "link-arg=/STACK:0x100000,0x20000",
 ]
 
+# The C library is that of the system. build-linux.sh makes the program that people get, for old ones as well.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=x86-64-v3"]
+
 [alias]
 sizes = ["build", "-q", "--profile", "sizes", "--config", "target.x86_64-pc-windows-msvc.linker='rust-lld'"]
 fuzz = "run -q -p furl-tests --features fuzz --profile quick --bin fuzz --"

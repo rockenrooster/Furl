@@ -1,15 +1,11 @@
-//! ZIP files. Windows' library can write them as well, but only with one thread, and it cannot change them.
-
-use windows_sys::Win32::Foundation::FILETIME;
-use windows_sys::Win32::Globalization::CP_UTF8;
-use windows_sys::Win32::Storage::FileSystem::*;
-use windows_sys::Win32::System::WindowsProgramming::DosDateTimeToFileTime;
-
+//! ZIP files. The system's library can write them as well, but only with one thread, and it cannot change them.
 use super::library::{FOLDER, KIND_MASK, LINK};
-use super::reader::{decoded, old_code_pages};
+use super::reader::from_utf8;
 use crate::StopToken;
-use crate::archive::io::File;
+use crate::archive::attributes::{self, A_FILE, HIDDEN, READ_ONLY, SYSTEM, from_mode};
+use crate::archive::io::{File, HAS_LINKS, HAS_MODES};
 use crate::base::heap::{self, Roomy};
+use crate::base::system::{decoded, from_local_time, old_code_pages};
 use crate::base::{Fault, Res};
 use crate::codec::deflate::{BitSource, Inflater, Portions};
 
@@ -266,6 +262,7 @@ impl ZipDirectory {
 pub struct ZipFacts {
     pub name: String,
     pub folder: bool,
+    /// One that cannot be extracted here.
     pub link: bool,
     pub encrypted: bool,
     /// `unpack()` can deal with it.
@@ -283,7 +280,7 @@ impl ZipFacts {
         // Old programs did not say what names are written in. If they can be UTF-8, that is what they are.
         let mut name = String::from_utf8_lossy(raw).into_owned();
         if flags & UTF8_NAMES == 0 {
-            let mut known = decoded(raw, CP_UTF8);
+            let mut known = from_utf8(raw);
             // some kept the old name for old programs, and put the right one beside it
             if let Some([1, rest @ ..]) = extra_field(extra, UNICODE_NAME)
                 && let Some((crc, better)) = rest.split_first_chunk::<4>()
@@ -296,20 +293,23 @@ impl ZipFacts {
         }
         let unix_like = made_by == 3 || made_by == 19;
         let kind = if unix_like { outside >> 16 & KIND_MASK } else { 0 };
-        const KEEP: u32 = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+        const KEEP: u32 = READ_ONLY | HIDDEN | SYSTEM;
+        // some only say who may do what with it
+        let mode = outside >> 16 | if kind == 0 { A_FILE } else { 0 };
+        let of_unix = if HAS_MODES && outside >> 16 != 0 { from_mode(mode).unwrap_or(0) } else { 0 };
         let encrypted = flags & 1 != 0;
         Self {
             folder: name.ends_with(['/', '\\'])
                 || kind == FOLDER
-                || (!unix_like && outside & FILE_ATTRIBUTE_DIRECTORY != 0 && entry.size == 0),
+                || (!unix_like && outside & attributes::FOLDER != 0 && entry.size == 0),
             name,
-            link: kind == LINK,
+            link: kind == LINK && !HAS_LINKS,
             encrypted,
             plain: !encrypted
                 && flags & 0x20 == 0
                 && (matches!(method, 8 | 9) || (method == 0 && entry.packed == entry.size)),
             modified: modified(p, extra),
-            attributes: if unix_like { 0 } else { outside & KEEP },
+            attributes: if unix_like { of_unix } else { outside & KEEP },
             crc: record.crc(),
         }
     }
@@ -327,12 +327,48 @@ fn modified(record: &[u8], extra: &[u8]) -> u64 {
     {
         return ((i64::from(u32_at(t, 1) as i32) + 11_644_473_600) * 10_000_000) as u64;
     }
-    let (mut local, mut utc) = (FILETIME::default(), FILETIME::default());
-    let good = unsafe {
-        DosDateTimeToFileTime(u16_at(record, 14), u16_at(record, 12), &mut local) != 0
-            && LocalFileTimeToFileTime(&local, &mut utc) != 0
-    };
-    if good { u64::from(utc.dwHighDateTime) << 32 | u64::from(utc.dwLowDateTime) } else { 0 }
+    from_dos(u16_at(record, 14), u16_at(record, 12)).and_then(from_local_time).unwrap_or(0)
+}
+
+// The date and time of DOS, in years from 1980 to 2107 and steps of two seconds. FILETIME counts steps of 100 ns from 1601 on.
+const SECOND: u64 = 10_000_000;
+const DAY: u64 = 86_400 * SECOND;
+/// Days from March 1st of the year 0 on, so that February comes last.
+const fn days_until(year: u64, month: u64, day: u64) -> u64 {
+    let (y, m) = if month < 3 { (year - 1, month + 9) } else { (year, month - 3) };
+    365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 1
+}
+const IN_1601: u64 = days_until(1601, 1, 1);
+/// Nothing if there is no such day or time.
+fn from_dos(date: u16, time: u16) -> Option<u64> {
+    let (date, time) = (u64::from(date), u64::from(time));
+    let (year, month, day) = (1980 + (date >> 9), date >> 5 & 15, date & 31);
+    let (hour, minute, second) = (time >> 11, time >> 5 & 63, (time & 31) * 2);
+    let next = if month < 12 { (year, month + 1) } else { (year + 1, 1) };
+    let there = (1..=12).contains(&month)
+        && day != 0
+        && days_until(year, month, 1) + day <= days_until(next.0, next.1, 1)
+        && hour < 24
+        && minute < 60
+        && second < 60;
+    there.then(|| (days_until(year, month, day) - IN_1601) * DAY + (hour * 3600 + minute * 60 + second) * SECOND)
+}
+/// Date and time. What lies between two steps becomes the later one, as Windows does it.
+pub fn to_dos(t: u64) -> Option<(u16, u16)> {
+    let t = t.checked_add(2 * SECOND - 1)?;
+    let (days, seconds) = (t / DAY, t % DAY / SECOND);
+    // the year begins with March for this, and a guess is at most one too high
+    let days = days + IN_1601;
+    let mut y = (days * 400 + 591) / 146_097 + 1;
+    while days_until(y, 3, 1) > days {
+        y -= 1;
+    }
+    let rest = days - days_until(y, 3, 1);
+    let m = (5 * rest + 2) / 153;
+    let day = rest - (153 * m + 2) / 5 + 1;
+    let (year, month) = if m < 10 { (y, m + 3) } else { (y + 1, m - 9) };
+    let date = year.checked_sub(1980).filter(|y| *y < 128)? << 9 | month << 5 | day;
+    Some((date as u16, (seconds / 3600 << 11 | seconds / 60 % 60 << 5 | seconds % 60 / 2) as u16))
 }
 
 const STEP: usize = 256 << 10;
@@ -456,6 +492,51 @@ pub fn headers_agree(file: &File, entry: &ZipEntry, record: Record) -> Res<bool>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_of_dos() {
+        let days = |y, m, d| days_until(y, m, d) - IN_1601;
+        assert_eq!((days(1601, 1, 2), days(1970, 1, 1), days(2000, 3, 1) - days(2000, 2, 28)), (1, 134_774, 2));
+        let time = |y, m, d, seconds: u64| days(y, m, d) * DAY + seconds * SECOND;
+        let packed = |y: u16, m: u16, d: u16| (y - 1980) << 9 | m << 5 | d;
+        assert_eq!(to_dos(time(2026, 12, 25, 3661)), Some((packed(2026, 12, 25), 1 << 11 | 1 << 5 | 1)));
+        assert_eq!(to_dos(time(2027, 12, 31, 86399)), Some((packed(2028, 1, 1), 0)));
+        assert_eq!((to_dos(time(1979, 12, 31, 0)), to_dos(time(2108, 1, 1, 0)), to_dos(u64::MAX)), (None, None, None));
+        assert_eq!(from_dos(packed(2024, 2, 29), 0), Some(time(2024, 2, 29, 0)));
+        for bad in
+            [packed(2023, 2, 29), packed(2023, 13, 1), packed(2023, 0, 1), packed(2023, 4, 31), packed(2023, 4, 0)]
+        {
+            assert_eq!(from_dos(bad, 0), None);
+        }
+        assert_eq!((from_dos(packed(2023, 1, 1), 24 << 11), from_dos(packed(2023, 1, 1), 30)), (None, None));
+        for date in (0..=u16::MAX).filter(|d| from_dos(*d, 0).is_some()) {
+            let clock = date.wrapping_mul(40_503);
+            if let Some(t) = from_dos(date, clock) {
+                assert_eq!(to_dos(t), Some((date, clock)));
+                assert_eq!(to_dos(t - 1), Some((date, clock)));
+            }
+        }
+    }
+    /// What Windows says is what ZIP files have had since the beginning.
+    #[cfg(windows)]
+    #[test]
+    fn dates_as_windows_has_them() {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::WindowsProgramming::{DosDateTimeToFileTime, FileTimeToDosDateTime};
+        let mut n = 1u64;
+        for _ in 0..1_000_000 {
+            n = n.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+            let (date, time, mut t) = ((n >> 40) as u16, (n >> 24) as u16, FILETIME::default());
+            let good = unsafe { DosDateTimeToFileTime(date, time, &mut t) } != 0;
+            let theirs = good.then_some(u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime));
+            assert_eq!(from_dos(date, time), theirs, "{date:x} {time:x}");
+            let some = n >> 5; // until about 3400
+            let t = FILETIME { dwLowDateTime: some as u32, dwHighDateTime: (some >> 32) as u32 };
+            let (mut date, mut time) = (0, 0);
+            let good = unsafe { FileTimeToDosDateTime(&t, &mut date, &mut time) } != 0;
+            assert_eq!(to_dos(some), good.then_some((date, time)), "{some}");
+        }
+    }
 
     #[test]
     fn checksum() {

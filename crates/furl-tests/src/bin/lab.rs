@@ -34,14 +34,14 @@ use furl_engine::base::Buffer;
 use furl_engine::base::pool::{Pool, Priority};
 use furl_engine::codec::samples::{self, Shape};
 use furl_engine::codec::{Vintage, bwt, lz, quick, runs};
-use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
-use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+use furl_tests::system::stay_on;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Test {
     Runs,
     Sorted,
-    Lz(lz::Effort),
+    /// How the blocks are searched, and the whole stream.
+    Lz(lz::Effort, lz::Effort),
     Quick,
     Samples,
 }
@@ -49,9 +49,11 @@ fn test_of(name: &str) -> Test {
     match name.split('.').next().unwrap() {
         "runs" => Test::Runs,
         "sorted" => Test::Sorted,
-        "lz1" => Test::Lz(lz::Effort::Quick),
-        "lz2" => Test::Lz(lz::Effort::Normal),
-        "lz3" => Test::Lz(lz::Effort::Thorough),
+        "lz1" => Test::Lz(lz::Effort::Quick, lz::Effort::Quick),
+        "lz2" => Test::Lz(lz::Effort::Normal, lz::Effort::Normal),
+        "lz3" => Test::Lz(lz::Effort::Thorough, lz::Effort::Thorough),
+        "lz-much" => Test::Lz(lz::Effort::Normal, lz::Effort::Quick),
+        "lz-scattered" => Test::Lz(lz::Effort::Fast, lz::Effort::Fast),
         "quick" => Test::Quick,
         "samples" => Test::Samples,
         _ => stop(&format!("there is no test for {name}")),
@@ -84,7 +86,7 @@ impl Record {
             Test::Runs => r.blocks = whole(n(0)),
             Test::Sorted => (r.parts, r.blocks) = (n(0), whole(n(1))),
             // borders of blocks, then their sizes
-            Test::Lz(_) | Test::Quick => {
+            Test::Lz(..) | Test::Quick => {
                 let count = numbers.len() / 2;
                 r.blocks = (0..count).map(|b| (n(b), n(b + 1), n(count + 1 + b))).collect();
             }
@@ -157,7 +159,7 @@ fn pack(r: &Record, block: usize, far: Option<&lz::FarIndex>, s: &mut Space) -> 
                 };
                 (0..r.parts).map(part).sum()
             }
-            Test::Lz(effort) => {
+            Test::Lz(effort, _) => {
                 s.out.resize(lz::bound(n));
                 let mut room = core::mem::take(&mut s.lz.hints);
                 let hints = far.map_or(&[][..], |far| far.matches(block, &mut room));
@@ -249,7 +251,7 @@ fn sizes(a: &Args) {
     let pool = Pool::new(a.threads as u32).unwrap_or_else(|_| stop("there are no threads"));
     let far: Vec<Option<lz::FarIndex>> = (records.iter())
         .map(|(_, r)| match r.test {
-            Test::Lz(effort) if effort != lz::Effort::Quick => {
+            Test::Lz(search, effort) if search != lz::Effort::Quick => {
                 let borders: Vec<usize> = [0].into_iter().chain(r.blocks.iter().map(|b| b.1)).collect();
                 unsafe { lz::FarIndex::new(&r.bytes, &borders, effort, &pool, Priority::Urgent) }.ok()
             }
@@ -296,9 +298,7 @@ fn sizes(a: &Args) {
 
 /// That this thread has really been running.
 fn cycles() -> u64 {
-    let mut n = 0;
-    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n) };
-    n
+    furl_engine::base::system::thread_time()
 }
 
 /// Blocks of streams stand for themselves in there.
@@ -328,7 +328,7 @@ fn pick(a: &Args) {
                 let numbers: Vec<u32> = match r.test {
                     Test::Runs => vec![size],
                     Test::Sorted => vec![r.parts as u32, size],
-                    Test::Lz(_) | Test::Quick => vec![0, n, size],
+                    Test::Lz(..) | Test::Quick => vec![0, n, size],
                     Test::Samples => {
                         let s = &r.shapes[0];
                         let flags = [u32::from(s.big), u32::from(s.negative), s.channels.into()];
@@ -356,11 +356,11 @@ fn serve(a: &Args) {
     }
     let items: Vec<(usize, usize)> =
         records.iter().enumerate().flat_map(|(i, (_, r))| (0..r.blocks.len()).map(move |b| (i, b))).collect();
-    unsafe { SetThreadAffinityMask(GetCurrentThread(), 1 << a.processor) };
+    stay_on(a.processor);
     // The other thread of the core belongs to us as well and does nothing in there. Otherwise somebody else's work would come and go on it,
     // which can double the time that a block takes.
-    thread::spawn(move || unsafe {
-        SetThreadAffinityMask(GetCurrentThread(), 1 << (a_processor ^ 1));
+    thread::spawn(move || {
+        stay_on(a_processor ^ 1);
         loop {
             (0..1000).for_each(|_| std::hint::spin_loop());
         }
@@ -436,7 +436,7 @@ fn unpack(r: &Record, input: &Buffer<u8>, starts: &[u32], to: &mut Buffer<u8>, s
         match r.test {
             Test::Runs => runs::decode(from, size, to, n, &mut s.runs),
             Test::Sorted => bwt::inverse(from, n, starts, to, &mut s.sort),
-            Test::Lz(_) => {
+            Test::Lz(..) => {
                 s.copies.clear();
                 lz::decode(from, size, to, n, 0, &mut s.copies, &mut false, &mut s.lz)
             }

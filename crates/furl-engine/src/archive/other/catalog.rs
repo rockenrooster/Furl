@@ -8,11 +8,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Condvar, Mutex};
 
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM};
-
 use super::Originals;
 use super::reader::{plain_path, tidy_name};
 use super::volumes::Volumes;
+use crate::archive::attributes::known_here;
 use crate::archive::contents::{Listing, Target, not_good};
 use crate::archive::index::{Item, MOST_RAW};
 use crate::archive::io;
@@ -74,7 +73,7 @@ impl Catalog {
         }
         self.originals.names.add(tidy);
         self.originals.attributes.add(item.attributes);
-        item.attributes &= FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+        item.attributes = known_here(item.attributes);
         self.belongs.add(Belongs::To(self.items.len() as u32));
         self.items.add(item);
         self.packed.add(packed);
@@ -114,7 +113,7 @@ impl Catalog {
             n
         };
         for i in (0..n).filter(|&i| later[i].is_none()) {
-            let x = number(&io::lower(&items[i].path), Some(&mut folders));
+            let x = number(&io::key_of(&items[i].path), Some(&mut folders));
             if items[i].folder {
                 folders.make_room();
                 folders.insert(x);
@@ -130,7 +129,7 @@ impl Catalog {
                 continue;
             }
             let k = self.items.len() as u32;
-            let key = io::lower(&item.path);
+            let key = io::key_of(&item.path);
             listed.make_room();
             files.make_room();
             if item.folder {
@@ -152,7 +151,7 @@ impl Catalog {
                         let next = files.get_mut(&key).unwrap();
                         let other = io::numbered(&item.path, *next);
                         *next += 1;
-                        let key = io::lower(&other);
+                        let key = io::key_of(&other);
                         files.make_room();
                         if !folders.contains(&number(&key, None))
                             && let Entry::Vacant(x) = files.entry(key)
@@ -398,9 +397,10 @@ mod tests {
             ("unnamed", false),
         ]);
         let paths: Vec<&str> = c.items.iter().map(|i| &i.path[..]).collect();
-        let expected = ["A/X.TXT", "a", "b (2)", "b/c", "__/d_e", "a/x (2).txt", "unnamed", "unnamed (2)"];
-        assert_eq!(paths, expected);
-        let names = ["", "", "b", "", "../d:e", "a/x.txt", "", "unnamed"];
+        let (d_e, again) = (format!("__/{}", io::name_from_outside("d:e")), io::CASE_MATTERS);
+        let x = if again { "a/x.txt" } else { "a/x (2).txt" };
+        assert_eq!(paths, ["A/X.TXT", "a", "b (2)", "b/c", &d_e, x, "unnamed", "unnamed (2)"]);
+        let names = ["", "", "b", "", "../d:e", if again { "" } else { "a/x.txt" }, "", "unnamed"];
         assert_eq!(c.originals.names, names);
         use Belongs::*;
         let belongs = [ReplacedBy(5), Nowhere, To(0), To(1), To(1), To(2), To(3), To(4), To(5), To(6), To(7)];

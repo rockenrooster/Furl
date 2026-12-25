@@ -9,6 +9,7 @@ pub mod handmade;
 pub mod packers;
 pub mod photos;
 pub mod pretended;
+pub mod system;
 
 pub use content::*;
 pub use folders::*;

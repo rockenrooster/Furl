@@ -1,21 +1,16 @@
 //! A small thread pool with priorities and a blocking parallel loop.
 use core::any::Any;
 use core::cell::Cell;
-use core::ffi::c_void;
 use core::ptr::null;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
-use windows_sys::Win32::System::Threading::{
-    GetCurrentThread, INFINITE, SetThreadPriority, THREAD_PRIORITY_HIGHEST, WaitOnAddress, WakeByAddressAll,
-};
-
 use super::disk::{DiskFailed, with_disk};
 use super::memory::{self, NoMemory};
-use super::{Apart, Fault, Res, Sent, heap, per_thread};
+use super::{Apart, Fault, Res, Sent, heap, per_thread, system};
 use crate::{Errc, Error, StopToken};
 
 /// Higher runs first. Long tasks get high priorities so that they do not end up alone at the end of a job.
@@ -78,12 +73,6 @@ pub fn cancel_point() {
     heap::check();
 }
 
-/// For a thread that has hardly anything to do itself, but others wait for it: all processors are busy, and without this it might only get
-/// its turn when somebody else's is over.
-pub fn raise_priority() {
-    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
-}
-
 /// A mutex cannot be left in a bad state here: what is done under a lock does not fail.
 pub fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -93,15 +82,16 @@ pub fn wait<'a, T>(c: &Condvar, g: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
 }
 
 /// Things to be done of which threads wait for the last one.
-pub struct Countdown(AtomicUsize);
+pub struct Countdown(AtomicU32);
 impl Countdown {
-    pub const fn new(n: usize) -> Self {
-        Self(AtomicUsize::new(n))
+    pub fn new(n: usize) -> Self {
+        Self(AtomicU32::new(u32::try_from(n).expect("nobody has so many things to do")))
     }
     pub fn done(&self, n: usize) {
-        if self.0.fetch_sub(n, Ordering::AcqRel) == n {
+        let place = &raw const self.0;
+        if self.0.fetch_sub(n as u32, Ordering::AcqRel) == n as u32 {
             // whoever waits may be gone after that, and the address with it, which does no harm to this call
-            unsafe { WakeByAddressAll(self.0.as_ptr().cast::<c_void>()) };
+            system::wake_all(place);
         }
     }
     pub fn wait(&self) {
@@ -110,9 +100,7 @@ impl Countdown {
             if left == 0 {
                 return;
             }
-            unsafe {
-                WaitOnAddress(self.0.as_ptr().cast::<c_void>(), (&raw const left).cast(), size_of::<usize>(), INFINITE)
-            };
+            system::sleep_on(&self.0, left);
         }
     }
 }
@@ -303,7 +291,7 @@ impl Pool {
         for piece in memory::drain() {
             self.submit(Priority::Background, move || {
                 let piece = piece;
-                unsafe { memory::release(piece.get()) }
+                unsafe { memory::release(&piece) }
             });
         }
     }

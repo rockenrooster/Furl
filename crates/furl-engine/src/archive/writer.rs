@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
-use windows_sys::Win32::Foundation::{ERROR_HANDLE_EOF, ERROR_WRITE_FAULT};
-
 use super::classify::{Survey, count_words};
 use super::container::{Container, HEADER_SIZE, Header, INDEX_CONTEXT, cipher_context, corrupt, stored_size};
 use super::crypto::{Cipher, random};
@@ -298,7 +296,7 @@ impl Output {
         }
     }
     fn write_fault(&self) -> Fault {
-        io::error_of(ERROR_WRITE_FAULT, self.target()).into()
+        io::error_of(io::WRITE_FAULT, self.target()).into()
     }
     /// Waits until everything has been written to the file, though not to the disk. Nothing can come after that.
     pub fn settle(self) -> Res<Place> {
@@ -353,6 +351,8 @@ impl Output {
 /// What the threads that work on groups share.
 struct Works<'a> {
     pool: &'a Pool,
+    /// Threads that mostly wait for the disk, while those of the pool pack the group before. Made for the second one.
+    readers: OnceLock<Pool>,
     options: &'a CreateOptions,
     status: &'a Status,
     stop: &'a StopToken,
@@ -456,6 +456,7 @@ impl<'a> Writer<'a> {
         let (earlier, lost, errors) = (Mutex::new(None), Mutex::new(None), Mutex::default());
         Self {
             works: Works {
+                readers: OnceLock::new(),
                 pool,
                 options,
                 status,
@@ -548,8 +549,12 @@ impl<'a> Writer<'a> {
 
         let bytes: u64 = sources.iter().map(|s| s.found.size).sum();
         let level = works.options.level;
-        let small = bytes <= (sources.len() as u64).saturating_mul(PATIENCE.file.load(Ordering::Relaxed));
-        let thorough = level == Level::Maximum || (level == Level::Balanced && small);
+        let no_larger_than =
+            |limit: &AtomicU64| bytes <= (sources.len() as u64).saturating_mul(limit.load(Ordering::Relaxed));
+        let small = no_larger_than(&PATIENCE.file);
+        let much =
+            level == Level::Balanced && !small && bytes > most_in_one(bytes, false) && no_larger_than(&PATIENCE.folder);
+        let thorough = level == Level::Maximum || much || (level == Level::Balanced && small);
 
         let mut order: Vec<(Vec<u16>, usize)> =
             heap::gather(sources.iter().enumerate().map(|(i, s)| (sort_key(&s.found), i)));
@@ -566,11 +571,8 @@ impl<'a> Writer<'a> {
         // whether it takes more than one group; these may have something in common
         let room = if thorough { GROUP_SIZES.thorough.load(Ordering::Relaxed) } else { most_together() };
         let several = works.older.is_some()
-            || if level == Level::Maximum {
-                bytes > GROUP_SIZES.usual.load(Ordering::Relaxed) || bytes + works.packed_contents(&sources)? > room
-            } else {
-                bytes > most_in_one(bytes)
-            };
+            || bytes > most_in_one(bytes, thorough)
+            || (level == Level::Maximum && bytes + works.packed_contents(&sources)? > room);
         if several && (level != Level::Store || works.older.is_some()) && lock(&works.earlier).is_none() {
             let mut earlier = Earlier::new(bytes)?;
             earlier.has_begun(works.older.iter().flat_map(|x| x.groups()).map(|g| g.held));
@@ -632,6 +634,7 @@ impl<'a> Writer<'a> {
                 left,
                 sources,
                 thorough,
+                much,
                 several,
                 check_sizes,
                 priority,
@@ -723,7 +726,7 @@ impl<'a> Writer<'a> {
                         }
                     }
                     let _tell = Tell(mine.nearly_done.clone());
-                    works.encode(&mine, loaded, sources, thorough)
+                    works.encode(&mine, loaded, sources, [small, thorough, much])
                 })?;
                 flights.push_back((flight, group));
                 next = reading.map(Aside::get).transpose()?;
@@ -833,10 +836,11 @@ impl Packed {
 fn opens_files(level: Level) -> bool {
     matches!(level, Level::Balanced | Level::Maximum)
 }
-/// How much of the files that are left comes into one group at the quick levels. A little that is left over would take as long as much of it.
-fn most_in_one(left: u64) -> u64 {
+/// How much of the files that are left comes into one group. The direct way takes a little that would be left over along, because that would take
+/// as long as much of it; the thorough one would need too much memory.
+fn most_in_one(left: u64, thorough: bool) -> u64 {
     let usual = GROUP_SIZES.usual.load(Ordering::Relaxed);
-    if left <= usual / 4 * 5 { left } else { usual }
+    if left <= usual / 4 * if thorough { 4 } else { 5 } { left } else { usual }
 }
 /// How much files, contents and notes of a group may take together.
 fn most_together() -> u64 {
@@ -860,7 +864,9 @@ struct Reading<'a> {
     held: u64,
     is_first: bool,
     sources: &'a [Source],
+    // see `RawGroup`
     thorough: bool,
+    much: bool,
     /// Whether there are other groups, which may have the same contents.
     several: bool,
     /// Files that turn out larger than expected are left out and marked as such.
@@ -870,6 +876,20 @@ struct Reading<'a> {
 impl Reading<'_> {
     fn source(&self, p: &PartRef) -> &Source {
         &self.sources[p.source]
+    }
+    /// Who reads files. For the first group all threads have to wait anyway.
+    fn readers(&self) -> &Pool {
+        let (pool, readers) = (self.works.pool, &self.works.readers);
+        let count = (pool.size() / 4).min(8) as u32;
+        if self.is_first || count == 0 {
+            return pool;
+        }
+        if readers.get().is_none()
+            && let Ok(new) = Pool::new(count)
+        {
+            _ = readers.set(new);
+        }
+        readers.get().unwrap_or(pool)
     }
     fn files_done(&self, p: &PartRef) {
         let done = p.file_offset + p.size == self.source(p).found.size;
@@ -1022,7 +1042,7 @@ impl Reading<'_> {
             }
         }
         let before = *cutter;
-        let parts = &cutter.take(0, most_in_one(self.left), u64::MAX)[..];
+        let parts = &cutter.take(0, most_in_one(self.left, self.thorough), u64::MAX)[..];
         let last = cutter.is_done();
         let size = size_of_parts(parts);
         let alone = parts.len() == 1 && size as u64 >= GROUP_SIZES.worth_mapping.load(Ordering::Relaxed) && !store;
@@ -1154,7 +1174,7 @@ impl Reading<'_> {
     }
     fn look(&self, raw: RawBytes, files: &[FilePart], repeats: Option<&RepeatFinder>) -> Res<Survey> {
         // samples will do if there is much of it
-        let survey = Survey::new(files, raw.len(), !self.thorough && raw.len() > 128 << 20);
+        let survey = Survey::new(files, raw.len(), (self.much || !self.thorough) && raw.len() > 128 << 20);
         self.works.pool.each(raw.len().div_ceil(Survey::STRETCH), self.priority, |i| {
             self.works.check()?;
             let _span = trace::span("look");
@@ -1301,7 +1321,7 @@ impl Reading<'_> {
         // what could not be read is not there
         there.first().filter(|f| f.offset == p.offset && f.size == p.size)?;
         let mut lead = heap::filled(0u8, (p.file_offset - x.at) as usize);
-        let file = File::open(&self.source(p).found.source).ok()?;
+        let file = self.source(p).found.open().ok()?;
         file.read_at(x.at, &mut lead).is_ok_and(|n| n == lead.len()).then(|| (x.clone(), lead))
     }
     /// If the last part ends in the middle of a stream: that, for the group with the next one.
@@ -1531,7 +1551,7 @@ impl Reading<'_> {
         let slices: Vec<(u64, usize)> = heap::gather(slices_of(p));
         let raw = RawBytes::new(raw, (p.offset + p.size) as usize);
         let mut pieces: Vec<Vec<Piece>> = heap::gather(slices.iter().map(|_| Vec::new()));
-        self.works.pool.each_of(&mut pieces, self.priority, |k, pieces| {
+        self.readers().each_of(&mut pieces, self.priority, |k, pieces| {
             self.works.check()?;
             let _span = trace::span("read");
             let (at, size) = slices[k];
@@ -1598,7 +1618,7 @@ impl Reading<'_> {
             }
         };
         // The file of a part, unless it has to be left out.
-        let open = |p: &PartRef| match File::open(&self.source(p).found.source) {
+        let open = |p: &PartRef| match self.source(p).found.open() {
             Ok(f) => (!grown(&f, p)).then_some(f),
             Err(e) => {
                 works.fail(self.source(p), p.source, e);
@@ -1646,7 +1666,7 @@ impl Reading<'_> {
         };
         let mut pieces: Vec<Vec<Piece>> = heap::list(tasks.len());
         pieces.resize_with(tasks.len(), Vec::new);
-        works.pool.each_of(&mut pieces, self.priority, |t, pieces| {
+        self.readers().each_of(&mut pieces, self.priority, |t, pieces| {
             works.check()?;
             let _span = trace::span("read");
             match &tasks[t] {
@@ -1761,7 +1781,7 @@ impl Works<'_> {
             let size = s.found.size;
             let mut content = size.saturating_mul(4);
             if size > 1 << 20
-                && let Ok(file) = File::open(&s.found.source)
+                && let Ok(file) = s.found.open()
             {
                 let mut end = [0; 4];
                 match kind {
@@ -1785,9 +1805,13 @@ impl Works<'_> {
         }
     }
 
-    fn encode(&self, f: &Flight, loaded: Loaded, sources: &[Source], thorough: bool) -> Res<Group> {
+    /// `how`: `small`, `thorough` and `much` of the group.
+    fn encode(&self, f: &Flight, loaded: Loaded, sources: &[Source], how: [bool; 3]) -> Res<Group> {
+        let [small, thorough, much] = how;
         let Loaded { size, opened, remakes, holes, memory, parts, survey, repeats, far, words, unread, .. } = loaded;
         let scratch = matches!(memory, Memory::Own(_));
+        let hard = much && survey.random() * 100 >= (size + opened) * PATIENCE.random.load(Ordering::Relaxed);
+        let (thorough, much) = (thorough && !hard, much && !hard);
         let (bytes, owner, mut view) = match memory {
             Memory::Own(raw) => (RawBytes::new(raw.ptr(), raw.len()), f.owner(raw, true), None),
             Memory::There(there, still) => {
@@ -1807,7 +1831,7 @@ impl Works<'_> {
                 let have = *got.as_ref().unwrap_or(&0);
                 if have < to.len() {
                     let e = got.err().unwrap_or_else(|| Error {
-                        os_code: ERROR_HANDLE_EOF,
+                        os_code: io::END_OF_FILE,
                         path: PathBuf::new(),
                         ..Default::default()
                     });
@@ -1840,7 +1864,9 @@ impl Works<'_> {
             holes: &holes,
             last: f.last,
             alone: f.alone,
+            small,
             thorough,
+            much,
             nearly_done: &|| f.nearly_done.give(),
         };
         let job = Job { pool: self.pool, stop: self.stop, bytes_done: &self.status.bytes_done };

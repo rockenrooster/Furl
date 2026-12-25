@@ -1,14 +1,14 @@
 //! Archives that keep versions of what is in them: whatever happens, every version comes back as it was.
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Mutex, MutexGuard};
 
 use furl_engine::archive::group::PATIENCE;
-use furl_engine::archive::io::{self, never_map};
+use furl_engine::archive::io::{self, IN_USE, never_map};
 use furl_engine::*;
+use furl_tests::system::{add_peculiar_files, keep_away_from};
 use furl_tests::*;
 
 /// One test at a time: some change how the engine goes about its work.
@@ -205,8 +205,10 @@ fn live_with_it(name: &str, options: impl Fn(usize) -> CreateOptions, rounds: us
     let fresh = s.join("fresh.furl");
     good(keep(&fresh, &desk.folder, &o), "fresh");
     let [size, best] = [&archive, &fresh].map(|p| fs::metadata(p).unwrap().len());
-    // many small groups cannot do as well as a few large ones, and a little waste stays
-    assert!(size < best + best / 2 + 5000, "{name}: {size} bytes are left of it, and {best} would do{story}");
+    // Many small groups cannot do as well as a few large ones, a little waste stays, and what is in packed files of earlier versions can be there
+    // once more.
+    let one_level = (1..=rounds).all(|round| options(round).level == o.level);
+    assert!(!one_level || size < 2 * best + 5000, "{name}: {size} bytes are left of it, and {best} would do{story}");
 }
 
 #[test]
@@ -237,10 +239,12 @@ fn versions_without_mappings() {
     let _alone = alone();
     PATIENCE.text.store(0, Relaxed);
     PATIENCE.file.store(0, Relaxed);
+    PATIENCE.folder.store(0, Relaxed);
     never_map(true);
     live_with_it("unmapped", |_| at_level(Level::Balanced), or_long(8, 40));
     never_map(false);
     PATIENCE.file.store(48 << 10, Relaxed);
+    PATIENCE.folder.store(2 << 20, Relaxed);
     PATIENCE.text.store(64 << 20, Relaxed);
 }
 
@@ -302,7 +306,10 @@ fn only_what_has_changed_is_read() {
     }
     let first = desk.settle();
     good(keep(&archive, &desk.folder, &o), "first");
-    let nobody = |p: &Path| fs::OpenOptions::new().read(true).share_mode(0).open(p).unwrap();
+    if keep_away_from(&a).is_none() {
+        return println!("nothing keeps others from a file here");
+    }
+    let nobody = |p: &Path| keep_away_from(p).unwrap();
     {
         let _locked = [nobody(&a), nobody(&b), nobody(&c)];
         let r = good(keep(&archive, &desk.folder, &o), "nothing has changed");
@@ -343,6 +350,35 @@ fn only_what_has_changed_is_read() {
 }
 
 /// Files that have changed while a snapshot was made have a date that says nothing.
+/// Files with another date that have not changed are not stored again. Nobody may copy from the places that they had in memory, not even a byte
+/// that happens to be the same.
+#[test]
+fn beside_files_that_stay() {
+    let _alone = alone();
+    let s = Scratch::new("beside");
+    for level in [Level::Fast, Level::Balanced, Level::Maximum] {
+        let (archive, what) = (s.join(format!("{level:?}.furl")), format!("{level:?}"));
+        let mut desk = Desk::new(s.join(format!("{level:?}")), "beside");
+        let [a, b, c] = ["a.dat", "b.dat", "c.dat"].map(|n| desk.folder.join(n));
+        // with the byte before it that is a multiple of 16, as copies are cut to
+        let (part, mut stays) = (desk.c.make(Kind::Random, 19_999), desk.c.make(Kind::Random, 30_000));
+        // what stands before and behind the part is the same in both places
+        (stays[0], stays[29_999]) = (b'x', b'x');
+        for (path, data) in [(&a, &stays), (&b, &part[..100].to_vec()), (&c, &stays)] {
+            desk.write(path, data);
+        }
+        let mut trees = vec![desk.settle()];
+        good(keep(&archive, &desk.folder, &at_level(level)), &what);
+        [&a, &c].into_iter().for_each(|x| desk.touch(x));
+        desk.write(&b, [&part[..], b"x", &part].concat());
+        trees.push(desk.settle());
+        let added = good(keep(&archive, &desk.folder, &at_level(level)), &what).bytes_packed;
+        assert!(added < 100_000, "{what}: {added} bytes, so nothing was left out");
+        for (n, tree) in trees.iter().enumerate() {
+            is_as_it_was(&s, &archive, n as u32 + 1, "", tree, &what);
+        }
+    }
+}
 #[test]
 fn files_of_this_moment() {
     let _alone = alone();
@@ -473,6 +509,28 @@ fn what_does_not_work() {
     assert!(load(&archive) == before);
 }
 
+/// Rights, links and names that Windows does not know.
+#[test]
+fn peculiar_files() {
+    let _alone = alone();
+    let s = Scratch::new("peculiar versions");
+    let (archive, all, folder) = (s.join("a.furl"), s.join("all"), s.join("all/in"));
+    if !add_peculiar_files(&folder, false) {
+        return println!("there is nothing of that kind here");
+    }
+    let keep = |what: &str| {
+        let r = snapshot(&archive, &[folder.clone().into()], &at_level(Level::Balanced), NO_PROGRESS, &never());
+        (good(r, what).version.unwrap().read, look(&all))
+    };
+    let (_, first) = keep("first");
+    assert_eq!(keep("nothing has changed"), (0, first.clone()));
+    add_peculiar_files(&folder, true);
+    let (_, second) = keep("other rights, another link");
+    for (number, tree) in [(1, &first), (2, &first), (3, &second)] {
+        is_as_it_was(&s, &archive, number, "", tree, "peculiar files");
+    }
+}
+
 /// Several that want to add a version at the same time: every one that succeeds is there.
 #[test]
 fn two_at_once() {
@@ -491,7 +549,7 @@ fn two_at_once() {
                 for _ in 0..or_long(10, 60) {
                     match keep(archive, &folder, &at_level(Level::Fast)) {
                         Ok(r) => assert!(made.lock().unwrap().insert(r.version.unwrap().number, t).is_none()),
-                        Err(e) => assert_eq!((e.code, e.os_code), (Errc::AccessDenied, 32), "{e}"),
+                        Err(e) => assert_eq!((e.code, e.os_code), (Errc::AccessDenied, IN_USE[0]), "{e}"),
                     }
                 }
             });

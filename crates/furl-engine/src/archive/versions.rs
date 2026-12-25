@@ -106,7 +106,7 @@ impl Work<'_> {
         skipped.add_each(problems);
         leave_out_names(&mut found, skipped);
         // never swallow the archive itself
-        let leaf = |p: &Path| io::lower(&p.file_name().unwrap_or_default().to_string_lossy());
+        let leaf = |p: &Path| io::key_of(&p.file_name().unwrap_or_default().to_string_lossy());
         let own_name = leaf(target);
         found.retain(|f| f.folder || leaf(&f.source) != own_name || !io::same_file(&f.source, target));
         make_unique(&mut found, taken);
@@ -143,12 +143,12 @@ impl Work<'_> {
             let mut by_path: HashMap<String, usize> = HashMap::new();
             for (i, x) in list.iter().enumerate().filter(|(_, x)| !x.folder) {
                 by_path.make_room();
-                by_path.insert(io::lower(&x.path), i);
+                by_path.insert(io::key_of(&x.path), i);
                 older.knows(x);
             }
             let (mut rest, mut hits) = (Vec::new(), 0);
             for mut f in open {
-                let Some(&i) = by_path.get(&io::lower(&f.name)) else {
+                let Some(&i) = by_path.get(&io::key_of(&f.name)) else {
                     rest.add(f);
                     continue;
                 };
@@ -184,7 +184,7 @@ impl Work<'_> {
         let mut there: HashSet<String> = HashSet::new();
         let mut is_new = |path: &str| {
             there.make_room();
-            there.insert(io::lower(path))
+            there.insert(io::key_of(path))
         };
         items.iter().for_each(|x| {
             is_new(&x.path);
@@ -192,8 +192,8 @@ impl Work<'_> {
         for s in skipped.iter().filter(|s| s.reason.code != Errc::NotFound) {
             let mut more: Vec<&Item> = sorted.before.get(&s.path).into_iter().flatten().collect();
             if let (Some((_, name)), Some((_, list))) = (found.iter().find(|f| f.0 == s.path), &sorted.base) {
-                let below = io::lower(name) + "/";
-                more.add_each(list.iter().filter(|x| io::lower(&x.path).starts_with(&below)));
+                let below = io::key_of(name) + "/";
+                more.add_each(list.iter().filter(|x| io::key_of(&x.path).starts_with(&below)));
             }
             for x in more {
                 if is_new(&x.path) {
@@ -222,7 +222,7 @@ impl Work<'_> {
         if let (What::Changes(_), Some(c)) = (self.what, &there) {
             for x in &c.index.items {
                 taken.make_room();
-                taken.insert(io::lower(&x.path));
+                taken.insert(io::key_of(&x.path));
             }
         }
         let found = self.scan(inputs, &pool, &taken, &mut stats.skipped)?;

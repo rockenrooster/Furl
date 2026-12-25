@@ -22,22 +22,20 @@ pub use on::{Span, allocated, span, write};
 
 #[cfg(feature = "trace")]
 mod on {
-    use core::arch::x86_64::_rdtsc;
     use core::cell::Cell;
     use std::collections::BTreeMap;
     use std::fmt::Write;
     use std::sync::Mutex;
     use std::time::Instant;
 
-    use windows_sys::Win32::System::Threading::GetCurrentThread;
-    use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+    use crate::base::system::{ThreadClock, thread_time};
 
     struct Event {
         name: &'static str,
         thread: usize,
         start: Instant,
         end: Instant,
-        cycles: u64,
+        running: u64,
     }
     #[derive(Default)]
     struct Memory {
@@ -47,7 +45,7 @@ mod on {
     }
     struct Log {
         zero: Instant,
-        zero_cycles: u64,
+        clock: ThreadClock,
         events: Vec<Event>,
         threads: usize,
         memory: BTreeMap<&'static str, Memory>,
@@ -62,16 +60,11 @@ mod on {
         let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
         f(log.get_or_insert_with(|| Log {
             zero: Instant::now(),
-            zero_cycles: unsafe { _rdtsc() },
+            clock: ThreadClock::new(),
             events: Vec::new(),
             threads: 0,
             memory: BTreeMap::new(),
         }))
-    }
-    fn cycles_so_far() -> u64 {
-        let mut n = 0;
-        unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n) };
-        n
     }
 
     #[must_use]
@@ -79,23 +72,23 @@ mod on {
         name: &'static str,
         outer: &'static str,
         start: Instant,
-        cycles: u64, // that the thread has really been running
+        running: u64, // how long the thread has really been running before
     }
     pub fn span(name: &'static str) -> Span {
         with_log(|_| ());
-        Span { name, outer: SPAN.replace(name), start: Instant::now(), cycles: cycles_so_far() }
+        Span { name, outer: SPAN.replace(name), start: Instant::now(), running: thread_time() }
     }
     impl Drop for Span {
         fn drop(&mut self) {
             SPAN.set(self.outer);
             let end = Instant::now();
-            let cycles = cycles_so_far() - self.cycles;
+            let running = thread_time() - self.running;
             with_log(|log| {
                 if THREAD.get() == usize::MAX {
                     THREAD.set(log.threads);
                     log.threads += 1;
                 }
-                log.events.push(Event { name: self.name, thread: THREAD.get(), start: self.start, end, cycles });
+                log.events.push(Event { name: self.name, thread: THREAD.get(), start: self.start, end, running });
             });
         }
     }
@@ -113,7 +106,7 @@ mod on {
         let Some(path) = std::env::var_os("FURL_TRACE") else { return };
         with_log(|log| {
             let ms = |t: Instant| t.duration_since(log.zero).as_secs_f64() * 1e3;
-            let per_ms = (unsafe { _rdtsc() } - log.zero_cycles) as f64 / ms(Instant::now());
+            let per_ms = log.clock.per_millisecond();
             let mut out = String::new();
             for e in &log.events {
                 let _ = writeln!(
@@ -123,7 +116,7 @@ mod on {
                     e.thread,
                     ms(e.start),
                     ms(e.end),
-                    e.cycles as f64 / per_ms
+                    e.running as f64 / per_ms
                 );
             }
             let _ = std::fs::write(&path, out);

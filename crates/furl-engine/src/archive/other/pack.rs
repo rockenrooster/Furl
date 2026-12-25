@@ -1,16 +1,16 @@
 //! Packs a stream with many threads for the formats of others: cuts it into parts of a fixed size, packs each of them on its
-//! own and joins the results, so that they are one ordinary stream again. The parts are packed by the library of Windows,
+//! own and joins the results, so that they are one ordinary stream again. The parts are packed by the system's library,
 //! which does that with a single thread, or with as many as it is told, however much memory that takes.
 use core::ffi::c_void;
 use core::sync::atomic::Ordering;
-
-use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 use super::library::*;
 use super::zip::crc32;
 use crate::archive::progress::Status;
 use crate::base::heap::{self, Roomy};
+use crate::base::memory;
 use crate::base::pool::{Pool, Priority};
+use crate::base::system::to_wide;
 use crate::base::{Fault, Res, trace};
 use crate::codec::deflate::{BitSource, Inflater, Whole};
 use crate::{Errc, Error, Level, StopToken};
@@ -168,7 +168,7 @@ impl Drop for Written {
 /// One of the library's filters, for a stream that comes bit by bit.
 pub struct Filter(Written);
 impl Filter {
-    /// `add`: none if this Windows does not have it.
+    /// `add`: none if the library does not have it.
     pub fn new(add: Option<Support>, options: &str) -> Res<Self> {
         let mut w = Written::new()?;
         let add = add.ok_or_else(no_support)?;
@@ -177,7 +177,7 @@ impl Filter {
             add(w.a);
             w.set(options);
             (w.lib.entry_set_filetype)(w.entry, FILE);
-            (w.lib.entry_copy_pathname_w)(w.entry, windows_sys::core::w!("data"));
+            (w.lib.entry_copy_pathname_w)(w.entry, to_wide("data").as_ptr());
         }
         w.open(0)?;
         // what may have come out already stays where it is until something is put in
@@ -189,6 +189,120 @@ impl Filter {
     }
     pub fn finish(&mut self, out: Out) -> Res {
         self.0.finish(out)
+    }
+}
+
+/// A ZSTD stream with a checksum at its end. The library makes one since version 3.8; older ones are helped here, or damage would pass
+/// unnoticed.
+pub struct Zstd {
+    filter: Filter,
+    check: Option<Xxh64>,
+    begun: bool,
+}
+impl Zstd {
+    pub fn new(options: &str) -> Res<Self> {
+        let filter = Filter::new(Library::get()?.write_add_filter_zstd, options)?;
+        Ok(Self { filter, check: Some(Xxh64::new()), begun: false })
+    }
+    pub fn put(&mut self, data: &[u8], stop: &StopToken, out: Out) -> Res {
+        if let Some(check) = &mut self.check {
+            check.add(data);
+        }
+        let (begun, check) = (&mut self.begun, &mut self.check);
+        self.filter.put(data, stop, &mut |x| Self::pass_on(begun, check, x, out))
+    }
+    pub fn finish(&mut self, out: Out) -> Res {
+        let (begun, check) = (&mut self.begun, &mut self.check);
+        self.filter.finish(&mut |x| Self::pass_on(begun, check, x, out))?;
+        match &self.check {
+            Some(check) => out(&(check.end() as u32).to_le_bytes()),
+            None => Ok(()),
+        }
+    }
+    /// The header says whether there is a checksum. The library makes a single frame.
+    fn pass_on(begun: &mut bool, check: &mut Option<Xxh64>, x: &[u8], out: Out) -> Res {
+        const HAS_CHECKSUM: u8 = 4;
+        if core::mem::replace(begun, true) {
+            return out(x);
+        }
+        let Some((head, rest)) = x.split_first_chunk::<5>().filter(|(h, _)| h.starts_with(b"\x28\xb5\x2f\xfd")) else {
+            return Err(surprised());
+        };
+        let mut head = *head;
+        if head[4] & HAS_CHECKSUM != 0 {
+            *check = None;
+        }
+        head[4] |= HAS_CHECKSUM;
+        out(&head)?;
+        out(rest)
+    }
+}
+/// The checksum of ZSTD, bit by bit.
+struct Xxh64 {
+    lanes: [u64; 4],
+    /// What does not fill all lanes yet.
+    rest: [u8; 32],
+    size: u64,
+}
+impl Xxh64 {
+    const P1: u64 = 0x9e37_79b1_85eb_ca87;
+    const P2: u64 = 0xc2b2_ae3d_27d4_eb4f;
+    const P3: u64 = 0x1656_67b1_9e37_79f9;
+    const P4: u64 = 0x85eb_ca77_c2b2_ae63;
+    const P5: u64 = 0x27d4_eb2f_1656_67c5;
+    fn new() -> Self {
+        let lanes = [Self::P1.wrapping_add(Self::P2), Self::P2, 0, Self::P1.wrapping_neg()];
+        Self { lanes, rest: [0; 32], size: 0 }
+    }
+    fn round(lane: u64, x: u64) -> u64 {
+        lane.wrapping_add(x.wrapping_mul(Self::P2)).rotate_left(31).wrapping_mul(Self::P1)
+    }
+    fn all_lanes(lanes: &mut [u64; 4], x: &[u8; 32]) {
+        for (lane, x) in lanes.iter_mut().zip(x.as_chunks::<8>().0) {
+            *lane = Self::round(*lane, u64::from_le_bytes(*x));
+        }
+    }
+    fn add(&mut self, mut data: &[u8]) {
+        let there = (self.size % 32) as usize;
+        self.size += data.len() as u64;
+        if there != 0 {
+            let (front, more) = data.split_at(data.len().min(32 - there));
+            self.rest[there..there + front.len()].copy_from_slice(front);
+            if there + front.len() < 32 {
+                return;
+            }
+            Self::all_lanes(&mut self.lanes, &self.rest);
+            data = more;
+        }
+        let (whole, rest) = data.as_chunks::<32>();
+        whole.iter().for_each(|x| Self::all_lanes(&mut self.lanes, x));
+        self.rest[..rest.len()].copy_from_slice(rest);
+    }
+    fn end(&self) -> u64 {
+        let mix = |h: u64, bits, by: u64, plus: u64| h.rotate_left(bits).wrapping_mul(by).wrapping_add(plus);
+        let mut h = Self::P5;
+        if self.size >= 32 {
+            let turned = self.lanes.iter().zip([1, 7, 12, 18]).map(|(lane, by)| lane.rotate_left(by));
+            h = turned.fold(0, u64::wrapping_add);
+            for lane in self.lanes {
+                h = mix(h ^ Self::round(0, lane), 0, Self::P1, Self::P4);
+            }
+        }
+        h = h.wrapping_add(self.size);
+        let (words, rest) = self.rest[..(self.size % 32) as usize].as_chunks::<8>();
+        for x in words {
+            h = mix(h ^ Self::round(0, u64::from_le_bytes(*x)), 27, Self::P1, Self::P4);
+        }
+        let (words, rest) = rest.as_chunks::<4>();
+        for x in words {
+            h = mix(h ^ u64::from(u32::from_le_bytes(*x)).wrapping_mul(Self::P1), 23, Self::P2, Self::P3);
+        }
+        for x in rest {
+            h = mix(h ^ u64::from(*x).wrapping_mul(Self::P5), 11, Self::P1, 0);
+        }
+        h = (h ^ h >> 33).wrapping_mul(Self::P2);
+        h = (h ^ h >> 29).wrapping_mul(Self::P3);
+        h ^ h >> 32
     }
 }
 
@@ -205,7 +319,7 @@ fn filtered(add: Option<Support>, options: &str, data: &[u8], stop: &StopToken) 
     Ok(all)
 }
 fn surprised() -> Fault {
-    let detail = "The library of this version of Windows does not do what was expected.";
+    let detail = "The library of this system does not do what was expected.";
     Error::new(Errc::Unsupported, detail, "").into()
 }
 
@@ -397,9 +511,7 @@ impl<'a> ParallelPacker<'a> {
     pub fn new(method: Method, level: Level, pool: &'a Pool, status: &'a Status, stop: &'a StopToken) -> Self {
         let Strength { part: part_size, memory, .. } = strength_of(method, level);
         // As many at once as there are threads, unless that takes more than half of the memory that is free.
-        let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-        let free = if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 { m.ullAvailPhys } else { 4 << 30 };
-        let count = (free / 2 / (2 * part_size + memory) as u64).clamp(1, pool.size() as u64);
+        let count = (memory::available() / 2 / (2 * part_size + memory) as u64).clamp(1, pool.size() as u64);
         Self {
             method,
             level,
@@ -490,5 +602,29 @@ impl<'a> ParallelPacker<'a> {
         self.blocks.clear();
         self.begun = false;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checksum_of_zstd() {
+        let data: Vec<u8> = (0..1000u32).map(|i| (i * 7) as u8).collect();
+        let of = |data: &[u8], step: usize| {
+            let mut x = Xxh64::new();
+            data.chunks(step).for_each(|part| x.add(part));
+            x.end()
+        };
+        assert_eq!((of(b"", 1), of(b"a", 1)), (0xef46_db37_51d8_e999, 0xd24e_c4f1_a98c_6e5b));
+        // what the program zstd writes behind the same data
+        for (n, end) in
+            [(31, 0xb1e7_22b7), (32, 0x31a8_c629), (33, 0xf8d6_5b94), (100, 0x8247_d5db), (1000, 0xa9cf_c168)]
+        {
+            for step in [1, 7, 32, 45, 2000] {
+                assert_eq!(of(&data[..n], step) as u32, end, "{n} bytes, {step} at a time");
+            }
+        }
     }
 }

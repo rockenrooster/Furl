@@ -16,7 +16,7 @@ pub mod codec;
 pub use api::*;
 pub use archive::create::{create, update};
 pub use archive::forget::forget;
-pub use archive::io::wildcard_match as matches;
+pub use archive::io::{pattern_for, shown_path, wildcard_match as matches};
 pub use archive::versions::snapshot;
 pub use archive::{open, open_version};
 pub use card::{Program as ProgramWithCard, allow as allow_card};

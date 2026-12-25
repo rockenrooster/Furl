@@ -1,0 +1,482 @@
+//! Files and folders through the Win32 API: positional reads and writes from many threads, long paths, times.
+mod mapping;
+mod names;
+
+use core::ffi::c_void;
+use core::ptr::{from_ref, null, null_mut};
+use std::ffi::{OsStr, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0};
+use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+use windows_sys::Win32::System::SystemServices::{IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK};
+use windows_sys::Win32::System::Threading::{CreateEventW, Sleep};
+
+pub use mapping::{Mapping, View, load_soon};
+pub use names::{
+    CASE_MATTERS, Name, archive_name, disk_name, key_of, key_of_path, name_for, name_for_others, name_from_outside,
+    pattern_for, shown_path, without_case,
+};
+
+use super::error_of;
+use super::scan::Facts;
+use crate::archive::attributes::{ARCHIVE, HIDDEN, READ_ONLY, SYSTEM};
+use crate::{Errc, Result};
+
+pub const WRITE_FAULT: u32 = ERROR_WRITE_FAULT;
+pub const END_OF_FILE: u32 = ERROR_HANDLE_EOF;
+/// What it says of files that somebody else has open.
+pub const IN_USE: [u32; 2] = [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION];
+pub const NAME_TOO_LONG: u32 = ERROR_FILENAME_EXCED_RANGE;
+pub const NO_SUCH_NAME: u32 = ERROR_INVALID_NAME;
+pub const NO_SUCH_FOLDER: u32 = ERROR_PATH_NOT_FOUND;
+pub const NOT_A_NAME: &str = "Windows does not take this name for a file.";
+/// Whether links can be made of what archives say about them. Here only administrators may do that.
+pub const HAS_LINKS: bool = false;
+/// Whether files have the modes that TAR archives and others tell.
+pub const HAS_MODES: bool = false;
+
+pub fn classify(e: u32) -> Errc {
+    match e {
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_NAME | ERROR_BAD_NETPATH | ERROR_BAD_NET_NAME => {
+            Errc::NotFound
+        }
+        ERROR_ACCESS_DENIED
+        | ERROR_SHARING_VIOLATION
+        | ERROR_LOCK_VIOLATION
+        | ERROR_WRITE_PROTECT
+        | ERROR_VIRUS_INFECTED => Errc::AccessDenied,
+        ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS => Errc::AlreadyExists,
+        ERROR_DISK_FULL | ERROR_HANDLE_DISK_FULL | ERROR_DISK_QUOTA_EXCEEDED => Errc::DiskFull,
+        ERROR_NOT_ENOUGH_MEMORY | ERROR_OUTOFMEMORY | ERROR_COMMITMENT_LIMIT => Errc::OutOfMemory,
+        _ => Errc::Io,
+    }
+}
+/// Of the last call of a Windows function by this thread.
+pub fn last_code() -> u32 {
+    unsafe { GetLastError() }
+}
+/// The same as an error that concerns this path.
+fn last_error(path: &Path) -> crate::Error {
+    error_of(last_code(), path)
+}
+fn filetime(t: u64) -> FILETIME {
+    FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 }
+}
+fn ticks(t: FILETIME) -> u64 {
+    u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)
+}
+/// Where to read or write.
+fn at(offset: u64, event: HANDLE) -> OVERLAPPED {
+    let place = OVERLAPPED_0_0 { Offset: offset as u32, OffsetHigh: (offset >> 32) as u32 };
+    OVERLAPPED { Anonymous: OVERLAPPED_0 { Anonymous: place }, hEvent: event, ..Default::default() }
+}
+/// Most bytes for one call.
+const MOST: usize = 1 << 30;
+
+pub struct File {
+    handle: OwnedHandle,
+    path: PathBuf,
+    /// A second handle through which several threads can read at the same time, opened when the first one asks.
+    together: OnceLock<Option<OwnedHandle>>,
+}
+impl File {
+    const ALL: FILE_SHARE_MODE = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+    /// Null if it does not work.
+    fn open_handle(name: &[u16], access: u32, share: u32, how: u32, flags: u32) -> Option<OwnedHandle> {
+        debug_assert_eq!(name.last(), Some(&0));
+        let h = unsafe { CreateFileW(name.as_ptr(), access, share, null(), how, flags, null_mut()) };
+        if h == INVALID_HANDLE_VALUE { None } else { Some(unsafe { OwnedHandle::from_raw_handle(h) }) }
+    }
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::open_shared(path, Self::ALL)
+    }
+    /// Nobody else can change the file while it is open; fails if somebody could at the moment.
+    pub fn open_still(path: &Path) -> Result<Self> {
+        Self::open_shared(path, FILE_SHARE_READ | FILE_SHARE_DELETE)
+    }
+    /// Links to files are not told from what they lead to.
+    pub fn open_link(path: &Path) -> Result<Self> {
+        Self::open(path)
+    }
+    /// For an archive: as long as this file is open nobody moves things around in it. The way it is opened sees to that.
+    pub fn held(&self) -> bool {
+        true
+    }
+    /// To write to a file that is there. As long as it is open others can only read it, and nobody can open it like this if somebody else
+    /// has done so already. With `alone` nobody may even be reading it.
+    pub fn open_to_change(path: &Path, alone: bool) -> Result<Self> {
+        let (access, share) = (GENERIC_READ | GENERIC_WRITE, if alone { 0 } else { FILE_SHARE_READ });
+        let h = Self::open_handle(&name_for(path), access, share, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
+        let handle = h.ok_or_else(|| last_error(path))?;
+        Ok(Self { handle, path: path.to_path_buf(), together: OnceLock::new() })
+    }
+    fn open_shared(path: &Path, share: u32) -> Result<Self> {
+        let h = Self::open_handle(&name_for(path), GENERIC_READ, share, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN);
+        let handle = h.ok_or_else(|| last_error(path))?;
+        Ok(Self { handle, path: path.to_path_buf(), together: OnceLock::new() })
+    }
+    /// Fails with `Errc::AlreadyExists` unless `replace`.
+    pub fn create(path: &Path, replace: bool) -> Result<Self> {
+        let name = name_for(path);
+        // all that needs memory comes first: a file that has just been made must not stay behind when there is none left
+        let (path, together) = (path.to_path_buf(), OnceLock::new());
+        let access = GENERIC_READ | GENERIC_WRITE | DELETE;
+        let make = || Self::open_handle(&name, access, FILE_SHARE_READ, CREATE_NEW, FILE_ATTRIBUTE_NORMAL);
+        let mut handle = make();
+        if handle.is_none() && replace && unsafe { GetLastError() } == ERROR_FILE_EXISTS {
+            // The old file goes as a whole instead of being overwritten: it may be a link, or have other names elsewhere.
+            unsafe {
+                let old = GetFileAttributesW(name.as_ptr());
+                if old != INVALID_FILE_ATTRIBUTES
+                    && old & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY) == FILE_ATTRIBUTE_READONLY
+                {
+                    SetFileAttributesW(name.as_ptr(), FILE_ATTRIBUTE_NORMAL);
+                }
+                if DeleteFileW(name.as_ptr()) == 0 {
+                    return Err(last_error(&path));
+                }
+            }
+            handle = make();
+        }
+        match handle {
+            Some(handle) => Ok(Self { handle, path, together }),
+            None => Err(last_error(&path)),
+        }
+    }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    fn raw(&self) -> HANDLE {
+        self.handle.as_raw_handle()
+    }
+    pub fn size(&self) -> Result<u64> {
+        let mut n = 0;
+        if unsafe { GetFileSizeEx(self.raw(), &mut n) } == 0 {
+            return Err(last_error(&self.path));
+        }
+        Ok(n as u64)
+    }
+
+    /// Can be called by several threads at once, like all that follows. Returns fewer bytes only at the end of the file.
+    pub fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
+        let mut done = 0;
+        while done < to.len() {
+            let (rest, mut got) = (&mut to[done..], 0);
+            let mut place = at(offset + done as u64, null_mut());
+            let n = rest.len().min(MOST) as u32;
+            if unsafe { ReadFile(self.raw(), rest.as_mut_ptr(), n, &mut got, &mut place) } == 0 {
+                let e = unsafe { GetLastError() };
+                if e == ERROR_HANDLE_EOF {
+                    break;
+                }
+                return Err(error_of(e, &self.path));
+            }
+            if got == 0 {
+                break;
+            }
+            done += got as usize;
+        }
+        Ok(done)
+    }
+    /// Reads while other threads read the same file: with `read_at()` they would have to take turns. Nothing if it fails; fewer bytes only at
+    /// the end of the file.
+    pub(super) fn read_beside_others(&self, offset: u64, to: &mut [u8]) -> Option<usize> {
+        read_overlapped(self.parallel()?, offset, to)
+    }
+    fn parallel(&self) -> Option<&OwnedHandle> {
+        let open = || {
+            // By its name, like any other program would. Some drivers get rarer ways wrong.
+            let flags = FILE_FLAG_OVERLAPPED | FILE_FLAG_SEQUENTIAL_SCAN;
+            let other = Self::open_handle(&name_for(&self.path), GENERIC_READ, Self::ALL, OPEN_EXISTING, flags)?;
+            // somebody may have put another file in its place
+            let mine = id_of(self.raw())?;
+            (id_of(other.as_raw_handle()) == Some(mine)).then_some(other)
+        };
+        self.together.get_or_init(open).as_ref()
+    }
+    pub fn write_at(&self, offset: u64, from: &[u8]) -> Result {
+        let mut done = 0;
+        while done < from.len() {
+            let (rest, mut put) = (&from[done..], 0);
+            let mut place = at(offset + done as u64, null_mut());
+            let n = rest.len().min(MOST) as u32;
+            if unsafe { WriteFile(self.raw(), rest.as_ptr(), n, &mut put, &mut place) } == 0 {
+                return Err(last_error(&self.path));
+            }
+            done += put as usize;
+        }
+        Ok(())
+    }
+    /// Does not come back before everything that has been written is on the disk, in whatever caches it was.
+    pub fn flush(&self) -> Result {
+        if unsafe { FlushFileBuffers(self.raw()) } == 0 { Err(last_error(&self.path)) } else { Ok(()) }
+    }
+    fn set<T>(&self, what: FILE_INFO_BY_HANDLE_CLASS, info: &T) -> Result {
+        let (info, size) = (from_ref(info).cast::<c_void>(), size_of::<T>() as u32);
+        if unsafe { SetFileInformationByHandle(self.raw(), what, info, size) } == 0 {
+            return Err(last_error(&self.path));
+        }
+        Ok(())
+    }
+    pub fn set_size(&self, n: u64) -> Result {
+        self.set(FileEndOfFileInfo, &FILE_END_OF_FILE_INFO { EndOfFile: n as i64 })
+    }
+    /// Marks the file for deletion when it is closed.
+    pub fn discard(&self) {
+        let _ = self.set(FileDispositionInfo, &FILE_DISPOSITION_INFO { DeleteFile: 1 });
+    }
+    pub fn set_modified(&self, t: u64) -> Result {
+        if unsafe { SetFileTime(self.raw(), null(), null(), &filetime(t)) } == 0 {
+            return Err(last_error(&self.path));
+        }
+        Ok(())
+    }
+}
+
+/// Which file on which disk.
+fn id_of(h: HANDLE) -> Option<(u64, [u8; 16])> {
+    let mut id = FILE_ID_INFO::default();
+    let size = size_of::<FILE_ID_INFO>() as u32;
+    let good = unsafe { GetFileInformationByHandleEx(h, FileIdInfo, (&raw mut id).cast(), size) } != 0;
+    good.then_some((id.VolumeSerialNumber, id.FileId.Identifier))
+}
+/// Whether two paths lead to the same file or folder. False if one of them leads nowhere.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    let id = |p: &Path| {
+        let flags = FILE_FLAG_BACKUP_SEMANTICS;
+        File::open_handle(&name_for(p), 0, File::ALL, OPEN_EXISTING, flags).and_then(|h| id_of(h.as_raw_handle()))
+    };
+    id(a).is_some_and(|a| Some(a) == id(b))
+}
+
+/// Reads through a handle that was opened for overlapped operations. Nothing if it fails; fewer bytes only at the end of
+/// the file.
+fn read_overlapped(file: &OwnedHandle, offset: u64, to: &mut [u8]) -> Option<usize> {
+    thread_local!(static EVENT: Option<OwnedHandle> = {
+        let h = unsafe { CreateEventW(null(), 1, 0, null()) };
+        if h.is_null() { None } else { Some(unsafe { OwnedHandle::from_raw_handle(h) }) }
+    });
+    let event = EVENT.with(|e| e.as_ref().map(|e| e.as_raw_handle()))?;
+    let file = file.as_raw_handle();
+    let mut done = 0;
+    while done < to.len() {
+        let (rest, mut got) = (&mut to[done..], 0);
+        let mut place = at(offset + done as u64, event);
+        let n = rest.len().min(MOST) as u32;
+        unsafe {
+            let begun =
+                ReadFile(file, rest.as_mut_ptr(), n, null_mut(), &mut place) != 0 || GetLastError() == ERROR_IO_PENDING;
+            if !begun || GetOverlappedResult(file, &place, &mut got, 1) == 0 {
+                if GetLastError() == ERROR_HANDLE_EOF {
+                    break;
+                }
+                return None;
+            }
+        }
+        if got == 0 {
+            break;
+        }
+        done += got as usize;
+    }
+    Some(done)
+}
+
+/// Of a file as well.
+pub fn set_folder_times(path: &Path, modified: u64) -> Result {
+    let h =
+        File::open_handle(&name_for(path), FILE_WRITE_ATTRIBUTES, File::ALL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
+    let h = h.ok_or_else(|| last_error(path))?;
+    if unsafe { SetFileTime(h.as_raw_handle(), null(), null(), &filetime(modified)) } == 0 {
+        return Err(last_error(path));
+    }
+    Ok(())
+}
+
+/// What Furl keeps of them: read-only, hidden, system. Nobody minds if that does not work.
+pub fn set_attributes(path: &Path, attributes: u32) {
+    const KEEP: u32 = READ_ONLY | HIDDEN | SYSTEM;
+    if attributes & KEEP != 0 {
+        unsafe { SetFileAttributesW(name_for(path).as_ptr(), attributes & (KEEP | ARCHIVE)) };
+    }
+}
+/// Puts a link in the place of a file.
+pub fn make_link(_target: &[u8], path: &Path, _modified: Option<u64>) -> Result {
+    Err(crate::Error::new(Errc::Unsupported, "Links are not extracted.", path))
+}
+/// False if there is something already.
+pub fn create_folder(name: &Name) -> core::result::Result<bool, u32> {
+    if unsafe { CreateDirectoryW(name.as_ptr(), null()) } != 0 {
+        return Ok(true);
+    }
+    match last_code() {
+        ERROR_ALREADY_EXISTS => Ok(false),
+        e => Err(e),
+    }
+}
+
+/// A name for the time until a file is complete: that of the target with something else at the end. None if the target's own is too long.
+pub fn temporary_name(target: &OsStr, end: &str) -> Option<OsString> {
+    const LONGEST: usize = 255; // name that disks take
+    let mut name: Vec<u16> = target.encode_wide().collect();
+    if name.len() > LONGEST {
+        return None;
+    }
+    name.truncate(LONGEST - end.len());
+    let mut leaf = OsString::from_wide(&name);
+    leaf.push(end);
+    Some(leaf)
+}
+/// In one step that nothing can come between. What has the name already is replaced or, unless `replace`, an error.
+pub fn rename(from: &Name, to: &Name, replace: bool) -> core::result::Result<(), u32> {
+    let how = if replace { MOVEFILE_REPLACE_EXISTING } else { 0 };
+    // Virus scanners and backup programs look at files that have just been written, and as long as they do nobody can
+    // replace them. That is over in a moment.
+    let old = unsafe { GetFileAttributesW(to.as_ptr()) };
+    let locked = old != INVALID_FILE_ATTRIBUTES && old & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY) != 0;
+    let mut wait = 1;
+    while unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), how) } == 0 {
+        let e = last_code();
+        if locked || !matches!(e, ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION) {
+            return Err(e);
+        }
+        if wait > 1024 {
+            // "access denied" is all one learns here, whatever the reason
+            let opened = File::open_handle(to, DELETE, File::ALL, OPEN_EXISTING, 0);
+            return Err(if opened.is_none() { last_code() } else { e });
+        }
+        unsafe { Sleep(wait) };
+        wait *= 2;
+    }
+    Ok(())
+}
+pub fn delete(name: &Name) {
+    unsafe { DeleteFileW(name.as_ptr()) };
+}
+
+fn mark_of(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_os_string();
+    s.push(":Zone.Identifier");
+    s.into()
+}
+/// What marks a file as coming from the internet, to be handed on to files made from it. Empty if it does not.
+pub fn web_mark(path: &Path) -> Vec<u8> {
+    const MOST: usize = 4096;
+    let Ok(stream) = File::open(&mark_of(path)) else { return Vec::new() };
+    let mut text = vec![0; MOST];
+    let n = stream.read_at(0, &mut text);
+    text.truncate(*n.as_ref().unwrap_or(&0));
+    // 3 is the internet, 4 are untrusted sites. The mark also holds the address the file came from, which others choose:
+    // one that is very long must not make the mark disappear, so then the zone goes on alone.
+    let whole = n.is_ok_and(|n| n < MOST);
+    let says = |what: &str| text.windows(what.len()).any(|x| x == what.as_bytes());
+    let zone = if says("ZoneId=4") {
+        4
+    } else if says("ZoneId=3") || !whole {
+        3
+    } else {
+        return Vec::new();
+    };
+    if whole { text } else { format!("[ZoneTransfer]\r\nZoneId={zone}\r\n").into_bytes() }
+}
+/// Does nothing when the mark is empty or the disk has no place for it.
+pub fn set_web_mark(path: &Path, mark: &[u8]) {
+    if !mark.is_empty()
+        && let Ok(stream) = File::create(&mark_of(path), true)
+    {
+        let _ = stream.write_at(0, mark);
+    }
+}
+
+// ---- what is on the disk
+
+/// The time as archives want it.
+pub fn now() -> u64 {
+    let mut t = Default::default();
+    unsafe { GetSystemTimePreciseAsFileTime(&mut t) };
+    ticks(t)
+}
+const fn joined(high: u32, low: u32) -> u64 {
+    (high as u64) << 32 | low as u64
+}
+/// Of a file or folder, or of what a link leads to.
+pub fn facts_of(path: &Path) -> Result<Facts> {
+    let mut d = WIN32_FILE_ATTRIBUTE_DATA::default();
+    if unsafe { GetFileAttributesExW(name_for(path).as_ptr(), GetFileExInfoStandard, (&raw mut d).cast()) } == 0 {
+        return Err(last_error(path));
+    }
+    let folder = d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+    Ok(Facts {
+        size: if folder { 0 } else { joined(d.nFileSizeHigh, d.nFileSizeLow) },
+        modified: ticks(d.ftLastWriteTime),
+        attributes: d.dwFileAttributes,
+        folder,
+        go_inside: folder,
+    })
+}
+/// What a new file would replace, with its size and time.
+pub fn in_the_way(path: &Path) -> Option<(u64, u64)> {
+    facts_of(path).ok().map(|facts| (facts.size, facts.modified))
+}
+struct Search(HANDLE);
+impl Drop for Search {
+    fn drop(&mut self) {
+        unsafe { FindClose(self.0) };
+    }
+}
+/// Calls f for all that is in a folder, until it returns false; also for what is there but cannot go into an archive, with the reason. An error if the folder cannot
+/// be listed, or only in part.
+pub fn list_folder(path: &Path, mut f: impl FnMut(OsString, Result<Facts>) -> bool) -> Result {
+    let mut d = WIN32_FIND_DATAW::default();
+    let mut pattern = name_for(path);
+    pattern.pop();
+    pattern.extend("\\*\0".encode_utf16());
+    let (how, flags) = (FindExSearchNameMatch, FIND_FIRST_EX_LARGE_FETCH);
+    let search =
+        unsafe { FindFirstFileExW(pattern.as_ptr(), FindExInfoBasic, (&raw mut d).cast(), how, null(), flags) };
+    if search == INVALID_HANDLE_VALUE {
+        let e = last_code();
+        return if e == ERROR_FILE_NOT_FOUND { Ok(()) } else { Err(error_of(e, path)) };
+    }
+    let search = Search(search);
+    loop {
+        let end = d.cFileName.iter().position(|&c| c == 0).unwrap_or(d.cFileName.len());
+        let name = OsString::from_wide(&d.cFileName[..end]);
+        if name != "." && name != ".." {
+            let folder = d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+            // links to folders are recorded as empty folders, not followed
+            let link = d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                && matches!(d.dwReserved0, IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT);
+            let mut facts = Facts {
+                size: if folder { 0 } else { joined(d.nFileSizeHigh, d.nFileSizeLow) },
+                modified: ticks(d.ftLastWriteTime),
+                attributes: d.dwFileAttributes,
+                folder,
+                go_inside: folder && !link,
+            };
+            // what the listing says about a folder can be older than the folder
+            if facts.go_inside
+                && let Ok(own) = facts_of(&path.join(&name))
+            {
+                facts.modified = own.modified;
+            }
+            if !f(name, Ok(facts)) {
+                return Ok(());
+            }
+        }
+        if unsafe { FindNextFileW(search.0, &mut d) } == 0 {
+            break;
+        }
+    }
+    // a listing that breaks off must not pass for a complete one
+    match last_code() {
+        ERROR_NO_MORE_FILES => Ok(()),
+        e => Err(error_of(e, path)),
+    }
+}

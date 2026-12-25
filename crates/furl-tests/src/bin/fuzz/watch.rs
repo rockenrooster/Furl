@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Display};
 use std::path::{Path, PathBuf};
 use std::process::exit;
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -12,26 +12,9 @@ use std::{fs, thread};
 use furl_engine::base::heap;
 use furl_engine::{Errc, Result};
 use furl_tests::Rng;
-use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_SHARE_READ};
-use windows_sys::Win32::System::Diagnostics::Debug::{
-    EXCEPTION_POINTERS, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode, SetUnhandledExceptionFilter,
-};
-use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectExtendedLimitInformation, SetInformationJobObject,
-};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile,
-};
-use windows_sys::Win32::System::ProcessStatus::{
-    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
-};
-use windows_sys::Win32::System::Threading::{
-    BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, GetProcessAffinityMask, IDLE_PRIORITY_CLASS,
-    SetPriorityClass, SetProcessAffinityMask,
-};
+
+use crate::system;
+pub use crate::system::{clear, limit_memory, literal};
 
 pub struct Options {
     pub seed: u64,
@@ -88,27 +71,16 @@ impl Story {
     }
 }
 pub fn keep_story_in(path: &Path) {
-    let wide: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
-    unsafe {
-        let access = GENERIC_READ | GENERIC_WRITE;
-        let f = CreateFileW(wide.as_ptr(), access, FILE_SHARE_READ, null(), CREATE_ALWAYS, 0, null_mut());
-        if f == INVALID_HANDLE_VALUE {
-            return;
-        }
-        let m = CreateFileMappingW(f, null(), PAGE_READWRITE, 0, MOST as u32, null());
-        if !m.is_null() {
-            let view = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, MOST).Value;
-            with_story(|s| s.file = view.cast());
-            CloseHandle(m);
-        }
-        CloseHandle(f);
-    }
+    let file = system::lasting_memory(path, MOST);
+    with_story(|s| s.file = file);
 }
 /// So that the file can be deleted.
 pub fn let_go_of_story() {
-    with_story(|s| unsafe {
-        let view = std::mem::replace(&mut s.file, null_mut());
-        UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: view.cast() });
+    with_story(|s| {
+        let file = std::mem::replace(&mut s.file, null_mut());
+        if !file.is_null() {
+            system::let_go(file, MOST);
+        }
     });
 }
 /// A new case. `how`: to repeat it.
@@ -153,11 +125,6 @@ pub fn die(what: impl Display, code: i32) -> ! {
     println!("  {what}\n    {}", story());
     exit(code);
 }
-unsafe extern "system" fn on_crash(e: *const EXCEPTION_POINTERS) -> i32 {
-    let r = &*(*e).ExceptionRecord;
-    let at = (r.ExceptionAddress as usize).wrapping_sub(GetModuleHandleW(null()) as usize);
-    die(format!("CRASHED: exception {:08x} at +{at:x}", r.ExceptionCode), 2);
-}
 /// A panic in the engine is a mistake, though the engine makes an error of it. What it throws on purpose does not come
 /// here.
 pub fn watch_for_crashes() {
@@ -165,10 +132,7 @@ pub fn watch_for_crashes() {
         let trace = std::backtrace::Backtrace::capture();
         fail(format!("{p}\n{trace}"));
     }));
-    unsafe {
-        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-        SetUnhandledExceptionFilter(Some(on_crash));
-    }
+    system::watch_for_crashes();
 }
 
 /// How the cases ended, to see that they get somewhere.
@@ -184,14 +148,6 @@ pub fn print_tally() {
 
 // ---- what a case takes
 
-fn usage() -> PROCESS_MEMORY_COUNTERS_EX {
-    unsafe {
-        let mut m: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
-        let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-        GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut m).cast::<PROCESS_MEMORY_COUNTERS>(), size);
-        m
-    }
-}
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static RECORD: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
@@ -205,9 +161,9 @@ fn now() -> u64 {
 
 /// From here on somebody looks after the case that is running: nobody else can report one that never ends.
 pub fn begin_case() {
-    let m = usage();
-    BASE.store(m.PrivateUsage, Relaxed);
-    RECORD.store(m.PeakPagefileUsage, Relaxed);
+    let (now_used, record) = system::usage();
+    BASE.store(now_used, Relaxed);
+    RECORD.store(record, Relaxed);
     PEAK.store(0, Relaxed);
     SINCE.store(now(), Relaxed);
 }
@@ -218,7 +174,7 @@ pub fn allow_more_memory(megabytes: usize) {
 pub fn end_case() {
     SINCE.store(0, Relaxed);
     // the thread below may have missed a short peak, but the system does not
-    let record = usage().PeakPagefileUsage;
+    let record = system::usage().1;
     if record > RECORD.load(Relaxed) {
         PEAK.fetch_max(record.saturating_sub(BASE.load(Relaxed)), Relaxed);
     }
@@ -247,7 +203,7 @@ pub fn start_watching() {
             if since == 0 {
                 continue;
             }
-            PEAK.fetch_max(usage().PrivateUsage.saturating_sub(BASE.load(Relaxed)), Relaxed);
+            PEAK.fetch_max(system::usage().0.saturating_sub(BASE.load(Relaxed)), Relaxed);
             let o = options();
             if (now().saturating_sub(since) as f64) < o.patience * 1000.0 || SINCE.load(Relaxed) != since {
                 continue;
@@ -263,37 +219,9 @@ pub fn start_watching() {
     });
 }
 
-/// Whatever goes wrong here must not drag the computer down, so the system limits the memory of this process.
-pub fn limit_memory(bytes: usize) {
-    unsafe {
-        let mut limit: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-        limit.ProcessMemoryLimit = bytes;
-        let job = CreateJobObjectW(null(), null());
-        let size = size_of_val(&limit) as u32;
-        SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limit).cast(), size);
-        AssignProcessToJobObject(job, GetCurrentProcess());
-    }
-}
 /// Others work on this computer as well.
 pub fn behave() {
-    unsafe {
-        let me = GetCurrentProcess();
-        if GetPriorityClass(me) != IDLE_PRIORITY_CLASS {
-            SetPriorityClass(me, BELOW_NORMAL_PRIORITY_CLASS);
-        }
-        let (mut ours, mut all, mut chosen) = (0usize, 0usize, 0usize);
-        if options().processors == 0 || GetProcessAffinityMask(me, &mut ours, &mut all) == 0 {
-            return;
-        }
-        for _ in 0..options().processors {
-            chosen |= ours & ours.wrapping_neg();
-            ours &= ours.wrapping_sub(1);
-        }
-        if chosen != 0 {
-            SetProcessAffinityMask(me, chosen);
-        }
-    }
+    system::behave(options().processors);
 }
 
 // ---- cases
@@ -350,44 +278,6 @@ pub fn full(e: &impl Debug) -> String {
 
 // ---- files
 
-/// Paths of any length, taken literally.
-pub fn literal(p: &Path) -> PathBuf {
-    let s = p.to_string_lossy();
-    if s.starts_with(r"\\?\") {
-        return p.to_path_buf();
-    }
-    let whole = std::path::absolute(p).unwrap();
-    PathBuf::from(format!(r"\\?\{}", whole.to_string_lossy()))
-}
-/// Deletes what is below a folder of ours. Links are taken away, not followed. Folders can lie very deep, so nothing here
-/// calls itself.
-pub fn clear(folder: &Path) {
-    use std::os::windows::fs::MetadataExt;
-    const FOLDER: u32 = 16;
-    let (mut folders, mut next) = (vec![folder.to_path_buf()], 0);
-    while next < folders.len() {
-        for e in fs::read_dir(&folders[next]).into_iter().flatten().flatten() {
-            let (path, Ok(m)) = (e.path(), e.metadata()) else { continue };
-            if m.permissions().readonly() {
-                let mut p = m.permissions();
-                #[allow(clippy::permissions_set_readonly_false)] // there are no others on Windows
-                p.set_readonly(false);
-                _ = fs::set_permissions(&path, p);
-            }
-            if m.file_attributes() & FOLDER == 0 {
-                _ = fs::remove_file(&path);
-            } else if m.is_symlink() {
-                _ = fs::remove_dir(&path);
-            } else {
-                folders.push(path);
-            }
-        }
-        next += 1;
-    }
-    for f in folders[1..].iter().rev() {
-        _ = fs::remove_dir(f);
-    }
-}
 /// The names of what is directly in a folder.
 pub fn names_in(folder: &Path) -> Vec<String> {
     let all = fs::read_dir(folder).into_iter().flatten().flatten();

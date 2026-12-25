@@ -1,4 +1,4 @@
-//! Goes through an archive of another kind from its beginning to its end, with the library of Windows.
+//! Goes through an archive of another kind from its beginning to its end, with the library of the system.
 use core::ffi::{c_int, c_void};
 use core::ptr::{null, null_mut};
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -7,17 +7,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
-use windows_sys::Win32::Globalization::*;
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM};
-
 use super::Receiver;
 use super::library::*;
 use super::seven_zip::SevenZip;
 use super::volumes::Volumes;
 use super::zip::crc32;
+use crate::archive::attributes::{HIDDEN, READ_ONLY, SYSTEM, from_mode};
 use crate::archive::index::path_is_plain;
+use crate::archive::io::{HAS_LINKS, HAS_MODES, name_from_outside};
 use crate::base::heap;
 use crate::base::pool::{attempt, lock, wait};
+use crate::base::system::{encoded, old_code_pages};
 use crate::base::{Fault, Res};
 use crate::codec::deflate::{BitSource, Inflater, Portions};
 use crate::{Errc, Error, Format, StopToken, find_format};
@@ -64,39 +64,14 @@ fn filter_name(filter: c_int) -> &'static str {
     }
 }
 
-/// What old programs on this PC write in: ANSI, and OEM as in the command line. Asked in the usual way, the system says UTF-8 when that
-/// has been switched on for this program or for everything, but the files are still what they are.
-pub fn old_code_pages() -> [u32; 2] {
-    [(LOCALE_IDEFAULTANSICODEPAGE, CP_ACP), (LOCALE_IDEFAULTCODEPAGE, CP_OEMCP)].map(|(what, usual)| {
-        let mut page = 0u32;
-        let (what, to) = (what | LOCALE_RETURN_NUMBER, (&raw mut page).cast());
-        let known = unsafe { GetLocaleInfoEx(LOCALE_NAME_SYSTEM_DEFAULT, what, to, 2) } != 0;
-        // small numbers stand for "none"
-        if known && page > 3 { page } else { usual }
-    })
-}
 /// Nobody has ever laid down which bytes a password with letters beyond ASCII stands for. These are the ways it is done,
 /// the one that programs for Windows use for ZIP files first, if it can express all letters.
 pub fn password_bytes(password: &str) -> Vec<Vec<u8>> {
-    let wide: Vec<u16> = password.encode_utf16().collect();
     let mut ways: Vec<Vec<u8>> = Vec::new();
     let [ansi, oem] = old_code_pages();
-    for code_page in [ansi, CP_UTF8, oem] {
-        let mut s = password.as_bytes().to_vec();
-        if code_page != CP_UTF8 {
-            s = vec![0; wide.len() * 4];
-            let (n, room, mut lossy) = (wide.len() as i32, s.len() as i32, 0);
-            let n = unsafe {
-                let (flags, to) = (WC_NO_BEST_FIT_CHARS, s.as_mut_ptr());
-                WideCharToMultiByte(code_page, flags, wide.as_ptr(), n, to, room, null(), &mut lossy)
-            };
-            if n <= 0 || lossy != 0 {
-                continue;
-            }
-            s.truncate(n as usize);
-        }
-        if !ways.contains(&s) {
-            ways.push(s);
+    for way in [encoded(password, ansi), Some(password.into()), encoded(password, oem)].into_iter().flatten() {
+        if !ways.contains(&way) {
+            ways.push(way);
         }
     }
     ways
@@ -108,15 +83,8 @@ pub fn password_strings(password: &str) -> Vec<Vec<u8>> {
     ways
 }
 
-/// Bytes that are written in a character set of Windows.
-pub fn decoded(s: &[u8], code_page: u32) -> Option<String> {
-    if code_page == CP_UTF8 {
-        return core::str::from_utf8(s).ok().map(str::to_string);
-    }
-    let mut wide = vec![0; s.len()];
-    let (n, room) = (s.len() as i32, wide.len() as i32);
-    let n = unsafe { MultiByteToWideChar(code_page, 0, s.as_ptr(), n, wide.as_mut_ptr(), room) };
-    (n > 0 || s.is_empty()).then(|| String::from_utf16_lossy(&wide[..n.max(0) as usize]))
+pub fn from_utf8(s: &[u8]) -> Option<String> {
+    core::str::from_utf8(s).ok().map(str::to_string)
 }
 
 // ---- what comes before the library
@@ -509,19 +477,21 @@ impl Reader {
                 lib.read_support_format_empty,
                 lib.read_support_format_raw,
             ];
+            // In the order that the library itself has. The one for ISO looks far ahead unless another one is sure before: older versions
+            // would not notice any more that a small TAR archive ends in the middle.
             let formats = [
                 lib.read_support_format_ar,
-                lib.read_support_format_cab,
                 lib.read_support_format_cpio,
-                lib.read_support_format_iso9660,
                 lib.read_support_format_lha,
+                lib.read_support_format_tar,
+                lib.read_support_format_xar,
+                lib.read_support_format_warc,
+                lib.read_support_format_7zip,
+                lib.read_support_format_cab,
                 lib.read_support_format_rar,
                 lib.read_support_format_rar5,
-                lib.read_support_format_tar,
-                lib.read_support_format_warc,
-                lib.read_support_format_xar,
+                lib.read_support_format_iso9660,
                 lib.read_support_format_zip,
-                lib.read_support_format_7zip,
             ];
             for support in filters.iter().chain(if manner.one_file { &[][..] } else { &formats }).flatten() {
                 support(a);
@@ -725,16 +695,22 @@ impl Reader {
     pub fn name(&self) -> Option<String> {
         unsafe {
             wide_at((self.lib.entry_pathname_w)(self.entry))
-                .or_else(|| text_at((self.lib.entry_pathname)(self.entry)).and_then(|s| decoded(s, CP_UTF8)))
+                .or_else(|| text_at((self.lib.entry_pathname)(self.entry)).and_then(from_utf8))
         }
     }
     /// An earlier entry that this is another name of.
     pub fn twin(&self) -> Option<String> {
         unsafe {
-            wide_at((self.lib.entry_hardlink_w)(self.entry)).or_else(|| {
-                text_at((self.lib.entry_hardlink)(self.entry)).map(|s| decoded(s, CP_UTF8).unwrap_or_default())
-            })
+            wide_at((self.lib.entry_hardlink_w)(self.entry))
+                .or_else(|| text_at((self.lib.entry_hardlink)(self.entry)).map(|s| from_utf8(s).unwrap_or_default()))
         }
+    }
+    /// Where it leads, if it is a link and this system has them.
+    pub fn link(&self) -> Option<Vec<u8>> {
+        if !HAS_LINKS || self.file_type() != LINK {
+            return None;
+        }
+        unsafe { text_at((self.lib.entry_symlink)(self.entry)) }.map(heap::copy_of).filter(|to| !to.is_empty())
     }
     pub fn size(&self) -> Option<u64> {
         unsafe {
@@ -756,11 +732,14 @@ impl Reader {
             ((seconds + UNTIL_1970) * 10_000_000 + parts) as u64
         }
     }
-    /// Read-only, hidden, system.
+    /// Read-only, hidden, system, or its mode where files have one.
     pub fn attributes(&self) -> u32 {
+        if HAS_MODES {
+            return from_mode(unsafe { (self.lib.entry_mode)(self.entry) }.into()).unwrap_or(0);
+        }
         let (mut set, mut clear) = (0, 0);
         unsafe { (self.lib.entry_fflags)(self.entry, &mut set, &mut clear) };
-        set & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)
+        set as u32 & (READ_ONLY | HIDDEN | SYSTEM)
     }
     pub fn is_encrypted(&self) -> bool {
         unsafe { (self.lib.entry_is_data_encrypted)(self.entry) > 0 }
@@ -841,11 +820,10 @@ pub fn tidy_name(name: &str, backslash_separates: bool) -> String {
     parts.join("/")
 }
 
-/// Makes a path out of a tidy name: none of its parts leads anywhere else or cannot be the name of a file on Windows. Empty
+/// Makes a path out of a tidy name: none of its parts leads anywhere else or cannot be the name of a file. Empty
 /// if nothing is left.
 pub fn plain_path(name: &str) -> String {
-    let fits = |c: char| if c < ' ' || "\\:*?\"<>|".contains(c) { '_' } else { c };
-    let part = |p: &str| if p == ".." { "__".into() } else { p.chars().map(fits).collect::<String>() };
+    let part = |p: &str| if p == ".." { "__".into() } else { name_from_outside(p) };
     let path = name.split('/').map(part).collect::<Vec<_>>().join("/");
     if path_is_plain(&path) { path } else { String::new() }
 }
@@ -860,8 +838,9 @@ mod tests {
         assert_eq!(tidy_name("a\\b/./c", true), "a/b/c");
         assert_eq!(tidy_name("a\\b", false), "a\\b");
         assert_eq!(tidy_name("./", false), "");
-        assert_eq!(plain_path("../a:b/c\u{1}"), "__/a_b/c_");
-        assert_eq!(plain_path("a\\b/..c"), "a_b/..c");
+        let [a, b, c] = ["a:b", "c\u{1}", "a\\b"].map(name_from_outside);
+        assert_eq!(plain_path("../a:b/c\u{1}"), format!("__/{a}/{b}"));
+        assert_eq!(plain_path("a\\b/..c"), format!("{c}/..c"));
         assert_eq!(plain_path(""), "");
     }
 

@@ -37,10 +37,18 @@ pub fn encode_group(
     // a little of it is ready later than the rest
     let order = if !from.thorough && text < size / 4 { Slot::TEXT_LAST } else { Slot::ALL };
     let sequence = Sequence::new(sink, job.pool, order);
-    // nobody else copies to or from there
+    // Nobody else copies to or from there. What lies between files and belongs to none of them becomes a hole, whatever stands there in memory:
+    // that may be all of a file that an earlier version has already.
     let mut closed: Vec<Repeat> = heap::list(far.len() + from.holes.len());
     closed.extend_from_slice(far);
     closed.extend_from_slice(from.holes);
+    let mut at = 0;
+    for f in files.iter().copied().chain([FilePart { offset: size, ..Default::default() }]) {
+        if f.offset > at {
+            closed.add(Repeat { to: at, from: at as i64, size: f.offset - at });
+        }
+        at = at.max(f.offset + f.size);
+    }
     closed.sort_unstable_by_key(|r| r.to);
     let closed = &closed[..];
     let copies = std::thread::scope(|scope| -> Res<Vec<Repeat>> {
@@ -80,25 +88,7 @@ pub fn encode_group(
         }
         job.done(found.taken.iter().map(|r| r.size).sum());
 
-        // Whatever is neither a file nor a copy was left empty and becomes a hole.
-        let covered = LiveMap::new(&found.taken, size);
-        let mut copies = found.taken;
-        let mut hole = |at: u64, end: u64| {
-            if end > at {
-                let live = covered.live_at(at);
-                covered.each(live, covered.live_at(end) - live, |to, n| {
-                    copies.push(Repeat { to, from: to as i64, size: n })
-                });
-            }
-        };
-        let mut at = 0;
-        for f in files {
-            hole(at, f.offset);
-            at = at.max(f.offset + f.size);
-        }
-        hole(at, size);
-        copies.sort_unstable_by_key(|r| r.to);
-
+        let copies = found.taken;
         let live = LiveMap::new(&copies, size);
         // some are copies of others, and what earlier groups have can end anywhere
         photos.retain(|x| live.in_one_piece(live.live_at(x.at), x.size) == Some(x.at));
@@ -126,7 +116,7 @@ pub fn encode_group(
         if level == Level::Store {
             store_all(&pieces, from.scratch, owner)?;
         } else if from.thorough {
-            encode_thoroughly(&pieces, from.scratch, survey, level, &words.get()?, owner)?;
+            encode_thoroughly(&pieces, from.scratch, survey, level, from.much, &words.get()?, owner)?;
         } else {
             encode_directly(&pieces, from, owner, view, survey, level, words)?;
         }

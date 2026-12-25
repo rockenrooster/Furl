@@ -143,7 +143,8 @@ pub fn new_front(settings: &Settings) -> Res<Vec<u8>> {
     let refuse = |why: &str| Fault::from(Error::new(Errc::Unsupported, why, &place));
     let file = File::open(&place).map_err(|e| match e.code {
         Errc::NotFound => refuse(
-            "Furl.sfx is missing, which self-extracting archives need. It belongs into the folder of the program.",
+            "Furl.sfx is missing, which self-extracting archives need. It comes with Furl for Windows and belongs into the \
+             folder of the program.",
         ),
         _ => e.into(),
     })?;

@@ -345,6 +345,10 @@ impl Survey {
     pub fn text(&self) -> u64 {
         self.cells.iter().filter(|c| c.look().is_text()).map(|c| u64::from(c.size)).sum()
     }
+    /// Bytes that look as if they were packed already.
+    pub fn random(&self) -> u64 {
+        self.cells.iter().filter(|c| c.look() == Look::Random).map(|c| u64::from(c.size)).sum()
+    }
     /// The samples of all text for counting words: `every`-th of them, as offset in the group, size and look.
     pub fn text_samples(&self, every: usize) -> Vec<(usize, usize, Impression)> {
         let of_cell = |c: &Cell| {

@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
+use furl_engine::archive::attributes::is_link;
 use furl_engine::archive::io;
 use furl_engine::archive::program::{MARK, archive_behind};
 use furl_engine::base::hash::hash_bytes;
@@ -207,7 +208,7 @@ impl Desk {
             if !on && !in_the_way {
                 continue;
             }
-            let p = io::lower(&e.path);
+            let p = same_place(&e.path);
             for (k, _) in p.match_indices('/') {
                 *users.entry(p[..k].into()).or_default() += 1;
             }
@@ -218,14 +219,16 @@ impl Desk {
         for (e, _) in entries.iter().zip(&on).filter(|(e, on)| **on && !e.is_folder()) {
             wanted += 1;
             // others may be called something with a line in it now
-            if !stays(&e.path) || users[&io::lower(&e.path)] != 100 || (others_change && e.path.contains('_')) {
+            if !stays(&e.path) || users[&same_place(&e.path)] != 100 || (others_change && e.path.contains('_')) {
                 continue;
             }
-            let p = self.out.join(e.path.replace('/', "\\"));
+            let p = io::local_path(&self.out, &e.path);
             if skipped.contains(&plain(&p)) {
                 continue;
             }
-            match fs::read(&p) {
+            let there =
+                if io::HAS_LINKS && is_link(e.attributes) { fs::read_link(&p).map(bytes_of) } else { fs::read(&p) };
+            match there {
                 Ok(data) => {
                     let what = "was extracted with success but is wrong";
                     check(matches(e, &data), format!("{:?} {what}", e.path));
@@ -282,7 +285,7 @@ pub fn code<T>(r: &Result<T>) -> Option<Errc> {
 }
 /// To compare paths.
 pub fn plain(p: &Path) -> String {
-    let p = io::lower(&p.to_string_lossy()).replace('/', "\\");
+    let p = same_place(&p.to_string_lossy()).replace('/', "\\");
     p.strip_prefix(r"\\?\").map(Into::into).unwrap_or(p)
 }
 fn matches(e: &Entry, data: &[u8]) -> bool {
@@ -310,8 +313,18 @@ fn read(a: &dyn Archive, i: usize, rng: &mut Rng, good: bool) {
         check(all.starts_with(&part), "read returns another beginning than the whole");
     }
 }
-/// Whether Windows keeps a name as it is.
+/// The same for paths that lead to the same file.
+fn same_place(path: &str) -> String {
+    if io::CASE_MATTERS { io::shown_path(path) } else { io::lower(path) }
+}
+fn bytes_of(target: PathBuf) -> Vec<u8> {
+    target.into_os_string().into_encoded_bytes()
+}
+/// Whether the system keeps a name as it is.
 fn stays(path: &str) -> bool {
+    if io::CASE_MATTERS {
+        return path.len() <= 3500 && path.split('/').all(|part| part.len() <= 255);
+    }
     path.len() <= 30_000
         && io::lower(path).split('/').all(|part| {
             let stem = part.split('.').next().unwrap();

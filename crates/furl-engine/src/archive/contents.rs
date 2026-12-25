@@ -1,13 +1,12 @@
-//! What archives of all kinds have in common once it is known what is in them: choosing files, names that Windows takes,
-//! files that are in the way, folders, times and marks. How the contents are decoded is up to each kind.
+//! What archives of all kinds have in common once it is known what is in them: choosing files, names that the disk takes,
+//! files that are in the way, folders, links, times and marks. How the contents are decoded is up to each kind.
 use core::sync::atomic::{AtomicBool, Ordering};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_WRITE_FAULT, GetLastError};
-use windows_sys::Win32::Storage::FileSystem::*;
-
+use super::attributes::is_link;
 use super::group::Job;
 use super::index::Item;
 use super::io::{self, File, FrontToBack, Mapping};
@@ -192,6 +191,7 @@ impl<K: Kind> Contents<K> {
             certain: self.kind.sizes_are_certain(),
             options,
             status,
+            links: Mutex::new(Vec::new()),
         };
         target.outs = heap::gather(list.items.iter().map(|_| Out::default()));
         let mut prefix = options.strip_prefix.clone();
@@ -205,7 +205,7 @@ impl<K: Kind> Contents<K> {
             let i = list.order[e as usize];
             let item = list.item(i);
             let Some(name) = item.path.strip_prefix(&prefix) else { continue };
-            let p = local_path(destination, name);
+            let p = io::local_path(destination, name);
             if item.folder {
                 folders.insert(p.clone());
                 folder_items.add((p, i));
@@ -229,11 +229,13 @@ impl<K: Kind> Contents<K> {
             *path = names.add_file(core::mem::take(path));
         }
 
+        let mut ways = Ways::default();
         for p in &folders {
             if stop.stopped() {
                 return Err(Fault::Cancelled);
             }
-            if let Err(e) = make_folder(p) {
+            let made = if ways.stay_below(destination, p) { io::make_folder(p) } else { Err(leads_away(p)) };
+            if let Err(e) = made {
                 if p == destination || e.code == Errc::DiskFull {
                     return Err(e.into());
                 }
@@ -247,7 +249,7 @@ impl<K: Kind> Contents<K> {
         for &i in &files {
             let path = &mut target.outs[i as usize].path;
             if let Some(ask) = options.on_conflict
-                && let Some((size, modified)) = io::size_and_time(path)
+                && let Some((size, modified)) = io::in_the_way(path)
             {
                 let item = list.item(i);
                 let entry = list.entries.binary_search_by(|x| x.path.cmp(&item.path)).unwrap();
@@ -269,6 +271,23 @@ impl<K: Kind> Contents<K> {
             }
             todo.add(i);
         }
+        if !io::HAS_LINKS {
+            for i in todo.extract_if(.., |i| is_link(list.item(*i).attributes)) {
+                target.refuse(i, Error::new(Errc::Unsupported, "Links are not extracted.", ""))?;
+                status.files_done.fetch_add(1, Ordering::Relaxed);
+                status.bytes_done.fetch_add(list.item(i).size, Ordering::Relaxed);
+            }
+        }
+        if !ways.away.is_empty() {
+            let is_away =
+                |i: u32| target.outs[i as usize].path.parent().is_some_and(|p| ways.lead_away(destination, p));
+            for i in todo.extract_if(.., |i| is_away(*i)) {
+                target.refuse(i, leads_away(Path::new("")))?;
+                status.files_done.fetch_add(1, Ordering::Relaxed);
+                status.bytes_done.fetch_add(list.item(i).size, Ordering::Relaxed);
+            }
+            folder_items.retain(|(p, _)| !ways.lead_away(destination, p));
+        }
         let target = target;
         let pool = Pool::new(thread_count(options.threads))?;
         // empty files have no content that would bring them into being
@@ -283,8 +302,12 @@ impl<K: Kind> Contents<K> {
         })?;
         stats.files = todo.len() as u32;
         self.kind.decode(list, Request { items: todo, target: &target, job, status, limit: None })?;
-        if options.restore_times {
-            for (path, i) in folder_items.iter().rev() {
+        target.make_links()?;
+        for (path, i) in folder_items.iter().rev() {
+            if options.restore_attributes {
+                io::set_attributes(path, list.item(*i).attributes);
+            }
+            if options.restore_times {
                 let _ = io::set_folder_times(path, list.item(*i).modified);
             }
         }
@@ -366,57 +389,13 @@ impl<K: Kind> Contents<K> {
     }
 }
 
-fn make_folder(p: &Path) -> Result {
-    let name = io::native(p);
-    let make =
-        || unsafe { CreateDirectoryW(name.as_ptr(), core::ptr::null()) != 0 || GetLastError() == ERROR_ALREADY_EXISTS };
-    if make() {
-        return Ok(());
-    }
-    // perhaps those above it are missing
-    let e = io::last_error(p);
-    match p.parent() {
-        Some(above) if e.code == Errc::NotFound && !above.as_os_str().is_empty() && above != p => {
-            make_folder(above).map_err(|above| Error { path: p.to_path_buf(), ..above })?;
-            if make() { Ok(()) } else { Err(io::last_error(p)) }
-        }
-        _ => Err(e),
-    }
-}
-
-/// Names Windows cannot handle well get an underscore.
-fn safe_name(part: &str) -> String {
-    let mut s = part.to_string();
-    if s.ends_with(['.', ' ']) {
-        s.pop();
-        s.push('_');
-    }
-    let stem = s.split('.').next().unwrap_or("").trim_end_matches(' '); // "nul .txt" is a device as well
-    let up = stem.to_ascii_uppercase();
-    let numbered = |x: &str| {
-        // the raised digits 1, 2 and 3 count as well
-        matches!(x, "\u{b9}" | "\u{b2}" | "\u{b3}") || (x.len() == 1 && matches!(x.as_bytes()[0], b'1'..=b'9'))
-    };
-    let device = matches!(&up[..], "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || up.strip_prefix("COM").or(up.strip_prefix("LPT")).is_some_and(numbered);
-    if device {
-        s.insert(stem.len(), '_');
-    }
-    s
-}
-fn local_path(base: &Path, name: &str) -> PathBuf {
-    let mut p = base.to_path_buf();
-    p.extend(name.split('/').map(safe_name));
-    p
-}
-
 /// The files and folders that extracting makes. Names that differ in the archive can be the same on the disk, like "a."
 /// and "a_", and what gets another name because it is in the way must not be in the way of others.
 #[derive(Default)]
-struct Names(HashMap<String, u32>); // in lower case, with the number to try next
+struct Names(HashMap<OsString, u32>); // by key, with the number to try next
 impl Names {
-    fn key(p: &Path) -> String {
-        io::lower(&p.to_string_lossy())
+    fn key(p: &Path) -> OsString {
+        io::key_of_path(p)
     }
     /// False if somebody has it already.
     fn take(&mut self, p: &Path) -> bool {
@@ -442,11 +421,42 @@ impl Names {
             let next = self.0.get_mut(&key).unwrap();
             let q = p.with_file_name(io::numbered(&name, *next));
             *next += 1;
-            if !(look_at_disk && io::size_and_time(&q).is_some()) && self.take(&q) {
+            if !(look_at_disk && io::in_the_way(&q).is_some()) && self.take(&q) {
                 return q;
             }
         }
     }
+}
+
+/// Folders below the one that everything goes to. An archive may have left a link among them that leads to another place, and the next one files
+/// that would go through it.
+#[derive(Default)]
+struct Ways {
+    fine: HashSet<PathBuf>,
+    away: HashSet<PathBuf>,
+}
+impl Ways {
+    /// Whether no part of a path is a link, as far as it is there already.
+    fn stay_below(&mut self, top: &Path, p: &Path) -> bool {
+        if !io::HAS_LINKS {
+            return true;
+        }
+        let new = p.ancestors().take_while(|a| *a != top && !self.fine.contains(*a));
+        let link = new.filter(|a| a.is_symlink()).last();
+        self.away.make_room();
+        self.fine.make_room();
+        match link {
+            Some(link) => self.away.insert(link.into()),
+            None => self.fine.insert(p.into()),
+        };
+        link.is_none()
+    }
+    fn lead_away(&self, top: &Path, p: &Path) -> bool {
+        p.ancestors().take_while(|a| *a != top).any(|a| self.away.contains(a))
+    }
+}
+fn leads_away(path: &Path) -> Error {
+    Error::new(Errc::Unsupported, "A link that is there already leads to another place.", path)
 }
 
 #[derive(Default)]
@@ -472,8 +482,22 @@ struct FileTarget<'a> {
     certain: bool,
     options: &'a ExtractOptions<'a>,
     status: &'a Status,
+    /// Where they lead. They come into being when nothing else is left to be done: nobody may write through one of them to another place.
+    links: Mutex<Vec<(u32, Vec<u8>)>>,
 }
+/// No path is longer.
+const LONGEST_LINK: u64 = 4096;
 impl FileTarget<'_> {
+    /// Makes links of the files that say where these lead.
+    fn make_links(&self) -> Res {
+        for (i, to) in core::mem::take(&mut *lock(&self.links)) {
+            let modified = Some(self.items[i as usize].modified).filter(|_| self.options.restore_times);
+            if let Err(e) = io::make_link(&to, &self.outs[i as usize].path, modified) {
+                self.fail(i, e)?;
+            }
+        }
+        Ok(())
+    }
     fn open(&self, i: u32) -> Res {
         let _span = trace::span("(create file)");
         let (o, item) = (&self.outs[i as usize], &self.items[i as usize]);
@@ -521,7 +545,7 @@ impl FileTarget<'_> {
         Ok(())
     }
     fn write_fault(&self, i: u32) -> Res {
-        self.fail(i, io::error_of(ERROR_WRITE_FAULT, &self.outs[i as usize].path))
+        self.fail(i, io::error_of(io::WRITE_FAULT, &self.outs[i as usize].path))
     }
 }
 impl Target for FileTarget<'_> {
@@ -563,6 +587,21 @@ impl Target for FileTarget<'_> {
             file.discard();
             return Ok(());
         }
+        if is_link(item.attributes) {
+            // until now it is a file
+            if item.size == 0 || item.size > LONGEST_LINK {
+                file.discard();
+                return self.fail(i, Error::new(Errc::Corrupt, "This link leads nowhere.", &o.path));
+            }
+            let mut to = heap::filled(0, item.size as usize);
+            let done = file.read_at(0, &mut to);
+            file.discard();
+            match done {
+                Ok(_) => lock(&self.links).add((i, to)),
+                Err(e) => self.fail(i, e)?,
+            }
+            return Ok(());
+        }
         let marked = !self.web_mark.is_empty();
         if options.restore_times && !marked {
             let _ = file.set_modified(item.modified);
@@ -572,10 +611,8 @@ impl Target for FileTarget<'_> {
         if options.restore_times && marked {
             let _ = io::set_folder_times(&o.path, item.modified); // the mark changed it
         }
-        const KEEP: u32 = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
-        if options.restore_attributes && item.attributes & KEEP != 0 {
-            let kept = item.attributes & (KEEP | FILE_ATTRIBUTE_ARCHIVE);
-            unsafe { SetFileAttributesW(io::native(&o.path).as_ptr(), kept) };
+        if options.restore_attributes {
+            io::set_attributes(&o.path, item.attributes);
         }
         Ok(())
     }
@@ -611,33 +648,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_that_windows_takes() {
-        for (name, safe) in [
-            ("a.txt", "a.txt"),
-            ("a. ..", "a. ._"),
-            ("nul", "nul_"),
-            ("NUL.txt", "NUL_.txt"),
-            ("nul .txt", "nul_ .txt"),
-            ("com1", "com1_"),
-            ("com0", "com0"),
-            ("Com\u{b9}.a", "Com\u{b9}_.a"),
-            ("lpt", "lpt"),
-            ("conout$", "conout$_"),
-            ("console", "console"),
-            ("...", ".._"),
-        ] {
-            assert_eq!(safe_name(name), safe, "{name}");
-        }
-        assert_eq!(local_path(Path::new("C:\\x"), "a/con/b."), Path::new("C:\\x\\a\\con_\\b_"));
-    }
-
-    #[test]
     fn everybody_gets_a_name() {
-        let mut n = Names::default();
-        n.add_folder(Path::new("C:\\x\\A"));
-        let all = ["C:\\x\\b.txt", "C:\\x\\B.TXT", "C:\\x\\b (2).txt", "C:\\x\\a", "C:\\x\\b.txt"];
-        let got: Vec<PathBuf> = all.iter().map(|p| n.add_file(p.into())).collect();
-        let expected = ["C:\\x\\b.txt", "C:\\x\\B (2).TXT", "C:\\x\\b (2) (2).txt", "C:\\x\\a (2)", "C:\\x\\b (3).txt"];
-        assert_eq!(got, expected.map(PathBuf::from));
+        let (mut n, at) = (Names::default(), |name: &str| Path::new("x").join(name));
+        n.add_folder(&at("A"));
+        let all = ["b.txt", "B.TXT", "b (2).txt", "a", "b.txt"];
+        let got: Vec<PathBuf> = all.iter().map(|p| n.add_file(at(p))).collect();
+        let expected = if io::CASE_MATTERS {
+            ["b.txt", "B.TXT", "b (2).txt", "a", "b (3).txt"]
+        } else {
+            ["b.txt", "B (2).TXT", "b (2) (2).txt", "a (2)", "b (3).txt"]
+        };
+        assert_eq!(got, expected.map(at));
     }
 }

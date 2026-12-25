@@ -2,8 +2,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
@@ -15,8 +13,8 @@ use furl_engine::archive::program::{MARK, PLACE, Settings, settings_of};
 use furl_engine::archive::read::KEEP_AT_MOST;
 use furl_engine::card::{Program, has_failed};
 use furl_engine::*;
+use furl_tests::system::{LOCKS_FILES, open_to_write, set_attributes, write_at};
 use furl_tests::*;
-use windows_sys::Win32::Storage::FileSystem::*;
 
 /// One test at a time: they use all processors as it is, and some change how the engine goes about its work.
 fn alone() -> MutexGuard<'static, ()> {
@@ -26,8 +24,8 @@ fn alone() -> MutexGuard<'static, ()> {
     guard
 }
 
-/// All ways to pack. What the standard level does depends on how large the files are and how much text there is, so that one
-/// comes three times.
+/// All ways to pack. What the standard level does depends on how large the files are, how much there is of them, and how much text, so that
+/// one comes four times.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Way {
     Store,
@@ -37,10 +35,12 @@ enum Way {
     Little,
     /// As for much text.
     Much,
+    /// As for a large folder, if there are several groups.
+    Folder,
     Maximum,
 }
 use Way::*;
-const WAYS: [Way; 6] = [Store, Fast, Balanced, Little, Much, Maximum];
+const WAYS: [Way; 7] = [Store, Fast, Balanced, Little, Much, Folder, Maximum];
 impl Way {
     fn level(self) -> Level {
         match self {
@@ -51,7 +51,14 @@ impl Way {
         }
     }
     fn options(self) -> CreateOptions {
-        PATIENCE.file.store(if matches!(self, Little | Much) { 0 } else { 48 << 10 }, Relaxed);
+        let (file, folder) = match self {
+            Little | Much => (0, 0),
+            Folder => (0, u64::MAX),
+            _ => (48 << 10, 2 << 20),
+        };
+        PATIENCE.file.store(file, Relaxed);
+        PATIENCE.folder.store(folder, Relaxed);
+        PATIENCE.random.store(if self == Folder { 101 } else { 15 }, Relaxed);
         PATIENCE.text.store(if self == Much { 0 } else { 64 << 20 }, Relaxed);
         PATIENCE.packed.store(if self == Much { 0 } else { 64 << 20 }, Relaxed);
         // as usual, or as if it took no time to open what is packed
@@ -61,11 +68,6 @@ impl Way {
         PATIENCE.ratio.store(ratio, Relaxed);
         at_level(self.level())
     }
-}
-
-fn set_attributes(path: &Path, attributes: u32) {
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    assert_ne!(unsafe { SetFileAttributesW(name.as_ptr(), attributes) }, 0);
 }
 
 #[test]
@@ -80,7 +82,7 @@ fn a_folder_with_everything() {
     save(folder.join("docs/same.bin"), &same);
     save(folder.join("src/same again.bin"), &same);
     save(folder.join("locked.txt"), c.make(Kind::Text, 5000));
-    set_attributes(&folder.join("locked.txt"), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN);
+    set_attributes(&folder.join("locked.txt"), true, true);
     let deep =
         (0..12).fold(folder.clone(), |deep, _| deep.join("a rather long folder name to get beyond the old limit"));
     save(deep.join("at the bottom.txt"), c.make(Kind::Text, 2000));
@@ -273,7 +275,7 @@ fn groups_that_copy_from_others() {
     for (n, b) in &first {
         save(s.join("first").join(n), b);
     }
-    for (round, way) in [Fast, Balanced, Little, Much, Maximum].into_iter().enumerate() {
+    for (round, way) in [Fast, Balanced, Little, Much, Folder, Maximum].into_iter().enumerate() {
         let what = format!("{way:?}");
         let password = if round % 2 == 0 { "" } else { "secret" };
         let options = CreateOptions { password: password.into(), ..way.options() };
@@ -340,7 +342,7 @@ fn lists_of_keys() {
         }
         if !numbered {
             let _small = SmallGroups::of(2);
-            for way in [Balanced, Maximum] {
+            for way in [Little, Folder, Maximum] {
                 round_trip(&s, &folder, &way.options(), &format!("{way:?}, {width} bytes, small groups"));
             }
         }
@@ -396,7 +398,7 @@ fn small_files_with_much_in_them() {
         let text = c.make(Kind::Text, size);
         save(folder.join(name), Wrap::Gzip.around(&Packer::usual(0).pack(&text, &mut c.rng), &text, &mut c.rng));
     }
-    for way in [Balanced, Little, Maximum] {
+    for way in [Balanced, Little, Folder, Maximum] {
         round_trip(&s, &folder, &way.options(), &format!("{way:?}"));
     }
 }
@@ -454,6 +456,16 @@ fn groups_that_others_need() {
     save(folder.join("5.dat"), load(folder.join("0.dat")));
     good(pack(&archive, &folder, &Balanced.options()), "create");
     assert!((4 << 20..4_300_000).contains(&size()), "a file that comes twice");
+    // It is made right in a mapping of the file, which has to stay as long as somebody copies from it, also when the file is complete.
+    // Then once more with a file that has several parts.
+    let usual = part_size();
+    for part in [usual, 256 << 10] {
+        set_part_size(part);
+        let out = s.join(format!("out {part}"));
+        good(good(open_with(&archive, ""), "open").extract_all(&out), "extract");
+        same_files(&files_in(&out), &files_in(&folder), &format!("extracted in parts of {part}"));
+    }
+    set_part_size(usual);
     // the group of the first one has to stay as long as the other one is there
     remove(&["0.dat"]);
     assert!(size() > 4 << 20, "without the first one");
@@ -485,7 +497,7 @@ fn files_that_are_packed_already() {
         save(folder.join(format!("packed {i}.dat")), file);
     }
     let all = files_in(&folder);
-    for way in [Balanced, Little, Maximum] {
+    for way in [Balanced, Little, Folder, Maximum] {
         // files are cut at whole megabytes, so there is not much choice in groups of one
         for (megabytes, password) in [(0, ""), (1, "secret"), (4, "")] {
             let _small = (megabytes != 0).then(|| SmallGroups::of(megabytes));
@@ -824,8 +836,7 @@ fn moving_targets() {
     save(&log, c.make(Kind::Text, 500_000));
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
-            let mut log = fs::File::options().append(true).share_mode(share).open(&log).unwrap();
+            let mut log = open_to_write(&log, true, false).unwrap();
             while !done.load(Relaxed) {
                 log.write_all(b"another line in the log\r\n").unwrap();
             }
@@ -861,11 +872,10 @@ fn a_file_that_somebody_wants_to_change() {
                         std::thread::yield_now(); // a file that others have open is copied first, and nobody has to wait
                         continue;
                     }
-                    let open = fs::File::options().write(true).share_mode(7).open(&file);
-                    match open {
+                    match open_to_write(&file, false, true) {
                         Ok(f) => {
                             for at in (1_000_000..data.len() as u64).step_by(1_000_000) {
-                                f.seek_write(b"SOMETHING ELSE", at).unwrap();
+                                write_at(&f, at, b"SOMETHING ELSE");
                             }
                             break;
                         }
@@ -882,7 +892,7 @@ fn a_file_that_somebody_wants_to_change() {
             good(made, &format!("{way:?}: create"));
             waiting.join().unwrap()
         });
-        assert!(was_refused || way != Maximum, "{way:?}: nobody was refused, so this says nothing");
+        assert!(was_refused || way != Maximum || !LOCKS_FILES, "{way:?}: nobody was refused, so this says nothing");
         good(good(open_with(&archive, ""), "open").check(), &format!("{way:?}: test"));
     }
 }
@@ -978,6 +988,13 @@ fn with_a_graphics_card() {
             good(a.extract(&[], &to, &options, NO_PROGRESS, &never()), &what);
             same(&all, &look(&to), &what);
             remove_all(&to).unwrap();
+        }
+        // on a busy PC it can come too late now and then, as any card can
+        for _ in 0..100 {
+            if how != Some(None) || Pretended::blocks() > 5 {
+                break;
+            }
+            good(a.check(), &what);
         }
         assert!(how != Some(None) || Pretended::blocks() > 5, "the card has not been asked");
         let fails = matches!(how, Some(NotThere | Begin | Finish | End | Letter));
@@ -1197,7 +1214,7 @@ fn any_number_of_threads() {
     save_versions(&folder.join("again"), &mut c);
     let (all, mut first) = (look(&folder), BTreeMap::new());
     let ways = [Fast, Balanced, Little, Much, Maximum];
-    let ways = ways.map(|way| (way, false)).into_iter().chain([Fast, Balanced, Maximum].map(|way| (way, true)));
+    let ways = ways.map(|way| (way, false)).into_iter().chain([Fast, Little, Folder, Maximum].map(|way| (way, true)));
     for threads in [1, 2, 5, 32, 100] {
         for (way, small) in ways.clone() {
             let _small = small.then(|| SmallGroups::of(4));

@@ -4,11 +4,10 @@
 //! front of all of it where that header lies.
 use core::sync::atomic::Ordering;
 
-use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
-
 use super::pack::{Method, ParallelPacker, dictionary, pack_part};
 use super::write::{New, Writer};
 use super::zip::crc32;
+use crate::archive::attributes::FOLDER;
 use crate::archive::crypto::SevenZipCipher;
 use crate::archive::io::File;
 use crate::archive::progress::Status;
@@ -324,7 +323,7 @@ impl Writer for SevenZipWriter<'_> {
             name: new.name.into(),
             size: 0,
             modified: new.modified,
-            attributes: new.attributes | if new.folder { FILE_ATTRIBUTE_DIRECTORY } else { 0 },
+            attributes: new.attributes | if new.folder { FOLDER } else { 0 },
             crc: 0,
             folder: new.folder,
         });

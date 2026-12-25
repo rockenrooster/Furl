@@ -36,6 +36,8 @@ struct Manner {
     strong: bool,
 }
 const QUICKEST: Manner = Manner { text: 0, table: 0, strong: false };
+/// For the quickest level if files are small: there is time for the better coder.
+const SMALL_FILES: Manner = Manner { text: 0, table: 0, strong: true };
 const STANDARD: Manner = Manner { text: 2 * M, table: 2 * M, strong: true };
 
 /// Symbols coded in one go.
@@ -206,12 +208,22 @@ impl<'a> Direct<'a> {
         let total: u64 = extents.iter().map(|e| e.size).sum();
         let sorted = self.manner.text != 0;
         // small amounts are cut finer, so that many threads have something to do
-        let block = if sorted { (total / 8).clamp(3 * M / 2, self.manner.text) } else { quick::MAX_BLOCK as u64 };
+        let block = match (sorted, self.manner.strong) {
+            (true, _) => (total / 8).clamp(3 * M / 2, self.manner.text),
+            // So little that most threads have nothing to do. Then blocks may be so large that small files see each other.
+            (false, true) if total <= 8 * M => 3 * M,
+            _ => quick::MAX_BLOCK as u64,
+        };
         for e in extents {
             self.cut(e, M.min(block / 2), &mut plan.works);
         }
         self.p.look_closer(&mut plan.works, survey);
-        plan.add_blocks(if sorted { Way::Sorted } else { Way::Quick }, Lane::Text, 0, plan.works.len(), block);
+        let way = match (sorted, self.manner.strong) {
+            (true, _) => Way::Sorted,
+            (false, true) => Way::Strong,
+            _ => Way::Quick,
+        };
+        plan.add_blocks(way, Lane::Text, 0, plan.works.len(), block);
         plan
     }
 
@@ -313,7 +325,7 @@ impl<'a> Direct<'a> {
             |w, room| unsafe { sample(p, w, place(w), room) },
             TRIAL,
             least,
-            lz::Effort::Quick,
+            (lz::Effort::Quick, 4 << 20),
             self.arenas,
             Some(&mut hand_over),
         )?;
@@ -692,7 +704,7 @@ impl<'a> Direct<'a> {
         self.arenas.expect(1 << 20); // so that none is given up before it is known how many it takes
         let (plain, binary): (Vec<Extent>, Vec<Extent>) = p.extents(survey).into_iter().partition(|e| e.look.is_text());
         let amount: u64 = plain.iter().map(|e| e.size).sum();
-        let little = self.manner.strong && from.alone && PATIENCE.has_little_text(amount, p.live.size());
+        let little = self.manner.text != 0 && from.alone && PATIENCE.has_little_text(amount, p.live.size());
         // What had to be tried first goes before the rest, because it is worked on before the rest as well.
         const TRIED: Slot = Slot::Table;
         const CERTAIN: Slot = Slot::Code;
@@ -805,7 +817,11 @@ pub fn encode_directly(
     pieces: &Pieces, from: &RawGroup, owner: Arc<Owner>, view: Option<Arc<Owner>>, survey: &Survey, level: Level,
     words: Aside<'_, Dictionary>,
 ) -> Res {
-    let manner = if level == Level::Fast { QUICKEST } else { STANDARD };
+    let manner = match level {
+        Level::Fast if from.small => SMALL_FILES,
+        Level::Fast => QUICKEST,
+        _ => STANDARD,
+    };
     let direct = Direct {
         read: from.read,
         leaves: from.leaves,
