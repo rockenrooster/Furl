@@ -16,6 +16,7 @@ test = false
 
 [features]
 trace = ["furl-engine/trace"]
+capture = ["furl-engine/capture"]
 
 [dependencies]
 furl-engine.workspace = true

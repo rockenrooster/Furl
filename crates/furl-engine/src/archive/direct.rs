@@ -14,6 +14,7 @@ use super::thorough::encode_little_text;
 use crate::Level;
 use crate::base::aside::Aside;
 use crate::base::bytes::ByteWriter;
+use crate::base::capture;
 use crate::base::hash::{HASH_LEAF, hash_leaf};
 use crate::base::heap::{self, Roomy};
 use crate::base::memory::{Arena, Stock, outside};
@@ -419,6 +420,9 @@ impl<'a> Direct<'a> {
         }
         let mut rest = &out[..to];
         let coded: Vec<&[u8]> = sizes.iter().map(|&size| rest.split_off(..size).unwrap()).collect();
+        if capture::wanted() {
+            record_sorting(t.lane, &plain[..n], &sorted[..n], &coded);
+        }
         Ok(sorted_payload(&sorted[..n], starts, &coded))
     }
     /// Puts the pieces one behind the other, with words replaced and repeats taken out. Returns the size.
@@ -489,6 +493,10 @@ impl<'a> Direct<'a> {
                 quick::encode(from, n, to, &mut quick::Workspace::default())
             }
         };
+        if capture::wanted() {
+            let name = format!("{}.{}", if strong { "lz1" } else { "quick" }, name_of(t.lane));
+            capture::put(&name, &[0, n as u32, if packed == 0 { n } else { packed } as u32], &plain[..n]);
+        }
         matched_payload(&plain[..n], &coded[..packed], &sides)
     }
     fn prepare_to_match(&self, t: &Task, own: Own, to: &mut [u8], sides: &mut ByteWriter) -> usize {
@@ -553,6 +561,9 @@ impl<'a> Direct<'a> {
             }
         }
         let payload = samples_payload(bytes, &shape, &mut Buffer::new(), &mut samples::Workspace::default());
+        if capture::wanted() {
+            record_samples(bytes, &[shape], payload.as_ref().map_or(0, |p| p.len()));
+        }
         w.owner = None;
         w.piece.coded = w.piece.size;
         payload

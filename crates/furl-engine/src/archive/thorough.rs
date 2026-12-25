@@ -1,6 +1,6 @@
 //! The thorough way to pack a group: lanes for text, tables, programs, numbers and the rest run side by side, and each is a
 //! chain of steps in which all threads take part.
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::classify::{CELL, Look, Survey, TrialSpace, try_middle};
@@ -11,6 +11,7 @@ use super::pieces::*;
 use crate::Level;
 use crate::base::aside::Aside;
 use crate::base::bytes::ByteWriter;
+use crate::base::capture;
 use crate::base::heap::{self, Roomy};
 use crate::base::memory::Stock;
 use crate::base::pool::Priority;
@@ -320,6 +321,9 @@ impl<'a> Coder<'a> {
             Ok(())
         })?;
         let spans: Vec<&[u8]> = coded.iter().map(|c| &c[..]).collect();
+        if capture::wanted() {
+            record_sorting(lane, &text[..n], symbols, &spans);
+        }
         let payload = sorted_payload(symbols, starts, &spans);
         let block = Pieces::finish(Codec::Sorted, lane, pieces, &payload);
         job.done(bytes);
@@ -504,6 +508,7 @@ impl<'a> Coder<'a> {
         self.lz_space.expect(n);
         self.buffers.expect(n);
         let works = Apart::new(&mut works);
+        let sizes: Vec<AtomicU32> = (0..if capture::wanted() { n } else { 0 }).map(|_| AtomicU32::new(0)).collect();
         // Nothing takes longer than such a block, so everything else can wait.
         job.pool.each(n, Priority::High, |b| {
             job.check()?;
@@ -516,6 +521,9 @@ impl<'a> Coder<'a> {
             let packed =
                 unsafe { lz::encode(stream.ptr(), begin, end, hints, self.t.effort, coded.mut_ptr(), &mut space) };
             space.hints = room;
+            if capture::wanted() {
+                sizes[b].store(if packed == 0 { end - begin } else { packed } as u32, Ordering::Relaxed);
+            }
             let mut sides = ByteWriter::new();
             let own = unsafe { works.part(first[b], first[b + 1] - first[b]) };
             let mut bytes = 0;
@@ -530,7 +538,15 @@ impl<'a> Coder<'a> {
             let block = Pieces::finish(Codec::Lz, lane, heap::gather(own.iter().map(|w| w.piece)), &payload);
             job.done(bytes);
             sequence.put(slot, b, block, payload)
-        })
+        })?;
+        if capture::wanted() {
+            let name =
+                format!("{}.{}", if self.t.effort == lz::Effort::Thorough { "lz3" } else { "lz2" }, name_of(lane));
+            let sizes = sizes.iter().map(|x| x.load(Ordering::Relaxed));
+            let numbers: Vec<u32> = borders.iter().map(|b| *b as u32).chain(sizes).collect();
+            capture::put(&name, &numbers, &stream);
+        }
+        Ok(())
     }
 
     // ---- pictures and sound
@@ -546,6 +562,7 @@ impl<'a> Coder<'a> {
             let _span = trace::span("samples");
             let (mut space, mut coded) = (self.samples_space.take(), self.buffers.take());
             let mut shape = w.shape.unwrap();
+            let first = shape;
             let mut payload = samples_payload(w.data(), &shape, &mut coded, &mut space)?;
             // Which of two channels comes first makes no difference for most sounds. But after something else, like the headers
             // in a tar file, the filter recovers much sooner in one of the orders, and only trying tells in which.
@@ -555,6 +572,10 @@ impl<'a> Coder<'a> {
                 if other.len() < payload.len() {
                     payload = other;
                 }
+            }
+            if capture::wanted() {
+                let tried = [first, shape];
+                record_samples(w.data(), if shape == first { &tried[..1] } else { &tried }, payload.len());
             }
             w.piece.coded = w.piece.size;
             let block = Pieces::finish(Codec::Samples, Lane::Samples, vec![w.piece], &payload);

@@ -12,6 +12,7 @@ use super::classify::{
 use super::group::{BlockSink, FilePart, Job, Owner, RawBytes, pack_small};
 use super::index::{Block, Codec, Lane, LiveMap, Piece, Repeat};
 use crate::base::bytes::ByteWriter;
+use crate::base::capture;
 use crate::base::hash::hash_leaf;
 use crate::base::heap::{self, Roomy};
 use crate::base::memory::{Arena, Stock, outside};
@@ -629,6 +630,35 @@ pub fn samples_payload(
     head.number(s.row.into());
     head.number(s.skip.into());
     Ok(joined(&[head.data(), &room[..size]]))
+}
+
+// ---- what the codecs were given, for tools/lab.py
+
+pub fn name_of(lane: Lane) -> &'static str {
+    match lane {
+        Lane::Text => "text",
+        Lane::Table => "table",
+        Lane::Code => "code",
+        _ => "dense",
+    }
+}
+/// A sorted block before and after sorting, and its coded parts.
+pub fn record_sorting(lane: Lane, plain: &[u8], symbols: &[u8], coded: &[&[u8]]) {
+    let (n, parts, kind) = (symbols.len(), coded.len(), name_of(lane));
+    let mut sum = 0;
+    for (k, c) in coded.iter().enumerate() {
+        let part = &symbols[part_begin(n, k, parts)..part_begin(n, k + 1, parts)];
+        let size = if c.is_empty() { part.len() } else { c.len() };
+        capture::put(&format!("runs.{kind}"), &[size as u32], part);
+        sum += size;
+    }
+    capture::put(&format!("sorted.{kind}"), &[parts as u32, sum as u32], plain);
+}
+/// Numbers in all the shapes that were tried, and the size of the smallest payload.
+pub fn record_samples(bytes: &[u8], shapes: &[samples::Shape], size: usize) {
+    let of = |s: &samples::Shape| [s.width.into(), s.big.into(), s.negative.into(), s.channels.into(), s.row, s.skip];
+    let numbers: Vec<u32> = [size as u32].into_iter().chain(shapes.iter().flat_map(of)).collect();
+    capture::put("samples.any", &numbers, bytes);
 }
 
 // ---- words

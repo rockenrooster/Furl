@@ -10,4 +10,5 @@ rustflags = [
 ]
 
 [alias]
+sizes = ["build", "-q", "--profile", "sizes", "--config", "target.x86_64-pc-windows-msvc.linker='rust-lld'"]
 fuzz = "run -q -p furl-tests --features fuzz --profile quick --bin fuzz --"

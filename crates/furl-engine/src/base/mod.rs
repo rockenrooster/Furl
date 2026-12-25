@@ -3,6 +3,7 @@
 pub mod agenda;
 pub mod aside;
 pub mod bytes;
+pub mod capture;
 pub mod disk;
 pub mod hash;
 pub mod heap;

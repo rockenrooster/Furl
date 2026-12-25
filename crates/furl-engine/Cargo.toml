@@ -11,6 +11,8 @@ publish.workspace = true
 [features]
 # Records what every thread does, see base/trace.rs
 trace = []
+# Writes down what the codecs are given, see base/capture.rs
+capture = []
 # Checks every step of the block sort and makes its rare cases common, for tests
 bwt-checks = []
 # What tests need: memory that can be refused (base/memory.rs), encoders that do whatever they are told (lz, quick)
