@@ -16,13 +16,8 @@ new ones. Pushing and releasing is left to the owner.
 
 **1.4.2 has been published** on 25 December, with the crash fix alone.
 
-**1.5.0 is what is on `towards-the-goal`**, without the three branches below: the owner decided that they come later. 287 tests, all lints, the fuzzer, the self-test of the app, and the tests of the engine on Linux pass; `build.ps1` makes the installer, the ZIP file and the package for Linux.
-Before it can go out:
-
-1. `.\installer\test.ps1` with administrator rights. It opens windows for three minutes.
-2. The final numbers, on a quiet PC: `python bench/when_quiet.py 23:30 target\release\furl.exe`, then `python bench/chart.py`, then the text of `docs/BENCHMARKS.md` ("In short", "Conditions", the large folder, everyday folders) and of the README (chart, the three levels).
-
-Then the owner merges it into `main` and starts `.\release.ps1 -Publish`.
+**1.5.0 is ready on `towards-the-goal`**, without the three branches below: the owner decided that they come later. 287 tests, all lints, the fuzzer, the self-test of the app, the test of the installer, and the tests of the engine on Linux pass (there in WSL, 226 of 227; the last one needs 7-Zip installed).
+`build.ps1` makes the installer, the ZIP file and the package for Linux. The numbers in `docs/BENCHMARKS.md` and in the README are those of 1.5.0. The owner publishes it: `git merge towards-the-goal` in the main folder, then `.\release.ps1 -Publish`.
 
 **The version after that** takes the three branches, in this order:
 
@@ -61,9 +56,9 @@ asks for 4 from then on, and changed codecs get another `Vintage` (`index.rs`). 
 | | | state |
 |---|---|---|
 | 0 | Version 4 of the format as common ground, archives of released versions as tests, `tools/suite.py` | done |
-| 1 | A faster and more accurate test loop | done, but for the reference results of 7-Zip and zstd on the new sets (need a quiet PC) |
+| 1 | A faster and more accurate test loop | done |
 | 2 | Gaps in the packer at `-3`: lists of GUIDs and hashes, shorter trials | done |
-| 3 | `-2` towards the goal: py, packages, py.tar, media.tar, bigfolder | done but for `py.tar`, see below. With the virus scanner off zstd gets quicker as well: `packages` and `media.tar` are level with it then, all others ahead |
+| 3 | `-2` towards the goal: py, packages, py.tar, media.tar, bigfolder | done but for `py.tar`, see below: smaller than 7-Zip and no slower than zstd on eight of the nine sets in `docs/BENCHMARKS.md`, measured with the virus scanner off. Silesia and `packages` are level with zstd at packing, all others are ahead |
 | 4 | New kinds of data: JPEG, sound with 24 bits and floats, lines of PNG, then tuning of the models | JPEG and sound done and merged: photos 19 to 27 % smaller than with 7-Zip at `-3`, sound with 24 bits and floats smaller than the research file thought possible. Lines of PNG finished on branch `png-lines`, tuning works on branch `tuning`: both for the version after 1.5.0, see above |
 | 5 | Snapshots: many versions of a folder in one archive | done and merged |
 | 6 | Drive images | done and merged, experimental for now (the owner on 25 December): no more work or tests go into it before somebody uses it. Tried with administrator rights on a virtual disk of 3 GB that was in use, with a locked file: 4,604 of 4,604 files are the same in both versions, Windows mounts the VHDX and finds no errors (`tools/image-test.ps1`) |

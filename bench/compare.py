@@ -1,6 +1,6 @@
 """Fair comparison of Furl, 7-Zip and zstd on the same input: size, time to pack and to unpack, memory.
 
-    python bench/compare.py [-n RUNS] [--reuse | --quick] [--slow] [--levels 1,2,3] [--cores N] [--furl PATH] [--7z PATH] [--zstd PATH]
+    python bench/compare.py [-n RUNS] [--reuse | --quick] [--slow] [--mmt N] [--levels 1,2,3] [--cores N] [--furl PATH] [--7z PATH] [--zstd PATH]
                             [--out table.md] [--json FILE] input...
 
 Inputs are files or folders, or names of sets in bench/sets.json. For each of them the last line says whether -2 reaches the goal: smaller than 7-Zip
@@ -151,6 +151,7 @@ def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     a.add_argument("inputs", nargs="+")
     a.add_argument("-n", type=int, default=9)
+    a.add_argument("--mmt", type=int, help="threads for 7-Zip -mx9: each of them takes 1.4 GB of memory if a folder is large")
     a.add_argument("--slow", action="store_true")
     a.add_argument("--reuse", action="store_true")
     a.add_argument("--quick", action="store_true")
@@ -181,7 +182,7 @@ def main():
     if o.zstd:
         tools += [("zstd (default, -3)", zstd(), 1), ("zstd -T0", zstd("-T0"), 1), ("zstd -1", zstd("-1"), 1),
                   ("zstd -19 -T0", zstd("-19", "-T0"), .12)]
-    tools += [("7-Zip (default, -mx5)", seven("-mx5"), .12), ("7-Zip -mx9", seven("-mx9"), .01)]
+    tools += [("7-Zip (default, -mx5)", seven("-mx5"), .12), ("7-Zip -mx9", seven("-mx9", *([f"-mmt={o.mmt}"] if o.mmt else [])), .01)]
     if o.slow:
         if o.zstd:
             tools += [("zstd --ultra -22 -T0", zstd("--ultra", "-22", "-T0"), .01)]
