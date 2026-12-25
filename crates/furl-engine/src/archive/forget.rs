@@ -18,12 +18,13 @@ use super::encode::encode_group;
 use super::group::{FilePart, Job, Owner, PATIENCE, RawBytes, RawGroup};
 use super::index::{Group, Item, LiveMap, Remake, Repeat, group_at};
 use super::io::{File, FrontToBack};
-use super::ledger::{Book, Edition, FIRST_DATA, Ledger, PayloadPiece, Scribe, Undo, VERSIONS, pieces_of};
+use super::ledger::{Book, Edition, FIRST_DATA, Ledger, PayloadPiece, Scribe, Undo, VERSIONS, mistake, pieces_of};
 use super::older::{Prints, note, write_prints};
 use super::progress::{Status, reporting};
 use super::read::{Kept, restore};
 use super::repeats::RepeatFinder;
 use super::versions::refused;
+use crate::base::hash::hash_leaf;
 use crate::base::heap::{self, Roomy};
 use crate::base::memory::Stock;
 use crate::base::pool::{Pool, Priority, attempt};
@@ -107,6 +108,35 @@ fn without_dead_copies(g: &Group, live: &Live) -> Group {
         hole(at, c.end(), &mut repeats);
     }
     Group { repeats, ..g.clone() }
+}
+
+/// Where the pieces of a stretch begin, and their sizes.
+fn in_megabytes(s: Stretch) -> impl Iterator<Item = (usize, usize)> {
+    let (at, size) = (s.offset as usize, s.size as usize);
+    (0..size).step_by(1 << 20).map(move |skip| (at + skip, (size - skip).min(1 << 20)))
+}
+/// Checksums of pieces.
+fn sums<'x>(
+    pool: &Pool, pieces: Vec<(usize, usize)>, bytes: impl Fn(usize, usize) -> &'x [u8] + Sync,
+) -> Res<Vec<u64>> {
+    let mut all: Vec<((usize, usize), u64)> = heap::gather(pieces.into_iter().map(|p| (p, 0)));
+    pool.each_of(&mut all, Priority::Normal, |_, ((at, n), sum)| {
+        *sum = hash_leaf(bytes(*at, *n), 0);
+        Ok(())
+    })?;
+    Ok(heap::gather(all.into_iter().map(|x| x.1)))
+}
+/// What lies between two places, but not in `others`, which are in order: positions and sizes.
+fn without(others: &[(u64, u64)], mut at: u64, end: u64, mut f: impl FnMut(u64, u64)) {
+    for &(from, to) in others[others.partition_point(|x| x.1 <= at)..].iter().take_while(|x| x.0 < end) {
+        if at < from {
+            f(at, from - at);
+        }
+        at = at.max(to);
+    }
+    if at < end {
+        f(at, end - at);
+    }
 }
 
 struct Work<'a> {
@@ -354,6 +384,17 @@ impl Work<'_> {
         memory[at..].fill(0);
 
         let bytes = RawBytes::new(memory.ptr(), whole as usize);
+        // what is this group's own, and a checksum of every megabyte of it
+        let mut own = Ranges::default();
+        {
+            let mut others: Vec<(u64, u64)> = heap::gather(far.iter().map(|c| (c.to, c.end())));
+            others.add_each(moved.iter().flat_map(Remake::holes).map(|h| (h.to, h.end())));
+            others.sort_unstable();
+            for p in &parts {
+                without(&others, p.offset, p.offset + p.size, |at, n| own.add(at, n));
+            }
+        }
+        let before = sums(pool, own.iter().flat_map(in_megabytes).collect(), |at, n| unsafe { bytes.part(at, n) })?;
         let survey = Survey::new(&parts, bytes.len(), false);
         let repeats = RepeatFinder::new(bytes.len());
         let base = Sent(bytes.ptr());
@@ -404,7 +445,21 @@ impl Work<'_> {
         if !order.settle() {
             return Err(Error::new(Errc::Io, "Writing failed.", c.file.path()).into());
         }
-        Ok(Group { start: old.start, held: old.held, at: position, ..new })
+        let new = Group { start: old.start, held: old.held, at: position, ..new };
+        // The only other copy is about to go, so somebody looks whether this one is as good.
+        let after = restore(c, &new, &own, job, false).and_then(|k| {
+            let mut all: Vec<(usize, usize)> = Vec::new();
+            for s in own.iter() {
+                let begin = all.last().map_or(0, |x: &(usize, usize)| x.0 + x.1) as u64;
+                all.add_each(in_megabytes(Stretch { offset: begin, size: s.size }));
+            }
+            sums(pool, all, |at, n| &k.data[at..at + n])
+        });
+        match after {
+            Ok(after) if after == before => Ok(new),
+            Ok(_) | Err(Fault::Damaged) => Err(mistake(c.file.path())),
+            Err(e) => Err(e),
+        }
     }
 
     /// Moves what lies at the end of the file into the gaps in front of it, and cuts the file.
@@ -450,7 +505,7 @@ impl Work<'_> {
             }
         }
         if !moves.is_empty() {
-            let mut buffer = Buffer::<u8>::new();
+            let (mut buffer, mut again) = (Buffer::<u8>::new(), Buffer::<u8>::new());
             for (from, to, size) in moves {
                 let mut done = 0;
                 while done < size {
@@ -462,6 +517,11 @@ impl Work<'_> {
                         return Err(Fault::Damaged);
                     }
                     file.write_at(to + done, &buffer)?;
+                    again.resize(buffer.len());
+                    if file.read(to + done, &mut again, false)? != buffer.len() || again[..] != buffer[..] {
+                        // so everything stays where it is, which only takes more room
+                        return Ok(());
+                    }
                     done += buffer.len() as u64;
                 }
             }

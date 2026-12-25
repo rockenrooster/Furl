@@ -88,6 +88,37 @@ pub enum Op {
     Size(u64),
     Flush,
 }
+/// Writes since `lie()`, and the one that puts something else on the disk, which nobody is told.
+static WRITES: AtomicI64 = AtomicI64::new(0);
+static LIES_AT: AtomicI64 = AtomicI64::new(-1);
+pub fn lie(which: Option<i64>) {
+    WRITES.store(0, Relaxed);
+    LIES_AT.store(which.unwrap_or(-1), Relaxed);
+}
+pub fn writes() -> i64 {
+    LIES_AT.store(-1, Relaxed);
+    WRITES.load(Relaxed)
+}
+/// What this call is to write instead, if it is its turn.
+unsafe fn lied(name: &str, a: &[usize]) -> Option<Vec<u8>> {
+    if name != "WriteFile" || WRITES.fetch_add(1, Relaxed) != LIES_AT.load(Relaxed) || a[2] == 0 {
+        return None;
+    }
+    let mut bytes = std::slice::from_raw_parts(a[1] as *const u8, a[2]).to_vec();
+    let at = a[2] * 5 / 7; // anywhere is as good as anywhere else
+    bytes[at] ^= 1 << (at % 8);
+    Some(bytes)
+}
+/// The argument with number k, unless it is where the bytes of that lie.
+unsafe fn instead<T: Copy>(k: usize, x: T, other: &Option<Vec<u8>>) -> T {
+    match other {
+        Some(bytes) if k == 1 => {
+            assert!(size_of::<T>() == size_of::<*const u8>());
+            std::mem::transmute_copy(&bytes.as_ptr())
+        }
+        _ => x,
+    }
+}
 static RECORDS: AtomicBool = AtomicBool::new(false);
 static JOURNAL: Mutex<Vec<Op>> = Mutex::new(Vec::new());
 /// From here on everything is written down that is written to files, whichever these are.
@@ -163,6 +194,10 @@ macro_rules! lead {
                 if RECORDS.load(Relaxed) {
                     write_down(stringify!($name), &[$($a as usize),*]);
                 }
+                let other = lied(stringify!($name), &[$($a as usize),*]);
+                let mut k = 0;
+                $(let $a = instead(k, $a, &other); k += 1;)*
+                _ = k;
                 ORIGINAL.get().unwrap()($($a),*)
             }
             pub unsafe fn install() {

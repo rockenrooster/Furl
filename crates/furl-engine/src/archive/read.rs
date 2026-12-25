@@ -10,6 +10,7 @@ use super::decode::{Ends, Ranges, Stretch, decode_group, needed_from_earlier};
 use super::group::Job;
 use super::index::{Group, Item, LANES, LiveMap, Repeat, group_at};
 use super::io;
+use super::progress::Status;
 use crate::base::hash::{HASH_LEAF, hash_combine, hash_leaf};
 use crate::base::heap::{self, Roomy, RoomyTable};
 use crate::base::memory;
@@ -354,6 +355,24 @@ pub fn restore(c: &Container, g: &Group, which: &Ranges, job: Job, chained: bool
     };
     decode_group(g, &wanted, ends, Job { bytes_done: &not_counted, ..job }, chained)?;
     unsafe { Kept::new(g, which, raw.get(), job.pool) }
+}
+
+/// Reads files as if somebody extracted them, and says whether they are what they should be.
+pub fn read_back(c: &Container, files: &[Item], pool: &Pool, stop: &StopToken) -> Res {
+    struct Judge;
+    impl Target for Judge {
+        unsafe fn write(&self, _: u32, _: u64, _: &[u8]) -> Res {
+            Ok(())
+        }
+        fn close(&self, _: u32, good: bool) -> Res {
+            if good { Ok(()) } else { Err(Fault::Damaged) }
+        }
+    }
+    let _span = trace::span("(read back)");
+    let status = Status::new(Phase::Finishing);
+    let job = Job { pool, stop, bytes_done: &status.bytes_done };
+    let items = heap::gather(0..files.len() as u32);
+    decode_items(c, files, false, Request { items, target: &Judge, job, status: &status, limit: None })
 }
 
 impl Kind for Own {

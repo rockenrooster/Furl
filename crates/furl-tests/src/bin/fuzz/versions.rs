@@ -277,6 +277,11 @@ pub fn failing_system(desk: &Desk, rng: &mut Rng) {
     let blames = |c: Errc| matches!(c, Errc::Corrupt | Errc::NotAnArchive | Errc::Cancelled);
     attempts(desk, rng, "call", &begin, &end, &|c| !blames(c));
 }
+/// A disk that puts something else down than it was given. Whatever says that it has worked must have noticed that it has not.
+pub fn lying_disk(desk: &Desk, rng: &mut Rng) {
+    let end = || (faults::writes(), "a wrong bit".into());
+    attempts(desk, rng, "write", &|which, _| faults::lie(which), &end, &|c| c == Errc::Io);
+}
 pub fn no_memory(desk: &Desk, rng: &mut Rng) {
     for (what, requests) in [("large request", &faults::LARGE), ("little request", &faults::LITTLE)] {
         let end = || {

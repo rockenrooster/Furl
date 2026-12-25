@@ -1520,7 +1520,7 @@ use How::{Archive as A, ByHand as H};
 /// The slow ones are not for the quick run.
 const SLOW: bool = true;
 #[rustfmt::skip]
-const ATTACKS: [(&str, How, bool); 64] = [
+const ATTACKS: [(&str, How, bool); 65] = [
     ("an index of no bytes", A(no_index), false),
     ("an index of two empty halves", A(empty_halves), false),
     ("a dictionary of no bytes", A(no_dictionary), false),
@@ -1585,6 +1585,7 @@ const ATTACKS: [(&str, How, bool); 64] = [
     ("the power fails while a version is made", H(crate::versions::power), false),
     ("a system that fails while a version is made", H(crate::versions::failing_system), false),
     ("no memory for another version", H(crate::versions::no_memory), false),
+    ("a disk that writes something else", H(crate::versions::lying_disk), false),
 ];
 
 pub fn run() {

@@ -9,7 +9,9 @@ use super::contents::thread_count;
 use super::create::{Going, kind_of_new, leave_out_names, make_unique};
 use super::index::{Group, Item};
 use super::io::{self, File, Found};
-use super::ledger::{Book, Edition, FIRST_DATA, Scribe, Undo, VERSIONS, new_header, put_in_order, settle, turn_page};
+use super::ledger::{
+    Book, Edition, FIRST_DATA, Fresh, Scribe, Undo, VERSIONS, new_header, put_in_order, settle, turn_page,
+};
 use super::older::{Older, Prints, write_prints};
 use super::progress::{Status, reporting};
 use super::writer::{Place, Writer, Written};
@@ -18,6 +20,8 @@ use crate::base::pool::{Pool, attempt};
 use crate::base::{Fault, Res, trace};
 use crate::*;
 
+/// So many bytes of new files, and no more, are read back before a version counts. For whole drives that would take too long.
+const READ_BACK: u64 = 2 << 30;
 /// The times of some disks are no more exact than that, in ticks of 100 ns.
 const TWO_SECONDS: u64 = 20_000_000;
 
@@ -380,9 +384,13 @@ fn finish(
     if stop.stopped() {
         return Err(Fault::Cancelled);
     }
+    // The first version of an archive is made like any other archive. From then on what is new may consist of what is old.
+    let bytes = written.items.iter().map(|x| x.size).sum::<u64>();
+    let files = if there.is_some() && bytes <= READ_BACK { &written.items[..] } else { &[] };
+    let fresh = Fresh { from: end, files, pool, stop };
     let archive = match written.out.settle()? {
         Place::Same(file) => {
-            turn_page(&file, ledger, &cipher)?;
+            turn_page(&file, ledger, &cipher, fresh)?;
             // what an interrupted run has left behind
             if file.size()? > ledger.end {
                 let _ = file.set_size(ledger.end);
@@ -395,7 +403,7 @@ fn finish(
             let file = new.file();
             file.write_at(0, &header.pack())?;
             file.set_size(ledger.end)?;
-            turn_page(file, ledger, &cipher)?;
+            turn_page(file, ledger, &cipher, fresh)?;
             // the old content comes from where it came from
             let mark = if there.is_some() { io::web_mark(new.target()) } else { Vec::new() };
             *there = None; // before it can be replaced
