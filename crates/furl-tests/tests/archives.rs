@@ -7,12 +7,13 @@ use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use furl_engine::archive::group::PATIENCE;
 use furl_engine::archive::io::{File, View, never_map, part_size, set_part_size};
 use furl_engine::archive::program::{MARK, PLACE, Settings, settings_of};
 use furl_engine::archive::read::KEEP_AT_MOST;
+use furl_engine::card::{Program, has_failed};
 use furl_engine::*;
 use furl_tests::*;
 use windows_sys::Win32::Storage::FileSystem::*;
@@ -25,8 +26,8 @@ fn alone() -> MutexGuard<'static, ()> {
     guard
 }
 
-/// All ways to pack. What the standard level does depends on how large the files are and how much text there is, so that one
-/// comes three times.
+/// All ways to pack. What the standard level does depends on how large the files are, how much there is of them, and how much text, so that
+/// one comes four times.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Way {
     Store,
@@ -36,10 +37,12 @@ enum Way {
     Little,
     /// As for much text.
     Much,
+    /// As for a large folder, if there are several groups.
+    Folder,
     Maximum,
 }
 use Way::*;
-const WAYS: [Way; 6] = [Store, Fast, Balanced, Little, Much, Maximum];
+const WAYS: [Way; 7] = [Store, Fast, Balanced, Little, Much, Folder, Maximum];
 impl Way {
     fn level(self) -> Level {
         match self {
@@ -50,9 +53,21 @@ impl Way {
         }
     }
     fn options(self) -> CreateOptions {
-        PATIENCE.file.store(if matches!(self, Little | Much) { 0 } else { 48 << 10 }, Relaxed);
+        let (file, folder) = match self {
+            Little | Much => (0, 0),
+            Folder => (0, u64::MAX),
+            _ => (48 << 10, 2 << 20),
+        };
+        PATIENCE.file.store(file, Relaxed);
+        PATIENCE.folder.store(folder, Relaxed);
+        PATIENCE.random.store(if self == Folder { 101 } else { 15 }, Relaxed);
         PATIENCE.text.store(if self == Much { 0 } else { 64 << 20 }, Relaxed);
         PATIENCE.packed.store(if self == Much { 0 } else { 64 << 20 }, Relaxed);
+        // as usual, or as if it took no time to open what is packed
+        let [content, share, ratio] = if self == Much { [16 << 20, 8, 64] } else { [1 << 30, 1, u64::MAX] };
+        PATIENCE.content.store(content, Relaxed);
+        PATIENCE.share.store(share, Relaxed);
+        PATIENCE.ratio.store(ratio, Relaxed);
         at_level(self.level())
     }
 }
@@ -267,7 +282,7 @@ fn groups_that_copy_from_others() {
     for (n, b) in &first {
         save(s.join("first").join(n), b);
     }
-    for (round, way) in [Fast, Balanced, Little, Much, Maximum].into_iter().enumerate() {
+    for (round, way) in [Fast, Balanced, Little, Much, Folder, Maximum].into_iter().enumerate() {
         let what = format!("{way:?}");
         let password = if round % 2 == 0 { "" } else { "secret" };
         let options = CreateOptions { password: password.into(), ..way.options() };
@@ -301,6 +316,45 @@ fn groups_that_copy_from_others() {
         KEEP_AT_MOST.store(u64::MAX, Relaxed);
     }
 }
+/// Lists of keys look random, and no sample shows that the same ones come again all over them. They must not keep what is random
+/// indeed from going out as it is.
+#[test]
+fn lists_of_keys() {
+    let _alone = alone();
+    let (s, mut c) = (Scratch::new("keys"), Content::new("keys"));
+    let (folder, archive) = (s.join("in"), s.join("a.furl"));
+    let random = c.make(Kind::Random, 5 << 20);
+    save(folder.join("random.bin"), &random);
+    for (width, numbered) in [(16, false), (32, false), (24, true)] {
+        let values = c.make(Kind::Random, 16384 * width);
+        let mut list = Vec::new();
+        for i in 0..200_000u32 {
+            let at = c.rng.below(16384) * width;
+            list.extend_from_slice(&values[at..at + width]);
+            if numbered {
+                list.extend_from_slice(&i.to_le_bytes());
+            }
+        }
+        save(folder.join("list.bin"), &list);
+        for way in [Balanced, Little, Much, Maximum] {
+            let what = format!("{way:?}, {width} bytes{}", if numbered { " and a number" } else { "" });
+            let packed = good(pack(&archive, &folder, &way.options()), &what).bytes_packed as usize;
+            assert!(packed > random.len(), "{what}");
+            // the values themselves, and three bytes for each time that one comes
+            let most = values.len() + 200_000 * if numbered { 6 } else { 3 };
+            assert!(packed - random.len() < most, "{what}: {} bytes for {}", packed - random.len(), list.len());
+            let a = good(open_with(&archive, ""), &what);
+            good(a.check(), &what);
+            assert!(good(a.whole(0), &what) == list && good(a.whole(1), &what) == random, "{what}");
+        }
+        if !numbered {
+            let _small = SmallGroups::of(2);
+            for way in [Little, Folder, Maximum] {
+                round_trip(&s, &folder, &way.options(), &format!("{way:?}, {width} bytes, small groups"));
+            }
+        }
+    }
+}
 /// If the first files of a group have too much content, it takes fewer of them. Files below a megabyte are never cut, so half of
 /// these two is both of them once more.
 #[test]
@@ -313,7 +367,7 @@ fn small_files_with_much_in_them() {
         let text = c.make(Kind::Text, size);
         save(folder.join(name), Wrap::Gzip.around(&Packer::usual(0).pack(&text, &mut c.rng), &text, &mut c.rng));
     }
-    for way in [Balanced, Little, Maximum] {
+    for way in [Balanced, Little, Folder, Maximum] {
         round_trip(&s, &folder, &way.options(), &format!("{way:?}"));
     }
 }
@@ -371,6 +425,16 @@ fn groups_that_others_need() {
     save(folder.join("5.dat"), load(folder.join("0.dat")));
     good(pack(&archive, &folder, &Balanced.options()), "create");
     assert!((4 << 20..4_300_000).contains(&size()), "a file that comes twice");
+    // It is made right in a mapping of the file, which has to stay as long as somebody copies from it, also when the file is complete.
+    // Then once more with a file that has several parts.
+    let usual = part_size();
+    for part in [usual, 256 << 10] {
+        set_part_size(part);
+        let out = s.join(format!("out {part}"));
+        good(good(open_with(&archive, ""), "open").extract_all(&out), "extract");
+        same_files(&files_in(&out), &files_in(&folder), &format!("extracted in parts of {part}"));
+    }
+    set_part_size(usual);
     // the group of the first one has to stay as long as the other one is there
     remove(&["0.dat"]);
     assert!(size() > 4 << 20, "without the first one");
@@ -402,7 +466,7 @@ fn files_that_are_packed_already() {
         save(folder.join(format!("packed {i}.dat")), file);
     }
     let all = files_in(&folder);
-    for way in [Balanced, Little, Maximum] {
+    for way in [Balanced, Little, Folder, Maximum] {
         // files are cut at whole megabytes, so there is not much choice in groups of one
         for (megabytes, password) in [(0, ""), (1, "secret"), (4, "")] {
             let _small = (megabytes != 0).then(|| SmallGroups::of(megabytes));
@@ -431,6 +495,27 @@ fn files_that_are_packed_already() {
             }
             KEEP_AT_MOST.store(u64::MAX, Relaxed);
         }
+    }
+    // The standard level opens no more than it has time for, and first what has the least content for its packed bytes.
+    let content: usize = 4 * contents.iter().map(Vec::len).sum::<usize>();
+    let options = Much.options();
+    let mut before = 0;
+    for part in [0, content / 5, content / 2, content] {
+        PATIENCE.content.store(part as u64, Relaxed);
+        PATIENCE.share.store(u64::MAX, Relaxed);
+        round_trip(&s, &folder, &options, &format!("content of {part} bytes"));
+        good(pack(&archive, &folder, &options), "some");
+        let opened = good(open_with(&archive, ""), "some").info().bytes_opened;
+        assert!(
+            if part == 0 { opened == 0 } else { opened > before },
+            "{opened} bytes opened, {before} with less content"
+        );
+        before = opened;
+    }
+    for (ratio, opens) in [(1, false), (100, true)] {
+        PATIENCE.ratio.store(ratio, Relaxed);
+        good(pack(&archive, &folder, &options), "ratio");
+        assert_eq!(good(open_with(&archive, ""), "ratio").info().bytes_opened != 0, opens);
     }
 }
 /// Streams that are longer than a group, some with a thousand times as much content.
@@ -463,7 +548,7 @@ fn long_streams() {
             // zeros does not fit into them.
             let share = match megabytes {
                 0 => 97,
-                4 | 5 if name != "zeros.gz" => 60,
+                4 if name != "zeros.gz" => 60,
                 _ => 0,
             };
             assert!(opened >= size / 100 * share, "{what}: {opened} bytes opened of {size}");
@@ -842,6 +927,70 @@ fn without_mappings() {
     round_trip(&s, &folder, &options, "with a password and without mappings");
 }
 
+/// Whatever the graphics card does, the files are right.
+#[test]
+fn with_a_graphics_card() {
+    let _alone = alone();
+    let (s, mut c) = (Scratch::new("card"), Content::new("card"));
+    let (folder, archive) = (s.join("in"), s.join("a.furl"));
+    save(folder.join("a book.txt"), c.make(Kind::Text, 20 << 20));
+    // Letters of no alphabet that depend on the two before: nothing but the block sort makes much of them.
+    let mut chain = vec![0x81u8, 0x92];
+    while chain.len() < 24 << 20 {
+        let (a, b, r) = (chain[chain.len() - 1], chain[chain.len() - 2], c.rng.number());
+        let next = if r % 50 == 0 { r >> 8 } else { u64::from(a) * 5 + u64::from(b >> 4) * 3 + (r >> 8 & 1) };
+        chain.push(0x81 + 0x11 * (next % 7) as u8);
+    }
+    save(folder.join("chain.abc"), chain);
+    some_files(&folder, &mut c, 25, 200_000);
+    good(pack(&archive, &folder, &Maximum.options()), "create");
+    let (all, a) = (look(&folder), good(open_with(&archive, ""), "open"));
+    use Mistake::*;
+    let note = s.join("notes/card.txt");
+    let goes_on = || Program::GoesOn { note: Some(note.clone()) };
+    // the last one is what this PC has indeed
+    for how in [None, NotThere, Late, Begin, Finish, End, Letter].map(Some).into_iter().chain([Option::None]) {
+        let what = format!("{how:?}");
+        let program = if c.rng.one_in(3) { Program::EndsSoon } else { goes_on() };
+        let _card = Pretended::card(how, 1 << 20, program);
+        for threads in [0, 2] {
+            let to = s.fresh();
+            let options = ExtractOptions { threads, ..Default::default() };
+            good(a.extract(&[], &to, &options, NO_PROGRESS, &never()), &what);
+            same(&all, &look(&to), &what);
+            remove_all(&to).unwrap();
+        }
+        assert!(how != Some(None) || Pretended::blocks() > 5, "the card has not been asked");
+        let fails = matches!(how, Some(NotThere | Begin | Finish | End | Letter));
+        assert!(how.is_none() || has_failed() == fails, "{what}: whether it has failed");
+        for most in [1, 5000, 60_000] {
+            let stop = stop_later(&mut c, most);
+            let r = a.extract(&[], &s.fresh(), &ExtractOptions::default(), NO_PROGRESS, &stop);
+            assert!(r.is_ok() || r.is_err_and(|e| e.code == Errc::Cancelled), "{what}: cancelled");
+        }
+        assert!(!note.exists(), "{what}: the note is still there");
+    }
+    // Somebody else has it, or it has brought down the program: then there is a note, for some time.
+    let _card = Pretended::card(Some(None), 1 << 20, goes_on());
+    let day = Duration::from_secs(24 * 3600);
+    for (version, days, valid) in [(VERSION, 0, true), (VERSION, 29, true), (VERSION, 31, false), ("0.9", 0, false)] {
+        save(&note, format!("Furl {version} was here"));
+        let file = fs::File::options().write(true).open(&note).unwrap();
+        file.set_modified(SystemTime::now() - day * days).unwrap();
+        drop(file);
+        let before = Pretended::blocks();
+        good(a.check(), "with a note");
+        assert_eq!(note.exists(), valid, "a note of {version} that is {days} days old");
+        assert!(!valid || Pretended::blocks() == before, "it has been used all the same");
+    }
+    // what the archive itself has wrong stays wrong
+    let mut bytes = load(&archive);
+    let at = bytes.len() / 2;
+    bytes[at] ^= 1;
+    save(s.join("bad.furl"), bytes);
+    fails(good(open_with(s.join("bad.furl"), ""), "open").check(), Errc::Corrupt, "a damaged one");
+}
+
 /// Archives behind a program that unpacks them. This one only looks like a program.
 #[test]
 fn self_extracting() {
@@ -1029,7 +1178,7 @@ fn any_number_of_threads() {
     save_versions(&folder.join("again"), &mut c);
     let (all, mut first) = (look(&folder), BTreeMap::new());
     let ways = [Fast, Balanced, Little, Much, Maximum];
-    let ways = ways.map(|way| (way, false)).into_iter().chain([Fast, Balanced, Maximum].map(|way| (way, true)));
+    let ways = ways.map(|way| (way, false)).into_iter().chain([Fast, Little, Folder, Maximum].map(|way| (way, true)));
     for threads in [1, 2, 5, 32, 100] {
         for (way, small) in ways.clone() {
             let _small = small.then(|| SmallGroups::of(4));

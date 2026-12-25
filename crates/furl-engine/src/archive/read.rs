@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::container::{Container, Versions};
 use super::contents::{Contents, Kind, Listing, Request, Target, not_good};
-use super::decode::{Ends, Ranges, Stretch, decode_group, needed_from_earlier};
+use super::decode::{Ends, Ranges, Stretch, decode_group, needed_from_earlier, symbols_for_card};
 use super::group::Job;
 use super::index::{Group, Item, LANES, LiveMap, Repeat, group_at};
 use super::io;
@@ -16,6 +16,7 @@ use crate::base::heap::{self, Roomy, RoomyTable};
 use crate::base::memory;
 use crate::base::pool::{Pool, Priority, attempt, lock};
 use crate::base::{Apart, Buffer, Fault, Handed, Res, Sent, trace};
+use crate::card::Help;
 use crate::*;
 
 const LEAF: u64 = HASH_LEAF as u64;
@@ -353,7 +354,7 @@ pub fn restore(c: &Container, g: &Group, which: &Ranges, job: Job, chained: bool
         ready: &|_, _| Ok(()),
         earlier: &|_, _| Err(Fault::Damaged),
     };
-    decode_group(g, &wanted, ends, Job { bytes_done: &not_counted, ..job }, chained)?;
+    decode_group(g, &wanted, ends, Job { bytes_done: &not_counted, ..job }, chained, None)?;
     unsafe { Kept::new(g, which, raw.get(), job.pool) }
 }
 
@@ -438,6 +439,8 @@ pub fn decode_items(c: &Container, items: &[Item], chained: bool, request: Reque
         parts
     };
     let groups = &c.index.groups;
+    let bytes: u64 = wanted.iter().map(|&i| size_of(item(i))).sum();
+    let help = Help::ask(symbols_for_card(groups).min(bytes));
     let mut lending = Lending::new(groups);
     if lending.any() {
         let mut first = 0;
@@ -505,6 +508,7 @@ pub fn decode_items(c: &Container, items: &[Item], chained: bool, request: Reque
             parts: &parts,
             keep: lending.of(k).filter(|_| keep),
             lending: &lending,
+            help: help.as_ref(),
         };
         let kept = of_group.decode(chained)?;
         for from in again {
@@ -562,6 +566,7 @@ struct OfGroup<'a> {
     /// What to set aside for them.
     keep: Option<&'a Ranges>,
     lending: &'a Lending<'a>,
+    help: Option<&'a Help>,
 }
 /// How much is still to come of every part of the group, and of every leaf of those that have several.
 struct Left {
@@ -659,6 +664,33 @@ impl OfGroup<'_> {
                 *lock(&early) = thread.ok();
             }
 
+            // A file that is complete is closed, and if the group has been made right in it, that takes the memory away. So whoever
+            // still wants to read from there afterwards counts as one more byte to come.
+            let one_less = |p: &Part, n: u64| -> Res {
+                let s = &self.states[p.state];
+                if s.left.fetch_sub(n, Ordering::AcqRel) != n {
+                    return Ok(());
+                }
+                let _span = trace::span("finish file");
+                let f = &self.items[p.item as usize];
+                let leaves: Vec<u64> = heap::gather(s.leaves.iter().map(|x| x.load(Ordering::Relaxed)));
+                let good = !check || hash_combine(&leaves, f.size) == f.checksum;
+                if one_file && let Some(early) = lock(&early).take() {
+                    enough.store(true, Ordering::Relaxed);
+                    let _ = early.join();
+                }
+                target.close(p.item, good)?;
+                if !good {
+                    s.bad.store(true, Ordering::Relaxed);
+                }
+                status.files_done.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            };
+            let stays = one_file && self.keep.is_some();
+            if stays {
+                self.states[parts[0].state].left.fetch_add(1, Ordering::Relaxed);
+            }
+
             // Every stretch goes out as soon as it is there, by the thread that has it in its cache. Checksums need whole
             // leaves; the thread that brings the last bytes of one computes it. Small files wait until they are complete and are
             // written at once.
@@ -703,22 +735,7 @@ impl OfGroup<'_> {
                         self.done_with(p, (p.item_offset / part_size) as usize);
                     }
                 }
-                if s.left.fetch_sub(p.size, Ordering::AcqRel) == p.size {
-                    let _span = trace::span("finish file");
-                    let f = &self.items[p.item as usize];
-                    let leaves: Vec<u64> = heap::gather(s.leaves.iter().map(|x| x.load(Ordering::Relaxed)));
-                    let good = !check || hash_combine(&leaves, f.size) == f.checksum;
-                    if direct && let Some(early) = lock(&early).take() {
-                        enough.store(true, Ordering::Relaxed);
-                        let _ = early.join();
-                    }
-                    target.close(p.item, good)?;
-                    if !good {
-                        s.bad.store(true, Ordering::Relaxed);
-                    }
-                    status.files_done.fetch_add(1, Ordering::Relaxed);
-                }
-                Ok(())
+                one_less(p, p.size)
             };
             let ready = |offset: u64, size: u64| {
                 let first = parts.partition_point(|p| p.offset + p.size <= offset);
@@ -755,13 +772,16 @@ impl OfGroup<'_> {
             let raw = || place().map(|(at, _)| at);
             let earlier = |at: u64, to: &mut [u8]| self.lending.copy(at, to);
             let ends = Ends { raw: &raw, payload: &payload, ready: &ready, earlier: &earlier };
-            decode_group(g, &wanted, ends, job, chained)?;
+            decode_group(g, &wanted, ends, job, chained, self.help)?;
             let kept = match self.keep {
                 Some(which) => Some(unsafe { Kept::new(g, which, raw()?, job.pool) }?),
                 None => None,
             };
             for part in sources {
                 self.done_with(&parts[0], part);
+            }
+            if stays {
+                one_less(&parts[0], 1)?;
             }
             Ok(kept)
         })

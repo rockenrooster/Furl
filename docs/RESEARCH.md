@@ -29,6 +29,35 @@ Written while Furl was in C++ (up to version 1.1.1). The Rust version works the 
 - Only repeats of 192 bytes and more are taken out before the sort. From shorter ones on the sort would be quicker (up to
   13 % of the time of `-2`), but the result larger.
 
+- **How much a trial needs to see.** A trial of the whole piece (2 MB at `-3`) chooses best, but a sixth of the time went there. 512 KB from the middle, and 128 KB for the
+  trend, choose another way for 111 of 397 pieces of the packages and 2 of 32 of the C headers, which made both 0.4 % larger: such a piece holds files that have little
+  in common, and the trend was carried on to four times the sample, however large the piece was. The same 512 and 128 KB in 16 parts from all over the piece, with
+  the trend carried on to its real size, choose like the whole piece in all 16 sets. By how many percent the ratio of both ways is off, for pieces of more than 700 KB,
+  in the middle and for the worst tenth: 2.5 and 11 from the middle of the piece, 1.0 and 3.7 from all over it. With 384 KB some choices change (0.05 to 0.3 %), with 256 it
+  depends on luck. Archives keep their size, also of five more sets that had no part in this (sources of Go and Rust, documents), and packing takes less time: 11 to 16 % for
+  Python's source code as folder and tar file, for headers and Go, 10 to 14 % of the processor time for Silesia.
+- The same for the small trial of `-2` (128 KB) changes nothing for most sets, makes JSON 0.55 % smaller, JavaScript 0.5 % and the documents of Rust packages 0.3 % larger. These
+  are near ties. So that level keeps its sample from the middle.
+- What single pieces really cost when they go the other way shows that LZ is better for headers than even the trial of the whole piece says, by 10 to 20 KB per megabyte: they repeat
+  each other over many megabytes. Still, the choices were wrong for only 7 of 311 pieces in twelve sets, and only three of these cost more than 3 KB (3, 9 and 23), so that is not worth more effort.
+
+## Values that come again far away
+
+A table of 65,536 random values of 16 bytes, a million times one of them: `-3` left that at 100 % and `-2` at 93 (7-Zip 19.4 %), because nothing in 128 KB comes twice.
+
+- **To notice it.** While the first look at a group is taken, eight bytes are remembered at some places that are chosen by what stands there (an eighth of all that is not text, one place in 256), and
+  how many of them stand somewhere else in the group, more than 64 KB away. Lists of 12 to 64 bytes, with 1,000 to 400,000 values: 34 to 81 %. Random data 0, photographs up to 2.1 %, parts
+  of Silesia that hardly shrink 4.1. Binary data in general has much that comes again as well (Silesia up to 49 %, packages 45), but shrinks to less than half in the trial. So the limit is 5 % for what is hopeless in the trial, and
+  25 % if half or more is left there: that is how lists look that have a number beside each value.
+- **What it costs.** One place in 64 took 4 to 7 % of the processor time for random data. With one in 256 the difference is lost in the noise: -0.2 and -0.8 % for random data, +1.5 and -0.5 % for photographs (41 runs in turns).
+- **At `-2`** such pieces leave the usual blocks, which know nothing of each other, and go through LZ as one stream. The normal search took 0.15 s for 16 MB. As there is nothing else to be found, one look for
+  eight bytes in every fourth place and the fast parser do as well: 0.07 s and 1 % more. If there are numbers beside the values that makes it 49 % larger, so then the normal search stays.
+
+| 16.8 MB each | before `-2` / `-3` | now `-2` / `-3` | 7-Zip -mx5 | zstd |
+|---|---|---|---:|---:|
+| values of 16 bytes | 92.9 / 100 % | 19.7 / 19.5 % | 19.4 % | 70.2 % |
+| values of 32 bytes | 95.5 / 100 % | 20.8 / 20.5 % | 19.2 % | 78.4 % |
+
 ## LZ
 
 - The coder spends as many bits as LZMA's for the same choice of matches. What counts is the choice.
@@ -98,6 +127,64 @@ Tried for source code and left out:
   bytes in the index and tears apart what surrounds it. Where LZ sees all the text, even those from 512 bytes on are better left to it:
   in a folder of style sheets the list of them took 2.4 % of the archive. There it is 2 KB now.
 
+### What was still missing with 1.4
+
+With 1.4 three of nine sets were behind zstd in time, two behind 7-Zip in size, and packages took six times as long as zstd. Where `-2` was far ahead on one side, that lead was
+spent on the other. All times of this part were taken in turns with zstd on a busy PC, best / middle of several runs.
+
+**What is packed in files** was what cost packages and py their time. The packages have 55,892 units of DEFLATE, 244 MB packed and 873 MB of content. To take notes needs 45 s of processor time
+and to make them again 34 s (13 to 33 and 19 to 42 MB of content per second and thread, which depends on the packer). So the price goes by the content, and what is saved by the packed bytes: `-2`
+takes the streams with the least content for a packed byte first and stops when a budget is used up. By how much content that is, in proportion to the size of the files:
+
+| packages, content opened | none | 1/10 | 1/4 | 2/5 | 3/5 | as much | all |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| archive in MB (7-Zip 228.3) | 232.2 | 225.2 | 216.9 | 209.7 | 202.0 | 183.5 | 136.5 |
+| packing in s (zstd 0.5 to 0.65) | 0.41 | 0.62 | 0.74 | 0.90 | 1.05 | 1.73 | 3.52 |
+
+An eighth and 16 MB on top it is now. In `py` it is pictures with 65 MB of content in 2.1 MB that nobody wants to open: they save 0.28 MB. With no more than 0, 6, 12, 20, 40 times the content, and all: 19.79, 18.34, 18.28,
+18.18, 18.12 and 17.67 MB. The limit is 64. The sizes come from headers and directories; only streams without any are looked at.
+
+**Around the work** there was more to be gained than in it, as such a job is over after 80 to 600 ms: to map a file once instead of twice, not to search a TAR file whose members do not say that they are packed,
+to unpack contents where they stay instead of copying them there, to look at everything once and not again after opening, and to let the blocks in front of the last text be written while it is still being packed.
+
+**Large folders.** Tar reads one file after the other, 210 to 540 MB/s here, so for a folder of several gigabytes there is much more time than for a file of that size. The direct way needed half of it. `bigfolder` (what the compiler
+leaves behind for a Rust project, 5.9 GB in 10,061 files) and, to check it, the same of another project (3.7 GB in 6,027):
+
+| | bigfolder | | bigfolder2 | |
+|---|---:|---:|---:|---:|
+| 7-Zip -mx9 | 947.5 MB | | 538.6 MB | |
+| tar and zstd | 1,569.7 | 15.2 / 16.0 s | 985.3 | 9.6 / 10.6 s |
+| the direct way | 1,066.4 | 7.5 / 8.1 | 739.1 | 5.3 |
+| the thorough way as for small files | 766.4 | 19.5 | 539.1 | 14.3 / 17 |
+| the same in haste: `MUCH` in `thorough.rs` | 784.7 | 11.2 / 12.2 | 549.5 | 9.1 / 9.2 |
+| `-3` | 763.8 | 25.8 | 537.1 | 20.8 |
+
+- What `MUCH` leaves out, on bigfolder2: one look for eight bytes in every eighth place of the stream instead of two for six and sixteen in every second one, and blocks of 1 MB instead of 2 (550.3 MB in 9.1 s; every fourth place 545.9 in 10.9 s,
+  blocks of 2 MB 549.0 in 9.4 s). Samples for the first look and one answer for up to 16 MB of a kind instead of 4 save 1.5 s of 280 s of processor time each and change nothing.
+- **Who reads.** Groups after the first one were read when nothing else was left to do. Then the processor waited for the disk and after that the disk for the processor: five of 32 threads on average. With eight
+  threads that do nothing else 9.8 became 8.7 s. Four or sixteen of them make no difference.
+- **A lighter search**, over 430 MB of such files. Tables for 2, 3, 4 and 6 bytes take 52 ns for a byte. Without the one for 2 bytes +0.45 % and 50.6 ns, only 3 and 6 bytes +0.68 % and 44.7, only 4 bytes +1.27 % and 41.5; to pass over more
+  positions (`PER_BYTE` 6 or 10 instead of 3) +0.1 % and nothing gained. All of bigfolder2 with 3 and 6: 554.8 instead of 550.3 MB, 8.5 instead of 9.1 s. Not needed.
+- **The quick search with matches from far away.** The search of the quick codec knows nothing outside of its block. Matches from the index of the whole stream, put between its own wherever that saves something, make text 5 to 8 % smaller
+  (py.tar 15.90 to 15.09, go.tar 15.93 to 14.67 MB, only the symbols) for 24 to 25 ns a byte instead of 18 to 21, which beats sorting in blocks of 2 MB for Go (15.06) but not for Python (14.86). bigfolder2 came to 622 MB in 6.3 s with it, bigfolder to
+  882 MB in 11.5. As the full search was quick enough in the end, that was left out again. It is in commit d7d4a4e (`Weaver` in `codec/lz/parse.rs`). A full search only for blocks that keep more than 15 % of their size: 564 MB, no time saved.
+
+- **Folders full of packed files** lose by it: both sets of packages as one folder of 400 MB took 1.55 instead of 0.60 s for 321.0 instead of 325.7 MB, and tar with zstd needs 0.87. What hardly shrinks takes the full search three times as
+  long. So a group of which 15 % or more look random goes the direct way in such a folder, too: 325.3 MB in 0.78 s. In both build folders it is 4 % at most, in the packages 31 % at least.
+- **Folders of a single group** lose as well, because there no group overlaps with another one: packages 0.77 instead of 0.50 s and no smaller, packages2 twice the time for 1.6 % less.
+
+**What is still open is `py.tar`**, a single file of 80 MB full of source code: 22.1 MB, 7-Zip 20.1, and there zstd needs only 0.14 to 0.19 s. Furl takes 0.16 to 0.18 s with 32 threads, 5 s of processor time or 60 ns a byte, and to sort and code a byte of
+text takes 33 to 58 of them. What makes it smaller costs more: what is packed in it opened 20.3 MB in 0.40 s, the text the thorough way as well 19.1 MB in 0.57. The normal search with far matches makes 13.57 MB of the text instead of 14.86, for 76 to 89 ns. To reach the
+goal there, something has to find what files share over 100 MB and spend less than 40 ns a byte for everything. Tried since:
+
+- *The order of the members.* The folder itself packed the direct way makes 21.34 MB, but not because its files are in order of type: with the pieces of text sorted by the type of the member that they lie in, the TAR file gets 0.2 % larger.
+- *Repeats.* What makes the difference is 1 MB (py) and 7 MB (go) of repeats from 1 KB on, which samples do not show. The fingerprints that archives of several groups use find them in a single file as well: py.tar -1.4 %, go.tar -2.7 %,
+  silesia.tar -0.3 %, x64.tar -0.05 %, media.tar -0.5 %. But nothing else can begin before they are there, and that takes 15 ms for 100 MB: 9 % of the time for py.tar, 11 % for silesia.tar, 5 % for x64.tar.
+- *What is packed in there*, only streams with up to 4 (6) times as much content: 20.56 (20.27) MB. On top of 160 ms come 10 to search the file, 18 to copy it, 50 for the notes and 25 to look at everything once more. The names in the TAR file could spare the
+  search, and mapped memory with room behind it the copy. Then 25 to 40 ms would be left. With fingerprints that would be about 20.2 MB in 0.2 s: the size of 7-Zip, but slower than zstd. So one side would be reached and the other one lost.
+- *One round of blocks.* 91 MB of text are 51 blocks for 32 threads, and the second round looks half empty. But 32 blocks of 2.8 MB take as long (0.159 instead of 0.153 s), as do 64 smaller ones: with fewer blocks at a time each one is quicker, because
+  threads do not share cores and cache any more. 0.1 % smaller, go.tar 0.5 %.
+
 ## Repeats across groups
 
 Somebody packed the folder of a Rust project with everything the compiler had left there, 7.35 GB in 13,847 files. 7-Zip -mx9 made 897 MB of it,
@@ -160,6 +247,34 @@ program of 56 MB with the same files in it once more, and another program, packe
 - **How long to search.** Most streams take less than five places for every byte of content then, some pictures and packages 30. More than 48 is refused, or a small archive could keep a reader busy for minutes.
 - **Lines of pictures.** PNG subtracts neighbours from each other before it packs. To undo that as well would save another 9 % of pictures (7.50 to 6.83 MB in a trial with 10.7 MB). Not done yet: it takes another field in the format.
 
+## Photographs
+
+Measured on the 36 photographs of `media` (29.08 MB, 28 baseline with a mark after every row of units and 1 bit per dot, 8 progressive; two of them twice) and,
+to check it, on 765 pictures that belong to programs of a PC (74.7 MB, 81 progressive). Lepton is Microsoft's port to Rust. "Of the scan" is without
+the heads of the files.
+
+| | 36 photographs | 765 others | one thread, pack / unpack | 32 threads |
+|---|---:|---:|---:|---:|
+| 7-Zip -mx9, Furl 1.4 -3 | 25.54, 25.57 MB | | | |
+| Lepton | 21.65 | 59.97 | 7 / 6 MB/s | 55 / 60 |
+| Furl's own coder, every picture by itself | 20.38 of the scan | 57.44 of the scan | 7 / 8 MB/s | 138 / 156 |
+
+- **What it is made of.** Lepton's contexts with single adaptive bits, or symbols of four bits whose models are mixed? The first try with the latter, and three simple contexts for each, was
+  already within 2.5 % of Lepton. What made the difference, in percent of the first 28: to know that the last number of a block is not zero 1.2; the size and sign of the edges
+  (coefficients of the first row and column) from the neighbours' borders 2.3; the mean from both borders and seven neighbours with a filter that tunes itself 3.1; to code the inner
+  numbers first, so that the guesses for the edges know them, 1.1; more neighbours in the block itself 0.5.
+- **What hardly matters:** finer classes for large numbers 0.05 %, another rule for how quickly models learn 0.3, weights that learn at every symbol instead of every eighth 0.1 to 0.2, the
+  second component as a neighbour of the third 0.1.
+- **Fewer models.** One model for each symbol instead of three or four: 3 % larger for the first set, 5 for the second, whose pictures are small, and only a third quicker.
+- **The file's own pairs** of run and size, the 15 most frequent as one symbol, with what the neighbours have from there on as context: 78 % of the first set and 84 of the second,
+  against 70.5 and 77.9 %, with a little more than half as many symbols.
+- **Parts.** Cut into parts of 256 KB that know nothing of each other 1.3 % larger, of 600 KB 0.5 %. Small pictures that share a block: 0.6 to 0.9 % smaller.
+- **Progressive pictures.** All 89 were written exactly as libjpeg does it: runs of ended blocks as long as possible, and nothing else has to be remembered.
+- **In step.** Silesia has four small JPEG pictures inside of `mozilla`. Taking them out made the archive 1.4 % larger at first, because all numbers of 16 bits behind them moved by an odd
+  number of bytes. With other bytes behind a picture that fill it up to a multiple of 16 nothing is lost.
+- **What slows it down.** 350 ns for a block of 2.5 bytes, one third of it in models that are not in the first cache. Four times the memory for the rows above, or half of it, made no
+  difference; to swap 16 KB for every unit made it a third slower.
+
 ## The program in front of self-extracting archives
 
 `Furl.sfx` is Furl's own small window with the decoders. Every such archive has it inside, so its size counts: 7-Zip's has 214 KB, WinRAR's 481 KB.
@@ -197,3 +312,37 @@ program of 56 MB with the same files in it once more, and another program, packe
   already: touched as needed 30.5 ms, `PrefetchVirtualMemory` 30.4, `VirtualLock` 65.3, `MEM_RESET` and used again 25.2. So keep it.
 - With all threads at work an eighth of the time goes into fresh pages. Most of that is the memory itself, which is busy; to have
   other threads touch the pages beforehand changes nothing.
+
+## The graphics card
+
+At `-3` more than half of the time that it takes to unpack text goes into undoing block sorts of 16 MB, and that is waiting for memory. A graphics card waits for thousands of places at a time. All of this with a Radeon RX 9070 XT beside a
+Ryzen 9 5950X and 1.07 GB of text: 53 blocks with 803 MB of symbols.
+
+- **What there is to gain.** Had undoing the sort no price but the two copies to the card and back, 1.69 s would become 0.79, with the files written 1.91 would become 0.90.
+- **More starting points** were the idea to begin with. A block has 256, and the card needs thousands at a time to be quick. 1,024 of them make the archive 0.11 % larger, 4,096 0.54 %, at the level that is there for size. The
+  processor gets a little from them, too: 1.38 s with 1,024 instead of 1.60, and no more with 4,096.
+- **Steps of four instead.** From the table with the next row of every row the card makes one with the row four steps on and the four characters in between. For that every row reads three times at random, but none waits for
+  another one, and a card is good at that: 0.7 ms for 16 MB. The walk takes a quarter of the time then, 5.5 ms, and 256 chains are enough. So the format stays as it is, and old archives get quicker as well.
+- **One block** takes 0.8 ms to get there, 0.2 for counting, 0.2 for the first table, 0.7 and 5.5 as above, and 0.8 for the way back: 1.2 GB/s. With two to eight side by side it is 1.7 to 2.3, the first attempt made 0.68. That is far from
+  the 100 ms that a card may be kept from the screen. If a block should ever take longer, the card gets no more of them.
+- **How many side by side.** 3 GB with four places on the card: 1.15 times as fast as without, with eight: 1.6 times. A place takes 225 MB there, all together a third of the card's memory at most.
+- **To open it takes 0.2 to 0.5 s,** as the driver compiles what it is given, and nobody waits for that: the processor has begun long before. As soon as the card is there it takes over blocks that still wait for their turn, the last ones
+  first. Without that the first one came after 0.57 s, although the card had been ready for 0.37. To close it takes 0.1 s, which `furl.exe` leaves to the system.
+- **Whether it is right.** A driver can be wrong, and the checksum of a file comes too late to do it in another way. So every chain has to end where the next one begins, and every character has to be there as often as
+  before. That takes 19 ms for each block, in four parts. All blocks came back right, also with groups of 32 votes, which cards by others have.
+- **What the processor does alone** got better by the way. 53 blocks were decoded side by side, longest part first, so all of them were ready to be unsorted at the same time, and most threads had nothing else to do from then on. Now one block
+  comes after the other if there are more than the caches take at once: 6 % less time (15 and 7 pairs), 13 to 21 % at best. Few or small blocks keep the old order, which is better for them.
+
+| Seconds, best / middle | before | without the card | with it | |
+|---|---:|---:|---:|---:|
+| 1 GB of text, tested | 1.78 / 2.20 | 1.86 / 1.99 | 1.21 / 1.28 | 1.5 times as fast |
+| the same, files written | 1.92 / 2.57 | 1.74 / 2.07 | 1.18 / 1.26 | 1.5 |
+| 3.2 GB, tested | 4.75 / 5.74 | 4.44 / 4.94 | 2.59 / 2.61 | 1.7 |
+
+(In turns, every run a new process, on a PC with other things to do. The last column compares the best with those without the card.)
+
+It was to be kept if unpacking as a whole became 1.25 times as fast. That is so from about a gigabyte of text on. Below 700 MB of symbols nobody asks the card, as it would hardly be there in time. The price is 0.3 GB more memory in use, and 2.2 GB
+more that Windows counts as given away, so it has to be there: with less than 4 GB left the card stays out of it. Only cards with memory of their own are asked, as graphics that are part of a processor share its memory, which is
+what everybody waits for.
+
+Not tried: the sort itself while packing, and other codecs. Their models adapt after every symbol, so that they cannot be cut into thousands of chains without another format.

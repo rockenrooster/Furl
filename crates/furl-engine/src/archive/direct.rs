@@ -10,10 +10,11 @@ use super::classify::{Look, Survey, TRIAL};
 use super::group::{Owner, PATIENCE, RawBytes, RawGroup, Read};
 use super::index::{CODE, Codec, Lane, NARROW, Piece, REPEATS, REVERSED, WORDS};
 use super::pieces::*;
-use super::thorough::encode_little_text;
+use super::thorough::{encode_little_text, encode_scattered};
 use crate::Level;
 use crate::base::aside::Aside;
 use crate::base::bytes::ByteWriter;
+use crate::base::capture;
 use crate::base::hash::{HASH_LEAF, hash_leaf};
 use crate::base::heap::{self, Roomy};
 use crate::base::memory::{Arena, Stock, outside};
@@ -215,10 +216,10 @@ impl<'a> Direct<'a> {
     }
 
     /// If there is a `certain`, it gets the blocks for which no sample has to be tried, before that is done for the
-    /// others.
+    /// others. Pieces that need to see each other come apart from the blocks.
     fn plan_binary(
         &self, extents: &[Extent], survey: &Survey, certain: Option<&mut dyn FnMut(Plan) -> Res>,
-    ) -> Res<Plan> {
+    ) -> Res<(Plan, Vec<Work>)> {
         let p = self.p;
         let mut works = Vec::new();
         // The less there is, the finer it is cut: no block may take longer than all others together do with many threads.
@@ -277,7 +278,7 @@ impl<'a> Direct<'a> {
                     Fate::Table => (Way::Sorted, Lane::Table),
                     Fate::Dense => (Way::Quick, Lane::Stored),
                     Fate::Stored => (Way::Stored, Lane::Stored),
-                    Fate::Matched => (if strong { Way::Strong } else { Way::Quick }, Lane::Code),
+                    Fate::Matched | Fate::Scattered => (if strong { Way::Strong } else { Way::Quick }, Lane::Code),
                 };
                 if now != way || into != lane {
                     close(&mut plan, way, lane, &mut first);
@@ -299,15 +300,27 @@ impl<'a> Direct<'a> {
         };
         let least = if self.manner.table != 0 { M } else { NEVER };
         let parties = p.decide(
+            survey,
             &mut works,
             |w, room| unsafe { sample(p, w, place(w), room) },
             TRIAL,
             least,
-            lz::Effort::Quick,
+            (lz::Effort::Quick, 4 << 20),
             self.arenas,
             Some(&mut hand_over),
         )?;
-        Ok(arrange(&parties, &mut works, &|x| x.asked || !early))
+        // if there is no more of them than a block has, that sees them all anyway
+        let bytes = |x: &Party| works[x.first..x.last].iter().map(|w| u64::from(w.piece.size)).sum::<u64>();
+        let all: u64 = parties.iter().filter(|x| x.fate == Fate::Scattered).map(bytes).sum();
+        let apart = |x: &Party| x.fate == Fate::Scattered && all > quick::MAX_BLOCK as u64;
+        let mut scattered = Vec::new();
+        for x in parties.iter().filter(|x| apart(x)) {
+            for w in &mut works[x.first..x.last] {
+                w.percent = x.percent;
+                scattered.add(core::mem::take(w));
+            }
+        }
+        Ok((arrange(&parties, &mut works, &|x| (x.asked || !early) && !apart(x)), scattered))
     }
 
     // ---- work
@@ -374,15 +387,15 @@ impl<'a> Direct<'a> {
             let arena = self.arenas.take();
             let _use = unsafe { arena.enter() };
             match t.way {
-                Way::Sorted => (self.sort(t, own)?, Codec::Sorted),
-                Way::Strong => (self.matches(t, own), Codec::Lz),
-                Way::Quick => (self.matches(t, own), Codec::Quick),
-                Way::Samples => (self.predict(&mut own[0])?, Codec::Samples),
+                Way::Sorted => (Payload::Own(self.sort(t, own)?), Codec::Sorted),
+                Way::Strong => (Payload::Own(self.matches(t, own)), Codec::Lz),
+                Way::Quick => (Payload::Own(self.matches(t, own)), Codec::Quick),
+                Way::Samples => (Payload::Own(self.predict(&mut own[0])?), Codec::Samples),
                 Way::Stored => (self.store_as_it_is(t, own), Codec::Stored),
             }
         };
         let pieces: Vec<Piece> = heap::gather(own.iter().map(|w| w.piece));
-        let block = Pieces::finish(codec, t.lane, pieces, &payload);
+        let block = Pieces::finish(codec, t.lane, pieces, payload.bytes());
         self.p.job.done(t.size);
         self.p.sequence.put(slot, place, block, payload)
     }
@@ -419,6 +432,9 @@ impl<'a> Direct<'a> {
         }
         let mut rest = &out[..to];
         let coded: Vec<&[u8]> = sizes.iter().map(|&size| rest.split_off(..size).unwrap()).collect();
+        if capture::wanted() {
+            record_sorting(t.lane, &plain[..n], &sorted[..n], &coded);
+        }
         Ok(sorted_payload(&sorted[..n], starts, &coded))
     }
     /// Puts the pieces one behind the other, with words replaced and repeats taken out. Returns the size.
@@ -489,6 +505,10 @@ impl<'a> Direct<'a> {
                 quick::encode(from, n, to, &mut quick::Workspace::default())
             }
         };
+        if capture::wanted() {
+            let name = format!("{}.{}", if strong { "lz1" } else { "quick" }, name_of(t.lane));
+            capture::put(&name, &[0, n as u32, if packed == 0 { n } else { packed } as u32], &plain[..n]);
+        }
         matched_payload(&plain[..n], &coded[..packed], &sides)
     }
     fn prepare_to_match(&self, t: &Task, own: Own, to: &mut [u8], sides: &mut ByteWriter) -> usize {
@@ -553,18 +573,32 @@ impl<'a> Direct<'a> {
             }
         }
         let payload = samples_payload(bytes, &shape, &mut Buffer::new(), &mut samples::Workspace::default());
+        if capture::wanted() {
+            record_samples(bytes, &[shape], payload.as_ref().map_or(0, |p| p.len()));
+        }
         w.owner = None;
         w.piece.coded = w.piece.size;
         payload
     }
 
-    fn store_as_it_is(&self, t: &Task, own: Own) -> Buffer<u8> {
+    fn store_as_it_is(&self, t: &Task, own: Own) -> Payload {
         let _span = trace::span("stored");
         let _lasting = outside();
+        own.iter_mut().for_each(|w| w.piece.coded = w.piece.size);
+        // nothing has to be copied if it lies in memory in one piece
+        let begin = own[0].piece.offset;
+        let is_one = own.iter().try_fold(begin, |at, w| (w.piece.offset == at).then_some(at + u64::from(w.piece.size)));
+        if self.read.is_none()
+            && let Some(at) = is_one.and_then(|end| self.p.live.in_one_piece(begin, end - begin))
+        {
+            let there = RawBytes::new(unsafe { self.p.raw.ptr().add(at as usize) }, t.size as usize);
+            let owner = own[0].owner.clone().expect("nobody keeps the group's memory");
+            Self::let_go(own);
+            return Payload::There(there, owner);
+        }
         let (mut payload, mut room) = (Buffer::<u8>::with_size(t.size as usize), Buffer::new());
         let mut done = 0;
         for w in &mut *own {
-            w.piece.coded = w.piece.size;
             let to = &mut payload[done..done + w.piece.size as usize];
             match self.read {
                 Some(read) if w.leaf.is_none() => self.copy(read, w.piece.offset, to),
@@ -573,7 +607,7 @@ impl<'a> Direct<'a> {
             done += to.len();
         }
         Self::let_go(own);
-        payload
+        Payload::Own(payload)
     }
 
     // ---- checksums of what comes from a file
@@ -650,12 +684,13 @@ impl<'a> Direct<'a> {
         self.arenas.expect(1 << 20); // so that none is given up before it is known how many it takes
         let (plain, binary): (Vec<Extent>, Vec<Extent>) = p.extents(survey).into_iter().partition(|e| e.look.is_text());
         let amount: u64 = plain.iter().map(|e| e.size).sum();
-        let little = self.manner.strong && from.alone && amount != 0 && amount <= PATIENCE.text.load(Ordering::Relaxed);
+        let little = self.manner.strong && from.alone && PATIENCE.has_little_text(amount, p.live.size());
         // What had to be tried first goes before the rest, because it is worked on before the rest as well.
         const TRIED: Slot = Slot::Table;
         const CERTAIN: Slot = Slot::Code;
+        const SCATTERED: Slot = Slot::Stored;
         for slot in Slot::ALL {
-            if !matches!(slot, Slot::Dictionary | Slot::Text | TRIED | CERTAIN)
+            if !matches!(slot, Slot::Dictionary | Slot::Text | TRIED | CERTAIN | SCATTERED)
                 && (slot != Slot::MatchedText || !little)
             {
                 p.sequence.expect(slot, 0)?;
@@ -708,9 +743,11 @@ impl<'a> Direct<'a> {
             if !gap {
                 p.sequence.expect(CERTAIN, 0)?;
             }
-            let mut others = self.plan_binary(&binary, survey, if gap { Some(&mut begin_early) } else { None })?;
+            let certain: Option<&mut dyn FnMut(Plan) -> Res> = if gap { Some(&mut begin_early) } else { None };
+            let (mut others, mut scattered) = self.plan_binary(&binary, survey, certain)?;
             drop(view);
             self.assign_leaves(&mut others.works, 0, &mut done);
+            self.assign_leaves(&mut scattered, 0, &mut done);
             let leaves: Vec<usize> = heap::gather((0..done.len()).filter(|&i| !done[i]));
             // Whoever finds nothing more to do gives its memory back. If that was left to the end, one thread would have to do
             // it for all of them.
@@ -719,10 +756,19 @@ impl<'a> Direct<'a> {
                 self.arenas.expect_at_most(self.to_begin.load(Ordering::Acquire).max(0) as usize);
             }
             self.filters.expect(others.tasks.len());
-            let priority = if gap { Priority::High } else { Priority::Normal };
+            // blocks of little text take longer than all others
+            let priority = if gap && !little { Priority::High } else { Priority::Normal };
+            for w in &mut scattered {
+                w.owner = Some(owner.clone());
+            }
+            let streams = match scattered.is_empty() {
+                true => p.sequence.expect(SCATTERED, 0).map(|()| None)?,
+                false => Some(Aside::new(scope, || encode_scattered(p, scattered, SCATTERED, &|w| self.bring(w)))?),
+            };
             let rest = self.carry_out(others, TRIED, priority, owner, &leaves);
             let early = early.map_or(Ok(()), Aside::get);
-            texts.get().and(early).and(rest)
+            let streams = streams.map_or(Ok(()), Aside::get);
+            texts.get().and(early).and(streams).and(rest)
         })
     }
     fn make_little_text(&self, mut works: Vec<Work>, words: &Dictionary, owner: Arc<Owner>) -> Res {
@@ -730,17 +776,19 @@ impl<'a> Direct<'a> {
             w.owner = Some(owner.clone());
         }
         drop(owner);
-        encode_little_text(self.p, works, words, &|w| {
-            let mut room = Buffer::new();
-            let bytes = self.open(w, &mut room);
-            let (at, size) = (bytes.as_ptr(), bytes.len());
-            if room.is_empty() {
-                w.data = Bytes::There(RawBytes::new(at, size));
-            } else {
-                let begin = at as usize - room.ptr() as usize;
-                w.has(room, begin..begin + size);
-            }
-        })
+        encode_little_text(self.p, works, words, &|w| self.bring(w))
+    }
+    /// For the steps of the thorough way: puts the bytes of a piece where these look for them.
+    fn bring(&self, w: &mut Work) {
+        let mut room = Buffer::new();
+        let bytes = self.open(w, &mut room);
+        let (at, size) = (bytes.as_ptr(), bytes.len());
+        if room.is_empty() {
+            w.data = Bytes::There(RawBytes::new(at, size));
+        } else {
+            let begin = at as usize - room.ptr() as usize;
+            w.has(room, begin..begin + size);
+        }
     }
 }
 

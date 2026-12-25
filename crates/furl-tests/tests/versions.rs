@@ -237,10 +237,12 @@ fn versions_without_mappings() {
     let _alone = alone();
     PATIENCE.text.store(0, Relaxed);
     PATIENCE.file.store(0, Relaxed);
+    PATIENCE.folder.store(0, Relaxed);
     never_map(true);
     live_with_it("unmapped", |_| at_level(Level::Balanced), or_long(8, 40));
     never_map(false);
     PATIENCE.file.store(48 << 10, Relaxed);
+    PATIENCE.folder.store(2 << 20, Relaxed);
     PATIENCE.text.store(64 << 20, Relaxed);
 }
 
@@ -343,6 +345,35 @@ fn only_what_has_changed_is_read() {
 }
 
 /// Files that have changed while a snapshot was made have a date that says nothing.
+/// Files with another date that have not changed are not stored again. Nobody may copy from the places that they had in memory, not even a byte
+/// that happens to be the same.
+#[test]
+fn beside_files_that_stay() {
+    let _alone = alone();
+    let s = Scratch::new("beside");
+    for level in [Level::Fast, Level::Balanced, Level::Maximum] {
+        let (archive, what) = (s.join(format!("{level:?}.furl")), format!("{level:?}"));
+        let mut desk = Desk::new(s.join(format!("{level:?}")), "beside");
+        let [a, b, c] = ["a.dat", "b.dat", "c.dat"].map(|n| desk.folder.join(n));
+        // with the byte before it that is a multiple of 16, as copies are cut to
+        let (part, mut stays) = (desk.c.make(Kind::Random, 19_999), desk.c.make(Kind::Random, 30_000));
+        // what stands before and behind the part is the same in both places
+        (stays[0], stays[29_999]) = (b'x', b'x');
+        for (path, data) in [(&a, &stays), (&b, &part[..100].to_vec()), (&c, &stays)] {
+            desk.write(path, data);
+        }
+        let mut trees = vec![desk.settle()];
+        good(keep(&archive, &desk.folder, &at_level(level)), &what);
+        [&a, &c].into_iter().for_each(|x| desk.touch(x));
+        desk.write(&b, [&part[..], b"x", &part].concat());
+        trees.push(desk.settle());
+        let added = good(keep(&archive, &desk.folder, &at_level(level)), &what).bytes_packed;
+        assert!(added < 100_000, "{what}: {added} bytes, so nothing was left out");
+        for (n, tree) in trees.iter().enumerate() {
+            is_as_it_was(&s, &archive, n as u32 + 1, "", tree, &what);
+        }
+    }
+}
 #[test]
 fn files_of_this_moment() {
     let _alone = alone();

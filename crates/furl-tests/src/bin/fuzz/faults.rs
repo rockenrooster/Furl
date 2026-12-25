@@ -135,7 +135,9 @@ unsafe fn write_down(name: &str, a: &[usize]) {
         "WriteFile" if a[4] != 0 => {
             let place = (*(a[4] as *const OVERLAPPED)).Anonymous.Anonymous;
             let bytes = std::slice::from_raw_parts(a[1] as *const u8, a[2]);
-            Op::Write(u64::from(place.OffsetHigh) << 32 | u64::from(place.Offset), bytes.to_vec())
+            // however much that is, it is not the engine that asks for this memory
+            let copy = heap::prepared(|| bytes.to_vec());
+            Op::Write(u64::from(place.OffsetHigh) << 32 | u64::from(place.Offset), copy)
         }
         "SetFileInformationByHandle" if a[1] == FileEndOfFileInfo as usize => Op::Size(*(a[2] as *const u64)),
         "FlushFileBuffers" => Op::Flush,

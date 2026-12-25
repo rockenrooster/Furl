@@ -332,7 +332,7 @@ impl Work<'_> {
             Ends { raw: &|| Ok(raw.get()), payload: &|b| c.read(old, b), ready: &|_, _| Ok(()), earlier: &earlier };
         let stretches: Vec<Stretch> = heap::gather(wanted.iter());
         if !stretches.is_empty() {
-            decode_group(old, &stretches, ends, job, false)?;
+            decode_group(old, &stretches, ends, job, false, None)?;
         }
         drop(kept);
         let mut at = contents_end;
@@ -375,13 +375,7 @@ impl Work<'_> {
         }
         parts.add_each(others);
         parts.sort_unstable_by_key(|p| p.offset);
-        // What has only been restored because something was copied from there becomes a hole, and whoever finds a repeat in one gets zeros.
-        let mut at = 0;
-        for p in &parts {
-            memory[at.min(p.offset as usize)..p.offset as usize].fill(0);
-            at = at.max((p.offset + p.size) as usize);
-        }
-        memory[at..].fill(0);
+        // What has only been restored because something was copied from there is in none of these, so it becomes a hole that nobody copies from.
 
         let bytes = RawBytes::new(memory.ptr(), whole as usize);
         // what is this group's own, and a checksum of every megabyte of it
@@ -408,7 +402,8 @@ impl Work<'_> {
         })?;
         let level = c.index.level;
         let (count, sum) = (parts.len() as u64, parts.iter().map(|p| p.size).sum::<u64>());
-        let small = sum <= count.saturating_mul(PATIENCE.file.load(Ordering::Relaxed));
+        // the group must not get larger than it was, and it may be from a large folder
+        let small = sum <= count.saturating_mul(PATIENCE.folder.load(Ordering::Relaxed));
         let mut holes: Vec<Repeat> = heap::gather(moved.iter().flat_map(Remake::holes));
         holes.sort_unstable_by_key(|h| h.to);
         let space = Stock::new();
@@ -427,6 +422,7 @@ impl Work<'_> {
             last: true,
             alone: false,
             thorough: level == Level::Maximum || (level == Level::Balanced && small),
+            much: false,
             nearly_done: &|| {},
         };
         let order = FrontToBack::new(position);

@@ -284,8 +284,16 @@ pub fn make_way() {
 
 /// Of the whole PC: what programs can still have before the system has to put something out to the disk.
 pub fn available() -> u64 {
+    status().ullAvailPhys
+}
+/// What programs can still ask for before the system refuses, on the disk as well.
+pub fn left_to_ask_for() -> u64 {
+    status().ullAvailPageFile
+}
+/// All zero if the system does not say.
+fn status() -> MEMORYSTATUSEX {
     let mut s = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-    if unsafe { GlobalMemoryStatusEx(&mut s) } != 0 { s.ullAvailPhys } else { 0 }
+    if unsafe { GlobalMemoryStatusEx(&mut s) } != 0 { s } else { Default::default() }
 }
 pub fn usage() -> Usage {
     store().usage

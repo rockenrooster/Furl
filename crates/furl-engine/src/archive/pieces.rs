@@ -6,12 +6,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::classify::{
-    CELL, Look, SHAPE_TRIAL, Survey, TRIAL, Trial, TrialSpace, count_words, try_matches, try_middle, try_numbers,
-    try_sorting,
+    CELL, Look, Recurring, SHAPE_TRIAL, Survey, TRIAL, Trial, TrialSpace, count_words, try_matches, try_middle,
+    try_numbers, try_sorting,
 };
 use super::group::{BlockSink, FilePart, Job, Owner, RawBytes, pack_small};
 use super::index::{Block, Codec, Lane, LiveMap, Piece, Repeat};
+use super::photos::Photo;
 use crate::base::bytes::ByteWriter;
+use crate::base::capture;
 use crate::base::hash::hash_leaf;
 use crate::base::heap::{self, Roomy};
 use crate::base::memory::{Arena, Stock, outside};
@@ -110,6 +112,7 @@ impl Work {
 pub struct Sequence<'a> {
     sink: BlockSink<'a>,
     pool: &'a Pool,
+    order: [Slot; Slot::ALL.len()],
     state: Mutex<Passing>,
 }
 /// Kinds of blocks, in the order that they have in the group.
@@ -121,35 +124,66 @@ pub enum Slot {
     MatchedText,
     Table,
     Samples,
+    Photos,
     Code,
     Dense,
     Stored,
 }
 impl Slot {
-    pub const ALL: [Slot; 8] = [
+    pub const ALL: [Slot; 9] = [
         Slot::Dictionary,
         Slot::Text,
         Slot::MatchedText,
         Slot::Table,
         Slot::Samples,
+        Slot::Photos,
         Slot::Code,
         Slot::Dense,
         Slot::Stored,
     ];
 }
-type Done = Option<(Block, Buffer<u8>)>;
+impl Slot {
+    /// With text at the end: the first blocks can go to the file while it is still being packed.
+    pub const TEXT_LAST: [Slot; 9] = [
+        Slot::Dictionary,
+        Slot::Table,
+        Slot::Samples,
+        Slot::Photos,
+        Slot::Code,
+        Slot::Dense,
+        Slot::Stored,
+        Slot::Text,
+        Slot::MatchedText,
+    ];
+}
+/// What a block consists of in the archive.
+pub enum Payload {
+    Own(Buffer<u8>),
+    /// Bytes of the group as they are, and who keeps them there.
+    There(RawBytes, Arc<Owner>),
+}
+impl Payload {
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Payload::Own(own) => own,
+            Payload::There(raw, _) => unsafe { raw.all() },
+        }
+    }
+}
+type Done = Option<(Block, Payload)>;
 #[derive(Default)]
 struct Passing {
     blocks: Vec<Block>,
     size: u64,
     slots: [Vec<Done>; Slot::ALL.len()],
     known: [bool; Slot::ALL.len()],
+    /// In the order of the archive.
     slot: usize,
     next: usize,
 }
 impl<'a> Sequence<'a> {
-    pub fn new(sink: BlockSink<'a>, pool: &'a Pool) -> Self {
-        Self { sink, pool, state: Mutex::default() }
+    pub fn new(sink: BlockSink<'a>, pool: &'a Pool, order: [Slot; Slot::ALL.len()]) -> Self {
+        Self { sink, pool, order, state: Mutex::default() }
     }
     /// How many blocks a slot will have. Needed once for every slot before anything behind it can go on.
     pub fn expect(&self, slot: Slot, count: usize) -> Res {
@@ -158,7 +192,7 @@ impl<'a> Sequence<'a> {
         s.known[slot as usize] = true;
         self.pass_on(s)
     }
-    pub fn put(&self, slot: Slot, index: usize, block: Block, payload: Buffer<u8>) -> Res {
+    pub fn put(&self, slot: Slot, index: usize, block: Block, payload: Payload) -> Res {
         let mut s = lock(&self.state);
         s.slots[slot as usize][index] = Some((block, payload));
         self.pass_on(s)
@@ -167,13 +201,13 @@ impl<'a> Sequence<'a> {
         struct Ready {
             number: usize,
             at: u64,
-            payload: Buffer<u8>,
+            payload: Option<Payload>,
         }
         let s = &mut *guard;
         let mut ready: Vec<Ready> = Vec::new();
         let before = s.size;
-        while s.slot < s.slots.len() && s.known[s.slot] {
-            let list = &mut s.slots[s.slot];
+        while let Some(&slot) = self.order.get(s.slot).filter(|x| s.known[**x as usize]) {
+            let list = &mut s.slots[slot as usize];
             if s.next == list.len() {
                 s.slot += 1;
                 s.next = 0;
@@ -182,16 +216,15 @@ impl<'a> Sequence<'a> {
             let Some((mut block, payload)) = list[s.next].take() else { break };
             s.next += 1;
             block.at = s.size;
-            ready.add(Ready { number: s.blocks.len(), at: s.size, payload });
+            ready.add(Ready { number: s.blocks.len(), at: s.size, payload: Some(payload) });
             s.size += u64::from(block.size);
             s.blocks.add(block);
         }
         let bytes = s.size - before;
         drop(guard);
         let write = |x: &mut Ready| {
-            (self.sink)(x.number, x.at, &x.payload)?;
-            x.payload.release();
-            Ok(())
+            // it goes as soon as it is written
+            x.payload.take().map_or(Ok(()), |payload| (self.sink)(x.number, x.at, payload.bytes()))
         };
         // Many may have waited for a single one. That is a lot of work for one thread, at a time when others may have nothing
         // left to do.
@@ -217,6 +250,8 @@ pub struct Pieces<'a> {
     pub sequence: &'a Sequence<'a>,
     /// Repeats that were not taken out.
     pub left: &'a [Repeat],
+    /// They have a lane of their own. All of them are live.
+    pub photos: &'a [Photo],
 }
 
 /// What becomes of neighbouring pieces of binary data. Programs go to LZ without questions, for the others a sample is
@@ -225,6 +260,9 @@ pub struct Pieces<'a> {
 pub enum Fate {
     #[default]
     Matched,
+    /// Looks random, but the same values come again all over the group, as in lists of keys and checksums. Only LZ that sees all
+    /// of them makes something of that.
+    Scattered,
     /// Sorted.
     Table,
     /// Pictures and sound.
@@ -255,23 +293,39 @@ pub const NEVER: u64 = !0;
 pub type Certain<'a> = &'a mut dyn FnMut(&[Party], &mut [Work]) -> Res;
 
 impl<'a> Pieces<'a> {
-    /// What is left between the repeats, neighbours of the same kind joined.
+    /// What is left between the repeats and the photos, neighbours of the same kind joined.
     pub fn extents(&self, survey: &Survey) -> Vec<Extent> {
         let mut out: Vec<Extent> = Vec::new();
+        let mut photos = self.photos.iter().peekable();
         for c in survey.cells() {
-            let offset = self.live.live_at(c.offset);
-            let size = self.live.live_at(c.end()) - offset;
-            if size == 0 {
-                continue;
-            }
             let look = c.look();
-            let prose = if look == Look::Prose { size } else { 0 };
-            match out.last_mut() {
-                Some(last) if last.look == look || (last.look.is_text() && look.is_text()) => {
-                    last.size += size;
-                    last.prose += prose;
+            let mut at = c.offset;
+            while at < c.end() {
+                while photos.next_if(|x| x.end() <= at).is_some() {}
+                // up to the next photo, or to the end of the one that is here
+                let (stop, is_photo) = match photos.peek() {
+                    Some(x) if x.at <= at => (x.end(), true),
+                    Some(x) => (x.at, false),
+                    None => (u64::MAX, false),
+                };
+                let stop = stop.min(c.end());
+                let offset = self.live.live_at(at);
+                let size = if is_photo { 0 } else { self.live.live_at(stop) - offset };
+                at = stop;
+                if size == 0 {
+                    continue;
                 }
-                _ => out.add(Extent { offset, size, look, prose }),
+                let prose = if look == Look::Prose { size } else { 0 };
+                match out.last_mut() {
+                    Some(last)
+                        if (last.look == look || (last.look.is_text() && look.is_text()))
+                            && last.offset + last.size == offset =>
+                    {
+                        last.size += size;
+                        last.prose += prose;
+                    }
+                    _ => out.add(Extent { offset, size, look, prose }),
+                }
             }
         }
         out
@@ -352,11 +406,15 @@ impl<'a> Pieces<'a> {
         out
     }
 
+    /// Where neighbouring pieces begin and end in the group.
+    fn place_of(&self, works: &[Work]) -> (u64, u64) {
+        let (Some(first), Some(last)) = (works.first(), works.last()) else { return (0, 0) };
+        let end = self.live.raw_at(last.piece.offset + u64::from(last.piece.size) - 1) + 1;
+        (self.live.raw_at(first.piece.offset), end)
+    }
     /// Whether distant repeats make up more than a few percent of neighbouring pieces.
     fn repeats_much(&self, works: &[Work]) -> bool {
-        let (Some(first), Some(last)) = (works.first(), works.last()) else { return false };
-        let begin = self.live.raw_at(first.piece.offset);
-        let end = self.live.raw_at(last.piece.offset + u64::from(last.piece.size) - 1) + 1;
+        let (begin, end) = self.place_of(works);
         let left = &self.left[self.left.partition_point(|r| r.to + r.size <= begin)..];
         let here = left.iter().take_while(|r| r.to < end);
         let bytes: u64 = here.map(|r| (r.to + r.size).min(end).wrapping_sub(r.to.max(begin))).sum();
@@ -387,17 +445,18 @@ impl<'a> Pieces<'a> {
 
     /// `sample` brings bytes from the middle of a piece, or all of them; for code no more than `seen` bytes of each have been
     /// looked at. Pieces that look like pictures agree on their rows. Sorting is only considered for `least` neighbouring
-    /// bytes and more.
+    /// bytes and more. `together`: neighbours of one kind get one answer for up to so many bytes.
     pub fn decide(
-        &self, works: &mut [Work], sample: impl for<'b> Fn(&'b Work, &'b mut Buffer<u8>) -> &'b [u8] + Sync,
-        seen: usize, least: u64, effort: lz::Effort, arenas: &Stock<Arena>, certain: Option<Certain<'_>>,
+        &self, survey: &Survey, works: &mut [Work],
+        sample: impl for<'b> Fn(&'b Work, &'b mut Buffer<u8>) -> &'b [u8] + Sync, seen: usize, least: u64,
+        (effort, together): (lz::Effort, u64), arenas: &Stock<Arena>, certain: Option<Certain<'_>>,
     ) -> Res<Vec<Party>> {
         let mut parties: Vec<Party> = Vec::new();
         let mut asked: Vec<usize> = Vec::new();
         let mut i = 0;
         while i < works.len() {
             let (look, shaped, dense) = (works[i].look, works[i].shape.is_some(), works[i].dense);
-            let most = if look == Look::Random { 8 << 20 } else { 4 << 20 };
+            let most = if look == Look::Random { together.max(8 << 20) } else { together };
             let mut p =
                 Party { first: i, last: i, fate: Fate::Matched, percent: 40, code: false, asked: false, small: false };
             let (mut size, mut code, mut checked) = (0, 0, 0);
@@ -435,6 +494,7 @@ impl<'a> Pieces<'a> {
             certain(&parties, works)?;
         }
         let works = &*works;
+        let recurring = Recurring::find(survey, &self.live, self.job.pool)?;
         let middle = |k: usize| {
             let p = &parties[asked[k]];
             &works[(p.first + p.last) / 2]
@@ -489,6 +549,10 @@ impl<'a> Pieces<'a> {
                 *result = answer(&self.job, arenas, middle(*k), &sample, |w, mut bytes, space| {
                     if small {
                         bytes = &bytes[..bytes.len().min(TRIAL / 4)];
+                    } else if *way != Way::Numbers && w.shape.is_some() {
+                        // numbers are known sooner, and all ways need the same chance
+                        let n = bytes.len().min(SHAPE_TRIAL);
+                        bytes = &bytes[(bytes.len() - n) / 2..][..n];
                     }
                     let size = match way {
                         Way::Sorting => try_sorting(bytes, space),
@@ -523,19 +587,23 @@ impl<'a> Pieces<'a> {
                 _ => Fate::Matched,
             };
             // a sample does not show what repeats at a distance
-            if t.hopeless && !self.repeats_much(own) {
+            let left = t.best() * 100 / t.raw.max(1);
+            let comes_again = if left < 50 || least == NEVER { 0 } else { recurring.percent(self.place_of(own)) };
+            if p.fate != Fate::Samples && comes_again >= if t.hopeless { 5 } else { 25 } {
+                p.fate = Fate::Scattered;
+            } else if t.hopeless && !self.repeats_much(own) {
                 p.fate = if own[0].look == Look::Random { Fate::Stored } else { Fate::Dense };
             } else if effort == lz::Effort::Quick && p.fate == Fate::Matched && t.matched * 10 > t.raw * 9 {
                 // photographs and the like: strong coding takes many times as long and gains a percent at most
                 p.fate = Fate::Dense;
             }
-            p.percent = (t.best() * 100 / t.raw.max(1)) as u8;
+            p.percent = left as u8;
         }
         Ok(parties)
     }
 
     /// Without its position in the group.
-    pub fn finish(codec: Codec, lane: Lane, pieces: Vec<Piece>, payload: &Buffer<u8>) -> Block {
+    pub fn finish(codec: Codec, lane: Lane, pieces: Vec<Piece>, payload: &[u8]) -> Block {
         Block { codec, lane, at: 0, size: payload.len() as u32, check: hash_leaf(payload, 0) as u32, pieces }
     }
 }
@@ -570,7 +638,7 @@ pub fn lanes_for(symbols: usize) -> usize {
     (symbols >> 14).clamp(1, bwt::MAX_LANES)
 }
 /// One behind the other, in memory that outlasts the task.
-fn joined(parts: &[&[u8]]) -> Buffer<u8> {
+pub fn joined(parts: &[&[u8]]) -> Buffer<u8> {
     let _lasting = outside();
     let mut out = Buffer::with_size(parts.iter().map(|p| p.len()).sum());
     let mut at = 0;
@@ -631,6 +699,35 @@ pub fn samples_payload(
     Ok(joined(&[head.data(), &room[..size]]))
 }
 
+// ---- what the codecs were given, for tools/lab.py
+
+pub fn name_of(lane: Lane) -> &'static str {
+    match lane {
+        Lane::Text => "text",
+        Lane::Table => "table",
+        Lane::Code => "code",
+        _ => "dense",
+    }
+}
+/// A sorted block before and after sorting, and its coded parts.
+pub fn record_sorting(lane: Lane, plain: &[u8], symbols: &[u8], coded: &[&[u8]]) {
+    let (n, parts, kind) = (symbols.len(), coded.len(), name_of(lane));
+    let mut sum = 0;
+    for (k, c) in coded.iter().enumerate() {
+        let part = &symbols[part_begin(n, k, parts)..part_begin(n, k + 1, parts)];
+        let size = if c.is_empty() { part.len() } else { c.len() };
+        capture::put(&format!("runs.{kind}"), &[size as u32], part);
+        sum += size;
+    }
+    capture::put(&format!("sorted.{kind}"), &[parts as u32, sum as u32], plain);
+}
+/// Numbers in all the shapes that were tried, and the size of the smallest payload.
+pub fn record_samples(bytes: &[u8], shapes: &[samples::Shape], size: usize) {
+    let of = |s: &samples::Shape| [s.width.into(), s.big.into(), s.negative.into(), s.channels.into(), s.row, s.skip];
+    let numbers: Vec<u32> = [size as u32].into_iter().chain(shapes.iter().flat_map(of)).collect();
+    capture::put("samples.any", &numbers, bytes);
+}
+
 // ---- words
 
 /// How often a word has to occur in so much text to be worth a code: the more there is, the more words lie in passages
@@ -684,5 +781,5 @@ pub fn put_dictionary(words: &Dictionary, sequence: &Sequence) -> Res {
     }
     let payload = Buffer::copy_of(&pack_small(&words.serialize()));
     let block = Pieces::finish(Codec::Dictionary, Lane::Text, Vec::new(), &payload);
-    sequence.put(Slot::Dictionary, 0, block, payload)
+    sequence.put(Slot::Dictionary, 0, block, Payload::Own(payload))
 }

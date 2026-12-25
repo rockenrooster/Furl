@@ -69,6 +69,12 @@ pub struct RawBytes {
 }
 unsafe impl Send for RawBytes {}
 unsafe impl Sync for RawBytes {}
+/// None.
+impl Default for RawBytes {
+    fn default() -> Self {
+        Self::new(core::ptr::dangling(), 0)
+    }
+}
 impl RawBytes {
     pub const fn new(data: *const u8, size: usize) -> Self {
         Self { data, size }
@@ -124,6 +130,8 @@ pub struct RawGroup<'a> {
     pub alone: bool,
     /// How to pack it, see `Patience`.
     pub thorough: bool,
+    /// There are many files, and so much in them that time counts in the thorough way as well. Not at the highest level.
+    pub much: bool,
     /// Called once, by any thread: there is hardly more left to begin than the threads can do at a time, so the next group
     /// should make its preparations.
     pub nearly_done: &'a (dyn Fn() + Sync),
@@ -137,11 +145,38 @@ pub struct Patience {
     /// For everything, if files are no larger than this on average. To open them takes longer than all else then, as a
     /// virus scanner looks at each of them. Most of them are source code and the like, which gains the most.
     pub file: AtomicU64,
+    /// The same for what takes several groups, where the thorough way has to be quicker ...
+    pub folder: AtomicU64,
+    /// ... but not for a group if so many percent of it look as if they were packed already: they take the better search three times as long, for next
+    /// to nothing.
+    pub random: AtomicU64,
     /// To open what is packed in a big file, if that is no larger. Files that are packed as a whole and many small ones are always opened.
     pub packed: AtomicU64,
+    /// How much content may come out of what is opened, in bytes ...
+    pub content: AtomicU64,
+    /// ... and one more for so many bytes of files.
+    pub share: AtomicU64,
+    /// A stream with more content for a packed byte than this stays closed.
+    pub ratio: AtomicU64,
 }
-pub static PATIENCE: Patience =
-    Patience { text: AtomicU64::new(64 << 20), file: AtomicU64::new(48 << 10), packed: AtomicU64::new(64 << 20) };
+impl Patience {
+    /// Whether text gets the thorough way in a group whose rest does not, see `text`. Its steps take long one after the other. So if there is so much
+    /// of something else that all threads are busy with it for longer, that would only keep them waiting in the end.
+    pub fn has_little_text(&self, text: u64, size: u64) -> bool {
+        const MUCH: u64 = 128 << 20;
+        text != 0 && text <= self.text.load(Ordering::Relaxed) && (size <= MUCH || text >= size / 4)
+    }
+}
+pub static PATIENCE: Patience = Patience {
+    text: AtomicU64::new(64 << 20),
+    file: AtomicU64::new(48 << 10),
+    folder: AtomicU64::new(2 << 20),
+    random: AtomicU64::new(15),
+    packed: AtomicU64::new(64 << 20),
+    content: AtomicU64::new(16 << 20),
+    share: AtomicU64::new(8),
+    ratio: AtomicU64::new(64),
+};
 
 /// How large groups get. Tests make them small to see what several have to do with each other.
 pub struct GroupSizes {

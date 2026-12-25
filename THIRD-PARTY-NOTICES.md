@@ -29,11 +29,12 @@ none of their code, but it follows their algorithms and settings step by step. S
 
 ## Rust crates
 
-Both programs are built from these crates, `furl.exe` only from windows-sys and windows-link. Each is used under its MIT licence.
+Both programs are built from these crates, `furl.exe` only from ash, windows-sys and windows-link. Each is used under its MIT licence.
 
 | Crate | Version | Licence | Source |
 |---|---|---|---|
 | windows, windows-collections, windows-core, windows-future, windows-link, windows-numerics, windows-reference, windows-result, windows-strings, windows-sys, windows-threading, windows-time | 0.101.0 | MIT OR Apache-2.0, Copyright (c) Microsoft Corporation | <https://github.com/microsoft/windows-rs> |
+| ash (not in `Furl.sfx`) | 0.38.0 | MIT OR Apache-2.0, Copyright (c) 2016 ASH | <https://github.com/ash-rs/ash> |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | <https://github.com/serde-rs/json> |
 | serde_core | 1.0.230 | MIT OR Apache-2.0 | <https://github.com/serde-rs/serde> |
 | itoa | 1.0.19 | MIT OR Apache-2.0 | <https://github.com/dtolnay/itoa> |

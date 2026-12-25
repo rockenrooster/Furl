@@ -1,0 +1,126 @@
+//! A graphics card that makes mistakes when it is told to.
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+use std::time::Duration;
+
+use furl_engine::base::Buffer;
+use furl_engine::card::{self, Helper, LIMITS, Program, has_failed, vulkan};
+use furl_engine::codec::bwt;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mistake {
+    None,
+    /// It is only there when nobody waits for it any more.
+    Late,
+    NotThere,
+    /// All of these from the third block on.
+    Begin,
+    Finish,
+    End,
+    Letter,
+}
+impl Mistake {
+    pub const ALL: [Self; 7] =
+        [Self::None, Self::Late, Self::NotThere, Self::Begin, Self::Finish, Self::End, Self::Letter];
+}
+
+/// It has the processor do the work.
+pub struct Pretended {
+    how: Mistake,
+    made: AtomicUsize,
+    free: Mutex<Vec<usize>>,
+    /// Of every place the text and where its chains end.
+    places: [Mutex<(Buffer<u8>, Vec<u32>)>; 3],
+    begun: AtomicU32,
+}
+static HOW: Mutex<Mistake> = Mutex::new(Mistake::None);
+static DONE: AtomicU32 = AtomicU32::new(0);
+impl Pretended {
+    /// For as long as the result lives, all blocks of so many symbols or more may go to a card: this one, or the one that the PC has indeed.
+    pub fn card(how: Option<Mistake>, least: u64, program: Program) -> Card {
+        let before = [&LIMITS.symbols, &LIMITS.block].map(|x| x.swap(least, Relaxed));
+        if let Some(how) = how {
+            *HOW.lock().unwrap_or_else(|e| e.into_inner()) = how;
+        }
+        has_failed();
+        DONE.store(0, Relaxed);
+        card::pretend(Some(if how.is_some() { Self::open } else { vulkan::open }), program);
+        Card(before)
+    }
+    /// How many this one has done.
+    pub fn blocks() -> u32 {
+        DONE.load(Relaxed)
+    }
+    fn open() -> Option<Box<dyn Helper>> {
+        let how = *HOW.lock().unwrap_or_else(|e| e.into_inner());
+        if how == Mistake::Late {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let (made, begun) = (AtomicUsize::new(0), AtomicU32::new(0));
+        let card = Self { how, made, free: Mutex::default(), places: Default::default(), begun };
+        (how != Mistake::NotThere && card.grow()).then(|| Box::new(card) as _)
+    }
+    fn wrong(&self, how: Mistake) -> bool {
+        self.how == how && self.begun.load(Relaxed) > 2
+    }
+}
+pub struct Card([u64; 2]);
+impl Drop for Card {
+    fn drop(&mut self) {
+        card::pretend(None, Program::EndsSoon);
+        has_failed();
+        for (x, before) in [&LIMITS.symbols, &LIMITS.block].into_iter().zip(self.0) {
+            x.store(before, Relaxed);
+        }
+    }
+}
+impl Helper for Pretended {
+    fn grow(&self) -> bool {
+        let k = self.made.fetch_add(1, Relaxed);
+        if k < self.places.len() {
+            self.give_back(k);
+        }
+        k < self.places.len()
+    }
+    fn has_room(&self) -> bool {
+        !self.free.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+    fn take(&self) -> Option<usize> {
+        self.free.lock().unwrap_or_else(|e| e.into_inner()).pop()
+    }
+    fn begin(&self, place: usize, sorted: &[u8], starts: &[u32]) -> bool {
+        self.begun.fetch_add(1, Relaxed);
+        let n = sorted.len();
+        let (mut from, mut text) = (Buffer::copy_of(sorted), Buffer::<u8>::with_size(n));
+        from.clear_slack();
+        text.clear_slack();
+        // chains that lead somewhere else are no mistake of the card
+        unsafe { bwt::inverse(from.ptr(), n, starts, text.mut_ptr(), &mut Default::default()) };
+        let mut ends: Vec<u32> = starts[1..].iter().map(|s| s.wrapping_sub(1)).chain([0]).collect();
+        if self.wrong(Mistake::End) {
+            ends[0] ^= 1;
+        }
+        if self.wrong(Mistake::Letter) {
+            text[n / 3] ^= 1;
+        }
+        *self.places[place].lock().unwrap_or_else(|e| e.into_inner()) = (text, ends);
+        !self.wrong(Mistake::Begin)
+    }
+    fn finish(&self, _: usize) -> bool {
+        !self.wrong(Mistake::Finish)
+    }
+    fn text(&self, place: usize) -> &[u8] {
+        let text: *const [u8] = &self.places[place].lock().unwrap_or_else(|e| e.into_inner()).0[..];
+        unsafe { &*text } // the place belongs to whoever asks
+    }
+    fn end(&self, place: usize, chain: usize) -> u32 {
+        self.places[place].lock().unwrap_or_else(|e| e.into_inner()).1[chain]
+    }
+    fn give_back(&self, place: usize) {
+        DONE.fetch_add(u32::from(self.begun.load(Relaxed) != 0), Relaxed);
+        self.free.lock().unwrap_or_else(|e| e.into_inner()).push(place);
+    }
+    fn fail(&self) {
+        self.free.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}

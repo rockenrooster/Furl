@@ -7,6 +7,7 @@ use furl_engine::archive::group::pack_small;
 use furl_engine::base::pool::Pool;
 use furl_engine::base::{Buffer, SLACK};
 use furl_engine::codec::exe::{self, Region};
+use furl_engine::codec::jpeg::{self, Decoder, Piece};
 use furl_engine::codec::quick::odd::odd_block;
 use furl_engine::codec::replay::{self, foresight::MANNERS};
 use furl_engine::codec::samples::{self, Shape};
@@ -14,7 +15,7 @@ use furl_engine::codec::text::lzp;
 use furl_engine::codec::text::wide::{narrow, narrow_bound, widen};
 use furl_engine::codec::text::words::{self, Dictionary, WordCounter};
 use furl_engine::codec::{bwt, lz, quick, runs};
-use furl_tests::{Content, Kind, Packer, Rng};
+use furl_tests::{Content, Kind, Packer, Rng, photo};
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc};
 
 use crate::damage::{below, odd_number, spoil_bytes};
@@ -149,6 +150,8 @@ impl Codecs {
             Self::quick,
             Self::quick,
             Self::samples,
+            Self::photos,
+            Self::photos,
             Self::small,
             Self::wide,
             Self::replay,
@@ -456,6 +459,56 @@ impl Codecs {
         judge("samples", ok, spoiled, bytes(to, n), &data);
     }
 
+    /// Files that are read, and then the parts of some of them in one block.
+    unsafe fn photos(&mut self, rng: &mut Rng) {
+        note("photos");
+        let mut files = Vec::new();
+        for _ in 0..1 + rng.below(3) {
+            let mut file = photo(rng);
+            if rng.one_in(3) {
+                spoil_bytes(&mut file, rng);
+            }
+            file.truncate(MOST);
+            let own = std::slice::from_raw_parts(self.source.with_slack(&file, rng), file.len());
+            if let Some(p) = jpeg::find(own, 100 + rng.size(100_000)) {
+                let inside = p.parts.iter().all(|x| x.0.start < x.0.end && x.0.end <= file.len());
+                if !check(inside, "photos: a part lies outside of the file") {
+                    return;
+                }
+                files.push((with_slack(&file), p));
+            }
+        }
+        let pieces: Vec<Piece> = (files.iter())
+            .flat_map(|(file, p)| p.parts.iter().map(move |x| (file, p, x)))
+            .map(|(file, p, (at, part))| Piece {
+                head: &p.head,
+                part: *part,
+                scans: p.scans.as_ref(),
+                bytes: &file[at.clone()],
+            })
+            .collect();
+        if pieces.is_empty() {
+            return count("photos, none");
+        }
+        let mut space = jpeg::Workspace::default();
+        // where rows begin with marks nobody has read what lies between them
+        let Some(mut coded) = jpeg::encode(&pieces, &mut space) else {
+            return count("photos, not coded");
+        };
+        let spoiled = spoil(&mut coded, rng);
+        let from = std::slice::from_raw_parts(self.source.with_slack(&coded, rng), coded.len());
+        let mut d = Decoder::new(from, pieces.len(), &mut space);
+        for p in &pieces {
+            let n = if spoiled && rng.one_in(8) { 1 + rng.size(MOST) } else { p.bytes.len() };
+            let to = self.target.place(n, rng);
+            let ok = d.as_mut().is_some_and(|d| d.next(std::slice::from_raw_parts_mut(to, n)));
+            judge("photos", ok, spoiled, bytes(to, n), p.bytes);
+            if !ok {
+                return;
+            }
+        }
+        check(spoiled || d.is_some_and(Decoder::is_done), "photos: something is left");
+    }
     unsafe fn replay(&mut self, rng: &mut Rng) {
         note("streams of DEFLATE");
         let data = self.some_data(rng, 100_000);
@@ -472,7 +525,10 @@ impl Codecs {
             let whole = self.source.exactly(&spoiled, rng);
             for u in units.iter().filter(|u| u.begin >= 8) {
                 let mut content = vec![0; u.size as usize];
-                replay::note(whole, u, &mut content, &mut rng.below(MANNERS.len()), rng.one_in(2));
+                let (known, in_a_hurry) = (rng.one_in(2), rng.one_in(2));
+                let mut manner = replay::recognise(whole, u, rng.below(MANNERS.len()), in_a_hurry).unwrap_or(0);
+                replay::note(whole, u, &mut content, &mut manner, known, in_a_hurry);
+                replay::peek(whole, rng.size(1 << 20) as u64);
             }
             return;
         }
@@ -480,7 +536,7 @@ impl Codecs {
         check(units.last().is_some_and(|u| u.last), "streams of DEFLATE: a good one does not come to its end");
         let Some(u) = units.get(rng.below(units.len().max(1))) else { return };
         let mut content = vec![0; u.size as usize];
-        let Some(mut notes) = replay::note(&packed, u, &mut content, &mut packer.manner.clone(), true) else {
+        let Some(mut notes) = replay::note(&packed, u, &mut content, &mut packer.manner.clone(), true, false) else {
             return count("streams of DEFLATE, stay closed");
         };
         let range = u.bytes();

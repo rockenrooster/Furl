@@ -1,5 +1,5 @@
 //! Made-up contents of all kinds.
-use crate::{Packer, Rng, Wrap};
+use crate::{Packer, Rng, Wrap, photo};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -15,13 +15,18 @@ pub enum Kind {
     Dense,
     Wide,
     Foreign,
+    Keys,
     Packed,
+    Photos,
     Mixed,
 }
 impl Kind {
-    pub const ALL: [Kind; 14] = {
+    pub const ALL: [Kind; 16] = {
         use Kind::*;
-        [Zeros, Random, Text, Code, Table, Program, Repeats, Sound, Picture, Dense, Wide, Foreign, Packed, Mixed]
+        [
+            Zeros, Random, Text, Code, Table, Program, Repeats, Sound, Picture, Dense, Wide, Foreign, Keys, Packed,
+            Photos, Mixed,
+        ]
     };
 }
 
@@ -169,6 +174,21 @@ impl Content {
                     b.extend_from_slice(if self.rng.one_in(11) { b".\n" } else { b" " });
                 }
             }
+            // values that look random and come again and again, sometimes with a number beside them
+            Kind::Keys => {
+                let (width, number) = (*self.rng.pick(&[8, 12, 16, 20, 32]), self.rng.one_in(3));
+                let values = self.make(Kind::Random, width * (1 + n / width / 8));
+                for i in 0u32.. {
+                    if b.len() >= n {
+                        break;
+                    }
+                    let at = self.rng.below(values.len() / width) * width;
+                    b.extend_from_slice(&values[at..at + width]);
+                    if number {
+                        b.extend_from_slice(&i.to_le_bytes());
+                    }
+                }
+            }
             // streams of DEFLATE as in ZIP files, pictures and the like, and some bytes in between
             Kind::Packed => {
                 while b.len() < n {
@@ -179,6 +199,15 @@ impl Content {
                     let wrap = *self.rng.pick(&Wrap::ALL);
                     b.extend(wrap.around(&stream, &content, &mut self.rng));
                     for _ in 0..self.rng.below(12) {
+                        b.push(self.rng.number() as u8);
+                    }
+                }
+            }
+            // JPEG files, one behind the other, with some bytes in between
+            Kind::Photos => {
+                while b.len() < n {
+                    b.extend(photo(&mut self.rng));
+                    for _ in 0..self.rng.below(5) {
                         b.push(self.rng.number() as u8);
                     }
                 }

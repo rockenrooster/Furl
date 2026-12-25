@@ -9,7 +9,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
-use windows_sys::Win32::System::Threading::{INFINITE, WaitOnAddress, WakeByAddressAll};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThread, INFINITE, SetThreadPriority, THREAD_PRIORITY_HIGHEST, WaitOnAddress, WakeByAddressAll,
+};
 
 use super::disk::{DiskFailed, with_disk};
 use super::memory::{self, NoMemory};
@@ -74,6 +76,12 @@ pub fn cancel_point() {
         resume_unwind(Box::new(Stopped));
     }
     heap::check();
+}
+
+/// For a thread that has hardly anything to do itself, but others wait for it: all processors are busy, and without this it might only get
+/// its turn when somebody else's is over.
+pub fn raise_priority() {
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
 }
 
 /// A mutex cannot be left in a bad state here: what is done under a lock does not fail.

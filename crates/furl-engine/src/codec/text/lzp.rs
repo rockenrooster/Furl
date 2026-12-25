@@ -74,7 +74,7 @@ fn cleared_table(ws: &mut Workspace) -> *mut u32 {
 }
 
 /// Counts bytes; several histograms avoid stalls on repeated ones.
-pub(in crate::codec) fn histogram(data: &[u8]) -> [u32; 256] {
+pub(crate) fn histogram(data: &[u8]) -> [u32; 256] {
     let mut h = [[0u32; 256]; 4];
     let (words, rest) = data.as_chunks::<8>();
     for w in words {

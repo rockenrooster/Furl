@@ -23,6 +23,7 @@ cargo test --profile quick       the same one after the other, a few minutes; in
 cargo test --profile quick -p furl-tests --test formats rar        a single one
 cargo clippy --workspace --all-targets        and again with --features furl-app/mock,furl-tests/fuzz, and with -p furl-app --features
                                  extractor; then cargo fmt --all
+python tools/fuzz.py             the stages of the fuzzer side by side, 40 seconds each
 cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|versions|images|formats]
                                  hostile archives with valid checksums, and a system that fails: memory, system calls, single
                                  pages of mapped files; a failure prints the command that repeats it
@@ -44,9 +45,16 @@ Performance: wrap every timing run and every program that keeps all processors b
 [--memory GB] -- command`: one at a time on this machine, a little above normal priority, and ended after 90 seconds. It also undoes
 the lowest disk and memory priority that programs started from a background session inherit, with which timings mean nothing and
 tests seem to hang while the disk is busy.
+**After a change to a codec** `python tools/lab.py sizes --tests runs,lz2,...` shows within seconds what every set gains or loses, to the byte: it replays what the
+archiver has handed to each codec (recorded with `lab.py record`, once more whenever something before the codec has changed). `python tools/lab.py keep NAME` and
+`python tools/pairs.py OLD NEW` compare the speed of two builds, block by block in turns, to half a percent. `python tools/same.py A.exe B.exe` tells whether
+two builds make the same archives, `python tools/sizes.py NEW.exe OLD.exe` by how much whole archives of all sets differ, in a minute. The size-only profile (`cargo sizes`) is up to 6 % off in speed: never time with it.
+`bench/sets.json` lists the test data: `tune` for choosing, `check` only for confirming what was chosen. It lies in `S:\furl-test` (`FURL_DATA`), master copies in `corpora\`;
+`python tools/corpora.py check` tells whether it is what it was, `restore` brings it back.
 `cargo run --release -p furl-tests --bin bench -- files...` times every codec by itself. With a furl.exe built with `--features trace`,
 `FURL_TRACE=log.txt furl.exe a x.furl input`, then `python tools/trace.py log.txt`, shows what every thread did when.
-`python bench/compare.py input...` compares size, time and memory with 7-Zip and zstd. For small steps
+`python bench/compare.py input...` compares size, time and memory with 7-Zip and zstd, and says for every set whether `-2` reaches the goal; with `--quick` it takes
+the results of the others from `bench/others.json`. For small steps
 `python bench/ab.py a 9 silesia.tar "old\furl.exe -2" "new\furl.exe -2"` lets builds take turns, the only way to see a few percent on a busy PC.
 It also shows whether archives have the size they had.
 
@@ -68,8 +76,11 @@ out and goes on in one of two ways:
   `Pool::each` loops driven by a thread that only waits.
 
 `-2` goes the thorough way, too, with smaller settings (`STANDARD`), where that hardly shows in the time: everything if files have 48 KB or
-less on average, because to open them takes longer than all else, and else the text if there is no more than 64 MB of it
-(`encode_little_text`). Tests change these limits to see all ways at work (`group::PATIENCE`).
+less on average, because to open them takes longer than all else; in haste (`MUCH`) what takes several groups if files have 2 MB or less on average, but for groups that are full of packed data; and else
+the text if there is no more than 64 MB of it (`encode_little_text`). Tests change these limits to see all ways at work (`group::PATIENCE`).
+
+Random values that come again far away, as in lists of keys, show in no sample. The survey marks some places in all that is not text, and `Recurring` counts how many
+of the marks stand elsewhere as well; such pieces (`Fate::Scattered`) go through LZ as one stream, also in the direct way (`encode_scattered`).
 
 `pieces.rs` has what both need: cutting, trying samples in several ways (`decide`), payloads, and `Sequence`, which gives finished blocks
 their final order and lets the writer have them while others are still being compressed. Groups overlap (`Flight`): the next one
@@ -79,20 +90,30 @@ starts when the current one has hardly more left to begin than there are threads
 any more: `Knife` cuts all contents into pieces of about 1 KB, at places that depend on the content alone, and `Earlier` keeps a fingerprint of
 128 bits for each and where it came first. Pieces that come again are copied from there; what repeats within the group itself is found in the
 same way, instead of by sampling. For the thorough way `Reading::fill_up` adds files to a group until 192 MB are left besides the copies. Groups
-are loaded one after the other, while the one before is being packed. `read.rs` looks ahead which stretches of a group later ones need (`Lending`),
+are loaded one after the other, while the one before is being packed, by threads that do nothing else (`Reading::readers`), so that the pool never waits for the disk. `read.rs` looks ahead which stretches of a group later ones need (`Lending`),
 sets them aside when it has been restored, and restores them once more if there is no memory for that (`KEEP_AT_MOST`). Tests make groups small to have several (`GROUP_SIZES`, `SmallGroups`); then files are also
 mapped from a smaller size on, or half of the ways would never be seen.
 
 **Packed files** (`opened.rs`, `codec/replay`). `-2` and `-3` open streams of DEFLATE that lie in files (ZIP members, GZIP, PNG, programs with such data). Their contents and *notes* come into the group behind all its files, where they
 are found as copies or packed like anything else; the packed bytes become holes and are made again in the end (`Decoder::make_again`). `foresight.rs` does what the packer would have done (`MANNERS`: zlib, zlib-ng, .NET, ...), and the notes only say where that
-was wrong. `opened::find` follows the streams and decides, `Found::open` takes the notes. A group has two sizes then: `raw_size` is what belongs to files, `whole()` all it has in memory; `start` counts the first, `held` the second, and far copies
+was wrong. `opened::find` follows the streams and decides, `Found::open` takes the notes. `-2` only opens what is worth its time (`the_best_of`, `Thrift`; the limits
+are in `group::PATIENCE`): streams with the least content for a packed byte come first, their sizes come from headers, and contents go right behind the files. A group has two sizes then: `raw_size` is what belongs to files, `whole()` all it has in memory; `start` counts the first, `held` the second, and far copies
 count in `held`. For files of made-up packers in tests there are `Kind::Packed`, `Packer` and `Wrap`.
+
+**Photographs** (`photos.rs`, `codec/jpeg`). `-3` looks for JPEG pictures, also inside of other files, and undoes their Huffman code. `jpeg::find` cuts a scan into parts of some rows that can be made again by themselves; each is a
+piece of the lane for photos. `jpeg::encode` makes every part again while it codes it and compares: a block that does not come out the same is stored as it is. `bits.rs` reads and writes the code, `head.rs` has the tables, `scans.rs` pictures that come in several scans
+(progressive ones), `model.rs` the kernel. Pictures for tests come from `furl_tests::Camera`.
 
 **Unpacking** (`read.rs`, `decode.rs`): blocks are read when their turn comes. If a group lies inside one big file the
 results go straight into a mapping of it; one thread touches its pages ahead of the others, and finished parts are let go of while
 others are still in work (`Needed`). Otherwise data goes to its file as soon as it is there. The order of work is up to an `Agenda`
 (`base/agenda.rs`): the longest tasks first, but whatever a finished one leads to before the next long one, and block sorts as soon as an L3
 cache has room for their tables; threads with nothing else to do join them. There are no phases with a wait at their end.
+
+**The graphics card** (`card`) helps to undo block sorts if an archive has 700 MB of symbols or more in blocks of at least 4 MB (`LIMITS`). It is opened by a thread of its own while the job goes on (`Help`), and
+gets blocks as soon as it is there: `Decoder::send_to_card`, `wait_for_card`. Every block that comes back is checked, and after the first mistake the processor does it all. `Helper` is what the unpacker knows of it; `vulkan.rs` is the real
+one, and `Pretended`, in the tests and the fuzzer, makes all kinds of mistakes. What runs on the card is `unsort.comp`. After a change to it, compile it with the SDK of Vulkan, and commit both:
+`glslc --target-env=vulkan1.3 -O unsort.comp -o unsort.spv`. Programs have to ask for all this with `allow_card()`: `Furl.sfx` does not, and so has none of it inside.
 
 **Other kinds of archives** (`archive/other`). `Contents` (`contents.rs`) is what all opened archives have in common: choosing
 files, safe names, writing to disk. `read.rs` has Furl's own kind, `open.rs` the others: `zip_archive.rs` reads ZIP itself, `windows.rs` goes
@@ -147,6 +168,8 @@ works for everybody who uses the PC. All it wants to have done in Explorer or to
   need not open new ones, so archives always have the latest version of the format. Whoever changes what a codec expects of its data does that for the latest `Vintage`
   (`index.rs`) alone. Once a released version has made archives with that one, it takes another.
 - Notes only make sense together with exactly the guesses of `foresight.rs`: never change what a manner in `MANNERS` does, nor their order. `frozen_notes` finds out. New ones come at the end. Nobody copies from bytes that are made again, not even other groups (`Batch::sort_out`, `Index::parse`), as they come into being last.
+- A photo is taken only if it can be written in one way: what `Reading` and `BitReader` accept has to be what `Writing` and `BitWriter` make of it. Whoever teaches one of them something teaches the other.
+- What goes to a lane of its own from the middle of other data leaves a gap of a multiple of 16 bytes (`Part::more`), so that the numbers behind it stay in step with those before.
 - A file that has lost a part must never pass for complete. `Source::is_complete` compares what has been read of it with what should have been, at every
   part and in the end, and ends the job if there is no known reason. Whoever brings contents into a group in a new way has to count them there.
 - In an archive that keeps versions nobody writes to a place that one of the two pages knows of, or whose page may still be the one that counts. First everything new, then `flush()`, then the page, then
@@ -178,6 +201,8 @@ works for everybody who uses the PC. All it wants to have done in Explorer or to
   what goes to somebody else's library goes there in small steps.
 - A disk that fails under a mapped file raises an exception that Rust knows nothing of. `base/disk.rs` catches it within `attempt`, and leaves the
   code in between without dropping anything: nothing that others wait for (a lock, a `OnceLock` being filled) may be around it.
+- A file is closed with its last byte, and if a group has been made right in a mapping of it (`Target::direct`), that memory is gone then. Whoever still reads from
+  there afterwards has to count as a byte to come (`one_less` in `read.rs`). `test()` never shows that, as it maps nothing: extract to files as well.
 - While a task is in an `Arena` (`enter`) all memory comes from there and has to be back before the next one. What outlives the task, such as a
   finished payload, is made under `memory::outside()`.
 - First-touch page faults and memory bandwidth cost as much as the algorithms. Take working memory from a `Stock`, an `Arena` or
