@@ -46,7 +46,7 @@ pub struct Sequence {
 }
 unsafe impl Plain for Sequence {}
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Debug)]
 pub enum Effort {
     /// The search of the quick codec, only within a block and without far matches; for blocks up to `quick::MAX_BLOCK`.
     Quick,

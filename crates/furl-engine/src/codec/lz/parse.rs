@@ -1,7 +1,7 @@
 //! Splits a block into literals and matches: the fast way, and what all parsers share.
 use core::arch::x86_64::*;
 
-use super::{Effort, FarMatch, HINT_REACH, MAX_DISTANCE, Parsing, Sequence, optimal};
+use super::{Effort, FarMatch, MAX_DISTANCE, Parsing, Sequence, optimal};
 use crate::base::heap::Roomy;
 use crate::base::{likely, load, log2_floor, unlikely};
 use crate::codec::quick;
@@ -248,135 +248,8 @@ impl Fast {
     }
 }
 
-/// Puts matches from far away between those that the quick search has found in the block, wherever that saves something.
-struct Weaver<'a> {
-    base: *const u8,
-    n: u32,
-    before: u32,
-    hints: &'a [FarMatch],
-    /// What a literal costs.
-    literal: u32,
-    /// Everything up to here has gone out.
-    at: u32,
-    /// Where the next sequence of the quick search begins. That is before `at` if a far match goes beyond it.
-    quick: u32,
-}
-impl Weaver<'_> {
-    /// What is left of a match that is cut has to be as long as this.
-    const LEAST: u32 = 4;
-    fn price(distance: u32) -> u32 {
-        7 * BIT + log2_16(distance)
-    }
-    /// The next sequence of the quick search, or what is left of it.
-    fn put(&mut self, s: &Sequence, out: &mut Vec<Sequence>) {
-        let begin = self.quick + s.literals;
-        self.quick = begin + s.length;
-        self.put_match(begin, self.quick, s.distance, out);
-    }
-    /// If there is not enough left of a match, its bytes become literals of the next one.
-    fn put_match(&mut self, begin: u32, end: u32, distance: u32, out: &mut Vec<Sequence>) {
-        let from = begin.max(self.at);
-        if end <= self.at || (from != begin && end - from < Self::LEAST) {
-            return;
-        }
-        out.add(Sequence { literals: from - self.at, length: end - from, distance });
-        self.at = end;
-    }
-    /// How many bytes before both places are the same, no more than `most`.
-    unsafe fn same_before(&self, at: u32, distance: u32, most: u32) -> u32 {
-        let p = self.base.add(at as usize);
-        let same = |k: u32| *p.sub(k as usize) == *p.sub((k + distance) as usize);
-        (1..=most).take_while(|&k| same(k)).count() as u32
-    }
-    /// `list`: the sequences of a segment that ends at `stop`.
-    unsafe fn weave(&mut self, list: &[Sequence], stop: u32, out: &mut Vec<Sequence>) {
-        let mut rest = list;
-        while let Some((h, more)) = self.hints.split_first().filter(|(h, _)| h.at < stop) {
-            self.hints = more;
-            if h.at < self.at || h.distance > self.before + h.at {
-                continue;
-            }
-            while let Some((s, more)) = rest.split_first()
-                && self.quick + s.literals + s.length + HINT_REACH <= h.at
-            {
-                self.put(s, out);
-                rest = more;
-            }
-            // the sequence with this place, and where it begins
-            let (mut i, mut begin) = (0, self.quick);
-            while let Some(s) = rest.get(i)
-                && begin + s.literals + s.length <= h.at
-            {
-                begin += s.literals + s.length;
-                i += 1;
-            }
-            // a long match nearby most likely has the same bytes
-            if let Some(s) = rest.get(i)
-                && begin + s.literals <= h.at
-                && begin + s.literals + s.length >= h.at + HINT_REACH
-            {
-                continue;
-            }
-            let p = self.base.add(h.at as usize);
-            let ahead = common_length(p.sub(h.distance as usize), p, self.base.add(self.n as usize));
-            if ahead < 8 {
-                continue; // an unlucky hash
-            }
-            let back = self.same_before(h.at, h.distance, HINT_REACH.min(h.at - self.at));
-            let (from, to) = (h.at - back, h.at + ahead);
-            // what those bytes cost so far, and what is left of the match at the end
-            let (mut old, mut left) = (0, 0);
-            let (mut k, mut begin) = (0, self.quick);
-            let literals = |a: u32, b: u32| self.literal * b.min(to).saturating_sub(a.max(from));
-            while let Some(s) = rest.get(k)
-                && begin < to
-            {
-                let (first, end) = (begin + s.literals, begin + s.literals + s.length);
-                old += literals(begin, first);
-                if first >= from && first < to {
-                    old += Self::price(s.distance);
-                }
-                if first < to && end > to {
-                    let n = end - to;
-                    left = if n < Self::LEAST { n * self.literal } else { Self::price(s.distance) };
-                }
-                begin = end;
-                k += 1;
-            }
-            // Behind the last sequence there are literals, or nobody knows yet what comes in the next segment: about half of that.
-            old += literals(begin, to) / 2;
-            if old <= Self::price(h.distance) + left + 4 * BIT {
-                continue;
-            }
-            while let Some((s, more)) = rest.split_first()
-                && self.quick + s.literals + s.length <= from
-            {
-                self.put(s, out);
-                rest = more;
-            }
-            // the front of the one that is cut
-            if let Some(s) = rest.first() {
-                let first = (self.quick + s.literals).max(self.at);
-                if first + Self::LEAST <= from {
-                    self.put_match(first, from, s.distance, out);
-                }
-            }
-            self.put_match(from, to, h.distance, out);
-            while let Some((s, more)) = rest.split_first()
-                && self.quick + s.literals + s.length <= to
-            {
-                self.quick += s.literals + s.length;
-                rest = more;
-            }
-        }
-        rest.iter().for_each(|s| self.put(s, out));
-    }
-}
-
 /// The search of the quick codec, segment by segment.
-unsafe fn parse_quickly(
-    base: *const u8, n: usize, before: usize, hints: &[FarMatch], sink: &mut dyn SequenceSink, ws: &mut Parsing,
-) -> u32 {
+unsafe fn parse_quickly(base: *const u8, n: usize, sink: &mut dyn SequenceSink, ws: &mut Parsing) -> u32 {
     // Twice as many entries as the quick codec has: that saves 1 % and still fits the L2 cache.
     type OurFinder = Finder<16, 16>;
     ws.tables.resize(OurFinder::ENTRIES);
@@ -400,29 +273,12 @@ unsafe fn parse_quickly(
     let first: *mut Sequence = ws.search.mut_ptr().cast();
     let mut found = Found { next: first, waiting: 0 };
     let mut finder = OurFinder::new(base, ws.tables.mut_ptr());
-    let mut weaver = Weaver {
-        base,
-        n: n as u32,
-        before: before.min(MAX_DISTANCE as usize) as u32,
-        hints,
-        literal: if hints.is_empty() { 0 } else { average_price(base, n as u32) as u32 },
-        at: 0,
-        quick: 0,
-    };
     for begin in (0..n).step_by(quick::SEGMENT) {
-        let end = n.min(begin + quick::SEGMENT);
-        search(&mut finder, begin, end, &mut found);
-        let list = core::slice::from_raw_parts(first, found.next.offset_from(first) as usize);
-        if hints.is_empty() {
-            sink.take(list);
-        } else {
-            ws.sequences.clear();
-            weaver.weave(list, end as u32, &mut ws.sequences);
-            sink.take(&ws.sequences);
-        }
+        search(&mut finder, begin, n.min(begin + quick::SEGMENT), &mut found);
+        sink.take(core::slice::from_raw_parts(first, found.next.offset_from(first) as usize));
         found.next = first;
     }
-    if hints.is_empty() { found.waiting } else { n as u32 - weaver.at }
+    found.waiting
 }
 
 /// The table of prices gets what every byte would cost as a literal after every other one, in 1/16 bit, by the two
@@ -460,7 +316,7 @@ pub(super) unsafe fn parse(
     prices: *mut u8, ws: &mut Parsing,
 ) -> u32 {
     if effort == Effort::Quick && n as usize <= quick::MAX_BLOCK {
-        return parse_quickly(base, n as usize, before, hints, sink, ws);
+        return parse_quickly(base, n as usize, sink, ws);
     }
     if effort <= Effort::Fast {
         return parse_fast(base, n, before, hints, sink, ws);

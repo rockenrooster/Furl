@@ -130,7 +130,7 @@ pub struct RawGroup<'a> {
     pub alone: bool,
     /// How to pack it, see `Patience`.
     pub thorough: bool,
-    /// There are many files, and so much in them that time counts in the thorough way as well.
+    /// There are many files, and so much in them that time counts in the thorough way as well. Not at the highest level.
     pub much: bool,
     /// Called once, by any thread: there is hardly more left to begin than the threads can do at a time, so the next group
     /// should make its preparations.

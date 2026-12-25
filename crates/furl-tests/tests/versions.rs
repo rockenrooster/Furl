@@ -237,10 +237,12 @@ fn versions_without_mappings() {
     let _alone = alone();
     PATIENCE.text.store(0, Relaxed);
     PATIENCE.file.store(0, Relaxed);
+    PATIENCE.folder.store(0, Relaxed);
     never_map(true);
     live_with_it("unmapped", |_| at_level(Level::Balanced), or_long(8, 40));
     never_map(false);
     PATIENCE.file.store(48 << 10, Relaxed);
+    PATIENCE.folder.store(2 << 20, Relaxed);
     PATIENCE.text.store(64 << 20, Relaxed);
 }
 

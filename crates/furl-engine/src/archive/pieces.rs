@@ -445,18 +445,18 @@ impl<'a> Pieces<'a> {
 
     /// `sample` brings bytes from the middle of a piece, or all of them; for code no more than `seen` bytes of each have been
     /// looked at. Pieces that look like pictures agree on their rows. Sorting is only considered for `least` neighbouring
-    /// bytes and more.
+    /// bytes and more. `together`: neighbours of one kind get one answer for up to so many bytes.
     pub fn decide(
         &self, survey: &Survey, works: &mut [Work],
         sample: impl for<'b> Fn(&'b Work, &'b mut Buffer<u8>) -> &'b [u8] + Sync, seen: usize, least: u64,
-        effort: lz::Effort, arenas: &Stock<Arena>, certain: Option<Certain<'_>>,
+        (effort, together): (lz::Effort, u64), arenas: &Stock<Arena>, certain: Option<Certain<'_>>,
     ) -> Res<Vec<Party>> {
         let mut parties: Vec<Party> = Vec::new();
         let mut asked: Vec<usize> = Vec::new();
         let mut i = 0;
         while i < works.len() {
             let (look, shaped, dense) = (works[i].look, works[i].shape.is_some(), works[i].dense);
-            let most = if look == Look::Random { 8 << 20 } else { 4 << 20 };
+            let most = if look == Look::Random { together.max(8 << 20) } else { together };
             let mut p =
                 Party { first: i, last: i, fate: Fate::Matched, percent: 40, code: false, asked: false, small: false };
             let (mut size, mut code, mut checked) = (0, 0, 0);

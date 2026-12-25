@@ -26,8 +26,8 @@ fn alone() -> MutexGuard<'static, ()> {
     guard
 }
 
-/// All ways to pack. What the standard level does depends on how large the files are and how much text there is, so that one
-/// comes three times.
+/// All ways to pack. What the standard level does depends on how large the files are, how much there is of them, and how much text, so that
+/// one comes four times.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Way {
     Store,
@@ -37,10 +37,12 @@ enum Way {
     Little,
     /// As for much text.
     Much,
+    /// As for a large folder, if there are several groups.
+    Folder,
     Maximum,
 }
 use Way::*;
-const WAYS: [Way; 6] = [Store, Fast, Balanced, Little, Much, Maximum];
+const WAYS: [Way; 7] = [Store, Fast, Balanced, Little, Much, Folder, Maximum];
 impl Way {
     fn level(self) -> Level {
         match self {
@@ -51,7 +53,13 @@ impl Way {
         }
     }
     fn options(self) -> CreateOptions {
-        PATIENCE.file.store(if matches!(self, Little | Much) { 0 } else { 48 << 10 }, Relaxed);
+        let (file, folder) = match self {
+            Little | Much => (0, 0),
+            Folder => (0, u64::MAX),
+            _ => (48 << 10, 2 << 20),
+        };
+        PATIENCE.file.store(file, Relaxed);
+        PATIENCE.folder.store(folder, Relaxed);
         PATIENCE.text.store(if self == Much { 0 } else { 64 << 20 }, Relaxed);
         PATIENCE.packed.store(if self == Much { 0 } else { 64 << 20 }, Relaxed);
         // as usual, or as if it took no time to open what is packed
@@ -273,7 +281,7 @@ fn groups_that_copy_from_others() {
     for (n, b) in &first {
         save(s.join("first").join(n), b);
     }
-    for (round, way) in [Fast, Balanced, Little, Much, Maximum].into_iter().enumerate() {
+    for (round, way) in [Fast, Balanced, Little, Much, Folder, Maximum].into_iter().enumerate() {
         let what = format!("{way:?}");
         let password = if round % 2 == 0 { "" } else { "secret" };
         let options = CreateOptions { password: password.into(), ..way.options() };
@@ -340,7 +348,7 @@ fn lists_of_keys() {
         }
         if !numbered {
             let _small = SmallGroups::of(2);
-            for way in [Balanced, Maximum] {
+            for way in [Little, Folder, Maximum] {
                 round_trip(&s, &folder, &way.options(), &format!("{way:?}, {width} bytes, small groups"));
             }
         }
@@ -358,7 +366,7 @@ fn small_files_with_much_in_them() {
         let text = c.make(Kind::Text, size);
         save(folder.join(name), Wrap::Gzip.around(&Packer::usual(0).pack(&text, &mut c.rng), &text, &mut c.rng));
     }
-    for way in [Balanced, Little, Maximum] {
+    for way in [Balanced, Little, Folder, Maximum] {
         round_trip(&s, &folder, &way.options(), &format!("{way:?}"));
     }
 }
@@ -421,7 +429,7 @@ fn groups_that_others_need() {
     let usual = part_size();
     for part in [usual, 256 << 10] {
         set_part_size(part);
-        let out = s.join(&format!("out {part}"));
+        let out = s.join(format!("out {part}"));
         good(good(open_with(&archive, ""), "open").extract_all(&out), "extract");
         same_files(&files_in(&out), &files_in(&folder), &format!("extracted in parts of {part}"));
     }
@@ -457,7 +465,7 @@ fn files_that_are_packed_already() {
         save(folder.join(format!("packed {i}.dat")), file);
     }
     let all = files_in(&folder);
-    for way in [Balanced, Little, Maximum] {
+    for way in [Balanced, Little, Folder, Maximum] {
         // files are cut at whole megabytes, so there is not much choice in groups of one
         for (megabytes, password) in [(0, ""), (1, "secret"), (4, "")] {
             let _small = (megabytes != 0).then(|| SmallGroups::of(megabytes));
@@ -1169,7 +1177,7 @@ fn any_number_of_threads() {
     save_versions(&folder.join("again"), &mut c);
     let (all, mut first) = (look(&folder), BTreeMap::new());
     let ways = [Fast, Balanced, Little, Much, Maximum];
-    let ways = ways.map(|way| (way, false)).into_iter().chain([Fast, Balanced, Maximum].map(|way| (way, true)));
+    let ways = ways.map(|way| (way, false)).into_iter().chain([Fast, Little, Folder, Maximum].map(|way| (way, true)));
     for threads in [1, 2, 5, 32, 100] {
         for (way, small) in ways.clone() {
             let _small = small.then(|| SmallGroups::of(4));

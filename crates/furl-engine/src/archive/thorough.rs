@@ -19,7 +19,7 @@ use crate::base::pool::Priority;
 use crate::base::{Apart, Buffer, Res, SLACK, trace};
 use crate::codec::text::words::Dictionary;
 use crate::codec::text::{lzp, wide};
-use crate::codec::{bwt, exe, jpeg, lz, quick, runs, samples};
+use crate::codec::{bwt, exe, jpeg, lz, runs, samples};
 
 // How text is divided between sorting and LZ. A sample does not show what a block of several megabytes does for sorting,
 // nor what LZ finds farther away. In prose the first counts more, elsewhere the second.
@@ -46,8 +46,11 @@ struct Tuning {
     // Shortest repeats taken out before sorting.
     text_repeat: u32,
     table_repeat: u32,
-    /// Of the blocks for LZ. The quick one sees nothing outside of its block, so that has to come from the index.
+    /// Of the blocks for LZ, and how thoroughly the whole stream of them is searched for repeats that are far apart.
     search: lz::Effort,
+    index: lz::Effort,
+    /// So many neighbouring bytes of a kind that is neither text nor table are coded in the same way.
+    together: u64,
     /// How much of a piece of text is tried in different ways, and from how many places that comes. If it is one, that is the middle.
     text_trial: usize,
     trial_parts: usize,
@@ -63,6 +66,8 @@ const MAXIMUM: Tuning = Tuning {
     text_repeat: 192,
     table_repeat: 64,
     search: lz::Effort::Thorough,
+    index: lz::Effort::Thorough,
+    together: 4 * M as u64,
     text_trial: M / 2,
     trial_parts: 16,
 };
@@ -78,15 +83,20 @@ const STANDARD: Tuning = Tuning {
     text_repeat: 192,
     table_repeat: 64,
     search: lz::Effort::Normal,
+    index: lz::Effort::Normal,
+    together: 4 * M as u64,
     text_trial: 128 * 1024,
     trial_parts: 1,
 };
 
 /// For values that come again all over the group, if there is nothing else to be found: then a quick search will do.
-const SCATTERED: Tuning = Tuning { least_lz_block: M / 2, lz_block: M, search: lz::Effort::Quick, ..STANDARD };
-/// For the standard level, if there is so much in many files that it takes several groups. Tar reads one file after the other, so with this Furl
-/// still is quicker than tar and zstd, and the archive gets a sixth smaller than if every block was on its own.
-const MUCH: Tuning = Tuning { least_lz_block: M, lz_block: M, search: lz::Effort::Quick, ..STANDARD };
+const SCATTERED: Tuning =
+    Tuning { least_lz_block: M / 2, lz_block: M, search: lz::Effort::Fast, index: lz::Effort::Fast, ..STANDARD };
+/// For the standard level, if there is so much in many files that it takes several groups. Tar reads one file after the other, so there is more
+/// time than for a big file: Furl still is quicker than tar and zstd, and the archive gets a quarter smaller than the direct way makes it.
+/// The settings are those that lose least for the time they save.
+const MUCH: Tuning =
+    Tuning { least_lz_block: M, lz_block: M, index: lz::Effort::Quick, together: 16 * M as u64, ..STANDARD };
 
 /// What becomes of `now`, when a quarter of the data had `less`, if there is 2^(more / 16) times as much of it: the same factor again for
 /// every four times as much. Square roots are exact, unlike powers, so that all machines come to the same result.
@@ -524,20 +534,19 @@ impl<'a> Coder<'a> {
         // unpack. Smaller blocks cost it nothing.
         let block = (total / 64).clamp(self.t.least_lz_block, self.t.lz_block);
         let most = |i: usize| if works[i].percent > 80 { block.min(M) } else { block };
-        let limit = if self.t.search == lz::Effort::Quick { quick::MAX_BLOCK } else { lz::MAX_BLOCK };
         let (mut borders, mut first) = (vec![0], vec![0]);
         for i in 0..works.len() {
             let size = starts[i + 1] - borders.last().unwrap();
             let last = i + 1 == works.len();
             let next = if last { 0 } else { starts[i + 2] - starts[i + 1] };
-            if last || size + next / 2 > most(i).min(most(i + 1)) || size + next > limit {
+            if last || size + next / 2 > most(i).min(most(i + 1)) || size + next > lz::MAX_BLOCK {
                 borders.add(starts[i + 1]);
                 first.add(i + 1);
             }
         }
         let far = {
             let _span = trace::span("(far, wall)");
-            unsafe { lz::FarIndex::new(&stream, &borders, self.t.search, job.pool, Priority::Urgent) }?
+            unsafe { lz::FarIndex::new(&stream, &borders, self.t.index, job.pool, Priority::Urgent) }?
         };
         let n = borders.len() - 1;
         sequence.expect(slot, n)?;
@@ -576,11 +585,13 @@ impl<'a> Coder<'a> {
             sequence.put(slot, b, block, Payload::Own(payload))
         })?;
         if capture::wanted() {
-            let name = format!(
-                "lz{}.{}",
-                if self.t.search == lz::Effort::Quick { 1 } else { self.t.search as u32 },
-                name_of(lane)
-            );
+            let name = match (self.t.search, self.t.index) {
+                (lz::Effort::Thorough, _) => "lz3",
+                (lz::Effort::Fast, _) => "lz-scattered",
+                (_, lz::Effort::Quick) => "lz-much",
+                _ => "lz2",
+            };
+            let name = format!("{name}.{}", name_of(lane));
             let sizes = sizes.iter().map(|x| x.load(Ordering::Relaxed));
             let numbers: Vec<u32> = borders.iter().map(|b| *b as u32).chain(sizes).collect();
             capture::put(&name, &numbers, &stream);
@@ -697,7 +708,7 @@ impl<'a> Coder<'a> {
         let arenas = Stock::new();
         arenas.expect(works.len());
         let whole = usize::MAX;
-        let effort = self.t.search.max(lz::Effort::Fast); // the quick one stands for the direct way there
+        let effort = (self.t.search, self.t.together);
         let parties = p.decide(survey, &mut works, |w, _| w.data(), whole, 2 * CELL, effort, &arenas, None)?;
         let mut out = Binaries::default();
         for x in parties {

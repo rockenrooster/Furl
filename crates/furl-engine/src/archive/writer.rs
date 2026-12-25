@@ -353,6 +353,8 @@ impl Output {
 /// What the threads that work on groups share.
 struct Works<'a> {
     pool: &'a Pool,
+    /// Threads that mostly wait for the disk, while those of the pool pack the group before. Made for the second one.
+    readers: OnceLock<Pool>,
     options: &'a CreateOptions,
     status: &'a Status,
     stop: &'a StopToken,
@@ -456,6 +458,7 @@ impl<'a> Writer<'a> {
         let (earlier, lost, errors) = (Mutex::new(None), Mutex::new(None), Mutex::default());
         Self {
             works: Works {
+                readers: OnceLock::new(),
                 pool,
                 options,
                 status,
@@ -551,8 +554,9 @@ impl<'a> Writer<'a> {
         let no_larger_than =
             |limit: &AtomicU64| bytes <= (sources.len() as u64).saturating_mul(limit.load(Ordering::Relaxed));
         let small = no_larger_than(&PATIENCE.file);
-        let much = !small && bytes > most_in_one(bytes, false) && no_larger_than(&PATIENCE.folder);
-        let thorough = level == Level::Maximum || (level == Level::Balanced && (small || much));
+        let much =
+            level == Level::Balanced && !small && bytes > most_in_one(bytes, false) && no_larger_than(&PATIENCE.folder);
+        let thorough = level == Level::Maximum || much || (level == Level::Balanced && small);
 
         let mut order: Vec<(Vec<u16>, usize)> =
             heap::gather(sources.iter().enumerate().map(|(i, s)| (sort_key(&s.found), i)));
@@ -632,6 +636,7 @@ impl<'a> Writer<'a> {
                 left,
                 sources,
                 thorough,
+                much,
                 several,
                 check_sizes,
                 priority,
@@ -861,7 +866,9 @@ struct Reading<'a> {
     held: u64,
     is_first: bool,
     sources: &'a [Source],
+    // see `RawGroup`
     thorough: bool,
+    much: bool,
     /// Whether there are other groups, which may have the same contents.
     several: bool,
     /// Files that turn out larger than expected are left out and marked as such.
@@ -871,6 +878,20 @@ struct Reading<'a> {
 impl Reading<'_> {
     fn source(&self, p: &PartRef) -> &Source {
         &self.sources[p.source]
+    }
+    /// Who reads files. For the first group all threads have to wait anyway.
+    fn readers(&self) -> &Pool {
+        let (pool, readers) = (self.works.pool, &self.works.readers);
+        let count = (pool.size() / 4).min(8) as u32;
+        if self.is_first || count == 0 {
+            return pool;
+        }
+        if readers.get().is_none()
+            && let Ok(new) = Pool::new(count)
+        {
+            _ = readers.set(new);
+        }
+        readers.get().unwrap_or(pool)
     }
     fn files_done(&self, p: &PartRef) {
         let done = p.file_offset + p.size == self.source(p).found.size;
@@ -1155,7 +1176,7 @@ impl Reading<'_> {
     }
     fn look(&self, raw: RawBytes, files: &[FilePart], repeats: Option<&RepeatFinder>) -> Res<Survey> {
         // samples will do if there is much of it
-        let survey = Survey::new(files, raw.len(), !self.thorough && raw.len() > 128 << 20);
+        let survey = Survey::new(files, raw.len(), (self.much || !self.thorough) && raw.len() > 128 << 20);
         self.works.pool.each(raw.len().div_ceil(Survey::STRETCH), self.priority, |i| {
             self.works.check()?;
             let _span = trace::span("look");
@@ -1532,7 +1553,7 @@ impl Reading<'_> {
         let slices: Vec<(u64, usize)> = heap::gather(slices_of(p));
         let raw = RawBytes::new(raw, (p.offset + p.size) as usize);
         let mut pieces: Vec<Vec<Piece>> = heap::gather(slices.iter().map(|_| Vec::new()));
-        self.works.pool.each_of(&mut pieces, self.priority, |k, pieces| {
+        self.readers().each_of(&mut pieces, self.priority, |k, pieces| {
             self.works.check()?;
             let _span = trace::span("read");
             let (at, size) = slices[k];
@@ -1647,7 +1668,7 @@ impl Reading<'_> {
         };
         let mut pieces: Vec<Vec<Piece>> = heap::list(tasks.len());
         pieces.resize_with(tasks.len(), Vec::new);
-        works.pool.each_of(&mut pieces, self.priority, |t, pieces| {
+        self.readers().each_of(&mut pieces, self.priority, |t, pieces| {
             works.check()?;
             let _span = trace::span("read");
             match &tasks[t] {

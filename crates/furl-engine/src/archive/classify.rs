@@ -556,12 +556,7 @@ pub fn try_matches(data: &[u8], packed: bool, ws: &mut TrialSpace) -> u64 {
 
 /// The trial searches the fast way, which leaves some percent behind.
 const fn as_with(effort: lz::Effort, coded: u64) -> u64 {
-    let percent = match effort {
-        lz::Effort::Quick | lz::Effort::Fast => 97,
-        lz::Effort::Normal => 90,
-        lz::Effort::Thorough => 88,
-    };
-    coded * percent / 100
+    coded * if matches!(effort, lz::Effort::Normal) { 90 } else { 88 } / 100
 }
 /// Tries text sorted and with LZ: `size` bytes of it, from as many places as there are `parts`, because a piece can hold files that
 /// have little in common. Returns what is left of a byte in both ways.
