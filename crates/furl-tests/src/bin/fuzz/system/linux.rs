@@ -1,0 +1,308 @@
+//! The calls of a program into the libraries of Linux go through a table that the loader fills in. Here they are led through functions of ours.
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::fs::{self, File};
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::Relaxed};
+
+use libc::{
+    DIR, EACCES, EAGAIN, EIO, ENOMEM, ENOSPC, MAP_FAILED, MAP_FIXED, MAP_SHARED, PROT_READ, PROT_WRITE, SA_ONSTACK,
+    SA_SIGINFO, SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEGV, dirent64, mmap, munmap, off_t, off64_t, pthread_attr_t,
+    pthread_t, sigaction, siginfo_t, size_t, ssize_t, stat64,
+};
+
+use crate::faults::{Op, bad_page_in, hit, is_recording, note_op, note_page_error};
+use crate::watch::die;
+
+/// Which mappings a bad page can be in.
+pub const READ: u32 = 0;
+pub const WRITE: u32 = 1;
+const PAGE: usize = 4096;
+static BAD_PLACE: AtomicPtr<u8> = AtomicPtr::new(null_mut());
+
+fn set_error(e: c_int) {
+    unsafe { *libc::__errno_location() = e };
+}
+
+// ---- the table
+
+/// What the loader has read of this program: where it lies, and its own list of tables.
+#[derive(Clone, Copy)]
+struct Program {
+    base: usize,
+    tables: *const [u64; 2],
+}
+unsafe fn this_program() -> Program {
+    unsafe extern "C" fn first(info: *mut libc::dl_phdr_info, _: size_t, out: *mut c_void) -> c_int {
+        let (info, out) = (&*info, &mut *out.cast::<Program>());
+        let heads = std::slice::from_raw_parts(info.dlpi_phdr, info.dlpi_phnum.into());
+        let dynamic = heads.iter().find(|h| h.p_type == libc::PT_DYNAMIC).expect("this is no static program");
+        *out = Program { base: info.dlpi_addr as usize, tables: (info.dlpi_addr + dynamic.p_vaddr) as *const _ };
+        1 // the others are libraries
+    }
+    let mut p = Program { base: 0, tables: null() };
+    libc::dl_iterate_phdr(Some(first), (&raw mut p).cast());
+    p
+}
+/// Calls f(place) for every place in the table that holds this function.
+unsafe fn each_place(name: &str, mut f: impl FnMut(*mut *const c_void)) {
+    let p = this_program();
+    let table = |wanted: u64| {
+        let mut t = p.tables;
+        while (*t)[0] != 0 {
+            if (*t)[0] == wanted {
+                return (*t)[1] as usize;
+            }
+            t = t.add(1);
+        }
+        0
+    };
+    let (names, symbols) = (table(5) as *const c_char, table(6) as *const [u32; 6]);
+    // those that are filled in at the beginning, and those of functions
+    for (at, size) in [(table(7), table(8)), (table(23), table(2))] {
+        for r in 0..size / 24 {
+            let [place, info, _] = *(at as *const [u64; 3]).add(r);
+            let (kind, symbol) = (info as u32, (info >> 32) as usize);
+            if matches!(kind, 6 | 7)
+                && CStr::from_ptr(names.add((*symbols.add(symbol))[0] as usize)).to_bytes() == name.as_bytes()
+            {
+                f((p.base + place as usize) as *mut *const c_void);
+            }
+        }
+    }
+}
+unsafe fn original<F: Copy>(name: &str) -> Option<F> {
+    let mut there = null();
+    each_place(name, |place| there = *place);
+    (!there.is_null()).then(|| std::mem::transmute_copy(&there))
+}
+unsafe fn redirect(name: &str, to: *const c_void) {
+    each_place(name, |place| {
+        let page = place as usize / PAGE * PAGE;
+        libc::mprotect(page as *mut c_void, 2 * PAGE, PROT_READ | PROT_WRITE);
+        *place = to;
+    });
+}
+
+/// Functions that fail with a result and an error code when it is their turn. Not every program has all of them.
+macro_rules! lead {
+    ($($name:ident($($a:ident: $t:ty),*) -> $r:ty, $result:expr, $error:expr;)*) => {
+        $(#[allow(non_snake_case)]
+        mod $name {
+            use super::*;
+            type Function = unsafe extern "C" fn($($t),*) -> $r;
+            static ORIGINAL: OnceLock<Function> = OnceLock::new();
+            unsafe extern "C" fn ours($($a: $t),*) -> $r {
+                if hit(stringify!($name)) {
+                    set_error($error);
+                    return $result;
+                }
+                if is_recording() {
+                    write_down(stringify!($name), &[$($a as usize),*]);
+                }
+                ORIGINAL.get().unwrap()($($a),*)
+            }
+            pub unsafe fn install() {
+                if let Some(f) = original(stringify!($name)) {
+                    _ = ORIGINAL.set(f);
+                    redirect(stringify!($name), ours as *const c_void);
+                }
+            }
+        })*
+        unsafe fn lead_all() {
+            $($name::install();)*
+        }
+    };
+}
+type Start = extern "C" fn(*mut c_void) -> *mut c_void;
+lead! {
+    pread64(f: c_int, to: *mut c_void, n: size_t, at: off64_t) -> ssize_t, -1, EIO;
+    pwrite64(f: c_int, from: *const c_void, n: size_t, at: off64_t) -> ssize_t, -1, EIO;
+    open(name: *const c_char, how: c_int, mode: c_int) -> c_int, -1, EACCES;
+    fdatasync(f: c_int) -> c_int, -1, EIO;
+    fstat64(f: c_int, to: *mut stat64) -> c_int, -1, EIO;
+    fallocate(f: c_int, how: c_int, at: off_t, size: off_t) -> c_int, -1, EIO;
+    ftruncate64(f: c_int, size: off64_t) -> c_int, -1, ENOSPC;
+    rename(from: *const c_char, to: *const c_char) -> c_int, -1, EACCES;
+    mkdir(name: *const c_char, mode: libc::mode_t) -> c_int, -1, EACCES;
+    readdir64(folder: *mut DIR) -> *mut dirent64, null_mut(), EIO;
+    pthread_create(id: *mut pthread_t, how: *const pthread_attr_t, f: Start, x: *mut c_void) -> c_int, EAGAIN, EAGAIN;
+}
+unsafe fn write_down(name: &str, a: &[usize]) {
+    note_op(match name {
+        "pwrite64" => Op::Write(a[3] as u64, std::slice::from_raw_parts(a[1] as *const u8, a[2]).to_vec()),
+        "ftruncate64" => Op::Size(a[1] as u64),
+        "fdatasync" => Op::Flush,
+        _ => return,
+    });
+}
+
+// ---- mappings
+
+type Map = unsafe extern "C" fn(*mut c_void, size_t, c_int, c_int, c_int, off_t) -> *mut c_void;
+static MAP: OnceLock<Map> = OnceLock::new();
+unsafe extern "C" fn map(
+    at: *mut c_void, size: size_t, access: c_int, how: c_int, f: c_int, from: off_t,
+) -> *mut c_void {
+    let of_file = how & MAP_SHARED != 0;
+    if of_file && hit("mmap") {
+        set_error(ENOMEM);
+        return MAP_FAILED;
+    }
+    let view = MAP.get().unwrap()(at, size, access, how, f, from);
+    if of_file && view != MAP_FAILED {
+        spoil(view, size, access);
+    }
+    view
+}
+/// Makes a page of a view unusable if it is the one that should be: a file without anything in it stands for it then.
+unsafe fn spoil(view: *mut c_void, size: usize, access: c_int) {
+    let kind = if access & PROT_WRITE != 0 { WRITE } else { READ };
+    let Some(bad) = bad_page_in(size.div_ceil(PAGE), kind) else { return };
+    static NOTHING: OnceLock<c_int> = OnceLock::new();
+    let nothing = *NOTHING.get_or_init(|| libc::syscall(libc::SYS_memfd_create, c"nothing".as_ptr(), 0) as c_int);
+    let place = view.byte_add(bad * PAGE);
+    if MAP.get().unwrap()(place, PAGE, access, MAP_SHARED | MAP_FIXED, nothing, 0) == place {
+        BAD_PLACE.store(place.cast(), Relaxed);
+    }
+}
+/// Who deals with that: the engine.
+static ENGINE: OnceLock<sigaction> = OnceLock::new();
+unsafe extern "C" fn on_page_error(signal: c_int, info: *mut siginfo_t, context: *mut c_void) {
+    let (bad, at) = (BAD_PLACE.load(Relaxed) as usize, (*info).si_addr() as usize);
+    if bad != 0 && (bad..bad + PAGE).contains(&at) {
+        note_page_error();
+    }
+    let f: unsafe extern "C" fn(c_int, *mut siginfo_t, *mut c_void) =
+        std::mem::transmute(ENGINE.get().unwrap().sa_sigaction);
+    f(signal, info, context);
+}
+unsafe fn handle(signal: c_int, f: unsafe extern "C" fn(c_int, *mut siginfo_t, *mut c_void)) -> sigaction {
+    let (mut ours, mut before): (sigaction, sigaction) = (std::mem::zeroed(), std::mem::zeroed());
+    ours.sa_sigaction = f as *const () as usize;
+    ours.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigaction(signal, &ours, &mut before);
+    before
+}
+
+pub fn install() {
+    _ = furl_engine::base::disk::with_disk(|| ()); // now the engine takes care of the signal
+    unsafe {
+        _ = ENGINE.set(handle(SIGBUS, on_page_error));
+        lead_all();
+        _ = MAP.set(original("mmap").expect("mmap is not in the table"));
+        redirect("mmap", map as *const c_void);
+    }
+}
+
+// ---- this process
+
+unsafe extern "C" fn on_crash(signal: c_int, info: *mut siginfo_t, _: *mut c_void) {
+    die(format!("CRASHED: signal {signal} because of {:p}", (*info).si_addr()), 2);
+}
+/// Reports what would end the process otherwise.
+pub fn watch_for_crashes() {
+    for signal in [SIGSEGV, SIGILL, SIGFPE, SIGABRT] {
+        unsafe { handle(signal, on_crash) };
+    }
+}
+/// A file as memory, which survives the process however it ends. Null if that does not work.
+pub fn lasting_memory(path: &Path, size: usize) -> *mut u8 {
+    use std::os::fd::AsRawFd;
+    let made = File::options().read(true).write(true).create(true).truncate(true).open(path);
+    let Ok(f) = made.and_then(|f| f.set_len(size as u64).map(|()| f)) else { return null_mut() };
+    let p = unsafe { mmap(null_mut(), size, PROT_READ | PROT_WRITE, MAP_SHARED, f.as_raw_fd(), 0) };
+    if p == MAP_FAILED { null_mut() } else { p.cast() }
+}
+pub fn let_go(memory: *mut u8, size: usize) {
+    unsafe { munmap(memory.cast(), size) };
+}
+/// Bytes that this process has at the moment, and the most it has ever had, as far as somebody has looked.
+pub fn usage() -> (usize, usize) {
+    static MOST: AtomicUsize = AtomicUsize::new(0);
+    let told = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let of = |name: &str| {
+        let line = told.lines().find_map(|line| line.strip_prefix(name))?;
+        Some(line.split_whitespace().next()?.parse::<usize>().ok()? << 10)
+    };
+    let now = of("RssAnon:").unwrap_or(0);
+    (now, MOST.fetch_max(now, Relaxed).max(now))
+}
+/// Whatever goes wrong here must not drag the computer down, so the system limits the memory of this process.
+pub fn limit_memory(bytes: usize) {
+    let limit = libc::rlimit { rlim_cur: bytes as u64, rlim_max: bytes as u64 };
+    unsafe { libc::setrlimit(libc::RLIMIT_DATA, &limit) };
+}
+/// Others work on this computer as well. `processors`: 0 for all of them, or how many to stay on.
+pub fn behave(processors: u32) {
+    unsafe {
+        libc::nice(5);
+        let mut all = [0u64; 16];
+        let size = size_of_val(&all);
+        if processors == 0 || libc::sched_getaffinity(0, size, all.as_mut_ptr().cast()) != 0 {
+            return;
+        }
+        let mut left = processors;
+        for word in &mut all {
+            let mut chosen = 0;
+            while left != 0 && *word != 0 {
+                chosen |= *word & word.wrapping_neg();
+                *word &= *word - 1;
+                left -= 1;
+            }
+            *word = chosen;
+        }
+        libc::sched_setaffinity(0, size, all.as_ptr().cast());
+    }
+}
+
+// ---- files
+
+/// Something that keeps others from a file.
+pub type Lock = File;
+/// So that nobody else can open the file.
+pub fn lock(path: &Path) -> Lock {
+    furl_tests::system::keep_away_from(path).expect("files on this disk cannot be kept from others")
+}
+/// So that nobody else can read some bytes of it. None where there is no such thing.
+pub fn lock_part(_path: &Path, _at: usize) -> Option<Lock> {
+    None
+}
+/// False if that is not possible here.
+pub fn link_to_file(there: &Path, link: &Path) -> bool {
+    symlink(there, link).is_ok()
+}
+/// How much room there is for files in a folder.
+pub fn free_space(folder: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+    let mut s: libc::statvfs64 = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs64(name.as_ptr(), &mut s) } == 0).then(|| s.f_bavail * s.f_frsize)
+}
+
+/// Paths of any length, taken literally.
+pub fn literal(p: &Path) -> PathBuf {
+    std::path::absolute(p).unwrap()
+}
+/// Deletes what is below a folder of ours. Links are taken away, not followed. Folders can lie very deep, so nothing here
+/// calls itself.
+pub fn clear(folder: &Path) {
+    let (mut folders, mut next) = (vec![folder.to_path_buf()], 0);
+    while next < folders.len() {
+        for e in fs::read_dir(&folders[next]).into_iter().flatten().flatten() {
+            let (path, Ok(m)) = (e.path(), e.metadata()) else { continue };
+            if m.is_dir() {
+                furl_tests::system::unlock(&path, &m);
+                folders.push(path);
+            } else {
+                _ = fs::remove_file(&path);
+            }
+        }
+        next += 1;
+    }
+    for f in folders[1..].iter().rev() {
+        _ = fs::remove_dir(f);
+    }
+}

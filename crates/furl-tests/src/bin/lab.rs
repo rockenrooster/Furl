@@ -34,8 +34,7 @@ use furl_engine::base::Buffer;
 use furl_engine::base::pool::{Pool, Priority};
 use furl_engine::codec::samples::{self, Shape};
 use furl_engine::codec::{bwt, lz, quick, runs};
-use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
-use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+use furl_tests::system::stay_on;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Test {
@@ -295,9 +294,7 @@ fn sizes(a: &Args) {
 
 /// That this thread has really been running.
 fn cycles() -> u64 {
-    let mut n = 0;
-    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n) };
-    n
+    furl_engine::base::system::thread_time()
 }
 
 /// Blocks of streams stand for themselves in there.
@@ -351,11 +348,11 @@ fn serve(a: &Args) {
     }
     let items: Vec<(usize, usize)> =
         records.iter().enumerate().flat_map(|(i, (_, r))| (0..r.blocks.len()).map(move |b| (i, b))).collect();
-    unsafe { SetThreadAffinityMask(GetCurrentThread(), 1 << a.processor) };
+    stay_on(a.processor);
     // The other thread of the core belongs to us as well and does nothing in there. Otherwise somebody else's work would come and go on it,
     // which can double the time that a block takes.
-    thread::spawn(move || unsafe {
-        SetThreadAffinityMask(GetCurrentThread(), 1 << (a_processor ^ 1));
+    thread::spawn(move || {
+        stay_on(a_processor ^ 1);
         loop {
             (0..1000).for_each(|_| std::hint::spin_loop());
         }

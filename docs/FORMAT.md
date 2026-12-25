@@ -90,6 +90,18 @@ the other ways. All parts but the last hold 1 MB.
 *First half:* level, time of creation, comment, then the groups. *Second half:* the items (files and folders): paths
 as differences from the previous one, attributes, times, sizes, positions in the stream, checksums.
 
+**Attributes** (`archive/attributes.rs`). The lower 16 bits are those of Windows. If bit 15 (`8000`) is set and the upper 16 bits are the mode that Linux has
+for a file, a folder or a link (octal 100000, 040000 or 120000 under the mask 170000), these say who may do what with it. The usual ones, 644 for files and
+755 for folders, are left out, so that the same files make the same archive on every system. The content of a link is the path it leads to. A reader makes
+links when everything else is done and does not go through any that it finds on its way, so nothing gets to another place through them. On Windows they
+are left out, and the reader says so.
+
+**Names** are in UTF-8, with `/` between the parts of a path and without what Windows does not take in them: `\ : * ? " < > |` and characters below 32. Linux
+takes every byte but `/` and zero, so what does not fit is moved to a place that Unicode leaves to everybody: byte `NN` becomes `U+F0NN`, as Cygwin
+and the Linux in Windows (WSL) do it on disks of Windows. So do bytes that are no UTF-8, and those of characters that are in that place already. On
+Linux `U+F0NN` becomes the byte again if it is one of these or 128 and more. Everything else in that place stays as it is: `U+F02E` must not
+become a dot. Files stand in an archive in the order that NTFS lists them in, on every system.
+
 **Stream and groups.** The contents of all files, one after the other, form one long stream. Files are ordered by type and
 name so that alike data comes together. The stream is cut into groups of up to 256 MB. They are packed on their own, except
 that a group may copy stretches from earlier ones. An update keeps the groups that somebody still needs, if only another

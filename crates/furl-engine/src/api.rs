@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::archive::io::IN_USE;
+use crate::base::system::message_of;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const EXTENSION: &str = ".furl";
 /// Of an archive that unpacks itself. Windows usually hides the last part, so that it looks like any other of Furl's, but for the icon.
@@ -44,7 +47,7 @@ pub struct Error {
     pub detail: String,
     /// File concerned, may be empty.
     pub path: PathBuf,
-    /// `GetLastError()` value, 0 when not applicable.
+    /// As the system counts them (`GetLastError()`, `errno`), 0 when not applicable.
     pub os_code: u32,
 }
 pub type Result<T = ()> = std::result::Result<T, Error>;
@@ -69,11 +72,12 @@ impl fmt::Display for Error {
             Errc::Cancelled => f.write_str("Cancelled."),
             Errc::NotFound if name.is_empty() => f.write_str("The file was not found."),
             Errc::NotFound => write!(f, "{name} was not found."),
-            // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
-            Errc::AccessDenied if matches!(self.os_code, 32 | 33) => {
+            Errc::AccessDenied if IN_USE.contains(&self.os_code) => {
                 write!(f, "{name} is open in another program.")
             }
-            Errc::AccessDenied => write!(f, "Windows does not allow access to {name}."),
+            Errc::AccessDenied => {
+                write!(f, "{} does not allow access to {name}.", if cfg!(windows) { "Windows" } else { "The system" })
+            }
             Errc::AlreadyExists => write!(f, "{name} already exists."),
             Errc::DiskFull => f.write_str("There is not enough space on the disk."),
             Errc::NotAnArchive => write!(f, "{name} is not an archive that Furl can open."),
@@ -91,7 +95,7 @@ impl fmt::Display for Error {
                 if !name.is_empty() {
                     write!(f, "{name}: ")?;
                 }
-                let said = if self.os_code != 0 { system_message(self.os_code) } else { String::new() };
+                let said = if self.os_code != 0 { message_of(self.os_code) } else { String::new() };
                 f.write_str(match (said.as_str(), self.detail.as_str()) {
                     ("", "") => "Reading or writing failed.",
                     ("", detail) => detail.trim_end(),
@@ -101,26 +105,6 @@ impl fmt::Display for Error {
         }
     }
 }
-/// What Windows says about an error code, empty if it says nothing.
-fn system_message(code: u32) -> String {
-    use windows_sys::Win32::System::Diagnostics::Debug::{
-        FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS, FormatMessageW,
-    };
-    let mut text = [0u16; 512];
-    let n = unsafe {
-        FormatMessageW(
-            FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-            core::ptr::null(),
-            code,
-            0,
-            text.as_mut_ptr(),
-            text.len() as u32,
-            core::ptr::null(),
-        )
-    };
-    String::from_utf16_lossy(&text[..n as usize]).trim_end().to_string()
-}
-
 // ---- cancelling
 
 /// Asks a job to stop. All clones belong together.
@@ -658,9 +642,9 @@ mod tests {
 
     #[test]
     fn errors_can_be_read() {
-        let e = |code, os_code| Error { code, path: "C:\\x\\a.furl".into(), os_code, ..Default::default() };
+        let e = |code, os_code| Error { code, path: "x/a.furl".into(), os_code, ..Default::default() };
         assert_eq!(e(Errc::Corrupt, 0).to_string(), "\"a.furl\" is damaged.");
-        assert_eq!(e(Errc::AccessDenied, 32).to_string(), "\"a.furl\" is open in another program.");
+        assert_eq!(e(Errc::AccessDenied, IN_USE[0]).to_string(), "\"a.furl\" is open in another program.");
         assert_eq!(e(Errc::Io, 0).to_string(), "\"a.furl\": Reading or writing failed.");
         assert!(e(Errc::Io, 5).to_string().len() > "\"a.furl\": ".len() + 5);
         assert_eq!(Error::from(Errc::NotFound).to_string(), "The file was not found.");

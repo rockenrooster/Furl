@@ -3,6 +3,7 @@
 //!
 //! Nobody relies on it. It is opened while the job goes on, every block that comes back is checked, and after the first mistake, without a
 //! card, with too little memory or with a driver that fails, the processor does it all, as it does for smaller archives anyway.
+#[cfg(windows)]
 pub mod vulkan;
 
 use core::cell::UnsafeCell;
@@ -15,7 +16,8 @@ use std::thread::Builder;
 use std::time::Duration;
 
 use crate::base::memory;
-use crate::base::pool::{attempt, lock, raise_priority, wait};
+use crate::base::pool::{attempt, lock, wait};
+use crate::base::system::raise_priority;
 
 /// What the unpacker needs of a card. There are some places for blocks, which are undone side by side.
 pub trait Helper: Send + Sync {
@@ -61,9 +63,16 @@ pub enum Program {
     /// somebody tries. So a note lies here as long as the card is in use, and whoever finds one does without the card for a month.
     GoesOn { note: Option<PathBuf> },
 }
+/// The one that this PC has indeed. So far only Windows is asked for it.
+pub fn real() -> Option<Open> {
+    #[cfg(windows)]
+    return Some(vulkan::open);
+    #[cfg(not(windows))]
+    None
+}
 /// To be called by programs that want this. `Furl.sfx` does not, because it should be small.
 pub fn allow(program: Program) {
-    pretend(Some(vulkan::open), program);
+    pretend(real(), program);
 }
 /// The same with another card, for tests, or without any.
 pub fn pretend(open: Option<Open>, program: Program) {

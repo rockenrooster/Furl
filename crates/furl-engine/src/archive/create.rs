@@ -18,7 +18,7 @@ use crate::base::pool::{Pool, Priority, attempt};
 use crate::base::{Res, trace};
 use crate::*;
 
-/// Names are unique without regard to case, as on disk. What has been given twice goes in once. Other files of the same
+/// Names are unique as they have to be on the disk, on Windows without regard to case. What has been given twice goes in once. Other files of the same
 /// name get a number, with which they do not replace anything either: `old` are the paths, in lower case, that are in use
 /// in the archive they come to.
 pub fn make_unique(found: &mut Vec<Found>, old: &HashSet<String>) {
@@ -27,26 +27,22 @@ pub fn make_unique(found: &mut Vec<Found>, old: &HashSet<String>) {
     for folders in [true, false] {
         for (i, f) in found.iter().enumerate().filter(|(_, f)| f.folder == folders) {
             owner.make_room();
-            owner.entry(io::lower(&f.name)).or_insert(i);
+            owner.entry(io::key_of(&f.name)).or_insert(i);
         }
     }
     if owner.len() == found.len() {
         return;
     }
-    let native = |f: &Found| io::native(&f.source);
-    let native_lower = |f: &Found| {
-        let mut s = native(f);
-        io::lower_wide(&mut s);
-        s
-    };
+    let native = |f: &Found| io::name_for(&f.source);
+    let native_lower = |f: &Found| io::without_case(native(f));
     let is_same = |a: &Found, b: &Found| {
         native(a) == native(b) || (native_lower(a) == native_lower(b) && io::same_file(&a.source, &b.source))
     };
-    let mut seen: HashMap<(String, Vec<u16>), usize> = HashMap::new(); // files whose name others want as well
+    let mut seen: HashMap<(String, io::Name), usize> = HashMap::new(); // files whose name others want as well
     let mut next: HashMap<String, u32> = HashMap::new(); // number to try for such a name
     let mut gone = heap::filled(false, found.len());
     for i in 0..found.len() {
-        let key = io::lower(&found[i].name);
+        let key = io::key_of(&found[i].name);
         let first = owner[&key];
         if first == i {
             continue;
@@ -72,7 +68,7 @@ pub fn make_unique(found: &mut Vec<Found>, old: &HashSet<String>) {
         loop {
             let name = io::numbered(&found[i].name, *number);
             *number += 1;
-            let key = io::lower(&name);
+            let key = io::key_of(&name);
             owner.make_room();
             if !old.contains(&key)
                 && let Place::Vacant(x) = owner.entry(key)
@@ -93,10 +89,10 @@ fn leave_out_unreadable(
     found: &mut Vec<Found>, names: &HashSet<String>, pool: &Pool, skipped: &mut Vec<Skipped>,
 ) -> Res<HashSet<PathBuf>> {
     let mut problems: Vec<Option<Error>> = heap::filled(None, found.len());
-    let replaces = heap::gather(found.iter().map(|f| !f.folder && names.contains(&io::lower(&f.name))));
+    let replaces = heap::gather(found.iter().map(|f| !f.folder && names.contains(&io::key_of(&f.name))));
     pool.each_of(&mut problems, Priority::Normal, |i, problem| {
         if replaces[i] {
-            *problem = File::open(&found[i].source).err();
+            *problem = found[i].open().err();
         }
         Ok(())
     })?;
@@ -130,7 +126,7 @@ impl Going {
     /// `names`: all there are in an archive of another kind, where they may differ in case or from the paths. Then a new file
     /// replaces the one with exactly its name, or else the one whose path is the same for Windows.
     pub fn new(request: &UpdateRequest, found: &[Found], names: &HashSet<String>) -> Self {
-        let mut gone: HashMap<String, bool> = request.remove.iter().map(|p| (io::lower(p), true)).collect();
+        let mut gone: HashMap<String, bool> = request.remove.iter().map(|p| (io::key_of(p), true)).collect();
         let lengths = gone.keys().map(String::len).collect();
         let mut same = HashSet::new();
         for f in found {
@@ -139,7 +135,7 @@ impl Going {
                 same.insert(f.name.clone());
             } else {
                 gone.make_room();
-                gone.entry(io::lower(&f.name)).or_insert(false); // but not what is below
+                gone.entry(io::key_of(&f.name)).or_insert(false); // but not what is below
             }
         }
         Self { gone, lengths, same }
@@ -149,7 +145,7 @@ impl Going {
         if self.same.contains(name) {
             return true;
         }
-        let p = io::lower(path);
+        let p = io::key_of(path);
         self.gone.contains_key(&p)
             || self
                 .lengths
@@ -233,7 +229,7 @@ impl Work<'_> {
         leave_out_names(&mut found, &mut stats.skipped);
         self.complain(&stats.skipped)?;
         // never swallow the archive itself
-        let leaf = |p: &Path| io::lower(&p.file_name().unwrap_or_default().to_string_lossy());
+        let leaf = |p: &Path| io::key_of(&p.file_name().unwrap_or_default().to_string_lossy());
         let own_name = leaf(target);
         found.retain(|f| f.folder || leaf(&f.source) != own_name || !io::same_file(&f.source, target));
         status.phase(Phase::Compressing);
@@ -251,7 +247,7 @@ impl Work<'_> {
         if let Some(old) = &old {
             for i in &old.index.items {
                 used.make_room();
-                used.insert(io::lower(&i.path));
+                used.insert(io::key_of(&i.path));
             }
         }
         make_unique(&mut found, &used);
@@ -262,6 +258,7 @@ impl Work<'_> {
             Some(old) if old.start != 0 => program::old_front(&old.file, old.start)?,
             None if kind == Format::SelfExtracting => {
                 let open = options.open_after.replace('\\', "/");
+                // it will be on Windows that somebody looks for it
                 let there = found.iter().find(|f| !f.folder && io::lower(&f.name) == io::lower(&open));
                 if there.is_none() && !open.is_empty() {
                     let detail = format!("\"{open}\" is not among the files, so it cannot be opened afterwards.");
@@ -341,7 +338,7 @@ impl Work<'_> {
                 names.insert(if name.is_empty() { item.path.clone() } else { name.clone() });
                 for name in [&item.path, name] {
                     used.make_room();
-                    used.insert(io::lower(name));
+                    used.insert(io::key_of(name));
                 }
             }
             status.bytes_total.fetch_add(info.bytes_unpacked, Ordering::Relaxed);
@@ -429,19 +426,24 @@ mod tests {
     #[test]
     fn names_become_unique() {
         let mut all = vec![
-            found("a/x.txt", "C:\\1\\x.txt", false),
-            found("A/X.txt", "C:\\2\\X.txt", false),
-            found("a/x.txt", "C:\\1\\x.txt", false),
-            found("a", "C:\\1", true),
-            found("A", "C:\\2", true),
-            found("a", "C:\\3\\a", false),
-            found("a/x (2).txt", "C:\\3\\x (2).txt", false),
-            found("A/X.txt", "C:\\2\\X.txt", false),
-            found("b", "C:\\b", false),
+            found("a/x.txt", "1/x.txt", false),
+            found("A/X.txt", "2/X.txt", false),
+            found("a/x.txt", "1/x.txt", false),
+            found("a/x.txt", "4/x.txt", false),
+            found("a", "1", true),
+            found("A", "2", true),
+            found("a", "3/a", false),
+            found("a/x (2).txt", "3/x (2).txt", false),
+            found("A/X.txt", "2/X.txt", false),
+            found("b", "b", false),
         ];
         make_unique(&mut all, &HashSet::from(["a/x (3).txt".to_string()]));
         let names: Vec<&str> = all.iter().map(|f| &f.name[..]).collect();
-        assert_eq!(names, ["a/x.txt", "A/X (4).txt", "a", "a (2)", "a/x (2).txt", "b"]);
+        if io::CASE_MATTERS {
+            assert_eq!(names, ["a/x.txt", "A/X.txt", "a/x (4).txt", "a", "A", "a (2)", "a/x (2).txt", "b"]);
+        } else {
+            assert_eq!(names, ["a/x.txt", "A/X (4).txt", "a/x (5).txt", "a", "a (2)", "a/x (2).txt", "b"]);
+        }
     }
 
     #[test]
@@ -451,13 +453,15 @@ mod tests {
         let names = HashSet::from(["Exact".to_string(), "exact".to_string()]);
         let going = Going::new(&request, &new, &names);
         for (path, takes) in [
-            ("docs", true),
-            ("DOCS/a/b", true),
+            ("Docs", true),
+            ("Docs/a/b", true),
+            ("DOCS/a/b", !io::CASE_MATTERS),
             ("docs2", false),
             ("x/y.txt", true),
             ("x/y.txt/z", true),
-            ("new/a.txt", true),
-            ("new/a.txt/z", false),
+            ("new/A.txt", true),
+            ("new/a.txt", !io::CASE_MATTERS),
+            ("new/A.txt/z", false),
             ("Exact", true),
             ("exact", false),
             ("a", false),

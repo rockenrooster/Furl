@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
-use windows_sys::Win32::Foundation::{ERROR_HANDLE_EOF, ERROR_WRITE_FAULT};
-
 use super::classify::{Survey, count_words};
 use super::container::{Container, HEADER_SIZE, Header, INDEX_CONTEXT, cipher_context, corrupt, stored_size};
 use super::crypto::{Cipher, random};
@@ -298,7 +296,7 @@ impl Output {
         }
     }
     fn write_fault(&self) -> Fault {
-        io::error_of(ERROR_WRITE_FAULT, self.target()).into()
+        io::error_of(io::WRITE_FAULT, self.target()).into()
     }
     /// Waits until everything has been written to the file, though not to the disk. Nothing can come after that.
     pub fn settle(self) -> Res<Place> {
@@ -1301,7 +1299,7 @@ impl Reading<'_> {
         // what could not be read is not there
         there.first().filter(|f| f.offset == p.offset && f.size == p.size)?;
         let mut lead = heap::filled(0u8, (p.file_offset - x.at) as usize);
-        let file = File::open(&self.source(p).found.source).ok()?;
+        let file = self.source(p).found.open().ok()?;
         file.read_at(x.at, &mut lead).is_ok_and(|n| n == lead.len()).then(|| (x.clone(), lead))
     }
     /// If the last part ends in the middle of a stream: that, for the group with the next one.
@@ -1598,7 +1596,7 @@ impl Reading<'_> {
             }
         };
         // The file of a part, unless it has to be left out.
-        let open = |p: &PartRef| match File::open(&self.source(p).found.source) {
+        let open = |p: &PartRef| match self.source(p).found.open() {
             Ok(f) => (!grown(&f, p)).then_some(f),
             Err(e) => {
                 works.fail(self.source(p), p.source, e);
@@ -1761,7 +1759,7 @@ impl Works<'_> {
             let size = s.found.size;
             let mut content = size.saturating_mul(4);
             if size > 1 << 20
-                && let Ok(file) = File::open(&s.found.source)
+                && let Ok(file) = s.found.open()
             {
                 let mut end = [0; 4];
                 match kind {
@@ -1807,7 +1805,7 @@ impl Works<'_> {
                 let have = *got.as_ref().unwrap_or(&0);
                 if have < to.len() {
                     let e = got.err().unwrap_or_else(|| Error {
-                        os_code: ERROR_HANDLE_EOF,
+                        os_code: io::END_OF_FILE,
                         path: PathBuf::new(),
                         ..Default::default()
                     });

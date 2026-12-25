@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Furl is an archive format (`.furl`), an engine for it in Rust, a command line tool (`furl.exe`) and a Windows app
+Furl is an archive format (`.furl`), an engine for it in Rust, a command line tool (`furl.exe`, and `furl` for Linux) and a Windows app
 (`FurlApp.exe`). Aims: smaller than 7-Zip -mx9, quicker than zstd in both directions, on many-core x86-64 machines (AVX2 and
 BMI2 are required). It opens and makes archives of other kinds as well. `docs/FORMAT.md` describes the format, `docs/DESIGN.md`
 the look and behaviour of the app, `docs/RESEARCH.md` what was tried and what it gave, `docs/ROADMAP.md` what is being done and what was decided. Up to version 1.1.1 it
@@ -16,6 +16,8 @@ Visual Studio.
 ```
 .\build.ps1 -ProgramsOnly        target\release\FurlApp.exe, furl.exe and Furl.sfx; takes minutes, because all code is optimised as one
 .\build.ps1                      what people get, in dist\: folder, ZIP file and installer (Inno Setup 6)
+./build-linux.sh                 the tool for Linux, in dist\: furl-<version>-linux-x64.tar.gz; in Git Bash or on any Linux, with nothing but Rust.
+                                 build.ps1 calls it, so .\build.ps1 makes it as well
 .\release.ps1 [-Publish]         the whole release, see below
 cargo build --profile quick -p furl-cli       nearly the same in target\quick, without that wait
 python tools/suite.py            all tests side by side, 70 seconds after the build; --only NAME,... for some. TEMP has to lie on an ordinary disk
@@ -41,6 +43,13 @@ the public interface), `versions` (archives that keep them), `codecs` (each by i
 damaged) and `inside` (pool, memory, mapped files). `FURL_TESTS=long` makes them thorough, `FURL_SEED=5` gives them other
 contents, `FURL_WITHOUT_7ZIP=1` leaves everything to the library of Windows.
 
+**Linux.** Engine, tool, tests and fuzzer build there as well, the app does not: `cargo test --profile quick -p furl-engine -p furl-cli -p furl-tests`,
+`cargo fuzz --quick`, and clippy with the same three packages. That needs `gcc`, and for the archives of others `libarchive13t64` and `7zip` (so they are
+called in Ubuntu 24.04). In WSL copy the sources to its own disk first (`rsync -a --delete --exclude /target /mnt/... ~/furl/`): the disks of Windows are slow
+there and never mapped, and `target\` of Windows stays as it is. On Windows
+`cargo check -p furl-engine -p furl-cli -p furl-tests --features furl-tests/fuzz --tests --target x86_64-unknown-linux-gnu` tells within seconds whether it still
+compiles. WSL shares the processors with Windows, so `tools/benchlock.py` is for `wsl.exe` as well.
+
 Performance: wrap every timing run and every program that keeps all processors busy in `python tools/benchlock.py [--limit S]
 [--memory GB] -- command`: one at a time on this machine, a little above normal priority, and ended after 90 seconds. It also undoes
 the lowest disk and memory priority that programs started from a background session inherit, with which timings mean nothing and
@@ -63,6 +72,12 @@ It also shows whether archives have the size they had.
 `crates/furl-engine/src/api.rs` is the interface of the engine; the modules behind it are public for the tests (and for the mark of the web, which
 the app needs as well). Nothing unwinds across it. `base` has what all stands on (threads, memory, failing disks), `codec` the methods,
 `archive` the files. Whatever can fail in there returns a `Res<T>` = `Result<T, Fault>`.
+
+**Systems.** What Windows and Linux do differently stands in `base/system` (memory, threads, processors, failing disks, ciphers, libraries, old character
+sets) and `archive/io` (files, mappings, names), each with a folder `windows` and a folder `linux` that have the same functions. For the tool that is `console`, for
+the tests `furl-tests/src/system` and `bin/fuzz/system`. All the rest does not ask where it runs, and if it has to do something differently there is a constant for the reason:
+`CASE_MATTERS`, `HAS_LINKS`, `HAS_MODES`. The same files make the same archive on both, up to what only Linux has: rights that are not the usual ones,
+links, and names that Windows does not take (`archive/attributes.rs`, `io/linux/names.rs`).
 
 **Packing** (`archive/create.rs`, `writer.rs`): scan folders, order files by type and name, cut the stream of contents into groups of
 256 MB (192 for the thorough way, if there are several). A first look at every 64 KB (`Survey` in `classify.rs`) and sampling for
@@ -116,8 +131,8 @@ one, and `Pretended`, in the tests and the fuzzer, makes all kinds of mistakes. 
 `glslc --target-env=vulkan1.3 -O unsort.comp -o unsort.spv`. Programs have to ask for all this with `allow_card()`: `Furl.sfx` does not, and so has none of it inside.
 
 **Other kinds of archives** (`archive/other`). `Contents` (`contents.rs`) is what all opened archives have in common: choosing
-files, safe names, writing to disk. `read.rs` has Furl's own kind, `open.rs` the others: `zip_archive.rs` reads ZIP itself, `windows.rs` goes
-through the libarchive of Windows (`library.rs`, loaded when needed; GZIP is unpacked by `codec/deflate.rs`), `borrowed.rs` through 7z.dll
+files, safe names, writing to disk. `read.rs` has Furl's own kind, `open.rs` the others: `zip_archive.rs` reads ZIP itself, `system.rs` goes
+through the libarchive of Windows or Linux (`library.rs`, loaded when needed; GZIP is unpacked by `codec/deflate.rs`), `borrowed.rs` through 7z.dll
 (`seven_zip.rs`), the one beside the program or that of an installed 7-Zip, which comes first for 7z and RAR. `write.rs` creates and
 changes them. `ParallelPacker` (`pack.rs`) lets the library's single-threaded coders work on parts side by side and joins the results.
 
@@ -206,6 +221,12 @@ works for everybody who uses the PC. All it wants to have done in Explorer or to
   NTFS, ReFS, exFAT or FAT by Microsoft unmapped. Never make sections of one file from several threads at once: StableBit DrivePool
   (on the developer's PC) says it is NTFS, loses a lock then, and hangs the whole PC. The test `without_mappings` covers the other
   way. Do not run programs that are being developed on files on such a disk: builds, test data and temporary files belong on an ordinary NTFS disk.
+- On Linux nobody can keep others from changing a file. So `File::open_still` always fails there and inputs are read once, and whoever reads an
+  archive that keeps versions has it `held()`, which is what `forget` looks for.
+- What Linux takes from archives must stay in the folder that somebody has named: links are made when all else is done, nothing goes through one that is
+  there already (`Ways` in `contents.rs`), and `disk_name` turns nothing back into a byte that is a letter, a dot or a `/`.
+- The program for Linux runs with glibc 2.17. What came later does not link in `build-linux.sh`, although `cargo build` on a new system takes it: go
+  through `libc::syscall` or `dlsym` then. `tools/linux/glibc-2.17.txt` lists what is there.
 - Files that are not mapped are written from front to back (`io::FrontToBack`): a write behind a gap makes NTFS fill it with zeros first.
 - In the app no `RefCell` may stay borrowed while a widget or a handler is called: it may come back to the same place.
 - Look for empty slices before they go to functions of Windows: a length of 0 often means "up to the next zero" there (`update/web.rs`, `trust.rs`).

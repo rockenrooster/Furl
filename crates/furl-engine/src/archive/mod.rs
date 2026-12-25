@@ -6,6 +6,7 @@ use crate::base::pool::attempt;
 use crate::base::{Fault, Res};
 use crate::{Archive, Errc, Result, StopToken};
 
+pub mod attributes;
 pub mod classify;
 pub mod container;
 pub mod contents;

@@ -1,11 +1,10 @@
 //! Spoiled input for each decoder on its own, between pages that nobody may touch.
-use std::ptr::null;
 use std::thread;
 
 use furl_engine::archive::decode::unpack_small;
 use furl_engine::archive::group::pack_small;
 use furl_engine::base::pool::Pool;
-use furl_engine::base::{Buffer, SLACK};
+use furl_engine::base::{Buffer, SLACK, system};
 use furl_engine::codec::exe::{self, Region};
 use furl_engine::codec::jpeg::{self, Decoder, Piece};
 use furl_engine::codec::quick::odd::odd_block;
@@ -16,7 +15,6 @@ use furl_engine::codec::text::wide::{narrow, narrow_bound, widen};
 use furl_engine::codec::text::words::{self, Dictionary, WordCounter};
 use furl_engine::codec::{bwt, lz, quick, runs};
 use furl_tests::{Content, Kind, Packer, Rng, photo};
-use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc};
 
 use crate::damage::{below, odd_number, spoil_bytes};
 use crate::model::{Bytes, odd_sequences, with_slack, write_sequences};
@@ -33,9 +31,8 @@ impl Fence {
     fn new() -> Self {
         let size = 1_504_256;
         unsafe {
-            let base = VirtualAlloc(null(), size + 2 * Self::PAGE, MEM_RESERVE, PAGE_NOACCESS).cast::<u8>();
-            let inside = VirtualAlloc(base.add(Self::PAGE).cast(), size, MEM_COMMIT, PAGE_READWRITE);
-            if base.is_null() || inside.is_null() {
+            let base = system::reserve(size + 2 * Self::PAGE);
+            if base.is_null() || !system::commit(base.add(Self::PAGE), size.next_multiple_of(Self::PAGE)) {
                 die("no memory for the fences", 1);
             }
             Self { base, size }

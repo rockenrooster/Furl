@@ -76,24 +76,66 @@ fn add_blocks(state: &mut [u32; 8], data: &[u8]) {
     }
 }
 
-fn digest(data: &[u8], quickly: bool) -> [u8; 32] {
-    let mut state = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-    let mut add = |blocks: &[u8]| {
-        if quickly { unsafe { add_blocks_quickly(&mut state, blocks) } } else { add_blocks(&mut state, blocks) }
-    };
-    let (blocks, rest) = data.split_at(data.len() / BLOCK * BLOCK);
-    add(blocks);
-    let mut last = [0; 2 * BLOCK];
-    last[..rest.len()].copy_from_slice(rest);
-    last[rest.len()] = 0x80;
-    let end = if rest.len() < BLOCK - 8 { BLOCK } else { 2 * BLOCK };
-    last[end - 8..end].copy_from_slice(&(data.len() as u64 * 8).to_be_bytes());
-    add(&last[..end]);
-    let mut out = [0; 32];
-    for (to, x) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
-        *to = x.to_be_bytes();
+/// The digest of something that comes bit by bit.
+#[derive(Clone)]
+pub struct Stream {
+    state: [u32; 8],
+    size: u64,
+    /// What does not fill a block yet.
+    rest: [u8; BLOCK],
+    quickly: bool,
+}
+impl Stream {
+    pub fn new() -> Self {
+        Self::with(has_instructions())
     }
-    out
+    fn with(quickly: bool) -> Self {
+        let state = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+        Self { state, size: 0, rest: [0; BLOCK], quickly }
+    }
+    fn blocks(&mut self, blocks: &[u8]) {
+        if self.quickly {
+            unsafe { add_blocks_quickly(&mut self.state, blocks) }
+        } else {
+            add_blocks(&mut self.state, blocks)
+        }
+    }
+    pub fn add(&mut self, mut data: &[u8]) {
+        let there = (self.size % BLOCK as u64) as usize;
+        self.size += data.len() as u64;
+        if there != 0 {
+            let n = data.len().min(BLOCK - there);
+            self.rest[there..there + n].copy_from_slice(&data[..n]);
+            data = &data[n..];
+            if there + n < BLOCK {
+                return;
+            }
+            let full = self.rest;
+            self.blocks(&full);
+        }
+        let (blocks, rest) = data.split_at(data.len() / BLOCK * BLOCK);
+        self.blocks(blocks);
+        self.rest[..rest.len()].copy_from_slice(rest);
+    }
+    pub fn finish(mut self) -> [u8; 32] {
+        let there = (self.size % BLOCK as u64) as usize;
+        let mut last = [0; 2 * BLOCK];
+        last[..there].copy_from_slice(&self.rest[..there]);
+        last[there] = 0x80;
+        let end = if there < BLOCK - 8 { BLOCK } else { 2 * BLOCK };
+        last[end - 8..end].copy_from_slice(&(self.size * 8).to_be_bytes());
+        self.blocks(&last[..end]);
+        let mut out = [0; 32];
+        for (to, x) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+            *to = x.to_be_bytes();
+        }
+        out
+    }
+}
+fn digest(data: &[u8], quickly: bool) -> [u8; 32] {
+    let mut all = Stream::with(quickly);
+    all.add(data);
+    all.finish()
 }
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     digest(data, has_instructions())
@@ -124,7 +166,11 @@ mod tests {
     fn both_ways_are_the_same() {
         let data: Vec<u8> = (0..1000u32).map(|i| (i * i >> 3) as u8).collect();
         for n in 0..data.len() {
-            assert_eq!(digest(&data[..n], false), sha256(&data[..n]), "{n} bytes");
+            let whole = sha256(&data[..n]);
+            assert_eq!(digest(&data[..n], false), whole, "{n} bytes");
+            let mut parts = Stream::new();
+            data[..n].chunks(1 + n % 150).for_each(|part| parts.add(part));
+            assert_eq!(parts.finish(), whole, "{n} bytes in parts");
         }
     }
 }

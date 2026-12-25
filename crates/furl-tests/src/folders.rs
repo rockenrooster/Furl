@@ -1,13 +1,13 @@
 //! Folders full of files, and what became of them.
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use furl_engine::archive::io::archive_name;
 use furl_engine::*;
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY};
 
+use crate::system::{attributes_of, modified, unlock};
 use crate::{Content, start};
 
 /// A private folder for one test. It goes with it.
@@ -47,17 +47,10 @@ pub fn remove_all(folder: &Path) -> std::io::Result<()> {
     if !folder.exists() {
         return Ok(());
     }
-    each_in(folder, &mut |path, m| {
-        if m.permissions().readonly() {
-            let mut p = m.permissions();
-            #[allow(clippy::permissions_set_readonly_false)] // there are no others on Windows
-            p.set_readonly(false);
-            _ = fs::set_permissions(path, p);
-        }
-    });
+    each_in(folder, &mut |path, m| unlock(path, m));
     fs::remove_dir_all(folder)
 }
-fn each_in(folder: &Path, f: &mut dyn FnMut(&Path, &fs::Metadata)) {
+pub(crate) fn each_in(folder: &Path, f: &mut dyn FnMut(&Path, &fs::Metadata)) {
     for e in fs::read_dir(folder).unwrap() {
         // what the listing says about folders lags behind
         let path = e.unwrap().path();
@@ -81,22 +74,26 @@ pub fn load(path: impl AsRef<Path>) -> Vec<u8> {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Seen {
     pub folder: bool,
-    /// Read-only and hidden.
+    /// See `system::attributes_of()`.
     pub attributes: u32,
     pub modified: u64,
+    /// Of a link: where it leads.
     pub data: Vec<u8>,
 }
 pub type Tree = BTreeMap<String, Seen>;
 pub fn look(root: &Path) -> Tree {
     let mut t = Tree::new();
     each_in(root, &mut |path, m| {
-        let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-        let seen = Seen {
-            folder: m.is_dir(),
-            attributes: m.file_attributes() & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN),
-            modified: m.last_write_time(),
-            data: if m.is_dir() { Vec::new() } else { load(path) },
+        let own = path.strip_prefix(root).unwrap();
+        // what is no Unicode has the name that it gets in archives
+        let name = own.to_str().map_or_else(|| archive_name(own.as_os_str()), Into::into);
+        let name = name.replace(std::path::MAIN_SEPARATOR, "/");
+        let data = match m.is_symlink() {
+            true => fs::read_link(path).unwrap().into_os_string().into_encoded_bytes(),
+            false if m.is_dir() => Vec::new(),
+            false => load(path),
         };
+        let seen = Seen { folder: m.is_dir(), attributes: attributes_of(m), modified: modified(m), data };
         t.insert(name, seen);
     });
     t

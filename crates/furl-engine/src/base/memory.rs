@@ -7,23 +7,16 @@
 //! When there is no memory, `take` unwinds with `NoMemory`. The pool and the functions for the outside world turn
 //! that into an ordinary error, see `base::pool::attempt`. `heap` has the same for ordinary lists.
 use core::cell::Cell;
-use core::ffi::c_void;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{null, null_mut};
 use std::alloc::Layout;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+#[cfg(feature = "testing")]
+use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard};
 
-use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER,
-    PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc, VirtualFree,
-};
-use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows_sys::{s, w};
-
-use super::{Sent, heap, trace};
+pub use super::system::{available, left_to_ask_for};
+use super::{Sent, heap, system, trace};
 
 /// Smaller requests go to the normal heap.
 pub const BIG: usize = 64 << 10;
@@ -81,86 +74,30 @@ fn refused(_bytes: usize) -> bool {
     false
 }
 
-/// Calls f for each of the allocations that a block consists of.
-unsafe fn each_piece(block: *mut u8, mut f: impl FnMut(*mut u8)) {
+/// One of the allocations that blocks consist of.
+pub struct Piece(*mut u8, usize);
+unsafe impl Send for Piece {}
+unsafe impl Sync for Piece {}
+
+/// Calls f for each of them.
+unsafe fn each_piece(block: *mut u8, mut f: impl FnMut(Piece)) {
     let head = *block.cast::<Head>();
     let step = if head.slice != 0 { head.slice } else { head.size };
-    let mut at = 0;
-    while at < head.size {
-        f(block.add(at));
-        at += step;
+    for at in (0..head.size).step_by(step) {
+        f(Piece(block.add(at), step.min(head.size - at)));
     }
 }
-
-type Allocate = unsafe extern "system" fn(HANDLE, *const c_void, usize, u32, u32, *mut c_void, u32) -> *mut c_void;
 
 /// `bytes` is a multiple of 64 KB. Null if there is no memory.
 fn fresh(bytes: usize) -> *mut u8 {
     if refused(bytes) {
         return null_mut();
     }
-    // came with Windows 10 1803
-    static ALLOCATE: OnceLock<Option<Allocate>> = OnceLock::new();
-    let allocate = *ALLOCATE.get_or_init(|| unsafe {
-        let library = GetModuleHandleW(w!("kernelbase.dll"));
-        GetProcAddress(library, s!("VirtualAlloc2"))
-            .map(|f| core::mem::transmute::<unsafe extern "system" fn() -> isize, Allocate>(f))
-    });
-    const WAY: u32 = MEM_RESERVE | MEM_COMMIT;
-    // Pages of 64 KB if the system has them: touched for the first time, they cost half as much as sixteen small
-    // ones.
-    const PAGES_64K: u32 = 0x2040_0000;
-    unsafe {
-        let Some(allocate) = allocate else {
-            let p: *mut u8 = VirtualAlloc(null(), bytes, WAY, PAGE_READWRITE).cast();
-            if !p.is_null() {
-                *p.cast() = Head { size: bytes, slice: 0 };
-            }
-            return p;
-        };
-        let one = |at: *const u8, size: usize, way: u32| -> *mut u8 {
-            let p = allocate(null_mut(), at.cast(), size, way | PAGES_64K, PAGE_READWRITE, null_mut(), 0);
-            if !p.is_null() {
-                return p.cast();
-            }
-            allocate(null_mut(), at.cast(), size, way, PAGE_READWRITE, null_mut(), 0).cast()
-        };
-        if bytes >= 2 * SLICE {
-            let place = MEM_RESERVE | MEM_RESERVE_PLACEHOLDER;
-            let base: *mut u8 = allocate(null_mut(), null(), bytes, place, PAGE_NOACCESS, null_mut(), 0).cast();
-            let mut at = 0;
-            while !base.is_null() && at < bytes {
-                let last = bytes - at <= SLICE;
-                let apart =
-                    last || VirtualFree(base.add(at).cast(), SLICE, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) != 0;
-                if apart && !one(base.add(at), SLICE.min(bytes - at), WAY | MEM_REPLACE_PLACEHOLDER).is_null() {
-                    at += SLICE;
-                    continue;
-                }
-                if apart && !last {
-                    VirtualFree(base.add(at + SLICE).cast(), 0, MEM_RELEASE);
-                }
-                VirtualFree(base.add(at).cast(), 0, MEM_RELEASE);
-                while at != 0 {
-                    at -= SLICE;
-                    VirtualFree(base.add(at).cast(), 0, MEM_RELEASE);
-                }
-                break;
-            }
-            if !base.is_null() && at >= bytes {
-                *base.cast() = Head { size: bytes, slice: SLICE };
-                return base;
-            }
-        }
-        let mut p = one(null(), bytes, WAY);
-        if p.is_null() {
-            p = VirtualAlloc(null(), bytes, WAY, PAGE_READWRITE).cast();
-        }
-        if !p.is_null() {
-            *p.cast() = Head { size: bytes, slice: 0 };
-        }
-        p
+    let (p, slice) = system::big_block(bytes, SLICE);
+    if !p.is_null() {
+        unsafe { *p.cast() = Head { size: bytes, slice } };
     }
+    p
 }
 
 fn small(bytes: usize) -> Layout {
@@ -242,12 +179,12 @@ pub unsafe fn give(p: *mut u8, bytes: usize) {
             return;
         }
     }
-    each_piece(block, |x| release(x));
+    each_piece(block, |x| release(&x));
 }
 
 /// Takes what nobody uses out of the store, for `release`: piece by piece, which allows several threads to share
 /// the work.
-pub fn drain() -> Vec<Sent<*mut u8>> {
+pub fn drain() -> Vec<Piece> {
     let all = {
         let mut s = store();
         s.usage.kept = 0;
@@ -255,19 +192,19 @@ pub fn drain() -> Vec<Sent<*mut u8>> {
     };
     let mut out = Vec::with_capacity(all.iter().map(|x| 1 + x.0 / SLICE).sum());
     for (_, block) in all {
-        unsafe { each_piece(block.get(), |piece| out.push(Sent(piece))) };
+        unsafe { each_piece(block.get(), |piece| out.push(piece)) };
     }
     out
 }
 /// # Safety
 /// `piece` comes from `drain` and is only released once.
-pub unsafe fn release(piece: *mut u8) {
-    VirtualFree(piece.cast(), 0, MEM_RELEASE);
+pub unsafe fn release(piece: &Piece) {
+    system::give_back(piece.0, piece.1);
 }
 /// Returns what nobody uses to the system.
 pub fn trim() {
     for piece in drain() {
-        unsafe { release(piece.get()) };
+        unsafe { release(&piece) };
     }
 }
 
@@ -278,23 +215,10 @@ pub fn make_way() {
         let Some((size, block)) = s.free.pop() else { return };
         s.usage.kept -= size;
         drop(s);
-        unsafe { each_piece(block.get(), |piece| release(piece)) };
+        unsafe { each_piece(block.get(), |piece| release(&piece)) };
     }
 }
 
-/// Of the whole PC: what programs can still have before the system has to put something out to the disk.
-pub fn available() -> u64 {
-    status().ullAvailPhys
-}
-/// What programs can still ask for before the system refuses, on the disk as well.
-pub fn left_to_ask_for() -> u64 {
-    status().ullAvailPageFile
-}
-/// All zero if the system does not say.
-fn status() -> MEMORYSTATUSEX {
-    let mut s = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-    if unsafe { GlobalMemoryStatusEx(&mut s) } != 0 { s } else { Default::default() }
-}
 pub fn usage() -> Usage {
     store().usage
 }
@@ -364,7 +288,7 @@ impl Arena {
     fn take(&self, bytes: usize) -> *mut u8 {
         unsafe {
             if self.base.get().is_null() && !refused(bytes) {
-                self.base.set(VirtualAlloc(null(), Self::SIZE, MEM_RESERVE, PAGE_NOACCESS).cast());
+                self.base.set(system::reserve(Self::SIZE));
             }
             let (base, used) = (self.base.get(), self.used.get());
             if base.is_null() || bytes > Self::SIZE - used - HEAD {
@@ -374,9 +298,7 @@ impl Arena {
             let there = self.there.get();
             if end > there {
                 let more = end.next_multiple_of(4 << 20).min(Self::SIZE);
-                if refused(bytes)
-                    || VirtualAlloc(base.add(there).cast(), more - there, MEM_COMMIT, PAGE_READWRITE).is_null()
-                {
+                if refused(bytes) || !system::commit(base.add(there), more - there) {
                     return null_mut();
                 }
                 self.there.set(more);
@@ -403,7 +325,7 @@ impl Arena {
 impl Drop for Arena {
     fn drop(&mut self) {
         if !self.base.get().is_null() {
-            unsafe { VirtualFree(self.base.get().cast(), 0, MEM_RELEASE) };
+            unsafe { system::give_back(self.base.get(), Self::SIZE) };
         }
     }
 }

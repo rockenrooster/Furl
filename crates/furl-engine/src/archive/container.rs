@@ -17,7 +17,7 @@ use std::sync::Arc;
 use super::crypto::Cipher;
 use super::decode::{unpack_parts, unpack_small};
 use super::index::{FIRST_VERSION, Group, Index, LATEST_VERSION};
-use super::io::File;
+use super::io::{File, IN_USE, error_of};
 use super::ledger::{Book, is_book, pieces_of};
 use super::program::archive_behind;
 use crate::base::hash::hash_leaf;
@@ -146,7 +146,15 @@ impl Container {
             start = behind.start;
             got = file.read_at(start, &mut head)?;
         }
-        let header = Header::unpack(&head[..got], path)?;
+        let mut header = Header::unpack(&head[..got], path)?;
+        if header.keeps_versions {
+            if !file.held() {
+                return Err(error_of(IN_USE[0], path).into());
+            }
+            // somebody may have moved things until now
+            got = file.read_at(start, &mut head)?;
+            header = Header::unpack(&head[..got], path)?;
+        }
         let (at, size) = (header.index_at, header.index_size);
         let there = file_size.saturating_sub(start);
         if at < HEADER_SIZE as u64 || at > there || size > there - at || size > 1 << 31 {

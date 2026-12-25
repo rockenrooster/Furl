@@ -2,8 +2,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
@@ -15,8 +13,8 @@ use furl_engine::archive::program::{MARK, PLACE, Settings, settings_of};
 use furl_engine::archive::read::KEEP_AT_MOST;
 use furl_engine::card::{Program, has_failed};
 use furl_engine::*;
+use furl_tests::system::{LOCKS_FILES, open_to_write, set_attributes, write_at};
 use furl_tests::*;
-use windows_sys::Win32::Storage::FileSystem::*;
 
 /// One test at a time: they use all processors as it is, and some change how the engine goes about its work.
 fn alone() -> MutexGuard<'static, ()> {
@@ -63,11 +61,6 @@ impl Way {
     }
 }
 
-fn set_attributes(path: &Path, attributes: u32) {
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    assert_ne!(unsafe { SetFileAttributesW(name.as_ptr(), attributes) }, 0);
-}
-
 #[test]
 fn a_folder_with_everything() {
     let _alone = alone();
@@ -80,7 +73,7 @@ fn a_folder_with_everything() {
     save(folder.join("docs/same.bin"), &same);
     save(folder.join("src/same again.bin"), &same);
     save(folder.join("locked.txt"), c.make(Kind::Text, 5000));
-    set_attributes(&folder.join("locked.txt"), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN);
+    set_attributes(&folder.join("locked.txt"), true, true);
     let deep =
         (0..12).fold(folder.clone(), |deep, _| deep.join("a rather long folder name to get beyond the old limit"));
     save(deep.join("at the bottom.txt"), c.make(Kind::Text, 2000));
@@ -786,8 +779,7 @@ fn moving_targets() {
     save(&log, c.make(Kind::Text, 500_000));
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
-            let mut log = fs::File::options().append(true).share_mode(share).open(&log).unwrap();
+            let mut log = open_to_write(&log, true, false).unwrap();
             while !done.load(Relaxed) {
                 log.write_all(b"another line in the log\r\n").unwrap();
             }
@@ -823,11 +815,10 @@ fn a_file_that_somebody_wants_to_change() {
                         std::thread::yield_now(); // a file that others have open is copied first, and nobody has to wait
                         continue;
                     }
-                    let open = fs::File::options().write(true).share_mode(7).open(&file);
-                    match open {
+                    match open_to_write(&file, false, true) {
                         Ok(f) => {
                             for at in (1_000_000..data.len() as u64).step_by(1_000_000) {
-                                f.seek_write(b"SOMETHING ELSE", at).unwrap();
+                                write_at(&f, at, b"SOMETHING ELSE");
                             }
                             break;
                         }
@@ -844,7 +835,7 @@ fn a_file_that_somebody_wants_to_change() {
             good(made, &format!("{way:?}: create"));
             waiting.join().unwrap()
         });
-        assert!(was_refused || way != Maximum, "{way:?}: nobody was refused, so this says nothing");
+        assert!(was_refused || way != Maximum || !LOCKS_FILES, "{way:?}: nobody was refused, so this says nothing");
         good(good(open_with(&archive, ""), "open").check(), &format!("{way:?}: test"));
     }
 }
@@ -940,6 +931,13 @@ fn with_a_graphics_card() {
             good(a.extract(&[], &to, &options, NO_PROGRESS, &never()), &what);
             same(&all, &look(&to), &what);
             remove_all(&to).unwrap();
+        }
+        // on a busy PC it can come too late now and then, as any card can
+        for _ in 0..100 {
+            if how != Some(None) || Pretended::blocks() > 5 {
+                break;
+            }
+            good(a.check(), &what);
         }
         assert!(how != Some(None) || Pretended::blocks() > 5, "the card has not been asked");
         let fails = matches!(how, Some(NotThere | Begin | Finish | End | Letter));

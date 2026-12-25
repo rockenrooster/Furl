@@ -1,13 +1,9 @@
-//! The library for archives of other kinds that Windows itself has had since 2018: libarchive, as archiveint.dll. It also
-//! serves Explorer and tar.exe. Nothing of it is linked: it is loaded when somebody needs it, always from the system
-//! folder.
-use core::ffi::{c_char, c_int, c_long, c_ulong, c_void};
-use core::ptr::null_mut;
+//! libarchive, the library for archives of other kinds: Windows has had it since 2018, and hardly any Linux is without it. Nothing of it is
+//! linked: it is loaded when somebody needs it.
+use core::ffi::{CStr, c_char, c_int, c_long, c_ulong, c_void};
 use std::sync::OnceLock;
 
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows_sys::core::w;
-
+use crate::base::system::{self, Mode, Wide, from_wide};
 use crate::{Errc, Error, Result};
 
 /// libarchive's own types.
@@ -23,10 +19,7 @@ pub const RETRY: c_int = -10;
 pub const WARN: c_int = -20;
 pub const FATAL: c_int = -30;
 // Kinds of entries.
-pub const KIND_MASK: u32 = 0o170000;
-pub const FILE: u32 = 0o100000;
-pub const FOLDER: u32 = 0o040000;
-pub const LINK: u32 = 0o120000;
+pub use crate::archive::attributes::{A_FILE as FILE, A_FOLDER as FOLDER, A_LINK as LINK, KIND_MASK};
 
 pub type ReadCallback = unsafe extern "C" fn(*mut Handle, *mut c_void, *mut *const c_void) -> i64;
 pub type SeekCallback = unsafe extern "C" fn(*mut Handle, *mut c_void, i64, c_int) -> i64;
@@ -45,18 +38,11 @@ macro_rules! libarchive {
         }
         impl Library {
             unsafe fn load() -> Option<Self> {
-                let module = LoadLibraryExW(w!("archiveint.dll"), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
-                if module.is_null() {
-                    return None;
-                }
+                let library = system::libarchive()?;
+                let name = |s: &'static str| CStr::from_bytes_with_nul(s.as_bytes()).unwrap();
                 Some(Self {
-                    $($support: core::mem::transmute::<windows_sys::Win32::Foundation::FARPROC, Option<Support>>(
-                        GetProcAddress(module, concat!("archive_", stringify!($support), "\0").as_ptr()),
-                    ),)*
-                    $($name: core::mem::transmute::<
-                        unsafe extern "system" fn() -> isize,
-                        unsafe extern "C" fn($($arg),*) $(-> $result)?,
-                    >(GetProcAddress(module, concat!("archive_", stringify!($name), "\0").as_ptr())?),)*
+                    $($support: library.find(name(concat!("archive_", stringify!($support), "\0"))),)*
+                    $($name: library.find(name(concat!("archive_", stringify!($name), "\0")))?,)*
                 })
             }
         }
@@ -91,10 +77,12 @@ libarchive! {
     filter_code(A, c_int) -> c_int;
     error_string(A) -> *const c_char;
     entry_pathname(E) -> *const c_char;
-    entry_pathname_w(E) -> *const u16;
+    entry_pathname_w(E) -> *const Wide;
     entry_hardlink(E) -> *const c_char;
-    entry_hardlink_w(E) -> *const u16;
-    entry_filetype(E) -> u16;
+    entry_hardlink_w(E) -> *const Wide;
+    entry_symlink(E) -> *const c_char;
+    entry_filetype(E) -> Mode;
+    entry_mode(E) -> Mode;
     entry_size(E) -> i64;
     entry_size_is_set(E) -> c_int;
     entry_mtime(E) -> i64;
@@ -119,16 +107,17 @@ libarchive! {
     write_fail(A) -> c_int;
     entry_new() -> E;
     entry_free(E);
-    entry_copy_pathname_w(E, *const u16);
+    entry_copy_pathname_w(E, *const Wide);
+    entry_copy_symlink_w(E, *const Wide);
     entry_set_size(E, i64);
     entry_set_filetype(E, u32);
-    entry_set_perm(E, u16);
+    entry_set_perm(E, Mode);
     entry_set_mtime(E, i64, c_long);
     entry_set_fflags(E, c_ulong, c_ulong);
 }
 
 impl Library {
-    /// An error if this Windows does not have it, or one that is too old.
+    /// An error if this system does not have it, or one that is too old.
     pub fn get() -> Result<&'static Library> {
         // tried once; the library stays loaded
         static LIBRARY: OnceLock<Option<Library>> = OnceLock::new();
@@ -137,13 +126,13 @@ impl Library {
     }
 }
 pub fn no_support() -> Error {
-    Error::new(Errc::Unsupported, "This version of Windows has no support for archives of this kind.", "")
+    Error::new(Errc::Unsupported, system::NO_LIBARCHIVE, "")
 }
 /// What stands at a pointer that the library has returned, which may be null.
 pub unsafe fn text_at<'a>(p: *const c_char) -> Option<&'a [u8]> {
-    (!p.is_null()).then(|| core::ffi::CStr::from_ptr(p).to_bytes())
+    (!p.is_null()).then(|| CStr::from_ptr(p).to_bytes())
 }
-pub unsafe fn wide_at(p: *const u16) -> Option<String> {
+pub unsafe fn wide_at(p: *const Wide) -> Option<String> {
     if p.is_null() {
         return None;
     }
@@ -151,7 +140,7 @@ pub unsafe fn wide_at(p: *const u16) -> Option<String> {
     while *p.add(n) != 0 {
         n += 1;
     }
-    Some(String::from_utf16_lossy(core::slice::from_raw_parts(p, n)))
+    Some(from_wide(core::slice::from_raw_parts(p, n)))
 }
 /// With a zero at the end.
 pub fn c_string(s: &str) -> std::ffi::CString {

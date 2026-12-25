@@ -24,6 +24,7 @@ mod desk;
 mod faults;
 mod formats;
 mod model;
+mod system;
 mod vandal;
 mod versions;
 mod watch;

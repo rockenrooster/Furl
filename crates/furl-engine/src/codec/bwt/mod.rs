@@ -21,12 +21,10 @@ use core::arch::x86_64::*;
 use core::sync::atomic::AtomicU32;
 use core::sync::atomic::Ordering::{Acquire, Release};
 
-use windows_sys::Win32::System::Threading::{INFINITE, WaitOnAddress, WakeByAddressAll};
-
 pub use inverse::{InverseJob, inverse, plausible};
 
-use crate::base::memory;
 use crate::base::pool::cancel_point;
+use crate::base::{memory, system};
 
 pub const MAX_BLOCK: usize = 1 << 24; // 16 MB
 pub const MAX_LANES: usize = 256;
@@ -100,12 +98,12 @@ fn wait_until(variable: &AtomicU32, good: impl Fn(u32) -> bool) {
         if good(value) {
             return;
         }
-        unsafe { WaitOnAddress(variable.as_ptr().cast(), (&raw const value).cast(), 4, INFINITE) };
+        system::sleep_on(variable, value);
     }
 }
 fn tell(variable: &AtomicU32, value: u32) {
     variable.store(value, Release);
-    unsafe { WakeByAddressAll(variable.as_ptr().cast()) };
+    system::wake_all(variable);
 }
 
 /// Tells which piece of the text, if any, begins at a position, without a division.

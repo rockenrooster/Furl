@@ -4,10 +4,18 @@ use std::{env, fs};
 
 fn main() {
     let of = |name: &str| env::var(name).unwrap();
+    let is_app = of("CARGO_PKG_NAME") == "furl-app";
+    if of("CARGO_CFG_TARGET_OS") != "windows" {
+        if is_app {
+            println!(
+                "cargo::error=The app is for Windows only. Name the others: -p furl-engine -p furl-cli -p furl-tests"
+            );
+        }
+        return; // programs have nothing of that kind there
+    }
     let here = PathBuf::from(of("CARGO_MANIFEST_DIR"));
     let root = here.parent().and_then(Path::parent).unwrap();
     let slashes = |p: &Path| p.display().to_string().replace('\\', "/");
-    let is_app = of("CARGO_PKG_NAME") == "furl-app";
     // the same package makes what self-extracting archives begin with, where every byte counts
     let is_extractor = env::var_os("CARGO_FEATURE_EXTRACTOR").is_some();
     let icon = root.join(if is_extractor { "assets/furl-sfx.ico" } else { "assets/furl.ico" });

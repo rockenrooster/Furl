@@ -5,31 +5,31 @@ use super::catalog::{Belongs, Catalog};
 use super::seven_zip::SevenZip;
 use super::volumes::Volumes;
 use super::zip::ZipDirectory;
-use super::{Originals, Receiver, borrowed, windows, zip_archive};
+use super::{Originals, Receiver, borrowed, library, seven_zip, system, zip_archive};
 use crate::archive::contents::{Contents, Kind, Listing, Request};
 use crate::archive::io::File;
 use crate::archive::program::archive_behind;
 use crate::base::{Fault, Res};
-use crate::{Errc, StopToken};
+use crate::{Errc, Error, StopToken};
 
 /// An archive that is not Furl's own.
 pub enum Other {
     Zip(zip_archive::ZipArchive),
-    Windows(windows::WindowsArchive),
+    Library(system::LibraryArchive),
     Borrowed(borrowed::BorrowedArchive),
 }
 impl Other {
     fn kind(&self) -> &dyn Kind {
         match self {
             Other::Zip(a) => a,
-            Other::Windows(a) => a,
+            Other::Library(a) => a,
             Other::Borrowed(a) => a,
         }
     }
     fn catalog(&self) -> &Catalog {
         match self {
             Other::Zip(a) => &a.catalog,
-            Other::Windows(a) => &a.catalog,
+            Other::Library(a) => &a.catalog,
             Other::Borrowed(a) => &a.catalog,
         }
     }
@@ -44,7 +44,7 @@ impl Other {
     pub fn walk(&self, list: &Listing, wanted: &[bool], receiver: &mut dyn Receiver, stop: &StopToken) -> Res {
         match self {
             Other::Zip(_) => Err(Errc::Unsupported.into()),
-            Other::Windows(a) => a.walk(list, wanted, receiver, stop),
+            Other::Library(a) => a.walk(list, wanted, receiver, stop),
             Other::Borrowed(a) => a.walk(list, wanted, receiver, stop),
         }
     }
@@ -53,7 +53,7 @@ impl Other {
         &self, list: &Listing, wanted: &[bool], stop: &StopToken, put: &mut dyn FnMut(&[u8]) -> Res,
     ) -> Res {
         match self {
-            Other::Windows(a) => a.copy_tar(list, wanted, stop, put),
+            Other::Library(a) => a.copy_tar(list, wanted, stop, put),
             _ => Err(Errc::Unsupported.into()),
         }
     }
@@ -100,9 +100,16 @@ pub fn open(path: &Path, password: &str, stop: &StopToken) -> Res<Contents<Other
             done => return done,
         }
     }
-    let why = match windows::open(path, password, stop, no_directory) {
+    if library::Library::get().is_err() && seven.is_none() {
+        // nobody asks for a library because of a file that is no archive
+        let Some(kind) = seven_zip::kind_of(&Volumes::open(path)?) else {
+            return Err(Error::new(Errc::NotAnArchive, "", path).into());
+        };
+        return Err(Error::new(Errc::Unsupported, format!("{kind}: {}", library::no_support().detail), path).into());
+    }
+    let why = match system::open(path, password, stop, no_directory) {
         Err(Fault::Error(e)) => e,
-        done => return Ok(other(done?, Other::Windows)),
+        done => return Ok(other(done?, Other::Library)),
     };
     let perhaps = matches!(why.code, Errc::Corrupt | Errc::Unsupported | Errc::NotAnArchive);
     // of GZIP 7-Zip only knows what the last bytes say, and when they are damaged that can be anything

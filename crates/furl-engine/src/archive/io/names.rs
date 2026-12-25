@@ -1,88 +1,51 @@
-//! Names of files: for the system, for people and in archives.
-use core::ptr::null;
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+//! Names of files: for people and in archives.
+use super::CASE_MATTERS;
 
-use windows_sys::Win32::Globalization::{LCMAP_LOWERCASE, LCMapStringEx};
-
-use crate::base::heap::{self, Roomy};
-
-const BACKSLASH: u16 = b'\\' as u16;
-
-/// For functions of Windows: UTF-16 with a zero at the end.
-pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
-    heap::gather(s.as_ref().encode_wide().chain([0]))
-}
-
-/// Absolute path for functions of Windows, with the prefix that lifts the 260 character limit if it needs that.
-pub fn native(path: &Path) -> Vec<u16> {
-    let absolute = if path.is_absolute() { None } else { std::path::absolute(path).ok() };
-    let mut s = wide(absolute.as_deref().unwrap_or(path));
-    for c in &mut s {
-        if *c == u16::from(b'/') {
-            *c = BACKSLASH;
-        }
+/// Letters that have a small one but stay as they are here, because Windows leaves them alone: its tables are from 2008, and there are a few of which
+/// nobody would find the way back.
+const STAY: [(u16, u16); 21] = [
+    (0x01c5, 0x01c5),
+    (0x01c8, 0x01c8),
+    (0x01cb, 0x01cb),
+    (0x01f2, 0x01f2),
+    (0x037f, 0x037f),
+    (0x03f4, 0x03f4),
+    (0x0524, 0x052e),
+    (0x10c7, 0x10cd),
+    (0x13a0, 0x13f5),
+    (0x1c89, 0x1cbf),
+    (0x1e9e, 0x1e9e),
+    (0x2126, 0x2126),
+    (0x212a, 0x212b),
+    (0x2c2f, 0x2c2f),
+    (0x2c70, 0x2c70),
+    (0x2c7e, 0x2c7f),
+    (0x2ceb, 0x2cf2),
+    (0xa660, 0xa660),
+    (0xa698, 0xa69a),
+    (0xa78d, 0xa78d),
+    (0xa790, 0xa7ff),
+];
+/// In lower case, the same for everyone, whatever their language and system: letter by letter as Windows compares names. The order of files in
+/// an archive depends on it.
+pub fn lower_wide(s: &mut [u16]) {
+    let mut before = 0;
+    for c in s {
+        let large = *c;
+        let small = || {
+            let mut small = char::from_u32(large.into())?.to_lowercase();
+            u16::try_from(u32::from(small.next()?)).ok().filter(|_| small.next().is_none())
+        };
+        *c = match large {
+            0x41..=0x5a => large + 0x20,
+            0..0x80 => large,
+            // of the letters that take two of these only one alphabet has small ones there
+            0xdc00..=0xdc27 if before == 0xd801 => large + 0x28,
+            _ if STAY.iter().any(|(first, last)| (*first..=*last).contains(&large)) => large,
+            _ => small().unwrap_or(large),
+        };
+        before = large;
     }
-    let begins = |x: &[u16], with: &str| x.iter().copied().zip(with.encode_utf16()).filter(|(a, b)| a == b).count();
-    if begins(&s, r"\\?\") == 4 || begins(&s, r"\\.\") == 4 {
-        return s;
-    }
-    let dots = |s: &[u16]| {
-        let is = |a: &[u16], b: &str| a.iter().copied().eq(b.encode_utf16());
-        s.windows(3).any(|x| is(x, r"\..") || is(x, r"\.\"))
-    };
-    if s.len() <= 240 && !dots(&s) {
-        return s;
-    }
-    s.pop();
-    let network = begins(&s, r"\\") == 2;
-    let mut out: Vec<u16> = if network { r"\\?\UNC\" } else { r"\\?\" }.encode_utf16().collect();
-    // the drive, or the server and what it shares
-    let fixed = if network { 2 } else { 1 };
-    let mut parts: Vec<&[u16]> = Vec::new();
-    for (i, part) in s[if network { 2 } else { 0 }..].split(|&c| c == BACKSLASH).enumerate() {
-        let is = |x: &str| part.iter().copied().eq(x.encode_utf16());
-        if i < fixed {
-            parts.add(part);
-        } else if is("..") {
-            if parts.len() > fixed {
-                parts.pop();
-            }
-        } else if !part.is_empty() && !is(".") {
-            parts.add(part);
-        }
-    }
-    for (i, part) in parts.iter().enumerate() {
-        if i != 0 {
-            out.add(BACKSLASH);
-        }
-        out.add_all(part);
-    }
-    if parts.len() <= fixed {
-        out.add(BACKSLASH);
-    }
-    out.add(0);
-    out
-}
-
-/// In lower case, the same for everyone, whatever their language.
-pub fn lower_wide(s: &mut Vec<u16>) {
-    let mut plain = true;
-    for c in s.iter_mut() {
-        if (u16::from(b'A')..=u16::from(b'Z')).contains(c) {
-            *c += 32;
-        }
-        plain &= *c < 128;
-    }
-    if plain {
-        return;
-    }
-    let (from, n) = (s.clone(), s.len() as i32);
-    const INVARIANT: [u16; 1] = [0]; // LOCALE_NAME_INVARIANT
-    let (locale, to) = (INVARIANT.as_ptr(), s.as_mut_ptr());
-    // every letter becomes one letter
-    unsafe { LCMapStringEx(locale, LCMAP_LOWERCASE, from.as_ptr(), n, to, n, null(), null(), 0) };
 }
 pub fn lower(s: &str) -> String {
     if s.is_ascii() {
@@ -92,6 +55,16 @@ pub fn lower(s: &str) -> String {
     lower_wide(&mut wide);
     String::from_utf16_lossy(&wide)
 }
+/// Sorted by this, the names in a folder stand as NTFS has them: capital letters decide.
+pub fn order_in_folder(name: &str) -> (Vec<u16>, Vec<u16>) {
+    let exact: Vec<u16> = name.encode_utf16().collect();
+    let mut folded = exact.clone();
+    lower_wide(&mut folded);
+    for c in folded.iter_mut().filter(|c| (0x61..=0x7a).contains(*c)) {
+        *c -= 0x20;
+    }
+    (folded, exact)
+}
 
 /// Another name for a file when somebody has this one already: "folder/name (2).txt".
 pub fn numbered(path: &str, number: u32) -> String {
@@ -100,10 +73,10 @@ pub fn numbered(path: &str, number: u32) -> String {
     format!("{} ({number}){}", &path[..end], &path[end..])
 }
 
-/// `*` stands for anything, `?` for one letter; case does not matter.
+/// `*` stands for anything, `?` for one letter; case only matters where it does for files.
 pub fn wildcard_match(pattern: &str, name: &str) -> bool {
     let (pattern, name): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
-    let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
+    let same = |a: char, b: char| a == b || (!CASE_MATTERS && a.to_lowercase().eq(b.to_lowercase()));
     let (mut p, mut n, mut star, mut mark) = (0, 0, None, 0);
     while n < name.len() {
         if p < pattern.len() && (pattern[p] == '?' || (pattern[p] != '*' && same(pattern[p], name[n]))) {
@@ -128,22 +101,24 @@ pub fn wildcard_match(pattern: &str, name: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The same that Windows does with every single letter, and with some that take two units.
+    #[cfg(windows)]
     #[test]
-    fn names_for_the_system() {
-        let check = |path: &str, expected: &str| {
-            let s = native(Path::new(path));
-            assert_eq!(String::from_utf16_lossy(&s), format!("{expected}\0"), "{path}");
+    fn letters_as_windows_has_them() {
+        use core::ptr::null;
+        use windows_sys::Win32::Globalization::{LCMAP_LOWERCASE, LCMapStringEx};
+        const INVARIANT: [u16; 1] = [0]; // LOCALE_NAME_INVARIANT
+        let check = |s: &[u16]| {
+            let (mut theirs, mut ours) = ([0; 2], s.to_vec());
+            let (n, to) = (s.len() as i32, theirs.as_mut_ptr());
+            unsafe { LCMapStringEx(INVARIANT.as_ptr(), LCMAP_LOWERCASE, s.as_ptr(), n, to, n, null(), null(), 0) };
+            lower_wide(&mut ours);
+            assert_eq!(theirs[..s.len()], ours, "{s:04x?}");
         };
-        let long = "x".repeat(300);
-        check("C:/a/b.txt", r"C:\a\b.txt");
-        check(r"C:\a\..\b\.\c", r"\\?\C:\b\c");
-        check(r"C:\a\..", r"\\?\C:\");
-        check(r"C:\..\..\a", r"\\?\C:\a");
-        check(&format!("C:/{long}/"), &format!(r"\\?\C:\{long}"));
-        check(&format!(r"\\server\share\{long}\.\b"), &format!(r"\\?\UNC\server\share\{long}\b"));
-        check(r"\\server\share\..\b", r"\\?\UNC\server\share\b");
-        check(r"\\?\C:\a\..\b", r"\\?\C:\a\..\b");
-        assert!(native(Path::new("a")).len() > 3);
+        (1..=0xffff).for_each(|c| check(&[c]));
+        for high in 0xd800..0xd840 {
+            (0xdc00..0xe000).for_each(|low| check(&[high, low]));
+        }
     }
 
     #[test]
@@ -158,14 +133,16 @@ mod tests {
     #[test]
     fn patterns() {
         for (pattern, name, fits) in [
-            ("*.tmp", "a.TMP", true),
+            ("*.tmp", "a.tmp", true),
+            ("*.tmp", "a.TMP", !CASE_MATTERS),
             ("*.tmp", "a.tmp.b", false),
             ("a?c", "abc", true),
             ("a?c", "ac", false),
             ("*", "", true),
             ("", "a", false),
             ("*a*b*", "xxaybz", true),
-            ("ü*", "Übung", true),
+            ("ü*", "übung", true),
+            ("ü*", "Übung", !CASE_MATTERS),
             ("~$*", "~$a.docx", true),
             ("*b", "abab", true),
         ] {

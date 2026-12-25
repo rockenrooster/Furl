@@ -18,11 +18,11 @@ bwt-checks = []
 # What tests need: memory that can be refused (base/memory.rs), encoders that do whatever they are told (lz, quick)
 testing = []
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 # What Vulkan's interface looks like. The library itself comes with the driver of the card.
 ash = { version = "0.38", default-features = false, features = ["std"] }
 
-[dependencies.windows-sys]
+[target.'cfg(windows)'.dependencies.windows-sys]
 workspace = true
 features = [
     "Win32_Foundation",
@@ -43,6 +43,12 @@ features = [
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
 ]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+# What Windows has as a part of the system
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "zeroize"] }
+sha2 = { version = "0.11", default-features = false }
 
 [lints]
 workspace = true
