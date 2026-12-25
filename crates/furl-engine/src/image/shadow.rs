@@ -1,7 +1,8 @@
 //! A shadow copy of a volume: what was on it at one moment, although everybody goes on writing to it. Windows makes one for programs with
 //! administrator rights, and takes it away again when they let go of it or end, however that may happen.
 //!
-//! NOBODY HAS TRIED THIS SO FAR except for the way it is refused without these rights. It follows vsbackup.h of the Windows SDK 10.0.26100, from which
+//! NOBODY HAS TRIED THIS ON A REAL DRIVE SO FAR. Tests have the whole conversation with a stand-in, and see how Windows refuses it without these
+//! rights. It follows vsbackup.h of the Windows SDK 10.0.26100, from which
 //! the numbers of the functions come (Microsoft's compiler, asked where calls through this interface go, says the same), and Microsoft's own sample (vshadow) with "-nw": no program is asked to write down first what it has in
 //! memory, so files are as they would be after a power failure, but with all that was written.
 use core::ffi::c_void;
@@ -13,7 +14,6 @@ use std::thread::JoinHandle;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::core::{GUID, HRESULT, w};
 
-use super::device::Device;
 use crate::archive::io::wide;
 use crate::base::{Fault, Res};
 use crate::{Errc, Error};
@@ -247,8 +247,8 @@ impl Shadow {
         let device = hear.recv().unwrap_or(Err(NOT_SUPPORTED[0])).map_err(failed)?;
         Ok(Self { device, done: Some(done), thread: Some(thread) })
     }
-    pub fn open(&self, drive: &Path) -> Res<Device> {
-        Device::open(&self.device, drive)
+    pub fn device(&self) -> &Path {
+        &self.device
     }
 }
 impl Drop for Shadow {
@@ -278,6 +278,162 @@ fn is_allowed() -> crate::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Something that has the same table of functions as Windows' own object, and writes down who calls it. One of its functions fails.
+    mod stand_in {
+        use super::super::*;
+        use std::cell::{Cell, RefCell};
+
+        thread_local! {
+            pub static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+            pub static FAILS: Cell<&'static str> = const { Cell::new("") };
+        }
+        fn call(name: &'static str, with: String) -> HRESULT {
+            CALLS.with_borrow_mut(|c| c.push(format!("{name}{with}")));
+            if FAILS.get() == name { NO_ROOM } else { 0 }
+        }
+        const COPY: GUID = GUID { data1: 7, data2: 8, data3: 9, data4: [1; 8] };
+        const NAME: &[u16] = &[b'\\' as u16, b'?' as u16, b'5' as u16, 0];
+
+        unsafe extern "system" fn begin(_: This, document: *const u16) -> HRESULT {
+            call("begin", format!(" {}", document.is_null()))
+        }
+        unsafe extern "system" fn context(_: This, what: i32) -> HRESULT {
+            call("context", format!(" {what}"))
+        }
+        unsafe extern "system" fn state(_: This, a: u8, b: u8, kind: i32, c: u8) -> HRESULT {
+            call("state", format!(" {a} {b} {kind} {c}"))
+        }
+        unsafe extern "system" fn set(_: This, id: *mut GUID) -> HRESULT {
+            *id = GUID { data1: 1, ..NOBODY };
+            call("set", String::new())
+        }
+        unsafe extern "system" fn volume(_: This, name: *const u16, by: GUID, id: *mut GUID) -> HRESULT {
+            *id = COPY;
+            let name: Vec<u16> = (0..).map(|i| *name.add(i)).take_while(|c| *c != 0).collect();
+            call("volume", format!(" {} {}", String::from_utf16_lossy(&name), by.data1))
+        }
+        unsafe extern "system" fn make(_: This, going: *mut *mut *const *const c_void) -> HRESULT {
+            static OBJECT: Table = Table::new(&[(2, let_go as *const c_void), (4, wait as _), (5, ask as _)]);
+            *going = OBJECT.object();
+            call("make", String::new())
+        }
+        unsafe extern "system" fn wait(_: This, time: u32) -> HRESULT {
+            call("wait", format!(" {}", time == u32::MAX))
+        }
+        unsafe extern "system" fn ask(_: This, result: *mut HRESULT, _: *mut i32) -> HRESULT {
+            *result = if FAILS.get() == "result" { NOT_SUPPORTED[0] } else { FINISHED };
+            call("ask", String::new())
+        }
+        unsafe extern "system" fn properties(_: This, id: GUID, p: *mut Properties) -> HRESULT {
+            (*p).device = NAME.as_ptr();
+            call("properties", format!(" {}", id.data1))
+        }
+        unsafe extern "system" fn let_go(_: This) -> u32 {
+            call("let go", String::new());
+            0
+        }
+        unsafe extern "system" fn wrong(_: This) -> HRESULT {
+            call("a function that nobody should call", String::new());
+            NOT_SUPPORTED[0]
+        }
+        struct Table(std::sync::OnceLock<(Box<[usize]>, Box<[usize; 1]>)>, &'static [(usize, *const c_void)]);
+        unsafe impl Sync for Table {}
+        impl Table {
+            const fn new(all: &'static [(usize, *const c_void)]) -> Self {
+                Self(std::sync::OnceLock::new(), all)
+            }
+            fn object(&self) -> *mut *const *const c_void {
+                let (_, object) = self.0.get_or_init(|| {
+                    let mut table = vec![wrong as *const c_void as usize; 51].into_boxed_slice();
+                    self.1.iter().for_each(|(i, f)| table[*i] = *f as usize);
+                    let object = Box::new([table.as_ptr() as usize]);
+                    (table, object)
+                });
+                object.as_ptr().cast_mut().cast()
+            }
+        }
+        unsafe extern "system" fn create(object: *mut *mut *const *const c_void) -> HRESULT {
+            static OBJECT: Table = Table::new(&[
+                (2, let_go as *const c_void),
+                (5, begin as _),
+                (6, state as _),
+                (35, context as _),
+                (36, set as _),
+                (37, volume as _),
+                (38, make as _),
+                (42, properties as _),
+            ]);
+            *object = OBJECT.object();
+            call("create", String::new())
+        }
+        unsafe extern "system" fn free(_: *mut Properties) {
+            call("free", String::new());
+        }
+        unsafe extern "system" fn initialize(_: *const c_void, how: u32) -> HRESULT {
+            call("initialize", format!(" {how}"))
+        }
+        unsafe extern "system" fn security(
+            _: *const c_void, n: i32, _: *const c_void, _: *const c_void, a: u32, b: u32, _: *const c_void, c: u32,
+            _: *const c_void,
+        ) -> HRESULT {
+            call("security", format!(" {n} {a} {b} {c}"))
+        }
+        unsafe extern "system" fn uninitialize() {
+            call("uninitialize", String::new());
+        }
+        pub fn functions() -> Functions {
+            Functions { initialize, initialize_security: security, uninitialize, create, free }
+        }
+    }
+
+    #[test]
+    fn the_whole_conversation() {
+        use std::cell::RefCell;
+        let run = |fails: &'static str| {
+            stand_in::FAILS.set(fails);
+            stand_in::CALLS.take();
+            let told = RefCell::new(None);
+            let tell = |r| *told.borrow_mut() = Some(r);
+            // the copy is there until nobody needs it any more
+            let needs = || stand_in::CALLS.with_borrow_mut(|c| c.push("reading".into()));
+            stand_in::functions().run("X:\\", &tell, &needs);
+            (told.into_inner().expect("an answer"), stand_in::CALLS.take())
+        };
+        let (device, calls) = run("");
+        assert_eq!(device, Ok(PathBuf::from("\\?5")));
+        let all = [
+            "initialize 0",
+            "security -1 6 2 64",
+            "create",
+            "begin true",
+            "context 16",
+            "state 1 1 1 0",
+            "set",
+            "volume X:\\ 0",
+            "make",
+            "wait true",
+            "ask",
+            "let go",
+            "properties 7",
+            "free",
+            "reading",
+            "let go",
+            "uninitialize",
+        ];
+        assert_eq!(calls, all);
+        // Whatever fails, nobody reads, and everything is let go of that was there.
+        for fails in ["begin", "context", "state", "set", "volume", "make", "wait", "ask", "result", "properties"] {
+            let (device, calls) = run(fails);
+            let code = if fails == "result" { NOT_SUPPORTED[0] } else { NO_ROOM };
+            assert_eq!(device, Err(code), "{fails}");
+            let count = |name: &str| calls.iter().filter(|c| *c == name).count();
+            let going = matches!(fails, "wait" | "ask" | "result" | "properties");
+            assert_eq!((count("reading"), count("let go")), (0, 1 + usize::from(going)), "{fails}: {calls:?}");
+            assert_eq!(calls.last().unwrap(), "uninitialize", "{fails}");
+        }
+        assert_eq!(run("initialize"), (Err(NO_ROOM), vec!["initialize 0".to_string()]));
+    }
 
     #[test]
     fn needs_rights() {

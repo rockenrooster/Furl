@@ -20,7 +20,7 @@ use crate::base::heap::{self, Roomy};
 use crate::base::pool::{attempt, lock};
 use crate::base::{Fault, Res};
 use crate::*;
-use device::{Aligned, Plain};
+use device::{Aligned, Device, Plain};
 use ntfs::{Ntfs, Used};
 use shadow::Shadow;
 use table::Layout;
@@ -148,28 +148,25 @@ struct Image {
 impl Image {
     /// `source`: a drive ("C:"), or a file with the contents of a disk or a volume.
     fn open(source: &Path) -> Res<(Self, ImageInfo)> {
-        let (disk, shadow): (Arc<dyn Disk>, _) = match volume_of(source) {
-            Some(volume) => {
-                let shadow = Shadow::of(&volume, source)?;
-                (Arc::new(Aligned::new(shadow.open(source)?)), Some(shadow))
-            }
-            None if source.is_dir() => {
-                let why = "An image is made of a drive, or of a file with the contents of a disk. For folders there are snapshots.";
-                return Err(Error::new(Errc::InvalidArgument, why, source).into());
-            }
-            None => {
-                // nobody writes to it while it is being read
-                let file = File::open_still(source)?;
-                if Vhdx::is_one(&file) {
-                    (Arc::new(Vhdx::open(file)?), None)
-                } else {
-                    (Arc::new(Plain::new(file)?), None)
-                }
-            }
-        };
-        let (mut image, about) = Self::of(disk, shadow.is_some())?;
-        image._shadow = shadow;
-        Ok((image, about))
+        if let Some(volume) = volume_of(source) {
+            let shadow = Shadow::of(&volume, source)?;
+            let (mut image, about) = Self::of_device(shadow.device(), source)?;
+            image._shadow = Some(shadow);
+            return Ok((image, about));
+        }
+        if source.is_dir() {
+            let why = "An image is made of a drive, or of a file with the contents of a disk. For folders there are snapshots.";
+            return Err(Error::new(Errc::InvalidArgument, why, source).into());
+        }
+        // nobody writes to it while it is being read
+        let file = File::open_still(source)?;
+        let disk: Arc<dyn Disk> =
+            if Vhdx::is_one(&file) { Arc::new(Vhdx::open(file)?) } else { Arc::new(Plain::new(file)?) };
+        Self::of(disk, false)
+    }
+    /// `device`: what Windows calls a volume that nobody writes to; `drive`: what people call it.
+    fn of_device(device: &Path, drive: &Path) -> Res<(Self, ImageInfo)> {
+        Self::of(Arc::new(Aligned::new(Device::open(device, drive)?)), true)
     }
     /// `volume`: it is one for certain, even if nobody here knows its kind.
     fn of(disk: Arc<dyn Disk>, volume: bool) -> Res<(Self, ImageInfo)> {
@@ -426,6 +423,32 @@ mod tests {
             let path = Path::new(source);
             assert_eq!((volume_of(path).as_deref(), &name_for(path)[..]), (volume, name), "{source}");
         }
+    }
+
+    /// All the way of a drive that is in use, but for the shadow copy itself: a file takes its place. The driver of a volume says how large it is,
+    /// which a file does not, so that NTFS has to.
+    #[test]
+    fn a_volume() {
+        let frozen = concat!(env!("CARGO_MANIFEST_DIR"), "/../furl-tests/tests/images/volumes.furl");
+        let a = crate::open(Path::new(frozen), "", &StopToken::new()).unwrap();
+        let folder = std::env::temp_dir().join(format!("furl-volume-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for (i, e) in a.entries().iter().enumerate().filter(|(_, e)| e.path.ends_with(".img")) {
+            let path = folder.join(&e.path);
+            std::fs::write(&path, a.read(i as u32, u64::MAX).unwrap()).unwrap();
+            let (as_file, about) = Image::open(&path).ok().unwrap();
+            let (as_volume, same) = Image::of_device(&path, Path::new("X:")).ok().unwrap();
+            assert_eq!(about, same);
+            assert!(about.left_out.len() == 3 && about.free > about.size / 4, "{about:?}");
+            assert_eq!(as_file.blocks, as_volume.blocks);
+            // all but the table around it, in which there are random numbers
+            let size = as_file.disk.size() as usize - 2 * MB as usize;
+            let (mut x, mut y) = (vec![1; size], vec![2; size]);
+            as_file.fill(MB, &mut x).unwrap();
+            as_volume.fill(MB, &mut y).unwrap();
+            assert!(x == y && x.iter().any(|b| *b != 0), "{}", e.path);
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
