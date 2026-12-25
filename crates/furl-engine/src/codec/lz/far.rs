@@ -556,7 +556,7 @@ impl FarIndex {
             }
         }
         // the smaller the rows, the more samples; some four thousand of them are a good number for a partition
-        let row = if effort == Effort::Fast { 16 } else { 2 };
+        let row = if effort == Effort::Fast { 4 } else { 2 };
         let partition_bits =
             log2_floor(((stream.len() >> 13) / row) as u32).clamp(MIN_PARTITION_BITS, MAX_PARTITION_BITS);
         type Sampler = unsafe fn(*const u8, usize, &mut Chunk, u32, &mut Scratch);
@@ -582,7 +582,7 @@ impl FarIndex {
             Ok(())
         };
         if effort == Effort::Fast {
-            look(sample::<16, 8>, NEAR_LONG)?;
+            look(sample::<4, 8>, NEAR_LONG)?;
             return Ok(index);
         }
         // The latest place with the same six bytes is the nearest one, that with the same sixteen often better. To look

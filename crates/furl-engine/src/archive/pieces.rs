@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::classify::{
-    CELL, Look, SHAPE_TRIAL, Survey, TRIAL, Trial, TrialSpace, count_words, try_matches, try_middle, try_numbers,
-    try_sorting,
+    CELL, Look, Recurring, SHAPE_TRIAL, Survey, TRIAL, Trial, TrialSpace, count_words, try_matches, try_middle,
+    try_numbers, try_sorting,
 };
 use super::group::{BlockSink, FilePart, Job, Owner, RawBytes, pack_small};
 use super::index::{Block, Codec, Lane, LiveMap, Piece, Repeat};
@@ -226,6 +226,9 @@ pub struct Pieces<'a> {
 pub enum Fate {
     #[default]
     Matched,
+    /// Looks random, but the same values come again all over the group, as in lists of keys and checksums. Only LZ that sees all
+    /// of them makes something of that.
+    Scattered,
     /// Sorted.
     Table,
     /// Pictures and sound.
@@ -353,11 +356,15 @@ impl<'a> Pieces<'a> {
         out
     }
 
+    /// Where neighbouring pieces begin and end in the group.
+    fn place_of(&self, works: &[Work]) -> (u64, u64) {
+        let (Some(first), Some(last)) = (works.first(), works.last()) else { return (0, 0) };
+        let end = self.live.raw_at(last.piece.offset + u64::from(last.piece.size) - 1) + 1;
+        (self.live.raw_at(first.piece.offset), end)
+    }
     /// Whether distant repeats make up more than a few percent of neighbouring pieces.
     fn repeats_much(&self, works: &[Work]) -> bool {
-        let (Some(first), Some(last)) = (works.first(), works.last()) else { return false };
-        let begin = self.live.raw_at(first.piece.offset);
-        let end = self.live.raw_at(last.piece.offset + u64::from(last.piece.size) - 1) + 1;
+        let (begin, end) = self.place_of(works);
         let left = &self.left[self.left.partition_point(|r| r.to + r.size <= begin)..];
         let here = left.iter().take_while(|r| r.to < end);
         let bytes: u64 = here.map(|r| (r.to + r.size).min(end).wrapping_sub(r.to.max(begin))).sum();
@@ -390,8 +397,9 @@ impl<'a> Pieces<'a> {
     /// looked at. Pieces that look like pictures agree on their rows. Sorting is only considered for `least` neighbouring
     /// bytes and more.
     pub fn decide(
-        &self, works: &mut [Work], sample: impl for<'b> Fn(&'b Work, &'b mut Buffer<u8>) -> &'b [u8] + Sync,
-        seen: usize, least: u64, effort: lz::Effort, arenas: &Stock<Arena>, certain: Option<Certain<'_>>,
+        &self, survey: &Survey, works: &mut [Work],
+        sample: impl for<'b> Fn(&'b Work, &'b mut Buffer<u8>) -> &'b [u8] + Sync, seen: usize, least: u64,
+        effort: lz::Effort, arenas: &Stock<Arena>, certain: Option<Certain<'_>>,
     ) -> Res<Vec<Party>> {
         let mut parties: Vec<Party> = Vec::new();
         let mut asked: Vec<usize> = Vec::new();
@@ -436,6 +444,7 @@ impl<'a> Pieces<'a> {
             certain(&parties, works)?;
         }
         let works = &*works;
+        let recurring = Recurring::find(survey, &self.live, self.job.pool)?;
         let middle = |k: usize| {
             let p = &parties[asked[k]];
             &works[(p.first + p.last) / 2]
@@ -524,13 +533,17 @@ impl<'a> Pieces<'a> {
                 _ => Fate::Matched,
             };
             // a sample does not show what repeats at a distance
-            if t.hopeless && !self.repeats_much(own) {
+            let left = t.best() * 100 / t.raw.max(1);
+            let comes_again = if left < 50 || least == NEVER { 0 } else { recurring.percent(self.place_of(own)) };
+            if p.fate != Fate::Samples && comes_again >= if t.hopeless { 5 } else { 25 } {
+                p.fate = Fate::Scattered;
+            } else if t.hopeless && !self.repeats_much(own) {
                 p.fate = if own[0].look == Look::Random { Fate::Stored } else { Fate::Dense };
             } else if effort == lz::Effort::Quick && p.fate == Fate::Matched && t.matched * 10 > t.raw * 9 {
                 // photographs and the like: strong coding takes many times as long and gains a percent at most
                 p.fate = Fate::Dense;
             }
-            p.percent = (t.best() * 100 / t.raw.max(1)) as u8;
+            p.percent = left as u8;
         }
         Ok(parties)
     }

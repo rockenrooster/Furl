@@ -15,13 +15,14 @@ pub enum Kind {
     Dense,
     Wide,
     Foreign,
+    Keys,
     Packed,
     Mixed,
 }
 impl Kind {
-    pub const ALL: [Kind; 14] = {
+    pub const ALL: [Kind; 15] = {
         use Kind::*;
-        [Zeros, Random, Text, Code, Table, Program, Repeats, Sound, Picture, Dense, Wide, Foreign, Packed, Mixed]
+        [Zeros, Random, Text, Code, Table, Program, Repeats, Sound, Picture, Dense, Wide, Foreign, Keys, Packed, Mixed]
     };
 }
 
@@ -167,6 +168,21 @@ impl Content {
                         self.word().bytes().map(|c| char::from_u32(0x430 + u32::from(c - b'a')).unwrap()).collect();
                     b.extend_from_slice(word.as_bytes());
                     b.extend_from_slice(if self.rng.one_in(11) { b".\n" } else { b" " });
+                }
+            }
+            // values that look random and come again and again, sometimes with a number beside them
+            Kind::Keys => {
+                let (width, number) = (*self.rng.pick(&[8, 12, 16, 20, 32]), self.rng.one_in(3));
+                let values = self.make(Kind::Random, width * (1 + n / width / 8));
+                for i in 0u32.. {
+                    if b.len() >= n {
+                        break;
+                    }
+                    let at = self.rng.below(values.len() / width) * width;
+                    b.extend_from_slice(&values[at..at + width]);
+                    if number {
+                        b.extend_from_slice(&i.to_le_bytes());
+                    }
                 }
             }
             // streams of DEFLATE as in ZIP files, pictures and the like, and some bytes in between

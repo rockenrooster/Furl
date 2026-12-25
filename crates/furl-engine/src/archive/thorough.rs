@@ -3,7 +3,7 @@
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use super::classify::{CELL, Look, Survey, TrialSpace, try_middle};
+use super::classify::{CELL, Look, Survey, TrialSpace, try_text};
 use super::direct::encode_dense;
 use super::group::{Owner, RawBytes};
 use super::index::{Block, CODE, Codec, Lane, NARROW, Piece, REPEATS, REVERSED, WORDS};
@@ -46,8 +46,9 @@ struct Tuning {
     text_repeat: u32,
     table_repeat: u32,
     effort: lz::Effort,
-    /// How much of a piece of text is tried in different ways.
+    /// How much of a piece of text is tried in different ways, and from how many places that comes. If it is one, that is the middle.
     text_trial: usize,
+    trial_parts: usize,
 }
 const MAXIMUM: Tuning = Tuning {
     text_block: 16 * M,
@@ -60,7 +61,8 @@ const MAXIMUM: Tuning = Tuning {
     text_repeat: 192,
     table_repeat: 64,
     effort: lz::Effort::Thorough,
-    text_trial: 2 * M,
+    text_trial: M / 2,
+    trial_parts: 16,
 };
 /// For the standard level, when time is not what counts most.
 const STANDARD: Tuning = Tuning {
@@ -75,7 +77,27 @@ const STANDARD: Tuning = Tuning {
     table_repeat: 64,
     effort: lz::Effort::Normal,
     text_trial: 128 * 1024,
+    trial_parts: 1,
 };
+
+/// For values that come again all over the group, if there is nothing else to be found: then a quick search will do.
+const SCATTERED: Tuning = Tuning { least_lz_block: M / 2, lz_block: M, effort: lz::Effort::Fast, ..STANDARD };
+
+/// What becomes of `now`, when a quarter of the data had `less`, if there is 2^(more / 16) times as much of it: the same factor again for
+/// every four times as much. Square roots are exact, unlike powers, so that all machines come to the same result.
+fn follow_trend(now: f32, less: f32, more: u32) -> f32 {
+    let (mut x, mut factor) = (now, now / less);
+    for _ in 0..more / 32 {
+        x *= factor;
+    }
+    for bit in (0..5).rev() {
+        factor = factor.sqrt();
+        if more >> bit & 1 != 0 {
+            x *= factor;
+        }
+    }
+    x
+}
 
 #[derive(Default)]
 struct FilterSpace {
@@ -384,25 +406,28 @@ impl<'a> Coder<'a> {
         ways
     }
 
-    /// Judges by a sample from the middle of the piece. Both ways make more of more data, but not to the same degree. Where
-    /// that leads to shows when a quarter of the sample is tried as well: for some data a small sample makes both look
-    /// alike, and yet sorting is ahead by a third in the end.
+    /// Judges by samples of the piece. Both ways make more of more data, but not to the same degree. Where that leads to shows
+    /// when a quarter as much is tried as well: for some data a small sample makes both look alike, and yet sorting is ahead
+    /// by a third in the end.
     fn guess(&self, w: &Work) -> Price {
-        let data = w.data();
-        let per_byte = |most| {
-            let x = try_middle(data, most, None, self.t.effort, &mut self.trial_space.take());
-            let raw = x.raw.max(1) as f32;
-            Price { sorted: x.sorted as f32 / raw, matched: x.matched as f32 / raw }
+        let (data, trial, parts) = (w.data(), self.t.text_trial, self.t.trial_parts);
+        let mut space = self.trial_space.take();
+        let mut per_byte = |size| try_text(data, size, parts, self.t.effort, &mut space);
+        let mut price = per_byte(trial);
+        // Samples from everywhere tell about the whole piece, and one from the middle about its surroundings.
+        let more = match parts {
+            1 if trial * 2 < data.len() => 32,
+            1 => 0,
+            _ => lz::log2_16(data.len() as u32).saturating_sub(lz::log2_16(trial as u32)),
         };
-        let mut price = per_byte(self.t.text_trial);
-        if self.t.text_trial * 2 < data.len() {
-            let before = per_byte(self.t.text_trial / 4);
-            price.sorted *= price.sorted / before.sorted;
-            price.matched *= price.matched / before.matched;
+        if more != 0 {
+            for (x, less) in price.iter_mut().zip(per_byte(trial / 4)) {
+                *x = follow_trend(*x, less, more);
+            }
         }
         let size = data.len() as f32;
         let handicap = if w.look == Look::Prose { LZ_HANDICAP_IN_PROSE } else { LZ_HANDICAP };
-        Price { sorted: price.sorted * size, matched: price.matched * size * handicap }
+        Price { sorted: price[0] * size, matched: price[1] * size * handicap }
     }
 
     fn text_lane(&self, mut works: Vec<Work>, words: &Dictionary) -> Res {
@@ -437,7 +462,7 @@ impl<'a> Coder<'a> {
             if by_matches { &mut matched } else { &mut sorted }.add(w);
         }
         std::thread::scope(|scope| {
-            let aside = Aside::new(scope, || self.lz_stream(matched, Lane::Text))?;
+            let aside = Aside::new(scope, || self.lz_stream(matched, Lane::Text, Slot::MatchedText))?;
             self.sort_all(sorted, Lane::Text).and(aside.get())
         })
     }
@@ -461,19 +486,19 @@ impl<'a> Coder<'a> {
             w.piece.transform |= CODE;
             Ok(())
         })?;
-        self.lz_stream(works, Lane::Code)
+        self.lz_stream(works, Lane::Code, Slot::Code)
     }
 
-    /// Codes the transformed pieces with LZ. Together they form one stream whose blocks may refer to all of it.
-    fn lz_stream(&self, mut works: Vec<Work>, lane: Lane) -> Res {
+    /// Codes the transformed pieces with LZ. Together they form one stream whose blocks may refer to all of it. Pieces that nobody has
+    /// opened yet come as they are.
+    fn lz_stream(&self, mut works: Vec<Work>, lane: Lane, slot: Slot) -> Res {
         let (job, sequence) = (&self.p.job, self.p.sequence);
-        let slot = if lane == Lane::Text { Slot::MatchedText } else { Slot::Code };
         if works.is_empty() {
             return sequence.expect(slot, 0);
         }
         let mut starts = vec![0];
         for w in &mut works {
-            let size = w.data().len();
+            let size = if matches!(w.data, Bytes::Nowhere) { w.piece.size as usize } else { w.data().len() };
             w.piece.coded = size as u32;
             starts.add(starts.last().unwrap() + size);
         }
@@ -482,6 +507,10 @@ impl<'a> Coder<'a> {
         stream.clear_slack();
         let parts = Apart::new(&mut stream);
         job.pool.each_of(&mut works, Priority::Urgent, |i, w| {
+            if matches!(w.data, Bytes::Nowhere) {
+                job.check()?;
+                self.open(w);
+            }
             unsafe { parts.part(starts[i], starts[i + 1] - starts[i]) }.copy_from_slice(w.data());
             w.release();
             Ok(())
@@ -588,7 +617,7 @@ impl<'a> Coder<'a> {
     // ---- everything together
 
     /// Finds the right lane for each piece.
-    fn sort_out_binary(&self, mut works: Vec<Work>) -> Res<Binaries> {
+    fn sort_out_binary(&self, mut works: Vec<Work>, survey: &Survey) -> Res<Binaries> {
         let p = self.p;
         p.job.pool.each_of(&mut works, Priority::Urgent, |_, w| {
             self.open(w);
@@ -607,7 +636,8 @@ impl<'a> Coder<'a> {
         })?;
         let arenas = Stock::new();
         arenas.expect(works.len());
-        let parties = p.decide(&mut works, |w, _| w.data(), usize::MAX, 2 * CELL, self.t.effort, &arenas, None)?;
+        let whole = usize::MAX;
+        let parties = p.decide(survey, &mut works, |w, _| w.data(), whole, 2 * CELL, self.t.effort, &arenas, None)?;
         let mut out = Binaries::default();
         for x in parties {
             let to = match x.fate {
@@ -615,11 +645,11 @@ impl<'a> Coder<'a> {
                 Fate::Dense => &mut out.dense,
                 Fate::Samples => &mut out.samples,
                 Fate::Table => &mut out.tables,
-                Fate::Matched => &mut out.codes,
+                Fate::Matched | Fate::Scattered => &mut out.codes,
             };
             for w in &mut works[x.first..x.last] {
                 w.percent = x.percent;
-                if x.fate != Fate::Matched {
+                if !matches!(x.fate, Fate::Matched | Fate::Scattered) {
                     w.regions.clear();
                 }
                 to.add(core::mem::take(w));
@@ -693,7 +723,7 @@ impl<'a> Coder<'a> {
             // each lane is a chain of parallel steps; their own threads only wait
             let a = Aside::new(scope, || self.text_lane(texts, words))?;
             let b = Aside::new(scope, move || {
-                let sorts = self.sort_out_binary(others)?;
+                let sorts = self.sort_out_binary(others, survey)?;
                 let mut owner = Some(owner);
                 if sorts.dense.is_empty() {
                     owner = None;
@@ -748,4 +778,29 @@ pub fn encode_thoroughly(
 /// threads would have something to do anyway if every block was a task of its own; here they share the steps of each.
 pub fn encode_little_text(p: &Pieces, works: Vec<Work>, words: &Dictionary, bring: Bring) -> Res {
     Coder::new(p, &STANDARD, false, Some(bring)).text_lane(works, words)
+}
+/// Values that come again all over the group, see `Fate::Scattered`.
+pub fn encode_scattered(p: &Pieces, works: Vec<Work>, slot: Slot, bring: Bring) -> Res {
+    let nothing_else = works.iter().all(|w| w.percent >= 90);
+    Coder::new(p, if nothing_else { &SCATTERED } else { &STANDARD }, false, Some(bring)).lz_stream(
+        works,
+        Lane::Code,
+        slot,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trends_go_on() {
+        let near = |a: f32, b: f32| assert!((a / b - 1.0).abs() < 1e-5, "{a} instead of {b}");
+        // no more than there was, half as much again for twice as much, and so on
+        for (more, expected) in [(0, 0.2), (16, 0.1), (32, 0.05), (48, 0.025), (64, 0.0125), (8, 0.2 / 2f32.sqrt())] {
+            near(follow_trend(0.2, 0.8, more), expected);
+        }
+        near(follow_trend(0.5, 0.5, 21), 0.5);
+        near(follow_trend(0.3, 0.2, 10), 0.3 * 1.5f32.powf(10.0 / 32.0));
+    }
 }
