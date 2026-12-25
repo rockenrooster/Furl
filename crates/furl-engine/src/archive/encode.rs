@@ -62,6 +62,7 @@ pub fn encode_group(
             None => Repeats::default(),
         };
         if !photos.is_empty() {
+            photos::leave_to_copies(&mut photos, &mut found, files);
             photos::keep_whole(&mut found.taken, &photos);
         }
         if !closed.is_empty() {

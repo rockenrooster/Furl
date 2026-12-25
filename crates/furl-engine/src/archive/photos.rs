@@ -3,8 +3,9 @@
 use core::arch::x86_64::*;
 use std::sync::Arc;
 
-use super::group::{FilePart, Job, RawBytes};
+use super::group::{FilePart, Job, RawBytes, Repeats};
 use super::index::Repeat;
+use super::repeats::keep_in_step;
 use crate::base::heap::{self, Roomy};
 use crate::base::pool::Priority;
 use crate::base::{Res, load, trace};
@@ -29,7 +30,8 @@ impl Photo {
 }
 
 /// Less than this is not worth the trouble.
-const LEAST: usize = 256;
+const LEAST: usize = 1024;
+const LEAST_COPY: u64 = 64;
 /// Parts and blocks have about so many bytes: less if there is little to do, so that many threads can take part. Each begins with models
 /// that know nothing: with 256 KB instead of all of a picture they get 1.3 % larger, with 600 KB 0.5 %.
 const LEAST_PART: u64 = 256 << 10;
@@ -152,6 +154,53 @@ pub fn find(raw: RawBytes, files: &[FilePart], job: &Job) -> Res<Vec<Photo>> {
     Ok(out)
 }
 
+/// Leaves the photos to copies that have much in common with something before them, like another version of the same picture: copies save more there
+/// than models do. Also those copies are taken that were left to other lanes, because what they come from may be a photo, which no lane sees.
+pub fn leave_to_copies(photos: &mut Vec<Photo>, found: &mut Repeats, files: &[FilePart]) {
+    let mut more: Vec<Repeat> = Vec::new();
+    let Repeats { taken, left } = &*found;
+    photos.retain(|x| {
+        // the parts of copies that lie in [a, b)
+        let within = |list: &'_ [Repeat], a: u64, b: u64| -> Vec<Repeat> {
+            let first = list.partition_point(|c| c.end() <= a);
+            let mut out: Vec<Repeat> = Vec::new();
+            let mut at = a;
+            for c in list[first..].iter().take_while(|c| c.to < b) {
+                let (to, end) = (c.to.max(at), c.end().min(b));
+                if end >= to + LEAST_COPY {
+                    out.add(Repeat { to, from: c.from + (to - c.to) as i64, size: end - to });
+                    at = end;
+                }
+            }
+            out
+        };
+        let own = within(taken, x.at, x.end());
+        if own.first().is_some_and(|c| c.size == x.size) {
+            return true; // it is a copy as a whole
+        }
+        let begin = more.len();
+        let mut at = x.at;
+        for next in own.iter().map(|c| (c.to, c.end())).chain([(x.end(), x.end())]) {
+            more.add_each(within(left, at, next.0));
+            at = next.1;
+        }
+        let new = &more[begin..];
+        let copied: u64 = own.iter().chain(new).map(|c| c.size).sum();
+        let count = (own.len() + new.len()) as u64;
+        // models leave about 80 percent of a photo, and others next to nothing less than what no copy fills
+        let stays = (x.size - copied) * 97 + count * 1200 >= x.size * 80;
+        if stays {
+            more.truncate(begin);
+        }
+        stays
+    });
+    if !more.is_empty() {
+        found.taken.add_all(&more);
+        found.taken.sort_unstable_by_key(|c| c.to);
+        keep_in_step(&mut found.taken, files);
+    }
+}
+
 /// Copies may take a part as a whole, but nothing of it: it could not be coded then. Both lists are sorted.
 pub fn keep_whole(copies: &mut Vec<Repeat>, photos: &[Photo]) {
     let mut out: Vec<Repeat> = heap::list(copies.len());
@@ -178,7 +227,7 @@ pub fn keep_whole(copies: &mut Vec<Repeat>, photos: &[Photo]) {
         }
     }
     // crumbs cost more than they save
-    out.retain(|c| c.size >= 64);
+    out.retain(|c| c.size >= LEAST_COPY);
     *copies = out;
 }
 
@@ -200,6 +249,35 @@ mod tests {
             }
             assert_eq!(found, [0, 31, 63, 100, 197], "in steps of {step}");
         }
+    }
+    #[test]
+    fn copies_or_models() {
+        let photo = |at, size| Photo { at, size, head: Default::default(), part: Default::default(), scans: None };
+        let copy = |(to, size): (u64, u64)| Repeat { to, from: to as i64 - 50_000, size };
+        // which photos stay, and all copies afterwards
+        let after = |taken: &[(u64, u64)], left: &[(u64, u64)]| {
+            let mut photos = vec![photo(60_000, 10_000), photo(70_000, 10_000)];
+            let list = |x: &[(u64, u64)]| x.iter().copied().map(copy).collect::<Vec<_>>();
+            let mut found = Repeats { taken: list(taken), left: list(left) };
+            leave_to_copies(&mut photos, &mut found, &[]);
+            assert!(found.taken.iter().all(|c| c.from == c.to as i64 - 50_000));
+            let copies: Vec<_> = found.taken.iter().map(|c| (c.to, c.size)).collect();
+            (photos.iter().map(|x| x.at).collect::<Vec<_>>(), copies)
+        };
+        // a little, and much; from beyond both ends of the photo
+        assert_eq!(after(&[], &[(61_000, 1000)]), (vec![60_000, 70_000], vec![]));
+        assert_eq!(after(&[], &[(61_000, 6000)]), (vec![70_000], vec![(61_000, 6000)]));
+        assert_eq!(after(&[], &[(55_000, 40_000)]), (vec![], vec![(60_000, 10_000), (70_000, 10_000)]));
+        // what is taken already stays as it is, and only what is between is new
+        assert_eq!(after(&[(61_000, 4000)], &[]), (vec![70_000], vec![(61_000, 4000)]));
+        assert_eq!(
+            after(&[(62_000, 1000), (64_000, 1000)], &[(60_000, 9000)]),
+            (vec![70_000], vec![(60_000, 2000), (62_000, 1000), (63_000, 1000), (64_000, 1000), (65_000, 4000)])
+        );
+        // as a whole
+        assert_eq!(after(&[(59_000, 11_500)], &[]), (vec![60_000, 70_000], vec![(59_000, 11_500)]));
+        // what follows stays in step
+        assert_eq!(after(&[], &[(61_001, 6003)]), (vec![70_000], vec![(61_001, 6000)]));
     }
     #[test]
     fn photos_stay_whole() {

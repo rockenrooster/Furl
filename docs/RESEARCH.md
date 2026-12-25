@@ -214,6 +214,10 @@ the heads of the files.
 - **Progressive pictures.** All 89 were written exactly as libjpeg does it: runs of ended blocks as long as possible, and nothing else has to be remembered.
 - **In step.** Silesia has four small JPEG pictures inside of `mozilla`. Taking them out made the archive 1.4 % larger at first, because all numbers of 16 bits behind them moved by an odd
   number of bytes. With other bytes behind a picture that fill it up to a multiple of 16 nothing is lost.
+- **Pictures that are nearly copies.** `go` has 26 small variants of the same few pictures. No lane sees a photo, so whatever repeats one was stored twice, and the archive grew: `go`
+  by 12,280 bytes (0.06 %), `go.tar` by 26,263 (0.13 %). The search for repeats knows all of these places already, also those that it leaves to LZ. A photo of which copies fill more than about a fifth
+  is left to them now, and the copies are taken: `go` -15,008 bytes against no models for photos at all, `go.tar` -14,160, and `photos2` 74 KB smaller than before. Photos of less than 1 KB are
+  left alone; with 3 KB as the limit `go` and `py` lose some kilobytes, with 256 bytes `silesia.tar`.
 - **What slows it down.** 350 ns for a block of 2.5 bytes, one third of it in models that are not in the first cache. Four times the memory for the rows above, or half of it, made no
   difference; to swap 16 KB for every unit made it a third slower.
 
