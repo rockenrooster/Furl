@@ -88,6 +88,10 @@ are found as copies or packed like anything else; the packed bytes become holes 
 was wrong. `opened::find` follows the streams and decides, `Found::open` takes the notes. A group has two sizes then: `raw_size` is what belongs to files, `whole()` all it has in memory; `start` counts the first, `held` the second, and far copies
 count in `held`. For files of made-up packers in tests there are `Kind::Packed`, `Packer` and `Wrap`.
 
+**Photographs** (`photos.rs`, `codec/jpeg`). `-3` looks for JPEG pictures, also inside of other files, and undoes their Huffman code. `jpeg::find` cuts a scan into parts of some rows that can be made again by themselves; each is a
+piece of the lane for photos. `jpeg::encode` makes every part again while it codes it and compares: a block that does not come out the same is stored as it is. `bits.rs` reads and writes the code, `head.rs` has the tables, `scans.rs` pictures that come in several scans
+(progressive ones), `model.rs` the kernel. Pictures for tests come from `furl_tests::Camera`.
+
 **Unpacking** (`read.rs`, `decode.rs`): blocks are read when their turn comes. If a group lies inside one big file the
 results go straight into a mapping of it; one thread touches its pages ahead of the others, and finished parts are let go of while
 others are still in work (`Needed`). Otherwise data goes to its file as soon as it is there. The order of work is up to an `Agenda`
@@ -136,6 +140,8 @@ works for everybody who uses the PC. All it wants to have done in Explorer or to
   need not open new ones, so archives always have the latest version of the format. Whoever changes what a codec expects of its data does that for the latest `Vintage`
   (`index.rs`) alone. Once a released version has made archives with that one, it takes another.
 - Notes only make sense together with exactly the guesses of `foresight.rs`: never change what a manner in `MANNERS` does, nor their order. `frozen_notes` finds out. New ones come at the end. Nobody copies from bytes that are made again, not even other groups (`Batch::sort_out`, `Index::parse`), as they come into being last.
+- A photo is taken only if it can be written in one way: what `Reading` and `BitReader` accept has to be what `Writing` and `BitWriter` make of it. Whoever teaches one of them something teaches the other.
+- What goes to a lane of its own from the middle of other data leaves a gap of a multiple of 16 bytes (`Part::more`), so that the numbers behind it stay in step with those before.
 - A file that has lost a part must never pass for complete. `Source::is_complete` compares what has been read of it with what should have been, at every
   part and in the end, and ends the job if there is no known reason. Whoever brings contents into a group in a new way has to count them there.
 - Fingerprints stand for contents that nobody can compare any more. Pieces are only remembered if their bytes really go into the archive. Whatever

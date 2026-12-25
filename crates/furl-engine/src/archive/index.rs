@@ -10,7 +10,7 @@ use crate::Level;
 use crate::base::Buffer;
 use crate::base::bytes::{ByteReader, ByteWriter};
 use crate::base::heap::{self, Roomy};
-use crate::codec::{bwt, lz, quick, replay, samples};
+use crate::codec::{bwt, jpeg, lz, quick, replay, samples};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 #[repr(u8)]
@@ -41,10 +41,12 @@ pub enum Codec {
     Samples,
     /// Quick LZ; every block stands alone.
     Quick,
+    /// Parts of JPEG pictures, each a piece. From the latest version on.
+    Photos,
 }
 impl Codec {
-    pub const ALL: [Codec; 6] =
-        [Codec::Stored, Codec::Sorted, Codec::Lz, Codec::Dictionary, Codec::Samples, Codec::Quick];
+    pub const ALL: [Codec; 7] =
+        [Codec::Stored, Codec::Sorted, Codec::Lz, Codec::Dictionary, Codec::Samples, Codec::Quick, Codec::Photos];
 }
 
 // Transforms of a piece. When encoding, text is first made narrow, then its words are replaced, then repeats are removed;
@@ -662,6 +664,7 @@ impl Index {
                     Codec::Stored => content == b.size as usize,
                     Codec::Dictionary => true,
                     Codec::Samples => b.pieces.len() == 1 && content != 0 && content <= samples::MAX_BLOCK,
+                    Codec::Photos => version >= LATEST_VERSION && content <= jpeg::MAX_BLOCK,
                 })?;
             }
             check(dictionaries <= 1)?;

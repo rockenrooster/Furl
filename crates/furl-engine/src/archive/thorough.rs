@@ -7,6 +7,7 @@ use super::classify::{CELL, Look, Survey, TrialSpace, try_middle};
 use super::direct::encode_dense;
 use super::group::{Owner, RawBytes};
 use super::index::{Block, CODE, Codec, Lane, NARROW, Piece, REPEATS, REVERSED, WORDS};
+use super::photos::{Photo, size_of_parts};
 use super::pieces::*;
 use crate::Level;
 use crate::base::aside::Aside;
@@ -18,7 +19,7 @@ use crate::base::pool::Priority;
 use crate::base::{Apart, Buffer, Res, SLACK, trace};
 use crate::codec::text::words::Dictionary;
 use crate::codec::text::{lzp, wide};
-use crate::codec::{bwt, exe, lz, runs, samples};
+use crate::codec::{bwt, exe, jpeg, lz, runs, samples};
 
 // How text is divided between sorting and LZ. A sample does not show what a block of several megabytes does for sorting,
 // nor what LZ finds farther away. In prose the first counts more, elsewhere the second.
@@ -585,6 +586,56 @@ impl<'a> Coder<'a> {
         })
     }
 
+    /// Photographs. Small ones share a block, so that the later ones find models that have learned something.
+    fn photos_lane(&self, owner: Arc<Owner>) -> Res {
+        let (p, photos) = (self.p, self.p.photos);
+        let most = size_of_parts(photos.iter().map(|x| x.size).sum());
+        let (mut borders, mut size) = (vec![0], 0);
+        for (i, x) in photos.iter().enumerate() {
+            if size != 0 && size + x.size > most {
+                borders.add(i);
+                size = 0;
+            }
+            size += x.size;
+        }
+        if size != 0 {
+            borders.add(photos.len());
+        }
+        let n = borders.len() - 1;
+        p.sequence.expect(Slot::Photos, n)?;
+        let space: Stock<jpeg::Workspace> = Stock::new();
+        space.expect(n);
+        p.job.pool.each(n, Priority::High, |b| {
+            p.job.check()?;
+            let _span = trace::span("photos");
+            let own = &photos[borders[b]..borders[b + 1]];
+            // `owner` keeps them until all are done
+            let bytes = |x: &Photo| unsafe { p.raw.part(x.at as usize, x.size as usize) };
+            let parts: Vec<jpeg::Piece> = heap::gather(own.iter().map(|x| jpeg::Piece {
+                head: &x.head,
+                part: x.part,
+                scans: x.scans.as_deref(),
+                bytes: bytes(x),
+            }));
+            let coded = unsafe { jpeg::encode(&parts, &mut space.take()) };
+            let pieces: Vec<Piece> = heap::gather(own.iter().map(|x| {
+                let size = x.size as u32;
+                Piece { offset: p.live.live_at(x.at), size, coded: size, ..Default::default() }
+            }));
+            let bytes = own.iter().map(|x| x.size).sum::<u64>();
+            // something in there may turn out not to be as the standard wants it
+            let (codec, lane, payload) = match coded.filter(|x| (x.len() as u64) < bytes) {
+                Some(x) => (Codec::Photos, Lane::Samples, Buffer::copy_of(&x)),
+                None => (Codec::Stored, Lane::Stored, joined(&heap::gather(parts.iter().map(|x| x.bytes)))),
+            };
+            let block = Pieces::finish(codec, lane, pieces, &payload);
+            p.job.done(bytes);
+            p.sequence.put(Slot::Photos, b, block, payload)
+        })?;
+        drop(owner);
+        Ok(())
+    }
+
     // ---- everything together
 
     /// Finds the right lane for each piece.
@@ -692,6 +743,8 @@ impl<'a> Coder<'a> {
         std::thread::scope(|scope| {
             // each lane is a chain of parallel steps; their own threads only wait
             let a = Aside::new(scope, || self.text_lane(texts, words))?;
+            let kept = owner.clone();
+            let photos = Aside::new(scope, move || self.photos_lane(kept))?;
             let b = Aside::new(scope, move || {
                 let sorts = self.sort_out_binary(others)?;
                 let mut owner = Some(owner);
@@ -711,7 +764,7 @@ impl<'a> Coder<'a> {
                 })
             })?;
             let dictionary = put_dictionary(words, p.sequence);
-            a.get().and(b.get()).and(dictionary)
+            a.get().and(b.get()).and(photos.get()).and(dictionary)
         })
     }
 }

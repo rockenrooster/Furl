@@ -20,6 +20,7 @@ pub mod index;
 pub mod io;
 pub mod opened;
 pub mod other;
+pub mod photos;
 pub mod pieces;
 pub mod program;
 pub mod progress;

@@ -16,7 +16,7 @@ use crate::base::pool::{Priority, attempt, lock};
 use crate::base::{Buffer, Fault, Handed, Res, SLACK, trace};
 use crate::codec::text::words::Dictionary;
 use crate::codec::text::{lzp, wide};
-use crate::codec::{bwt, exe, lz, quick, replay, runs, samples};
+use crate::codec::{bwt, exe, jpeg, lz, quick, replay, runs, samples};
 
 /// A part of a group that somebody wants.
 #[derive(Clone, Copy, Debug)]
@@ -109,6 +109,7 @@ pub fn decode_group(group: &Group, wanted: &[Stretch], ends: Ends, job: Job, cha
         everything: wanted.is_empty(),
         words: OnceLock::new(),
         samples_space: Stock::new(),
+        photos_space: Stock::new(),
         sort_space: Stock::new(),
     };
     let copies = Copies::of(group, if d.everything { None } else { Some(&mut d.wanted) });
@@ -197,6 +198,7 @@ struct Decoder<'a> {
     everything: bool,
     words: OnceLock<Res<Dictionary>>,
     samples_space: Stock<samples::Workspace>,
+    photos_space: Stock<jpeg::Workspace>,
     sort_space: Stock<bwt::Workspace>,
 }
 fn good(b: bool) -> Res {
@@ -383,6 +385,31 @@ impl Decoder<'_> {
         })
     }
 
+    /// One part after the other, because the models learn from all of them. What nobody wants goes aside.
+    fn restore_photos(&self, index: usize) -> Res {
+        let data = self.checked(index)?;
+        let pieces = &self.group.blocks[index].pieces;
+        let _span = trace::span("photos");
+        let mut space = self.photos_space.take();
+        PerThread::with(&SPACE, |own| {
+            let aside = &mut own.room.aside;
+            // the payload stays until all is done
+            let made = unsafe { jpeg::Decoder::new(&data, pieces.len(), &mut space) };
+            let mut photos = made.ok_or(Fault::Damaged)?;
+            let last = pieces.iter().rposition(|p| self.needed(p)).map_or(0, |i| i + 1);
+            for p in &pieces[..last] {
+                self.job.check()?;
+                if self.needed(p) {
+                    self.restore(p, aside, |to| good(photos.next(to)))?;
+                } else {
+                    aside.resize(p.size as usize);
+                    good(photos.next(aside))?;
+                }
+            }
+            good(last != pieces.len() || photos.is_done())
+        })
+    }
+
     fn restore_stored(&self, index: usize) -> Res {
         let data = self.checked(index)?;
         let mut rest = &data[..];
@@ -458,6 +485,7 @@ impl Decoder<'_> {
         match self.group.blocks[index].codec {
             Codec::Samples => self.restore_samples(index),
             Codec::Quick => self.restore_quick(index),
+            Codec::Photos => self.restore_photos(index),
             _ => self.restore_stored(index),
         }
     }
@@ -643,21 +671,28 @@ impl Decoder<'_> {
         }
         let cost_of = |b: &Block| {
             let size = u64::from(b.size);
-            (if b.codec == Codec::Stored { size / 32 } else { size }) + b.content() / 64
+            let coded = match b.codec {
+                Codec::Stored => size / 32,
+                Codec::Photos => size * 10,
+                _ => size,
+            };
+            coded + b.content() / 64
         };
         for k in 0..code.order.len() {
             tasks.add((if chained { u64::MAX } else { cost_of(code.block(k)) }, Task::Code(k)));
         }
         tasks.add_each((0..text.order.len()).map(|k| (u64::MAX, Task::Text(k)))); // only made in chains
-        let mut samples_blocks = 0;
+        let (mut samples_blocks, mut photos_blocks) = (0, 0);
         for (i, b) in blocks.iter().enumerate() {
-            if matches!(b.codec, Codec::Stored | Codec::Samples | Codec::Quick) && self.needs(b) {
+            if matches!(b.codec, Codec::Stored | Codec::Samples | Codec::Quick | Codec::Photos) && self.needs(b) {
                 samples_blocks += usize::from(b.codec == Codec::Samples);
+                photos_blocks += usize::from(b.codec == Codec::Photos);
                 tasks.add((cost_of(b), Task::Other(i)));
             }
         }
         tasks.sort_by_key(|t| core::cmp::Reverse(t.0));
         self.samples_space.expect(samples_blocks);
+        self.photos_space.expect(photos_blocks);
         self.sort_space.expect(sorted.len());
 
         let agenda = Agenda::new(self.job.pool);

@@ -1,5 +1,5 @@
 //! Made-up contents of all kinds.
-use crate::{Packer, Rng, Wrap};
+use crate::{Packer, Rng, Wrap, photo};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -16,12 +16,16 @@ pub enum Kind {
     Wide,
     Foreign,
     Packed,
+    Photos,
     Mixed,
 }
 impl Kind {
-    pub const ALL: [Kind; 14] = {
+    pub const ALL: [Kind; 15] = {
         use Kind::*;
-        [Zeros, Random, Text, Code, Table, Program, Repeats, Sound, Picture, Dense, Wide, Foreign, Packed, Mixed]
+        [
+            Zeros, Random, Text, Code, Table, Program, Repeats, Sound, Picture, Dense, Wide, Foreign, Packed, Photos,
+            Mixed,
+        ]
     };
 }
 
@@ -179,6 +183,15 @@ impl Content {
                     let wrap = *self.rng.pick(&Wrap::ALL);
                     b.extend(wrap.around(&stream, &content, &mut self.rng));
                     for _ in 0..self.rng.below(12) {
+                        b.push(self.rng.number() as u8);
+                    }
+                }
+            }
+            // JPEG files, one behind the other, with some bytes in between
+            Kind::Photos => {
+                while b.len() < n {
+                    b.extend(photo(&mut self.rng));
+                    for _ in 0..self.rng.below(5) {
                         b.push(self.rng.number() as u8);
                     }
                 }
