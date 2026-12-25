@@ -1,7 +1,11 @@
 """Makes the archives in this folder with the programs of released versions of Furl. Every later version has to open them: `released_archives`
 in ../archives.rs. They only need to be made again if something is to be added.
 
-    python make.py FOLDER     FOLDER/<version>/furl.exe are the programs, as in dist/Furl-<version>
+    python make.py FOLDER [VERSION...]     FOLDER/<version>/furl.exe are the programs, as in dist/Furl-<version>, always with that of 1.4.1;
+                                           with versions, only theirs are made and all others stay. Photographs need Pillow.
+
+Two were made by hand: 1.5.0-2-linux.furl by the version for Linux, from a folder with links, rights and names that Windows does not take, and 1.5.0-2-image.furl
+by `furl m` from a volume in ../images.
 
 What is in there comes from this repository or is made up, so that nobody else has rights in it. It takes every codec and transform there
 was: prose, source code, UTF-16, tables, machine code, sounds and pictures of all shapes, dense and random data, streams of DEFLATE,
@@ -75,17 +79,65 @@ def contents(program):
     }
 
 
+def wave(n, kind, channels):
+    """Sound as programs for music write it: 24 bits, or floats that were 16 bits before, or any floats."""
+    out = bytearray()
+    for i in range(n):
+        for c in range(channels):
+            v = 0.4 * math.sin(i * (0.017 + 0.009 * c)) + 0.3 * math.sin(i * 0.0041) + R.gauss(0, 0.002)
+            out += struct.pack("<i", int(v * 8_000_000))[:3] if kind == 24 else struct.pack("<f", int(v * 32000) / 32768 if kind == 16 else v)
+    width = 3 if kind == 24 else 4
+    fmt = struct.pack("<HHIIHH", 1 if kind == 24 else 3, channels, 44100, 44100 * channels * width, channels * width, 8 * width)
+    return b"RIFF" + struct.pack("<I", 36 + len(out)) + b"WAVEfmt " + struct.pack("<I", 16) + fmt + b"data" + struct.pack("<I", len(out)) + bytes(out)
+
+
+def newer():
+    """What Furl packs in ways of its own since 1.5.0."""
+    from PIL import Image
+
+    def photo(w, h, channels, **how):
+        b = io.BytesIO()
+        Image.frombytes("L" if channels == 1 else "RGB", (w, h), picture(w, h, channels)).save(b, "JPEG", **how)
+        return b.getvalue()
+
+    ids = [R.randbytes(16) for _ in range(1200)]
+    return {
+        "photos/usual.jpg": photo(400, 300, 3, quality=88), "photos/fine.jpg": photo(320, 200, 3, quality=95, subsampling=0, optimize=True),
+        "photos/steps.jpg": photo(320, 240, 3, quality=80, progressive=True), "photos/grey.jpg": photo(300, 200, 1, quality=90),
+        "photos/parts.jpg": photo(320, 240, 3, quality=85, restart_marker_blocks=20),
+        "sound/24.wav": wave(10000, 24, 2), "sound/float.wav": wave(10000, 32, 2), "sound/was 16.wav": wave(10000, 16, 1),
+        "ids.bin": b"".join(ids + [R.choice(ids) for _ in range(6000)]),
+    }
+
+
+def write(folder, files):
+    for name, b in files.items():
+        path = os.path.join(folder, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(b)
+
+
+def versions(furl, archive, desk, level, more):
+    """A folder that changes, kept five times, and one of the versions is forgotten."""
+    files = {f"{i:02}.md": read("docs/DESIGN.md")[i * 2500:i * 2500 + 9000] for i in range(12)}
+    for number in range(1, 6):
+        files[f"{number:02}.md"] = files[f"{number:02}.md"][:4000] + b"changed %d" % number + files[f"{number:02}.md"][4000:]
+        files[f"new/{number}.wav"] = sound(3000, 2, 1)
+        files.pop(f"{number + 5:02}.md")
+        shutil.rmtree(desk, ignore_errors=True)
+        write(desk, files)
+        subprocess.run([furl, "s", "-" + level, "-q", *more, archive, "."], check=True, cwd=desk)
+    subprocess.run([furl, "f", "-q", *more, archive, "3"], check=True, cwd=desk)
+
+
 def main():
-    programs = sys.argv[1]
+    programs, wanted = sys.argv[1], sys.argv[2:]
     with tempfile.TemporaryDirectory(prefix="furl-released-") as work:
         with open(os.path.join(programs, "1.4.1", "furl.exe"), "rb") as f:
             program = f.read()[400_000:480_000]
         small, large = os.path.join(work, "in"), os.path.join(work, "large")
-        for name, b in contents(program).items():
-            path = os.path.join(small, name)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "wb") as f:
-                f.write(b)
+        write(small, contents(program))
         os.makedirs(large)
         some = read("docs/DESIGN.md") + program[:100_000]
         for name, b in (("a.dat", some), ("c.dat", some[:50_000] + b"something else" + some[60_000:]), ("d.dat", some)):
@@ -95,16 +147,26 @@ def main():
             for i in range(270):
                 f.write(bytes([i % 7]) * (1 << 20))
         for old in os.listdir(HERE):
-            if old.endswith(".furl") or old.endswith(".exe"):
+            if (old.endswith(".furl") or old.endswith(".exe")) and (not wanted or old.split("-")[0] in wanted) and "linux" not in old and "image" not in old:
                 os.remove(os.path.join(HERE, old))
+        new = os.path.join(work, "new")
+        if not wanted or "1.5.0" in wanted:
+            write(new, newer())
         for version, levels, folder, more in (
             ("1.0.0", "13", small, []), ("1.3.1", "23", large, []), ("1.4.1", "123", small, []), ("1.4.1", "2", large, []),
             ("1.0.0", "3", os.path.join(small, "table"), []), ("1.4.1", "0", os.path.join(small, "packed"), []), ("1.4.1", "3", os.path.join(small, "source"), ["-p", "secret"]),
+            ("1.5.0", "123", small, []), ("1.5.0", "123", new, []), ("1.5.0", "2", large, []), ("1.5.0", "2", "versions", []), ("1.5.0", "3", "versions", ["-p", "secret"]),
         ):
+            if wanted and version not in wanted:
+                continue
             for level in levels:
                 name = f"{version}-{level}{'-' + os.path.basename(folder) if folder != small else ''}{'-secret' if more else ''}.furl"
                 to = os.path.join(work, name)
-                subprocess.run([os.path.join(programs, version, "furl.exe"), "a", "-" + level, "-q", *more, to, "."], check=True, cwd=folder)
+                furl = os.path.join(programs, version, "furl.exe")
+                if folder == "versions":
+                    versions(furl, to, os.path.join(work, "desk"), level, more)
+                else:
+                    subprocess.run([furl, "a", "-" + level, "-q", *more, to, "."], check=True, cwd=folder)
                 shutil.copyfile(to, os.path.join(HERE, name))
                 print(f"{name:32}{os.path.getsize(to):>9,}")
 

@@ -42,6 +42,8 @@ went well. Windows 11 shows the entry under "Show more options".
 a folder with 4,500 files takes less than a second, and as much room as the changes. Any version can be looked at, tested and extracted, and forgotten again, which frees its space. If the PC goes
 off in the middle of it, all earlier versions are still there.
 
+<img alt="The versions that an archive keeps, with what each of them has added" src="docs/images/versions.png" width="640">
+
 **Self-extracting archives.** Choose `.furl.exe` for a new one: it unpacks itself on any PC with Windows 10 or 11, for people who do not have Furl. They
 choose where it goes in a small window, and you can suggest a file that is opened afterwards, a `setup.exe` for example. Windows usually hides `.exe`, so
 they see "photos.furl" with Furl's icon. Furl opens and changes them like any other archive, and opens those of 7-Zip and WinRAR.

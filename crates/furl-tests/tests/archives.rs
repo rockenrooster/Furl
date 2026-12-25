@@ -452,8 +452,16 @@ fn released_archives() {
         count += 1;
         let password = if what.contains("secret") { "secret" } else { "" };
         let a = good(open_with(&path, password), &what);
-        assert!((1..=3).contains(&a.info().format_version), "{what}: version {}", a.info().format_version);
+        assert!((1..=4).contains(&a.info().format_version), "{what}: version {}", a.info().format_version);
         good(a.check(), &what);
+        assert_eq!(
+            a.info().versions.len(),
+            if what.contains("versions") { 4 } else { usize::from(what.contains("image")) },
+            "{what}"
+        );
+        for v in &a.info().versions {
+            good(good(open_version(&path, password, v.number, &never()), &what).check(), &what);
+        }
         // some of it, which takes other ways
         for (i, e) in a.entries().iter().enumerate().filter(|(_, e)| !e.is_folder() && e.size < 1 << 20) {
             assert_eq!(good(a.whole(i), &what).len() as u64, e.size, "{what}");
@@ -468,7 +476,7 @@ fn released_archives() {
         assert!(a.info().format_version > 3, "{what}");
         good(a.check(), &what);
     }
-    assert_eq!(count, 11);
+    assert_eq!(count, 22);
 }
 
 /// What nobody needs any more goes, and what others copy from stays.
