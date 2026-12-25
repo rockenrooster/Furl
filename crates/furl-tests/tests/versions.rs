@@ -505,6 +505,45 @@ fn two_at_once() {
     }
 }
 
+/// What is left out of a group is empty for whoever reads it, so nothing in there may be copied from, even if its bytes are at hand while
+/// the group is packed.
+#[test]
+fn nothing_is_copied_from_holes() {
+    let _alone = alone();
+    let s = Scratch::new("holes");
+    let mut c = Content::new("holes");
+    let mut noise = |n: usize| (0..n).map(|_| c.rng.number() as u8).collect::<Vec<u8>>();
+    let (block, end) = (noise(20_000), noise(100));
+    let whole = |archive: &Path, what: &str| good(good(open_with(archive, ""), what).check(), what);
+    for level in [Level::Fast, Level::Balanced, Level::Maximum] {
+        let (o, archive) = (at_level(level), s.join(format!("{level:?}.furl")));
+        // A file has moved, so an earlier version has all of it. The one behind it has a block twice, and in front of the second one stands
+        // what the first file ends with: the copy goes back as far as it can.
+        let folder = s.join(format!("moved at {level:?}"));
+        save(folder.join("a.dat"), [&noise(30_000)[..], &end].concat());
+        good(keep(&archive, &folder, &o), "first");
+        fs::rename(folder.join("a.dat"), folder.join("b1.dat")).unwrap();
+        save(folder.join("b2.dat"), [&block[..], &end, &block].concat());
+        good(keep(&archive, &folder, &o), "moved");
+        whole(&archive, &format!("{level:?}: a file has moved"));
+
+        // One file is a copy of another, which goes, together with one that is large enough for the group to be packed again.
+        let archive = s.join(format!("{level:?}, forgotten.furl"));
+        let folder = s.join(format!("forgotten at {level:?}"));
+        save(folder.join("a.dat"), &block);
+        save(folder.join("b.dat"), [&noise(50)[..], &block, &noise(50)].concat());
+        save(folder.join("c.dat"), noise(200_000));
+        good(keep(&archive, &folder, &o), "both");
+        fs::remove_file(folder.join("a.dat")).unwrap();
+        fs::remove_file(folder.join("c.dat")).unwrap();
+        good(keep(&archive, &folder, &o), "one");
+        whole(&archive, &format!("{level:?}: before"));
+        let size = good(drop_versions(&archive, &[1], &o), "forget").bytes_packed;
+        assert!(size < 60_000, "{level:?}: {size} bytes are left, so nothing was packed again");
+        whole(&archive, &format!("{level:?}: a file is gone from which another one was copied"));
+    }
+}
+
 /// Cases that have nothing to do with each other: most of their time they wait for the disk.
 fn side_by_side<T: Sync>(cases: &[T], look: impl Fn(&T) + Sync) {
     let next = AtomicUsize::new(0);

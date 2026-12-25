@@ -279,16 +279,7 @@ fn killed_at_any_moment() {
         }
         let what = format!("round {round}, {args:?}, {code:?}");
         let a = open(&archive, "", &never).unwrap_or_else(|e| panic!("{what}: {e}"));
-        a.test(furl_engine::NO_PROGRESS, &never).unwrap_or_else(|e| {
-            let to = std::path::PathBuf::from(format!("S:/furl-tmp/snapshots/bad/{}", std::process::id()));
-            std::fs::create_dir_all(&to).unwrap();
-            std::fs::copy(&archive, to.join("after.furl")).unwrap();
-            std::fs::write(to.join("before.furl"), &before).unwrap();
-            let again: Vec<bool> = (0..5).map(|_| a.test(furl_engine::NO_PROGRESS, &never).is_ok()).collect();
-            std::fs::write(to.join("what.txt"), format!("{what}: {e:?}, again {again:?}")).unwrap();
-            let copy = Command::new("robocopy").arg(s.join("in")).arg(to.join("in")).args(["/E", "/NFL", "/NDL", "/NJH", "/NJS"]).output();
-            panic!("{what}: {e:?} {again:?} {}", copy.is_ok())
-        });
+        a.test(furl_engine::NO_PROGRESS, &never).unwrap_or_else(|e| panic!("{what}: {e}"));
         let there: Vec<u32> = a.info().versions.iter().map(|v| v.number).collect();
         drop(a);
         let all: Vec<u32> = known.keys().copied().collect();

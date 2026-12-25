@@ -345,6 +345,13 @@ impl Work<'_> {
         }
         parts.add_each(others);
         parts.sort_unstable_by_key(|p| p.offset);
+        // What has only been restored because something was copied from there becomes a hole, and whoever finds a repeat in one gets zeros.
+        let mut at = 0;
+        for p in &parts {
+            memory[at.min(p.offset as usize)..p.offset as usize].fill(0);
+            at = at.max((p.offset + p.size) as usize);
+        }
+        memory[at..].fill(0);
 
         let bytes = RawBytes::new(memory.ptr(), whole as usize);
         let survey = Survey::new(&parts, bytes.len(), false);

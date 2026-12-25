@@ -1308,7 +1308,12 @@ impl Reading<'_> {
             let mut expected = planned(&parts);
             let mut gone = 0;
             if works.older.is_some() {
-                gone = self.leave_out_known(raw, &parts, [&mut good, &mut expected], &mut pieces)?;
+                let known = self.leave_out_known(raw, &parts, [&mut good, &mut expected], &mut pieces)?;
+                gone = known.iter().map(|x| x.1 - x.0).sum();
+                // Whoever finds a repeat there gets zeros. In a mapped file it is all or nothing, because nobody else is in the group.
+                if let Memory::Own(raw) = &mut memory {
+                    known.iter().for_each(|x| raw[x.0 as usize..x.1 as usize].fill(0));
+                }
             }
             let Compared { mut copies, new, .. } = self.compare(raw, &parts, &good, &pieces, earlier)?;
             let most_here = if is_limited { most_coded } else { most_of_all };
@@ -1396,11 +1401,11 @@ impl Reading<'_> {
         let draft = Draft { memory, size, files, there, far, near, prints, opened };
         self.finish(draft, cutter.is_done(), Some(earlier))
     }
-    /// Files that an earlier version has as they are do not go into the group: they become holes in it that nobody asks for. Returns how
-    /// many bytes they have.
+    /// Files that an earlier version has as they are do not go into the group: they become holes in it that nobody asks for. Returns where
+    /// they begin and end. Their bytes have to make way for zeros.
     fn leave_out_known(
         &self, raw: RawBytes, parts: &[PartRef], files: [&mut Vec<FilePart>; 2], pieces: &mut [Vec<Piece>],
-    ) -> Res<u64> {
+    ) -> Res<Vec<(u64, u64)>> {
         let older = self.works.older.unwrap();
         // they may have come once before, for a group that was too full
         for p in parts {
@@ -1422,7 +1427,7 @@ impl Reading<'_> {
         let is_gone = |at: u64| gone.get(gone.partition_point(|x| x.1 <= at)).is_some_and(|x| x.0 <= at);
         files.into_iter().for_each(|list| list.retain(|f| !is_gone(f.offset)));
         pieces.iter_mut().for_each(|list| list.retain(|p| !is_gone(p.at())));
-        Ok(gone.iter().map(|x| x.1 - x.0).sum())
+        Ok(gone)
     }
     fn comparing(&self) -> Comparing<'_> {
         Comparing { pool: self.works.pool, stop: self.works.stop, priority: self.priority }
