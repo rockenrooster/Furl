@@ -16,7 +16,7 @@ use super::encode::encode_group;
 use super::group::{FilePart, GROUP_SIZES, Job, Owner, PATIENCE, RawBytes, RawGroup, pack_in_parts};
 use super::index::{Group, Index, Item, LATEST_VERSION, MOST_RAW, Remake, Repeat};
 use super::io::{self, File, Found, FrontToBack, Mapping, NewFile, View};
-use super::opened::{self, Hands, Opened, Placed, Unfinished};
+use super::opened::{self, Hands, Opened, Placed, Thrift, Unfinished};
 use super::other::content_of_zip;
 use super::progress::Status;
 use super::repeats::{Pair, RepeatFinder, Window};
@@ -476,8 +476,11 @@ impl<'a> Writer<'a> {
         }
         // whether it takes more than one group; these may have something in common
         let room = if thorough { GROUP_SIZES.thorough.load(Ordering::Relaxed) } else { most_together() };
-        let several = bytes > GROUP_SIZES.usual.load(Ordering::Relaxed)
-            || (opens_files(level) && bytes + works.packed_contents(&sources)? > room);
+        let several = if level == Level::Maximum {
+            bytes > GROUP_SIZES.usual.load(Ordering::Relaxed) || bytes + works.packed_contents(&sources)? > room
+        } else {
+            bytes > most_in_one(bytes)
+        };
         if several && level != Level::Store && lock(&works.earlier).is_none() {
             *lock(&works.earlier) = Some(Earlier::new(bytes)?);
         }
@@ -532,6 +535,7 @@ impl<'a> Writer<'a> {
                 works,
                 start: start_here,
                 held: held_here,
+                is_first,
                 left,
                 sources,
                 thorough,
@@ -726,6 +730,11 @@ impl Packed {
 fn opens_files(level: Level) -> bool {
     matches!(level, Level::Balanced | Level::Maximum)
 }
+/// How much of the files that are left comes into one group at the quick levels. A little that is left over would take as long as much of it.
+fn most_in_one(left: u64) -> u64 {
+    let usual = GROUP_SIZES.usual.load(Ordering::Relaxed);
+    if left <= usual / 4 * 5 { left } else { usual }
+}
 /// How much files, contents and notes of a group may take together.
 fn most_together() -> u64 {
     GROUP_SIZES.with_copies.load(Ordering::Relaxed) / 4 * 5
@@ -746,6 +755,7 @@ struct Reading<'a> {
     left: u64,
     /// The same as `start` among all that groups have.
     held: u64,
+    is_first: bool,
     sources: &'a [Source],
     thorough: bool,
     /// Whether there are other groups, which may have the same contents.
@@ -905,7 +915,7 @@ impl Reading<'_> {
             }
         }
         let before = *cutter;
-        let parts = &cutter.take(0, GROUP_SIZES.usual.load(Ordering::Relaxed), u64::MAX)[..];
+        let parts = &cutter.take(0, most_in_one(self.left), u64::MAX)[..];
         let last = cutter.is_done();
         let size = size_of_parts(parts);
         let alone = parts.len() == 1 && size as u64 >= GROUP_SIZES.worth_mapping.load(Ordering::Relaxed) && !store;
@@ -921,14 +931,22 @@ impl Reading<'_> {
         if alone && let Some(loaded) = self.map(&parts[0], last, earlier.as_deref_mut())? {
             return Ok(loaded);
         }
-        let mut raw = Buffer::<u8>::with_size(size);
+        // Whether the disk allows mappings must not make a difference for the archive, so this group gets the same look as if it
+        // was mapped.
+        let samples = alone && !self.thorough;
+        let opens = opens_files(works.options.level) && !samples;
+        let room = most_together().saturating_sub(size as u64);
+        let (thrift, room) = self.thrift(size as u64, true).filter(|_| opens).map_or((None, room), |x| {
+            let most = x.with_notes().min(room);
+            (Some(x), most)
+        });
+        let behind = if thrift.is_some() { room as usize } else { 0 };
+        let mut raw = Buffer::<u8>::with_size(size + behind);
+        raw.resize(size);
         raw.clear_slack();
         let planned = planned(parts);
         let survey = Survey::new(&planned, size, !self.thorough);
         let mut repeats = (!store && earlier.is_none()).then(|| RepeatFinder::new(size));
-        // Whether the disk allows mappings must not make a difference for the archive, so this group gets the same look as if it
-        // was mapped.
-        let samples = alone && !self.thorough;
         let filling = Filling {
             base: raw.ptr(),
             missing: if samples || store {
@@ -946,13 +964,13 @@ impl Reading<'_> {
             self.see_samples(RawBytes::new(raw.ptr(), size), &survey, repeats.as_ref(), &mut words)?;
         }
         let mut opened = Opened::default();
-        if opens_files(works.options.level) && !samples {
+        if opens {
             let check = || works.check();
             let hands = self.hands(&check);
             let bytes = RawBytes::new(raw.ptr(), size);
             let unfinished = lock(&works.unfinished).take();
             let lead = self.go_on(&parts[0], &there, unfinished.as_ref());
-            let found = opened::find(bytes, &there, lead, most_together().saturating_sub(size as u64), &hands)?;
+            let found = opened::find(bytes, &there, lead, room, thrift, &hands)?;
             if !found.enough
                 && let Some(earlier) = &mut earlier
             {
@@ -964,7 +982,7 @@ impl Reading<'_> {
                 return self.fill_up(cutter, earlier);
             }
             *lock(&works.unfinished) = self.goes_on(parts, found.unfinished.clone());
-            opened.add(found.open(bytes, &there, &hands)?);
+            opened.add(found.open(bytes, &there, behind_files(&mut raw, behind), &hands)?);
             opened.batches().for_each(|(batch, _)| batch.sort_out(&mut pieces));
         }
         let (mut far, mut near) = (Vec::new(), Vec::new());
@@ -1041,6 +1059,14 @@ impl Reading<'_> {
                 || found.size <= PATIENCE.packed.load(Ordering::Relaxed)
                 || Packed::by_name(&found.name).is_some())
     }
+    /// How much of what is packed in so many bytes of files the usual level opens. `begins`: they are the first ones of the group. No limits for
+    /// the highest level.
+    fn thrift(&self, bytes: u64, begins: bool) -> Option<Thrift> {
+        let of = |limit: &AtomicU64| limit.load(Ordering::Relaxed);
+        let more = if begins && self.is_first { of(&PATIENCE.content) } else { 0 };
+        let thrift = Thrift { content: more + bytes / of(&PATIENCE.share).max(1), ratio: of(&PATIENCE.ratio) };
+        (self.works.options.level != Level::Maximum).then_some(thrift)
+    }
     fn hands<'x>(&'x self, check: &'x (dyn Fn() -> Res + Sync)) -> Hands<'x> {
         Hands { pool: self.works.pool, priority: self.priority, check }
     }
@@ -1050,30 +1076,36 @@ impl Reading<'_> {
         let hands = self.hands(&check);
         let size = size_of_parts(parts);
         let most = if self.thorough { most_coded() } else { most_together() };
-        let room = most.saturating_sub(size as u64);
+        let mut room = most.saturating_sub(size as u64);
+        let thrift = self.thrift(size as u64, true);
+        if let Some(x) = thrift {
+            room = room.min(x.with_notes());
+        }
         // to look into a big file does not take a copy of it
         let (mut still, mut found) = (None, None);
         if alone {
             still = self.stay(parts[0].source, parts[0].file_offset, parts[0].size);
             if let Some((_, view)) = &still {
-                match opened::find(RawBytes::new(view.data(), size), &planned(parts), None, room, &hands) {
+                match opened::find(RawBytes::new(view.data(), size), &planned(parts), None, room, thrift, &hands) {
                     Err(Fault::DiskFailed) => return Ok(None),
                     Ok(found) if found.is_empty() => return Ok(None),
                     other => found = Some(other?),
                 }
             }
         }
-        let mut raw = Buffer::<u8>::with_size(size);
+        let behind = if thrift.is_some() { room as usize } else { 0 };
+        let mut raw = Buffer::<u8>::with_size(size + behind);
+        raw.resize(size);
         raw.clear_slack();
         let (there, _) = self.read_parts(parts, &mut raw, None, None)?;
         drop(still);
         let bytes = RawBytes::new(raw.ptr(), size);
         let found = match found {
             Some(x) if there == planned(parts) => x,
-            _ => opened::find(bytes, &there, None, room, &hands)?,
+            _ => opened::find(bytes, &there, None, room, thrift, &hands)?,
         };
         let mut opened = Opened::default();
-        opened.add(found.open(bytes, &there, &hands)?);
+        opened.add(found.open(bytes, &there, behind_files(&mut raw, behind), &hands)?);
         let draft =
             Draft { memory: Memory::Own(raw), size, files: planned(parts), there, opened, ..Default::default() };
         self.finish(draft, last, None).map(Some)
@@ -1097,8 +1129,16 @@ impl Reading<'_> {
                     near.add_each(again.near);
                 }
             }
-            let (all, placed) = self.put_together(RawBytes::new(memory.ptr(), size), opened)?;
-            memory = Memory::Own(all);
+            let placed = if let (true, Memory::Own(all)) = (opened.is_in_place(), &mut memory) {
+                works.status.bytes_opened.fetch_add(opened.size(), Ordering::Relaxed);
+                all.resize(size + more as usize); // there is room for that
+                all.clear_slack();
+                opened.place(size as u64, &mut all[size..], works.pool, self.priority)?
+            } else {
+                let (all, placed) = self.put_together(RawBytes::new(memory.ptr(), size), opened)?;
+                memory = Memory::Own(all);
+                placed
+            };
             files.add_each(placed.files.iter().copied());
             there.add_each(placed.files);
             (remakes, holes) = (placed.remakes, placed.holes);
@@ -1200,7 +1240,7 @@ impl Reading<'_> {
             let most_here = if is_limited { most_coded } else { most_of_all };
             let left = most_here.saturating_sub(end + opened.size());
             let lead = self.go_on(&parts[0], &good, unfinished.as_ref());
-            let found = opened::find(raw, &good, lead, left, &hands)?;
+            let found = opened::find(raw, &good, lead, left, self.thrift(end - fill, fill == 0), &hands)?;
             // what there is to code if all goes well
             let mut all = coded(end, &opened) + found.content - found.packed();
             if found.enough && all > most_coded {
@@ -1230,7 +1270,7 @@ impl Reading<'_> {
                 }
             }
             unfinished = self.goes_on(&parts, found.unfinished.clone());
-            let batch = found.open(raw, &good, &hands)?;
+            let batch = found.open(raw, &good, None, &hands)?;
             let mut more = 0;
             if !batch.is_empty() {
                 let contents = batch.cut(&earlier.knife, 0, pool, priority)?;
@@ -1444,6 +1484,11 @@ fn slices(first: u64, size: u64) -> impl Iterator<Item = (u64, usize)> {
         at += n;
         (n != 0).then_some((at - n, n as usize))
     })
+}
+/// What is left of the memory of a group behind its files, if it has been made larger for contents.
+fn behind_files(raw: &mut Buffer<u8>, size: usize) -> Option<&mut [u8]> {
+    debug_assert!(raw.len() + size <= raw.capacity());
+    (size != 0).then(|| unsafe { core::slice::from_raw_parts_mut(raw.mut_ptr().add(raw.len()), size) })
 }
 /// Of a group that ends with these.
 fn size_of_parts(parts: &[PartRef]) -> usize {
