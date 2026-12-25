@@ -22,7 +22,7 @@ new ones. Pushing and releasing is left to the owner.
 | 3 | `-2` towards the goal: py, packages, py.tar, media.tar, bigfolder | done but for `py.tar`, see below; final numbers need a quiet PC |
 | 4 | New kinds of data: JPEG, sound with 24 bits and floats, lines of PNG, then tuning of the models | JPEG done and merged, the rest under way on branch `new-kinds` |
 | 5 | Snapshots: many versions of a folder in one archive | done and merged |
-| 6 | Drive images | done and merged. Tried with administrator rights on a virtual disk of 3 GB that was in use, with a locked file: 4,604 of 4,604 files are the same in both versions, Windows mounts the VHDX and finds no errors (`tools/image-test.ps1`) |
+| 6 | Drive images | done and merged, experimental for now (the owner on 25 December): no more work or tests go into it before somebody uses it. Tried with administrator rights on a virtual disk of 3 GB that was in use, with a locked file: 4,604 of 4,604 files are the same in both versions, Windows mounts the VHDX and finds no errors (`tools/image-test.ps1`) |
 | 7 | Vulkan as an experiment | done and merged: unpacking 1 GB of text 1.3 to 1.5 times as fast, 3 GB 1.7 to 1.8 times, so it stays |
 | 8 | A release for Linux (added by the owner while the others were under way) | done and merged: engine, command line tool, tests, fuzzer and package. Never tried on a PC that runs Linux itself, only in WSL |
 
