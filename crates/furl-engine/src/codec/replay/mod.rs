@@ -128,6 +128,25 @@ pub fn follow(data: [&[u8]; 2], skip: u32, window: &[u8], size: u64, most: u64) 
     })
 }
 
+/// How much content a stream has for its packed bytes, judging by its beginning: packed bytes, their content, and whether that is all of it.
+/// None if it is no stream. Looks at `most` bytes of content and a little more.
+pub fn peek(data: &[u8], most: u64) -> Option<(u64, u64, bool)> {
+    PerThread::with(&SPACE, |space| {
+        let inflater = space.inflater.get_or_insert_with(|| Inflater::new(false));
+        inflater.resume(&[]);
+        let mut from = BitSource::new(Whole::new(data));
+        let mut is_all = false;
+        while !is_all && inflater.content() < most {
+            match inflater.next(&mut from).map(|part| part.is_empty()) {
+                Ok(ends) => is_all = ends,
+                Err(_) if from.has_ended() => break,
+                Err(_) => return None,
+            }
+        }
+        Some((from.position().div_ceil(8), inflater.content(), is_all))
+    })
+}
+
 /// Length and distance as they stand in the log.
 const fn token_of(x: u32) -> Token {
     if x == 0 { Token::BYTE } else { Token { length: (x >> 16) as u16, distance: x as u16 } }
@@ -238,23 +257,33 @@ impl Workspace {
         }
         if foresight.is_patient() { wrong } else { limit }
     }
-    /// The manner that explains most of what has been taken apart. None if none does so.
-    fn best_manner(&mut self, unit: &Unit) -> Option<usize> {
-        // everybody has a go at the first tokens
+    /// So many tokens tell which manner it is.
+    fn enough_tokens(&self) -> usize {
+        self.tokens_in(200 << 10).clamp(2000, 24_000).min(self.log.tokens.len())
+    }
+    /// The manner that explains most of what has been taken apart. None if none does so. `in_a_hurry`: takes the best of a few if many are
+    /// alike in the beginning.
+    fn best_manner(&mut self, unit: &Unit, in_a_hurry: bool) -> Option<usize> {
+        // Everybody has a go at the first tokens, the better ones at four times as many, and the best of these at all it takes.
         let first = self.tokens_in(24 << 10).clamp(200, 1500).min(self.log.tokens.len());
-        let mut least = first / 2; // whoever does worse knows nothing
+        let more = self.enough_tokens();
         let mut left: Vec<(usize, usize)> = heap::gather((0..MANNERS.len()).map(|m| (0, m)));
-        for x in &mut left {
-            x.0 = self.misses(x.1, unit, first, least + least / 4 + 3);
-            least = least.min(x.0);
+        for tokens in [first, more.min(4 * first)] {
+            let mut least = tokens / 2; // whoever does worse knows nothing
+            for x in &mut left {
+                x.0 = self.misses(x.1, unit, tokens, least + least / 4 + 3);
+                least = least.min(x.0);
+            }
+            left.retain(|x| x.0 < least + least / 4 + 3);
+            left.sort_by_key(|x| x.0);
+            // Many can be as good as each other in the beginning. If all of them are bad, a few of those will do.
+            if least > tokens / 50 || in_a_hurry {
+                left.truncate(6);
+            }
         }
-        left.retain(|x| x.0 < least + least / 4 + 3);
-        left.sort_by_key(|x| x.0);
-        // Many can be as good as each other in the beginning. If all of them are bad, a few of those will do.
-        if least > first / 50 {
-            left.truncate(6);
+        if let [(_, only)] = left[..] {
+            return Some(only); // whether it is good enough shows when it is used
         }
-        let more = self.tokens_in(200 << 10).clamp(2000, 24_000).min(self.log.tokens.len());
         let (mut best, mut least) = (None, more / 2 + 1);
         for (_, manner) in left {
             let wrong = self.misses(manner, unit, more, least);
@@ -388,9 +417,28 @@ pub fn unpack(data: &[u8], unit: &Unit, content: &mut [u8]) -> bool {
     })
 }
 
+/// The manner of whoever packed a unit. `guess` is tried before all others. None if this packer is too strange.
+pub fn recognise(data: &[u8], unit: &Unit, guess: usize, in_a_hurry: bool) -> Option<usize> {
+    PerThread::with(&SPACE, |space| {
+        if !space.take(data, unit, true) {
+            return None;
+        }
+        let tokens = space.enough_tokens();
+        let mut enough = 1;
+        while space.is_good(enough, tokens) {
+            enough += 1;
+        }
+        // there it gives up
+        let wrong = space.misses(guess, unit, tokens, enough);
+        if wrong < enough { Some(guess) } else { space.best_manner(unit, in_a_hurry) }
+    })
+}
+
 /// Notes for a unit, after trying them. Its content goes to `content`. `manner`: that of the stream, if it is known already, and if
 /// not a guess, which is replaced. None if this packer is too strange: then the unit stays as it is.
-pub fn note(data: &[u8], unit: &Unit, content: &mut [u8], manner: &mut usize, is_known: bool) -> Option<Vec<u8>> {
+pub fn note(
+    data: &[u8], unit: &Unit, content: &mut [u8], manner: &mut usize, is_known: bool, in_a_hurry: bool,
+) -> Option<Vec<u8>> {
     PerThread::with(&SPACE, |space| {
         if !space.take(data, unit, true) {
             return None;
@@ -405,7 +453,7 @@ pub fn note(data: &[u8], unit: &Unit, content: &mut [u8], manner: &mut usize, is
         let gave_up = notes.is_none();
         let mut notes = notes.filter(fits);
         if notes.is_none() || !(is_known || is_good) {
-            let better = space.best_manner(unit)?;
+            let better = space.best_manner(unit, in_a_hurry)?;
             if better != *manner || gave_up {
                 *manner = better;
                 notes = space.note(data, unit, better, false).0.filter(fits);

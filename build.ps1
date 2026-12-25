@@ -46,6 +46,8 @@ foreach ($program in $programs) {
         throw "$program links the C runtime dynamically; .cargo\config.toml was not applied."
     }
     if ($text.Contains($HOME) -or $text.Contains($root)) { throw "$program contains paths of this PC." }
+    # Tools for work on Furl (the features capture and trace of the engine), which write files where an environment variable says.
+    if ($text -match 'FURL_(CAPTURE|TRACE)') { throw "$program was built with $($matches[0])." }
     if ((Get-Item $program).VersionInfo.ProductVersion -notlike "$version*") { throw "$program has another version than $version." }
 }
 # An archive that unpacks itself has to do so.

@@ -25,6 +25,7 @@ pub mod program;
 pub mod progress;
 pub mod read;
 pub mod repeats;
+pub mod tar;
 pub mod thorough;
 pub mod writer;
 

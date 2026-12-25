@@ -12,6 +12,7 @@ use super::classify::{
 use super::group::{BlockSink, FilePart, Job, Owner, RawBytes, pack_small};
 use super::index::{Block, Codec, Lane, LiveMap, Piece, Repeat};
 use crate::base::bytes::ByteWriter;
+use crate::base::capture;
 use crate::base::hash::hash_leaf;
 use crate::base::heap::{self, Roomy};
 use crate::base::memory::{Arena, Stock, outside};
@@ -110,6 +111,7 @@ impl Work {
 pub struct Sequence<'a> {
     sink: BlockSink<'a>,
     pool: &'a Pool,
+    order: [Slot; Slot::ALL.len()],
     state: Mutex<Passing>,
 }
 /// Kinds of blocks, in the order that they have in the group.
@@ -137,19 +139,47 @@ impl Slot {
         Slot::Stored,
     ];
 }
-type Done = Option<(Block, Buffer<u8>)>;
+impl Slot {
+    /// With text at the end: the first blocks can go to the file while it is still being packed.
+    pub const TEXT_LAST: [Slot; 8] = [
+        Slot::Dictionary,
+        Slot::Table,
+        Slot::Samples,
+        Slot::Code,
+        Slot::Dense,
+        Slot::Stored,
+        Slot::Text,
+        Slot::MatchedText,
+    ];
+}
+/// What a block consists of in the archive.
+pub enum Payload {
+    Own(Buffer<u8>),
+    /// Bytes of the group as they are, and who keeps them there.
+    There(RawBytes, Arc<Owner>),
+}
+impl Payload {
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Payload::Own(own) => own,
+            Payload::There(raw, _) => unsafe { raw.all() },
+        }
+    }
+}
+type Done = Option<(Block, Payload)>;
 #[derive(Default)]
 struct Passing {
     blocks: Vec<Block>,
     size: u64,
     slots: [Vec<Done>; Slot::ALL.len()],
     known: [bool; Slot::ALL.len()],
+    /// In the order of the archive.
     slot: usize,
     next: usize,
 }
 impl<'a> Sequence<'a> {
-    pub fn new(sink: BlockSink<'a>, pool: &'a Pool) -> Self {
-        Self { sink, pool, state: Mutex::default() }
+    pub fn new(sink: BlockSink<'a>, pool: &'a Pool, order: [Slot; Slot::ALL.len()]) -> Self {
+        Self { sink, pool, order, state: Mutex::default() }
     }
     /// How many blocks a slot will have. Needed once for every slot before anything behind it can go on.
     pub fn expect(&self, slot: Slot, count: usize) -> Res {
@@ -158,7 +188,7 @@ impl<'a> Sequence<'a> {
         s.known[slot as usize] = true;
         self.pass_on(s)
     }
-    pub fn put(&self, slot: Slot, index: usize, block: Block, payload: Buffer<u8>) -> Res {
+    pub fn put(&self, slot: Slot, index: usize, block: Block, payload: Payload) -> Res {
         let mut s = lock(&self.state);
         s.slots[slot as usize][index] = Some((block, payload));
         self.pass_on(s)
@@ -167,13 +197,13 @@ impl<'a> Sequence<'a> {
         struct Ready {
             number: usize,
             at: u64,
-            payload: Buffer<u8>,
+            payload: Option<Payload>,
         }
         let s = &mut *guard;
         let mut ready: Vec<Ready> = Vec::new();
         let before = s.size;
-        while s.slot < s.slots.len() && s.known[s.slot] {
-            let list = &mut s.slots[s.slot];
+        while let Some(&slot) = self.order.get(s.slot).filter(|x| s.known[**x as usize]) {
+            let list = &mut s.slots[slot as usize];
             if s.next == list.len() {
                 s.slot += 1;
                 s.next = 0;
@@ -182,16 +212,15 @@ impl<'a> Sequence<'a> {
             let Some((mut block, payload)) = list[s.next].take() else { break };
             s.next += 1;
             block.at = s.size;
-            ready.add(Ready { number: s.blocks.len(), at: s.size, payload });
+            ready.add(Ready { number: s.blocks.len(), at: s.size, payload: Some(payload) });
             s.size += u64::from(block.size);
             s.blocks.add(block);
         }
         let bytes = s.size - before;
         drop(guard);
         let write = |x: &mut Ready| {
-            (self.sink)(x.number, x.at, &x.payload)?;
-            x.payload.release();
-            Ok(())
+            // it goes as soon as it is written
+            x.payload.take().map_or(Ok(()), |payload| (self.sink)(x.number, x.at, payload.bytes()))
         };
         // Many may have waited for a single one. That is a lot of work for one thread, at a time when others may have nothing
         // left to do.
@@ -498,6 +527,10 @@ impl<'a> Pieces<'a> {
                 *result = answer(&self.job, arenas, middle(*k), &sample, |w, mut bytes, space| {
                     if small {
                         bytes = &bytes[..bytes.len().min(TRIAL / 4)];
+                    } else if *way != Way::Numbers && w.shape.is_some() {
+                        // numbers are known sooner, and all ways need the same chance
+                        let n = bytes.len().min(SHAPE_TRIAL);
+                        bytes = &bytes[(bytes.len() - n) / 2..][..n];
                     }
                     let size = match way {
                         Way::Sorting => try_sorting(bytes, space),
@@ -548,7 +581,7 @@ impl<'a> Pieces<'a> {
     }
 
     /// Without its position in the group.
-    pub fn finish(codec: Codec, lane: Lane, pieces: Vec<Piece>, payload: &Buffer<u8>) -> Block {
+    pub fn finish(codec: Codec, lane: Lane, pieces: Vec<Piece>, payload: &[u8]) -> Block {
         Block { codec, lane, at: 0, size: payload.len() as u32, check: hash_leaf(payload, 0) as u32, pieces }
     }
 }
@@ -644,6 +677,35 @@ pub fn samples_payload(
     Ok(joined(&[head.data(), &room[..size]]))
 }
 
+// ---- what the codecs were given, for tools/lab.py
+
+pub fn name_of(lane: Lane) -> &'static str {
+    match lane {
+        Lane::Text => "text",
+        Lane::Table => "table",
+        Lane::Code => "code",
+        _ => "dense",
+    }
+}
+/// A sorted block before and after sorting, and its coded parts.
+pub fn record_sorting(lane: Lane, plain: &[u8], symbols: &[u8], coded: &[&[u8]]) {
+    let (n, parts, kind) = (symbols.len(), coded.len(), name_of(lane));
+    let mut sum = 0;
+    for (k, c) in coded.iter().enumerate() {
+        let part = &symbols[part_begin(n, k, parts)..part_begin(n, k + 1, parts)];
+        let size = if c.is_empty() { part.len() } else { c.len() };
+        capture::put(&format!("runs.{kind}"), &[size as u32], part);
+        sum += size;
+    }
+    capture::put(&format!("sorted.{kind}"), &[parts as u32, sum as u32], plain);
+}
+/// Numbers in all the shapes that were tried, and the size of the smallest payload.
+pub fn record_samples(bytes: &[u8], shapes: &[samples::Shape], size: usize) {
+    let of = |s: &samples::Shape| [s.width.into(), s.big.into(), s.negative.into(), s.channels.into(), s.row, s.skip];
+    let numbers: Vec<u32> = [size as u32].into_iter().chain(shapes.iter().flat_map(of)).collect();
+    capture::put("samples.any", &numbers, bytes);
+}
+
 // ---- words
 
 /// How often a word has to occur in so much text to be worth a code: the more there is, the more words lie in passages
@@ -689,5 +751,5 @@ pub fn put_dictionary(words: &Dictionary, sequence: &Sequence) -> Res {
     }
     let payload = Buffer::copy_of(&pack_small(&words.serialize()));
     let block = Pieces::finish(Codec::Dictionary, Lane::Text, Vec::new(), &payload);
-    sequence.put(Slot::Dictionary, 0, block, payload)
+    sequence.put(Slot::Dictionary, 0, block, Payload::Own(payload))
 }

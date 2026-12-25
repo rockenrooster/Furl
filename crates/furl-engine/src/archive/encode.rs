@@ -1,11 +1,9 @@
 //! How a group is packed: what repeats itself is taken out first, then one of the two ways takes over.
-use core::sync::atomic::Ordering;
-
 use super::classify::Survey;
 use super::direct::encode_directly;
 use super::group::{BlockSink, FilePart, Job, PATIENCE, RawGroup, Repeats};
 use super::index::{Group, LiveMap, Repeat};
-use super::pieces::{Pieces, Sequence, choose_words, least_count};
+use super::pieces::{Pieces, Sequence, Slot, choose_words, least_count};
 use super::repeats::{Reach, RepeatFinder, Ways};
 use super::thorough::{encode_thoroughly, store_all};
 use crate::Level;
@@ -25,8 +23,10 @@ pub fn encode_group(
     let remakes = core::mem::take(&mut from.remakes);
     let from = &from;
     let size = raw.len() as u64;
-    let sequence = Sequence::new(sink, job.pool);
     let text = survey.text();
+    // a little of it is ready later than the rest
+    let order = if !from.thorough && text < size / 4 { Slot::TEXT_LAST } else { Slot::ALL };
+    let sequence = Sequence::new(sink, job.pool, order);
     let copies = std::thread::scope(|scope| -> Res<Vec<Repeat>> {
         // Nothing depends on both, so they share the time. Whoever counts keeps the data: after an error elsewhere nobody
         // else might need them any more.
@@ -40,7 +40,7 @@ pub fn encode_group(
             if level == Level::Store { Ok(Dictionary::default()) } else { unsafe { choose_words(raw, survey, &job) } }
         })?;
         let one_stream =
-            from.thorough || (level == Level::Balanced && from.alone && text <= PATIENCE.text.load(Ordering::Relaxed));
+            from.thorough || (level == Level::Balanced && from.alone && PATIENCE.has_little_text(text, size));
         let ways = Ways {
             text: if one_stream { Reach::ONE_STREAM } else { Reach::SMALL_BLOCKS },
             other: if from.thorough { Reach::EVERYTHING } else { Reach::ALONE },

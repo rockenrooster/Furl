@@ -54,6 +54,11 @@ impl Way {
         PATIENCE.file.store(if matches!(self, Little | Much) { 0 } else { 48 << 10 }, Relaxed);
         PATIENCE.text.store(if self == Much { 0 } else { 64 << 20 }, Relaxed);
         PATIENCE.packed.store(if self == Much { 0 } else { 64 << 20 }, Relaxed);
+        // as usual, or as if it took no time to open what is packed
+        let [content, share, ratio] = if self == Much { [16 << 20, 8, 64] } else { [1 << 30, 1, u64::MAX] };
+        PATIENCE.content.store(content, Relaxed);
+        PATIENCE.share.store(share, Relaxed);
+        PATIENCE.ratio.store(ratio, Relaxed);
         at_level(self.level())
     }
 }
@@ -472,6 +477,27 @@ fn files_that_are_packed_already() {
             KEEP_AT_MOST.store(u64::MAX, Relaxed);
         }
     }
+    // The standard level opens no more than it has time for, and first what has the least content for its packed bytes.
+    let content: usize = 4 * contents.iter().map(Vec::len).sum::<usize>();
+    let options = Much.options();
+    let mut before = 0;
+    for part in [0, content / 5, content / 2, content] {
+        PATIENCE.content.store(part as u64, Relaxed);
+        PATIENCE.share.store(u64::MAX, Relaxed);
+        round_trip(&s, &folder, &options, &format!("content of {part} bytes"));
+        good(pack(&archive, &folder, &options), "some");
+        let opened = good(open_with(&archive, ""), "some").info().bytes_opened;
+        assert!(
+            if part == 0 { opened == 0 } else { opened > before },
+            "{opened} bytes opened, {before} with less content"
+        );
+        before = opened;
+    }
+    for (ratio, opens) in [(1, false), (100, true)] {
+        PATIENCE.ratio.store(ratio, Relaxed);
+        good(pack(&archive, &folder, &options), "ratio");
+        assert_eq!(good(open_with(&archive, ""), "ratio").info().bytes_opened != 0, opens);
+    }
 }
 /// Streams that are longer than a group, some with a thousand times as much content.
 #[test]
@@ -503,7 +529,7 @@ fn long_streams() {
             // zeros does not fit into them.
             let share = match megabytes {
                 0 => 97,
-                4 | 5 if name != "zeros.gz" => 60,
+                4 if name != "zeros.gz" => 60,
                 _ => 0,
             };
             assert!(opened >= size / 100 * share, "{what}: {opened} bytes opened of {size}");

@@ -158,7 +158,10 @@ impl Wrap {
                     _ => 65536,
                 };
                 let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-                for (name, data) in core::iter::once((b"IHDR", &all[..13.min(all.len())]))
+                // a single line of grey dots
+                let mut head = (bytes.len().max(1) as u32 - 1).to_be_bytes().to_vec();
+                head.extend([0, 0, 0, 1, 8, 0, 0, 0, 0]);
+                for (name, data) in core::iter::once((b"IHDR", &head[..]))
                     .chain(all.chunks(slice).map(|x| (b"IDAT", x)))
                     .chain([(b"IEND", &[][..])])
                 {
