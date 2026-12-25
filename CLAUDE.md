@@ -97,6 +97,11 @@ others are still in work (`Needed`). Otherwise data goes to its file as soon as 
 (`base/agenda.rs`): the longest tasks first, but whatever a finished one leads to before the next long one, and block sorts as soon as an L3
 cache has room for their tables; threads with nothing else to do join them. There are no phases with a wait at their end.
 
+**The graphics card** (`card`) helps to undo block sorts if an archive has 700 MB of symbols or more in blocks of at least 4 MB (`LIMITS`). It is opened by a thread of its own while the job goes on (`Help`), and
+gets blocks as soon as it is there: `Decoder::send_to_card`, `wait_for_card`. Every block that comes back is checked, and after the first mistake the processor does it all. `Helper` is what the unpacker knows of it; `vulkan.rs` is the real
+one, and `Pretended`, in the tests and the fuzzer, makes all kinds of mistakes. What runs on the card is `unsort.comp`. After a change to it, compile it with the SDK of Vulkan, and commit both:
+`glslc --target-env=vulkan1.3 -O unsort.comp -o unsort.spv`. Programs have to ask for all this with `allow_card()`: `Furl.sfx` does not, and so has none of it inside.
+
 **Other kinds of archives** (`archive/other`). `Contents` (`contents.rs`) is what all opened archives have in common: choosing
 files, safe names, writing to disk. `read.rs` has Furl's own kind, `open.rs` the others: `zip_archive.rs` reads ZIP itself, `windows.rs` goes
 through the libarchive of Windows (`library.rs`, loaded when needed; GZIP is unpacked by `codec/deflate.rs`), `borrowed.rs` through 7z.dll

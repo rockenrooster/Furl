@@ -7,7 +7,10 @@ use furl_engine::base::agenda::{Agenda, Team};
 use furl_engine::base::memory::{self, Arena};
 use furl_engine::base::per_thread::PerThread;
 use furl_engine::base::pool::{Pool, Priority};
-use furl_engine::base::{Fault, Res};
+use furl_engine::base::{Buffer, Fault, Res};
+use furl_engine::card::Helper;
+use furl_engine::card::vulkan::{Card, undo};
+use furl_engine::codec::bwt::{self, MAX_BLOCK, MAX_LANES};
 use furl_tests::*;
 
 #[derive(Default)]
@@ -225,4 +228,40 @@ fn views_of_a_file() {
         }
     }
     set_part_size(16 << 20);
+}
+
+/// What the graphics card makes of sorted blocks, if there is one that can do it, both with votes of 64 and of 32.
+#[test]
+fn blocks_from_the_card() {
+    let (mut rng, mut content, mut space) = (Rng::new("card"), Content::new("card"), bwt::Workspace::default());
+    for size in [64, 32] {
+        let Some(card) = Card::open(Some(size)).filter(|card| card.grow()) else {
+            println!("there is no card with groups of {size}");
+            continue;
+        };
+        let mut sizes: Vec<usize> =
+            [1, 2, 3, 4, 5, 63, 64, 65, 255, 4095, 4096, 4097, 8192, 65_537, MAX_BLOCK - 1, MAX_BLOCK].into();
+        sizes.extend((0..or_long(12, 100)).map(|_| 1 + rng.size(3_000_000)));
+        for n in sizes {
+            let text = if rng.one_in(2) { hard_content(n, &mut rng) } else { content.any(n) };
+            let lanes = if rng.one_in(2) { MAX_LANES } else { 1 + rng.below(MAX_LANES) };
+            let what = format!("{n} bytes, {lanes} chains, groups of {size}");
+            let mut from = Buffer::copy_of(&text);
+            from.clear_slack();
+            let (mut sorted, mut starts) = (Buffer::<u8>::with_size(n), vec![0; lanes]);
+            unsafe { bwt::forward(from.ptr(), n, sorted.mut_ptr(), &mut starts, &mut space) };
+            // it may only be wrong about the time it takes
+            let back = undo(&card, &sorted, &starts).unwrap_or_else(|| panic!("{what}: failed"));
+            assert!(back == text, "{what}: something else");
+            // whatever the symbols are, all it does is to make something else of them
+            if n < 100_000 {
+                (0..1 + rng.below(9)).for_each(|_| sorted[rng.below(n)] = rng.number() as u8);
+                if bwt::plausible(n, &starts) {
+                    _ = undo(&card, &sorted, &starts);
+                    while card.take().is_some() {}
+                    card.give_back(0);
+                }
+            }
+        }
+    }
 }

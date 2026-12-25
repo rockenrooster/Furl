@@ -17,6 +17,14 @@ pub trait Team<'a>: Send + Sync {
     fn work(&self) -> Res;
     /// One thread, when all have returned. It may add what comes next.
     fn end(&self, agenda: &Agenda<'a>) -> Res;
+    /// Whether somebody who is not in the pool could do all that instead ...
+    fn may_go(&self) -> bool {
+        false
+    }
+    /// ... and does it. If that comes to nothing after all, it has to be added once more.
+    fn go(&self, _agenda: &Agenda<'a>) -> Res {
+        Ok(())
+    }
 }
 type Short<'a> = Box<dyn FnOnce(&Agenda<'a>) -> Res + Send + 'a>;
 
@@ -121,6 +129,27 @@ impl<'a> Agenda<'a> {
     pub fn add(&self, short: impl FnOnce(&Agenda<'a>) -> Res + Send + 'a) {
         heap::enqueue(&mut lock(&self.state).short, Box::new(short));
         self.wake.notify_one();
+    }
+
+    /// Somebody who is not in the pool has begun something for this job that may lead to further tasks. Without this the job could be
+    /// over by the time he is done.
+    pub fn send_away(&self) {
+        lock(&self.state).busy += 1;
+    }
+    /// He is done with one such thing, and f() says what comes next.
+    pub fn come_back(&self, f: impl FnOnce() -> Res) {
+        let mut s = lock(&self.state);
+        s.busy -= 1; // `perform` counts him while he is here
+        drop(self.perform(s, f));
+    }
+
+    /// Gives away one of the teams that still wait for room in a cache: the last one, which would have to wait longest. False if there is none.
+    pub fn give_away(&self) -> bool {
+        let mut s = lock(&self.state);
+        let last = if s.error.is_none() { s.teams.iter().rposition(|t| t.may_go()) } else { None };
+        let Some(team) = last.and_then(|i| s.teams.remove(i)) else { return false };
+        drop(self.perform(s, || team.go(self)));
+        true
     }
 
     /// Calls f() without the lock and notes what goes wrong.

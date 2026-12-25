@@ -36,8 +36,9 @@ use furl_engine::archive::io;
 use furl_engine::archive::program::{MARK, PLACE};
 use furl_engine::archive::read::KEEP_AT_MOST;
 use furl_engine::base::memory;
+use furl_engine::card::Program;
 use furl_tests::handmade::program;
-use furl_tests::{Content, Kind, Packer, Rng, SmallGroups, Wrap};
+use furl_tests::{Content, Kind, Mistake, Packer, Pretended, Rng, SmallGroups, Wrap};
 
 use desk::{Desk, Expected};
 use model::{Base, NewFile, honestly, make_base, unlikely, write};
@@ -182,6 +183,13 @@ fn archives(seconds: f64) {
     run_cases("archives", seconds, |rng| {
         // what later groups need is kept, or restored again
         KEEP_AT_MOST.store(if rng.one_in(2) { 0 } else { u64::MAX }, Relaxed);
+        // sorted blocks go to a graphics card, one that may make mistakes
+        let mistakes = Mistake::ALL.into_iter().filter(|m| *m != Mistake::Late).collect::<Vec<_>>();
+        let how = rng.one_in(2).then(|| *rng.pick(&mistakes));
+        let _card = how.map(|how| Pretended::card(Some(how), 0, Program::GoesOn { note: None }));
+        if let Some(how) = how {
+            note(format!("with a card, mistake: {how:?}"));
+        }
         if rng.one_in(8) {
             note("an unlikely archive");
             memory::trim();

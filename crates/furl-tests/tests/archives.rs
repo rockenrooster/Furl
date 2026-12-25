@@ -7,12 +7,13 @@ use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use furl_engine::archive::group::PATIENCE;
 use furl_engine::archive::io::{File, View, never_map, part_size, set_part_size};
 use furl_engine::archive::program::{MARK, PLACE, Settings, settings_of};
 use furl_engine::archive::read::KEEP_AT_MOST;
+use furl_engine::card::{Program, has_failed};
 use furl_engine::*;
 use furl_tests::*;
 use windows_sys::Win32::Storage::FileSystem::*;
@@ -879,6 +880,70 @@ fn without_mappings() {
     let _pretend = Pretend::new();
     let options = CreateOptions { password: "secret".into(), ..Fast.options() };
     round_trip(&s, &folder, &options, "with a password and without mappings");
+}
+
+/// Whatever the graphics card does, the files are right.
+#[test]
+fn with_a_graphics_card() {
+    let _alone = alone();
+    let (s, mut c) = (Scratch::new("card"), Content::new("card"));
+    let (folder, archive) = (s.join("in"), s.join("a.furl"));
+    save(folder.join("a book.txt"), c.make(Kind::Text, 20 << 20));
+    // Letters of no alphabet that depend on the two before: nothing but the block sort makes much of them.
+    let mut chain = vec![0x81u8, 0x92];
+    while chain.len() < 24 << 20 {
+        let (a, b, r) = (chain[chain.len() - 1], chain[chain.len() - 2], c.rng.number());
+        let next = if r % 50 == 0 { r >> 8 } else { u64::from(a) * 5 + u64::from(b >> 4) * 3 + (r >> 8 & 1) };
+        chain.push(0x81 + 0x11 * (next % 7) as u8);
+    }
+    save(folder.join("chain.abc"), chain);
+    some_files(&folder, &mut c, 25, 200_000);
+    good(pack(&archive, &folder, &Maximum.options()), "create");
+    let (all, a) = (look(&folder), good(open_with(&archive, ""), "open"));
+    use Mistake::*;
+    let note = s.join("notes/card.txt");
+    let goes_on = || Program::GoesOn { note: Some(note.clone()) };
+    // the last one is what this PC has indeed
+    for how in [None, NotThere, Late, Begin, Finish, End, Letter].map(Some).into_iter().chain([Option::None]) {
+        let what = format!("{how:?}");
+        let program = if c.rng.one_in(3) { Program::EndsSoon } else { goes_on() };
+        let _card = Pretended::card(how, 1 << 20, program);
+        for threads in [0, 2] {
+            let to = s.fresh();
+            let options = ExtractOptions { threads, ..Default::default() };
+            good(a.extract(&[], &to, &options, NO_PROGRESS, &never()), &what);
+            same(&all, &look(&to), &what);
+            remove_all(&to).unwrap();
+        }
+        assert!(how != Some(None) || Pretended::blocks() > 5, "the card has not been asked");
+        let fails = matches!(how, Some(NotThere | Begin | Finish | End | Letter));
+        assert!(how.is_none() || has_failed() == fails, "{what}: whether it has failed");
+        for most in [1, 5000, 60_000] {
+            let stop = stop_later(&mut c, most);
+            let r = a.extract(&[], &s.fresh(), &ExtractOptions::default(), NO_PROGRESS, &stop);
+            assert!(r.is_ok() || r.is_err_and(|e| e.code == Errc::Cancelled), "{what}: cancelled");
+        }
+        assert!(!note.exists(), "{what}: the note is still there");
+    }
+    // Somebody else has it, or it has brought down the program: then there is a note, for some time.
+    let _card = Pretended::card(Some(None), 1 << 20, goes_on());
+    let day = Duration::from_secs(24 * 3600);
+    for (version, days, valid) in [(VERSION, 0, true), (VERSION, 29, true), (VERSION, 31, false), ("0.9", 0, false)] {
+        save(&note, format!("Furl {version} was here"));
+        let file = fs::File::options().write(true).open(&note).unwrap();
+        file.set_modified(SystemTime::now() - day * days).unwrap();
+        drop(file);
+        let before = Pretended::blocks();
+        good(a.check(), "with a note");
+        assert_eq!(note.exists(), valid, "a note of {version} that is {days} days old");
+        assert!(!valid || Pretended::blocks() == before, "it has been used all the same");
+    }
+    // what the archive itself has wrong stays wrong
+    let mut bytes = load(&archive);
+    let at = bytes.len() / 2;
+    bytes[at] ^= 1;
+    save(s.join("bad.furl"), bytes);
+    fails(good(open_with(s.join("bad.furl"), ""), "open").check(), Errc::Corrupt, "a damaged one");
 }
 
 /// Archives behind a program that unpacks them. This one only looks like a program.

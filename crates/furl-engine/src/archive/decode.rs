@@ -1,19 +1,24 @@
 //! How a group is restored.
 use core::ops::Range;
-use core::sync::atomic::{AtomicUsize, Ordering};
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 use super::group::{IN_PARTS, Job, METADATA_PART, most_in_parts};
 use super::index::*;
 use crate::base::agenda::{Agenda, Team};
+use crate::base::aside::Aside;
 use crate::base::bytes::ByteReader;
 use crate::base::hash::hash_leaf;
 use crate::base::heap::{self, Roomy};
 use crate::base::memory::{Lease, Stock};
 use crate::base::per_thread::PerThread;
-use crate::base::pool::{Priority, attempt, lock};
+use crate::base::pool::{Priority, attempt, lock, raise_priority};
+use crate::base::topology::cache_groups;
 use crate::base::{Buffer, Fault, Handed, Res, SLACK, trace};
+use crate::card::{self, Help, Helper, LIMITS};
+use crate::codec::text::lzp::histogram;
 use crate::codec::text::words::Dictionary;
 use crate::codec::text::{lzp, wide};
 use crate::codec::{bwt, exe, lz, quick, replay, runs, samples};
@@ -97,8 +102,10 @@ pub fn needed_from_earlier(group: &Group, wanted: &[Stretch], mut f: impl FnMut(
 }
 
 /// Restores the parts of the group that lie in `wanted` (sorted, disjoint stretches; empty = everything). `chained`: whether
-/// LZ blocks probably need earlier ones, a guess that only decides on the order of work.
-pub fn decode_group(group: &Group, wanted: &[Stretch], ends: Ends, job: Job, chained: bool) -> Res {
+/// LZ blocks probably need earlier ones, a guess that only decides on the order of work. `help`: from the graphics card.
+pub fn decode_group(
+    group: &Group, wanted: &[Stretch], ends: Ends, job: Job, chained: bool, help: Option<&Help>,
+) -> Res {
     let _span = trace::span("(decode)");
     let mut d = Decoder {
         group,
@@ -110,6 +117,7 @@ pub fn decode_group(group: &Group, wanted: &[Stretch], ends: Ends, job: Job, cha
         words: OnceLock::new(),
         samples_space: Stock::new(),
         sort_space: Stock::new(),
+        help,
     };
     let copies = Copies::of(group, if d.everything { None } else { Some(&mut d.wanted) });
     d.restore_blocks(chained)?;
@@ -198,6 +206,7 @@ struct Decoder<'a> {
     words: OnceLock<Res<Dictionary>>,
     samples_space: Stock<samples::Workspace>,
     sort_space: Stock<bwt::Workspace>,
+    help: Option<&'a Help>,
 }
 fn good(b: bool) -> Res {
     if b { Ok(()) } else { Err(Fault::Damaged) }
@@ -326,7 +335,7 @@ impl Decoder<'_> {
         let n = r.number_up_to(bwt::MAX_BLOCK as u64) as usize;
         let lanes = r.number_up_to(bwt::MAX_LANES as u64) as usize;
         good(r.ok() && n != 0 && n as u64 == block.content() && lanes != 0)?;
-        let starts = r.bytes(4 * lanes as u64).as_chunks().0.iter().map(|x| u32::from_le_bytes(*x)).collect();
+        let starts: Vec<u32> = r.bytes(4 * lanes as u64).as_chunks().0.iter().map(|x| u32::from_le_bytes(*x)).collect();
         let parts = r.number_up_to(1024.min(n as u64)) as usize;
         good(r.ok() && parts != 0)?;
         let border = |part: usize| n * part / parts;
@@ -344,6 +353,7 @@ impl Decoder<'_> {
         good(r.ok() && r.at_end())?;
         let mut sorted = Buffer::with_size(n);
         sorted.clear_slack();
+        let for_card = self.help.is_some() && is_for_card(n as u64) && bwt::plausible(n, &starts);
         Ok(SortedBlock {
             block,
             payload: Handed::new(payload),
@@ -354,6 +364,8 @@ impl Decoder<'_> {
             text: Handed::default(),
             parts_left: AtomicUsize::new(parts),
             pieces_left: AtomicUsize::new(block.pieces.len()),
+            for_card,
+            check: (core::array::from_fn(|_| AtomicU32::new(0)), AtomicUsize::new(0)),
         })
     }
 
@@ -630,6 +642,9 @@ impl Decoder<'_> {
             Other(usize),
         }
         let mut tasks: Vec<(u64, Task)> = Vec::new();
+        // With more large blocks than the caches take at a time, one comes after the other. If all of them were ready to be unsorted at
+        // the same moment, most threads would have nothing to do from then on.
+        let in_order = sorted.iter().filter(|(_, slot)| slot.get().is_some()).count() > 2 * cache_groups().len();
         if blocks.iter().flat_map(|b| &b.pieces).any(|p| p.transform & WORDS != 0 && self.needed(p)) {
             tasks.add((u64::MAX, Task::Words)); // others will wait for it
         }
@@ -637,7 +652,8 @@ impl Decoder<'_> {
             match slot.get() {
                 None => tasks.add((u64::from(blocks[*index].size) * 2, Task::Sorted(i))),
                 Some(x) => {
-                    tasks.add_each(x.coded.iter().enumerate().map(|(k, c)| (c.size as u64 * 2, Task::Part(i, k))))
+                    let cost = |c: &Coded| if in_order { u64::MAX / 2 - i as u64 } else { c.size as u64 * 2 };
+                    tasks.add_each(x.coded.iter().enumerate().map(|(k, c)| (cost(c), Task::Part(i, k))))
                 }
             }
         }
@@ -660,24 +676,35 @@ impl Decoder<'_> {
         self.samples_space.expect(samples_blocks);
         self.sort_space.expect(sorted.len());
 
+        let away = Away::default();
         let agenda = Agenda::new(self.job.pool);
         let threads = 1 + self.group.whole() as usize / (16 << 10);
-        agenda.run(tasks.len(), threads, |i| match tasks[i].1 {
-            Task::Words => self.dictionary().map(|_| ()),
-            Task::Sorted(i) => {
-                let (index, slot) = &sorted[i];
-                let opened = self.open_sorted(*index)?;
-                let x = slot.get_or_init(|| opened);
-                (0..x.coded.len()).try_for_each(|part| self.decode_part(x, part, &agenda))
-            }
-            Task::Part(i, part) => self.decode_part(sorted[i].1.get().unwrap(), part, &agenda),
-            Task::Code(k) => code.decode(k, &agenda),
-            Task::Text(k) => text.decode(k, &agenda),
-            Task::Other(i) => self.restore_alone(i),
+        std::thread::scope(|scope| {
+            let helped = self.help.filter(|_| card::is_allowed());
+            let helped = helped.filter(|_| sorted.iter().any(|(i, _)| is_for_card(blocks[*i].content())));
+            // without memory for a thread there is no help
+            let waiting = helped.and_then(|help| Aside::new(scope, || self.wait_for_card(help, &agenda, &away)).ok());
+            away.open.store(waiting.is_some(), Ordering::Release);
+            let done = agenda.run(tasks.len(), threads, |i| match tasks[i].1 {
+                Task::Words => self.dictionary().map(|_| ()),
+                Task::Sorted(i) => {
+                    let (index, slot) = &sorted[i];
+                    let opened = self.open_sorted(*index)?;
+                    let x = slot.get_or_init(|| opened);
+                    (0..x.coded.len()).try_for_each(|part| self.decode_part(x, part, &agenda, &away))
+                }
+                Task::Part(i, part) => self.decode_part(sorted[i].1.get().unwrap(), part, &agenda, &away),
+                Task::Code(k) => code.decode(k, &agenda),
+                Task::Text(k) => text.decode(k, &agenda),
+                Task::Other(i) => self.restore_alone(i),
+            });
+            lock(&away.list).1 = true;
+            away.wake.notify_all();
+            done.and(waiting.map_or(Ok(()), Aside::get))
         })
     }
     /// From the archive back to the sorted text. The last part is followed by the unsorting.
-    fn decode_part<'t>(&'t self, x: &'t SortedBlock<'t>, part: usize, agenda: &Agenda<'t>) -> Res {
+    fn decode_part<'t>(&'t self, x: &'t SortedBlock<'t>, part: usize, agenda: &Agenda<'t>, away: &'t Away<'t>) -> Res {
         self.job.check()?;
         {
             let _span = trace::span("runs");
@@ -697,11 +724,135 @@ impl Decoder<'_> {
         }
         if x.parts_left.fetch_sub(1, Ordering::AcqRel) == 1 {
             unsafe { x.payload.get() }.release();
-            agenda.add_team(Arc::new(Unsorting { d: self, x, job: Handed::new(None) }));
+            if !self.send_to_card(x, agenda, away) {
+                self.unsort_here(x, agenda, away);
+            }
         }
         Ok(())
     }
+    fn unsort_here<'t>(&'t self, x: &'t SortedBlock<'t>, agenda: &Agenda<'t>, away: &'t Away<'t>) {
+        agenda.add_team(Arc::new(Unsorting { d: self, x, away, job: Handed::new(None) }));
+    }
+
+    // ---- with the help of the graphics card
+
+    /// False if the card is not there, not yet, or has enough to do.
+    fn send_to_card<'t>(&'t self, x: &'t SortedBlock<'t>, agenda: &Agenda<'t>, away: &Away<'t>) -> bool {
+        if !card::is_allowed() || !x.for_card || !away.open.load(Ordering::Acquire) {
+            return false;
+        }
+        let Some(help) = self.help else { return false };
+        let Some((card, place)) = help.card().and_then(|card| Some((card, card.take()?))) else { return false };
+        let _span = trace::span("to card");
+        // it stays, in case that the processor has to do it after all
+        if !card.begin(place, unsafe { x.sorted.see() }, &x.starts) {
+            help.failed();
+            return false;
+        }
+        let mut list = lock(&away.list);
+        heap::enqueue(&mut list.0, (place, x));
+        agenda.send_away(); // nothing may go wrong between this and `come_back()`
+        away.wake.notify_all();
+        true
+    }
+    /// A thread that does nothing else. Whenever the card has room, it gets one of the blocks that the processor has not begun with.
+    fn wait_for_card<'t>(&'t self, help: &'t Help, agenda: &Agenda<'t>, away: &'t Away<'t>) -> Res {
+        raise_priority();
+        loop {
+            while help.card().is_some_and(Helper::has_room) && agenda.give_away() {}
+            let (place, x) = {
+                let mut list = lock(&away.list);
+                match list.0.pop_front() {
+                    Some(next) => next,
+                    None if list.1 => return Ok(()),
+                    None => {
+                        _ = away.wake.wait_timeout(list, Duration::from_millis(2));
+                        continue;
+                    }
+                }
+            };
+            let done = help.opened().is_some_and(|card| card.finish(place));
+            agenda.come_back(|| {
+                if !done || !self.check_from_card(help, place, x, agenda, away) {
+                    help.failed();
+                    self.unsort_here(x, agenda, away);
+                }
+                Ok(())
+            });
+        }
+    }
+    /// Every chain has to end where the next one begins, and every character to be there as often as before. Drivers and the memory of cards
+    /// make mistakes, and the checksums of files would only find them when it is too late to do it in another way.
+    fn check_from_card<'t>(
+        &'t self, help: &'t Help, place: usize, x: &'t SortedBlock<'t>, agenda: &Agenda<'t>, away: &'t Away<'t>,
+    ) -> bool {
+        let Some(card) = help.opened() else { return false };
+        let chains = x.n.div_ceil(bwt::piece_size(x.n, x.starts.len()));
+        if !(1..chains).all(|k| card.end(place, k - 1).wrapping_add(1) == x.starts[k]) {
+            return false;
+        }
+        x.check.1.store(CHECKS, Ordering::Relaxed);
+        for k in 0..CHECKS {
+            agenda.add(move |agenda| {
+                {
+                    let _span = trace::span("check card");
+                    let part = x.n * k / CHECKS..x.n * (k + 1) / CHECKS;
+                    let (now, before) =
+                        (histogram(&card.text(place)[part.clone()]), histogram(&unsafe { x.sorted.see() }[part]));
+                    for (sum, (a, b)) in x.check.0.iter().zip(now.iter().zip(before)) {
+                        sum.fetch_add(a.wrapping_sub(b), Ordering::Relaxed);
+                    }
+                }
+                if x.check.1.fetch_sub(1, Ordering::AcqRel) != 1 {
+                    return Ok(());
+                }
+                if x.check.0.iter().all(|sum| sum.load(Ordering::Relaxed) == 0) {
+                    self.take_from_card(card, place, x, agenda);
+                } else {
+                    help.failed();
+                    self.unsort_here(x, agenda, away);
+                }
+                Ok(())
+            });
+        }
+        true
+    }
+    fn take_from_card<'t>(&'t self, card: &'t dyn Helper, place: usize, x: &'t SortedBlock<'t>, agenda: &Agenda<'t>) {
+        unsafe { x.sorted.get() }.release();
+        let mut at = 0;
+        for p in &x.block.pieces {
+            let part = at..at + p.coded as usize;
+            at = part.end;
+            agenda.add(move |_| {
+                if self.needed(p) {
+                    self.restore_sorted(p, &card.text(place)[part])?;
+                }
+                if x.pieces_left.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    card.give_back(place);
+                }
+                Ok(())
+            });
+        }
+    }
 }
+
+/// Blocks that the card is working on, with their places there, in the order in which it got them, and whether that was all.
+#[derive(Default)]
+struct Away<'a> {
+    open: AtomicBool,
+    list: Mutex<(VecDeque<(usize, &'a SortedBlock<'a>)>, bool)>,
+    wake: Condvar,
+}
+fn is_for_card(symbols: u64) -> bool {
+    symbols >= LIMITS.block.load(Ordering::Relaxed)
+}
+/// How much there is in these groups that a card could help with.
+pub fn symbols_for_card(groups: &[Group]) -> u64 {
+    let sorted = groups.iter().flat_map(|g| &g.blocks).filter(|b| b.codec == Codec::Sorted);
+    sorted.map(Block::content).filter(|n| is_for_card(*n)).sum()
+}
+/// Tasks that look at a block from the card.
+const CHECKS: usize = 4;
 
 struct Coded {
     /// In the payload.
@@ -721,6 +872,10 @@ struct SortedBlock<'a> {
     text: Handed<Buffer<u8>>,
     parts_left: AtomicUsize,
     pieces_left: AtomicUsize,
+    /// Whether the card may have it.
+    for_card: bool,
+    /// If it comes from there: how much more often every character is there than before, and how many checks are missing.
+    check: ([AtomicU32; 256], AtomicUsize),
 }
 
 /// Undoes the block sort of a block, then hands its pieces on. Threads that share a cache do it together: the table then
@@ -728,6 +883,7 @@ struct SortedBlock<'a> {
 struct Unsorting<'a> {
     d: &'a Decoder<'a>,
     x: &'a SortedBlock<'a>,
+    away: &'a Away<'a>,
     /// Made in the beginning, taken away in the end.
     job: Handed<Option<Undoing<'a>>>,
 }
@@ -784,6 +940,15 @@ impl<'a> Team<'a> for Unsorting<'a> {
                 }
                 Ok(())
             });
+        }
+        Ok(())
+    }
+    fn may_go(&self) -> bool {
+        card::is_allowed() && self.x.for_card
+    }
+    fn go(&self, agenda: &Agenda<'a>) -> Res {
+        if !self.d.send_to_card(self.x, agenda, self.away) {
+            self.d.unsort_here(self.x, agenda, self.away);
         }
         Ok(())
     }

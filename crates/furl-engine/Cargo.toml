@@ -16,6 +16,10 @@ bwt-checks = []
 # What tests need: memory that can be refused (base/memory.rs), encoders that do whatever they are told (lz, quick)
 testing = []
 
+[dependencies]
+# What Vulkan's interface looks like. The library itself comes with the driver of the card.
+ash = { version = "0.38", default-features = false, features = ["std"] }
+
 [dependencies.windows-sys]
 workspace = true
 features = [
@@ -26,6 +30,7 @@ features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_Environment",
     "Win32_System_IO",
     "Win32_System_Kernel",
     "Win32_System_LibraryLoader",

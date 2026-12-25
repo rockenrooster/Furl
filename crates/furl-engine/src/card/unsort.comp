@@ -1,0 +1,130 @@
+#version 460
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+// Undoes a block sort, see vulkan.rs. Made into unsort.spv, which is what gets compiled in, with
+//     glslc --target-env=vulkan1.3 -O unsort.comp -o unsort.spv
+// STAGE chooses the step. A row is counted from 0 here. Whatever the symbols are, every index stays in range: rows and next rows are
+// permutations of [0, n).
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint STAGE = 0;
+layout(push_constant) uniform Push {
+    uint n;         // symbols
+    uint text_row;  // the row of the whole text
+    uint tiles;     // of TILE symbols
+    uint chains;
+    uint piece;     // bytes that every chain has, but for the last one
+    uint first;     // tile or row of this dispatch
+} p;
+layout(std430, binding = 0) readonly buffer Sorted { uint sorted[]; };
+layout(std430, binding = 1) buffer Counts { uint counts[]; };      // for every tile and character, and 256 of the whole behind that
+layout(std430, binding = 2) buffer Next { uint next_of[]; };       // next row << 8 | character
+layout(std430, binding = 3) buffer Fourth { uvec2 fourth[]; };     // the row after four steps, and their characters
+layout(std430, binding = 4) buffer Chains { uint chain[]; };       // where they begin, and behind that where they have ended
+layout(std430, binding = 5) buffer Text { uint text[]; };
+const uint TILE = 4096;
+shared uint own[512];
+
+// How often every character occurs in a tile.
+void count_tile() {
+    uint t = gl_WorkGroupID.x + p.first, me = gl_LocalInvocationIndex;
+    for (uint c = me; c < 256; c += 64) own[c] = 0;
+    barrier();
+    for (uint k = 0; k < TILE / 256; k++) {
+        uint i = t * TILE + (k * 64 + me) * 4;
+        if (i < p.n) {
+            uint four = sorted[i >> 2];
+            for (uint q = 0; q < 4 && i + q < p.n; q++) atomicAdd(own[four >> (8 * q) & 255], 1);
+        }
+    }
+    barrier();
+    for (uint c = me; c < 256; c += 64) counts[t * 256 + c] = own[c];
+}
+// A workgroup for every character: how many of it come before a tile.
+void sum_tiles() {
+    uint c = gl_WorkGroupID.x, me = gl_LocalInvocationIndex, each = (p.tiles + 63) / 64;
+    uint begin = min(me * each, p.tiles), end = min(begin + each, p.tiles), sum = 0;
+    for (uint t = begin; t < end; t++) sum += counts[t * 256 + c];
+    own[me] = sum;
+    barrier();
+    uint before = 0;
+    for (uint k = 0; k < me; k++) before += own[k];
+    for (uint t = begin; t < end; t++) {
+        uint i = t * 256 + c, count = counts[i];
+        counts[i] = before;
+        before += count;
+    }
+    if (me == 63) counts[p.tiles * 256 + c] = before;
+}
+// How many rows begin with a smaller character. And what two chains share is empty in the beginning.
+void sum_characters() {
+    uint me = gl_LocalInvocationIndex;
+    for (uint k = me; k <= p.chains; k += 64) text[min(k * p.piece, p.n) >> 2] = 0;
+    if (me != 0) return;
+    uint before = 0;
+    for (uint c = 0; c < 256; c++) {
+        uint i = p.tiles * 256 + c, count = counts[i];
+        counts[i] = before;
+        before += count;
+    }
+}
+// A subgroup for every tile, which goes through it line by line: those of a line that have the same character find each other by votes.
+void enter_tile() {
+    uint t = gl_WorkGroupID.x * gl_NumSubgroups + gl_SubgroupID + p.first, me = gl_SubgroupInvocationID, own_ones = gl_SubgroupID * 256;
+    for (uint c = me; c < 256 && t < p.tiles; c += gl_SubgroupSize) own[own_ones + c] = counts[t * 256 + c] + counts[p.tiles * 256 + c];
+    barrier();
+    for (uint k = 0; k < TILE / gl_SubgroupSize; k++) {
+        uint j = t * TILE + k * gl_SubgroupSize + me;
+        bool there = t < p.tiles && j < p.n;
+        uint c = there ? sorted[j >> 2] >> ((j & 3) * 8) & 255 : 0;
+        uvec4 same = subgroupBallot(there);
+        for (uint b = 0; b < 8; b++) {
+            bool one = (c >> b & 1) != 0;
+            uvec4 ones = subgroupBallot(one);
+            same &= one ? ones : ~ones;
+        }
+        if (there) {
+            uint row = own[own_ones + c] + subgroupBallotExclusiveBitCount(same);
+            // the transform leaves out the sentinel, so what lies behind the row of the whole text is one off
+            uint next = j == 0 ? 0 : j <= p.text_row ? j - 1 : j;
+            next_of[row] = next << 8 | c;
+        }
+        barrier();
+        if (there && subgroupBallotFindMSB(same) == me) own[own_ones + c] += subgroupBallotBitCount(same);
+        barrier();
+    }
+}
+// Every step of a chain waits for the memory, so there had better be few of them. The rows here do not wait for each other.
+void four_at_once() {
+    uint row = gl_GlobalInvocationID.x + p.first;
+    if (row >= p.n) return;
+    uint a = next_of[row], b = next_of[a >> 8], c = next_of[b >> 8], d = next_of[c >> 8];
+    fourth[row] = uvec2(d >> 8, (a & 255) | (b & 255) << 8 | (c & 255) << 16 | d << 24);
+}
+void follow_chain() {
+    uint k = gl_GlobalInvocationID.x;
+    if (k >= p.chains) return;
+    uint at = k * p.piece, end = min(at + p.piece, p.n), row = chain[k];
+    // single bytes up to a whole word, words, and single bytes again
+    while (at < end) {
+        if ((at & 3) == 0 && end - at >= 4) {
+            uvec2 x = fourth[row];
+            text[at >> 2] = x.y;
+            row = x.x;
+            at += 4;
+        } else {
+            uint x = next_of[row];
+            atomicOr(text[at >> 2], (x & 255) << ((at & 3) * 8));
+            row = x >> 8;
+            at++;
+        }
+    }
+    chain[p.chains + k] = row;
+}
+void main() {
+    if (STAGE == 0) count_tile();
+    else if (STAGE == 1) sum_tiles();
+    else if (STAGE == 2) sum_characters();
+    else if (STAGE == 3) enter_tile();
+    else if (STAGE == 4) four_at_once();
+    else follow_chain();
+}

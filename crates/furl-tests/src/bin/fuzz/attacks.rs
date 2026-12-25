@@ -16,11 +16,14 @@ use furl_engine::base::bytes::ByteWriter;
 use furl_engine::base::hash::{HASH_LEAF, hash_bytes, hash_combine, hash_leaf};
 use furl_engine::base::pool::{Pool, Priority, attempt as attempt_to};
 use furl_engine::base::{SLACK, memory};
+use furl_engine::card::Program;
 use furl_engine::codec::lz::Sequence;
 use furl_engine::codec::{bwt, lz, replay};
 use furl_engine::*;
 use furl_tests::handmade::{Member, entry, gzip, member, program, seven_zip, tar, zip};
-use furl_tests::{Content, Kind, Packer, Quietly, Rng, SmallGroups, change, hard_content, input, make, open_with};
+use furl_tests::{
+    Content, Kind, Mistake, Packer, Pretended, Quietly, Rng, SmallGroups, change, hard_content, input, make, open_with,
+};
 use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, GetLastError};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateHardLinkW, CreateSymbolicLinkW, FILE_SHARE_READ, GetDiskFreeSpaceExW, LOCKFILE_EXCLUSIVE_LOCK,
@@ -1124,6 +1127,9 @@ fn no_memory(desk: &Desk, rng: &mut Rng) {
     attempt("read", 400, &|| code(&opened.whole(3)));
     let o = ExtractOptions { threads, ..Default::default() };
     attempt("extract", 400, &|| code(&opened.extract(&[], &desk.out, &o, NO_PROGRESS, &StopToken::new())));
+    let card = Pretended::card(Some(Mistake::None), 0, Program::GoesOn { note: None });
+    attempt("test with a card", 400, &|| code(&opened.check()));
+    drop(card);
 
     // several threads look at what each of them has found
     let mut stream = c.make(Kind::Table, 12_000_000);

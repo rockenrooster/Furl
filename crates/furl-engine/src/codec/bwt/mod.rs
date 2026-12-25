@@ -23,7 +23,7 @@ use core::sync::atomic::Ordering::{Acquire, Release};
 
 use windows_sys::Win32::System::Threading::{INFINITE, WaitOnAddress, WakeByAddressAll};
 
-pub use inverse::{InverseJob, inverse};
+pub use inverse::{InverseJob, inverse, plausible};
 
 use crate::base::memory;
 use crate::base::pool::cancel_point;

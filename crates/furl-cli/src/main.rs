@@ -39,6 +39,7 @@ Options
   --open <name>   a file in there that is to be opened when it has unpacked itself, for example setup.exe
   -y              replace existing files without asking
   -s              skip existing files
+  --no-card       do without the graphics card, which helps to extract a gigabyte of text and more
   -q              quiet
 ";
 
@@ -110,6 +111,7 @@ struct Options {
     quiet: bool,
     comment: bool,
     unpacks_itself: bool,
+    no_card: bool,
     terminal: bool,
 }
 
@@ -483,6 +485,7 @@ fn parse(o: &mut Options, mut arguments: impl Iterator<Item = OsString>) -> Opti
             "-s" => o.skip = true,
             "-q" => o.quiet = true,
             "-sfx" | "--sfx" => o.unpacks_itself = true,
+            "--no-card" => o.no_card = true,
             "-p" | "-o" | "-t" | "-x" | "-c" | "--open" => {
                 let Some(v) = value() else { return Some(2) };
                 match &a[..] {
@@ -526,7 +529,11 @@ fn main() {
         o.terminal = GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mut mode) != 0;
         SetConsoleCtrlHandler(Some(on_ctrl_c), 1);
     }
-    let code = parse(&mut o, std::env::args_os().skip(1)).unwrap_or_else(|| match &o.command[..] {
+    let wrong = parse(&mut o, std::env::args_os().skip(1));
+    if !o.no_card {
+        allow_card(ProgramWithCard::EndsSoon);
+    }
+    let code = wrong.unwrap_or_else(|| match &o.command[..] {
         "a" | "add" | "create" => add(&o),
         "x" | "extract" | "unfurl" => extract(&o),
         "l" | "list" => list(&o),

@@ -35,7 +35,8 @@ impl Pieces {
     }
 }
 
-fn plausible(n: usize, starts: &[u32]) -> bool {
+/// Whether starting points can be right for a block. If they are not, chains would lead out of it.
+pub fn plausible(n: usize, starts: &[u32]) -> bool {
     n <= MAX_BLOCK
         && (1..=MAX_LANES).contains(&starts.len())
         && (n == 0 || starts[..Pieces::new(n, starts.len()).count].iter().all(|s| (s.wrapping_sub(1) as usize) < n))

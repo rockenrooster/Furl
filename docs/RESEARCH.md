@@ -226,3 +226,37 @@ program of 56 MB with the same files in it once more, and another program, packe
   already: touched as needed 30.5 ms, `PrefetchVirtualMemory` 30.4, `VirtualLock` 65.3, `MEM_RESET` and used again 25.2. So keep it.
 - With all threads at work an eighth of the time goes into fresh pages. Most of that is the memory itself, which is busy; to have
   other threads touch the pages beforehand changes nothing.
+
+## The graphics card
+
+At `-3` more than half of the time that it takes to unpack text goes into undoing block sorts of 16 MB, and that is waiting for memory. A graphics card waits for thousands of places at a time. All of this with a Radeon RX 9070 XT beside a
+Ryzen 9 5950X and 1.07 GB of text: 53 blocks with 803 MB of symbols.
+
+- **What there is to gain.** Had undoing the sort no price but the two copies to the card and back, 1.69 s would become 0.79, with the files written 1.91 would become 0.90.
+- **More starting points** were the idea to begin with. A block has 256, and the card needs thousands at a time to be quick. 1,024 of them make the archive 0.11 % larger, 4,096 0.54 %, at the level that is there for size. The
+  processor gets a little from them, too: 1.38 s with 1,024 instead of 1.60, and no more with 4,096.
+- **Steps of four instead.** From the table with the next row of every row the card makes one with the row four steps on and the four characters in between. For that every row reads three times at random, but none waits for
+  another one, and a card is good at that: 0.7 ms for 16 MB. The walk takes a quarter of the time then, 5.5 ms, and 256 chains are enough. So the format stays as it is, and old archives get quicker as well.
+- **One block** takes 0.8 ms to get there, 0.2 for counting, 0.2 for the first table, 0.7 and 5.5 as above, and 0.8 for the way back: 1.2 GB/s. With two to eight side by side it is 1.7 to 2.3, the first attempt made 0.68. That is far from
+  the 100 ms that a card may be kept from the screen. If a block should ever take longer, the card gets no more of them.
+- **How many side by side.** 3 GB with four places on the card: 1.15 times as fast as without, with eight: 1.6 times. A place takes 225 MB there, all together a third of the card's memory at most.
+- **To open it takes 0.2 to 0.5 s,** as the driver compiles what it is given, and nobody waits for that: the processor has begun long before. As soon as the card is there it takes over blocks that still wait for their turn, the last ones
+  first. Without that the first one came after 0.57 s, although the card had been ready for 0.37. To close it takes 0.1 s, which `furl.exe` leaves to the system.
+- **Whether it is right.** A driver can be wrong, and the checksum of a file comes too late to do it in another way. So every chain has to end where the next one begins, and every character has to be there as often as
+  before. That takes 19 ms for each block, in four parts. All blocks came back right, also with groups of 32 votes, which cards by others have.
+- **What the processor does alone** got better by the way. 53 blocks were decoded side by side, longest part first, so all of them were ready to be unsorted at the same time, and most threads had nothing else to do from then on. Now one block
+  comes after the other if there are more than the caches take at once: 6 % less time (15 and 7 pairs), 13 to 21 % at best. Few or small blocks keep the old order, which is better for them.
+
+| Seconds, best / middle | before | without the card | with it | |
+|---|---:|---:|---:|---:|
+| 1 GB of text, tested | 1.78 / 2.20 | 1.86 / 1.99 | 1.21 / 1.28 | 1.5 times as fast |
+| the same, files written | 1.92 / 2.57 | 1.74 / 2.07 | 1.18 / 1.26 | 1.5 |
+| 3.2 GB, tested | 4.75 / 5.74 | 4.44 / 4.94 | 2.59 / 2.61 | 1.7 |
+
+(In turns, every run a new process, on a PC with other things to do. The last column compares the best with those without the card.)
+
+It was to be kept if unpacking as a whole became 1.25 times as fast. That is so from about a gigabyte of text on. Below 700 MB of symbols nobody asks the card, as it would hardly be there in time. The price is 0.3 GB more memory in use, and 2.2 GB
+more that Windows counts as given away, so it has to be there: with less than 4 GB left the card stays out of it. Only cards with memory of their own are asked, as graphics that are part of a processor share its memory, which is
+what everybody waits for.
+
+Not tried: the sort itself while packing, and other codecs. Their models adapt after every symbol, so that they cannot be cut into thousands of chains without another format.
