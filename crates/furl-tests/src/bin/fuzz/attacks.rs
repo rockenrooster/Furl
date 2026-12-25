@@ -1006,33 +1006,62 @@ fn busy_files(desk: &Desk, rng: &mut Rng) {
     });
 }
 
-/// What the standard level does depends on how large the files are and how much text there is. 0: as it is, 1: as for
-/// large files, 2: as for large files with much text.
+/// What the standard level does depends on how large the files are, how much there is of them, and how much text. 0: as it is, 1: as for
+/// large files, 2: as for large files with much text, 3: as for a large folder, if there are several groups.
 fn choose_way(number: usize) {
-    PATIENCE.file.store(if number % 3 != 0 { 0 } else { 48 << 10 }, Relaxed);
-    PATIENCE.text.store(if number % 3 == 2 { 0 } else { 64 << 20 }, Relaxed);
+    PATIENCE.file.store(if number % 4 != 0 { 0 } else { 48 << 10 }, Relaxed);
+    PATIENCE.text.store(if number % 4 == 2 { 0 } else { 64 << 20 }, Relaxed);
+    PATIENCE.folder.store([2 << 20, 0, 0, u64::MAX][number % 4], Relaxed);
+    PATIENCE.random.store(if number % 4 == 3 { 101 } else { 15 }, Relaxed);
     PATIENCE.share.store(if number % 2 == 0 { 1 } else { 4 }, Relaxed);
 }
 fn hard_to_pack(desk: &Desk, rng: &mut Rng) {
+    there_and_back(desk, rng, 0.8, &|rng| {
+        let _small = rng.one_in(3).then(|| SmallGroups::of(1 + rng.below(3) as u64));
+        let size = |rng: &mut Rng| 1 + rng.size(5_000_000);
+        ((0..1 + rng.below(3)).map(|_| hard_content(size(rng), rng)).collect(), _small)
+    });
+}
+/// Several groups, most of them a single file, which come more than once: so they copy from each other, and from what is just being made.
+fn twins(desk: &Desk, rng: &mut Rng) {
+    there_and_back(desk, rng, 4.0, &|rng| {
+        let mut files: Vec<Bytes> = Vec::new();
+        for i in 0..3 + rng.below(5) {
+            if i != 0 && rng.one_in(2) {
+                let mut b = rng.pick(&files).clone();
+                if rng.one_in(2) {
+                    b.drain(..rng.below(b.len() / 2));
+                    let at = rng.below(b.len());
+                    b[at] = b[at].wrapping_add(1);
+                }
+                files.push(b);
+            } else {
+                files.push(hard_content(400_000 + rng.below(700_000), rng));
+            }
+        }
+        (files, Some(SmallGroups::of(1)))
+    });
+}
+/// Packs files, and everything has to come back as it was, by itself and in its place on the disk.
+/// `seconds`: how long that goes on in a quick run.
+fn there_and_back(
+    desk: &Desk, rng: &mut Rng, seconds: f64, some: &dyn Fn(&mut Rng) -> (Vec<Bytes>, Option<SmallGroups>),
+) {
     let before = story();
     let start = Instant::now();
     let mut longest = 0f64;
+    let number = |e: &Entry| -> usize { e.path["in/".len()..e.path.len() - 4].parse().unwrap() };
     for round in 0..100 {
-        if enough(start, 0.8) {
+        if enough(start, seconds) {
             break;
         }
         begin_story(&format!("{before}; round {round}"));
         let folder = Inputs::new(desk);
-        let files: Vec<Bytes> = (0..1 + rng.below(3))
-            .map(|i| {
-                let size = 1 + rng.size(5_000_000);
-                let b = hard_content(size, rng);
-                save_file(&folder.join(format!("{i}{}", rng.pick(&[".txt", ".bin"]))), &b);
-                b
-            })
-            .collect();
-        choose_way(rng.below(3));
-        let _small = rng.one_in(3).then(|| SmallGroups::of(1 + rng.below(3) as u64));
+        let (files, _small) = some(rng);
+        for (i, b) in files.iter().enumerate() {
+            save_file(&folder.join(format!("{i}{}", rng.pick(&[".txt", ".bin"]))), b);
+        }
+        choose_way(rng.below(4));
         let (level, threads) = (*rng.pick(&Level::ALL), 1 + rng.below(12) as u32);
         begin_case();
         let begin = Instant::now();
@@ -1050,9 +1079,21 @@ fn hard_to_pack(desk: &Desk, rng: &mut Rng) {
         };
         check(a.check().is_ok(), "is damaged after packing");
         for (i, e) in a.entries().iter().enumerate().filter(|(_, e)| !e.is_folder()) {
-            let which: usize = e.path["in/".len()..e.path.len() - 4].parse().unwrap();
-            check(a.whole(i).is_ok_and(|b| b == files[which]), "comes back as something else");
+            check(a.whole(i).is_ok_and(|b| b == files[number(e)]), "comes back as something else");
         }
+        // big files are made right in their places, in one or in several parts
+        let usual = io::part_size();
+        io::set_part_size(*rng.pick(&[256 << 10, 1 << 20, usual]));
+        note("extract");
+        begin_case();
+        check(a.extract_all(&desk.out).is_ok(), "cannot be extracted");
+        end_case();
+        io::set_part_size(usual);
+        for e in a.entries().iter().filter(|e| !e.is_folder()) {
+            let same = fs::read(desk.out.join(&e.path)).is_ok_and(|b| b == files[number(e)]);
+            check(same, "is extracted as something else");
+        }
+        clear(&desk.out);
     }
     choose_way(0);
     println!("  packing took {longest:.1} seconds at most");
@@ -1236,6 +1277,9 @@ fn no_memory(desk: &Desk, rng: &mut Rng) {
     {
         let _small = SmallGroups::of(2);
         attempt("create several groups", 100, &|| pack("made.furl", Level::Balanced));
+        choose_way(1);
+        attempt("create several groups from large files", 100, &|| pack("made.furl", Level::Balanced));
+        choose_way(0);
         attempt("create several groups, thorough", 100, &|| pack("made.furl", Level::Maximum));
     }
     for keep in [u64::MAX, 0] {
@@ -1573,7 +1617,7 @@ use How::{Archive as A, ByHand as H};
 /// The slow ones are not for the quick run.
 const SLOW: bool = true;
 #[rustfmt::skip]
-const ATTACKS: [(&str, How, bool); 65] = [
+const ATTACKS: [(&str, How, bool); 66] = [
     ("an index of no bytes", A(no_index), false),
     ("an index of two empty halves", A(empty_halves), false),
     ("a dictionary of no bytes", A(no_dictionary), false),
@@ -1588,6 +1632,7 @@ const ATTACKS: [(&str, How, bool); 65] = [
     ("files that cannot be read", H(unreadable), false),
     ("files that change", H(busy_files), false),
     ("content that is hard to pack", H(hard_to_pack), false),
+    ("files that come more than once", H(twins), false),
     ("no memory", H(no_memory), false),
     ("a system that fails", H(|d, r| failing_system(d, r, "made.furl", false)), false),
     ("a system that fails, with one big file", H(|d, r| failing_system(d, r, "made.furl", true)), false),

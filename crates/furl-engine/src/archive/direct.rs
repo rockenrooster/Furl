@@ -305,7 +305,7 @@ impl<'a> Direct<'a> {
             |w, room| unsafe { sample(p, w, place(w), room) },
             TRIAL,
             least,
-            lz::Effort::Quick,
+            (lz::Effort::Quick, 4 << 20),
             self.arenas,
             Some(&mut hand_over),
         )?;

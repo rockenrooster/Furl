@@ -354,7 +354,8 @@ impl Work<'_> {
         })?;
         let level = c.index.level;
         let (count, sum) = (parts.len() as u64, parts.iter().map(|p| p.size).sum::<u64>());
-        let small = sum <= count.saturating_mul(PATIENCE.file.load(Ordering::Relaxed));
+        // the group must not get larger than it was, and it may be from a large folder
+        let small = sum <= count.saturating_mul(PATIENCE.folder.load(Ordering::Relaxed));
         let mut holes: Vec<Repeat> = heap::gather(moved.iter().flat_map(Remake::holes));
         holes.sort_unstable_by_key(|h| h.to);
         let space = Stock::new();
@@ -373,6 +374,7 @@ impl Work<'_> {
             last: true,
             alone: false,
             thorough: level == Level::Maximum || (level == Level::Balanced && small),
+            much: false,
             nearly_done: &|| {},
         };
         let order = FrontToBack::new(position);

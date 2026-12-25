@@ -91,8 +91,8 @@ out and goes on in one of two ways:
   `Pool::each` loops driven by a thread that only waits.
 
 `-2` goes the thorough way, too, with smaller settings (`STANDARD`), where that hardly shows in the time: everything if files have 48 KB or
-less on average, because to open them takes longer than all else, and else the text if there is no more than 64 MB of it
-(`encode_little_text`). Tests change these limits to see all ways at work (`group::PATIENCE`).
+less on average, because to open them takes longer than all else; in haste (`MUCH`) what takes several groups if files have 2 MB or less on average, but for groups that are full of packed data; and else
+the text if there is no more than 64 MB of it (`encode_little_text`). Tests change these limits to see all ways at work (`group::PATIENCE`).
 
 Random values that come again far away, as in lists of keys, show in no sample. The survey marks some places in all that is not text, and `Recurring` counts how many
 of the marks stand elsewhere as well; such pieces (`Fate::Scattered`) go through LZ as one stream, also in the direct way (`encode_scattered`).
@@ -105,7 +105,7 @@ starts when the current one has hardly more left to begin than there are threads
 any more: `Knife` cuts all contents into pieces of about 1 KB, at places that depend on the content alone, and `Earlier` keeps a fingerprint of
 128 bits for each and where it came first. Pieces that come again are copied from there; what repeats within the group itself is found in the
 same way, instead of by sampling. For the thorough way `Reading::fill_up` adds files to a group until 192 MB are left besides the copies. Groups
-are loaded one after the other, while the one before is being packed. `read.rs` looks ahead which stretches of a group later ones need (`Lending`),
+are loaded one after the other, while the one before is being packed, by threads that do nothing else (`Reading::readers`), so that the pool never waits for the disk. `read.rs` looks ahead which stretches of a group later ones need (`Lending`),
 sets them aside when it has been restored, and restores them once more if there is no memory for that (`KEEP_AT_MOST`). Tests make groups small to have several (`GROUP_SIZES`, `SmallGroups`); then files are also
 mapped from a smaller size on, or half of the ways would never be seen.
 
@@ -209,6 +209,8 @@ works for everybody who uses the PC. All it wants to have done in Explorer or to
   what goes to somebody else's library goes there in small steps.
 - A disk that fails under a mapped file raises an exception that Rust knows nothing of. `base/disk.rs` catches it within `attempt`, and leaves the
   code in between without dropping anything: nothing that others wait for (a lock, a `OnceLock` being filled) may be around it.
+- A file is closed with its last byte, and if a group has been made right in a mapping of it (`Target::direct`), that memory is gone then. Whoever still reads from
+  there afterwards has to count as a byte to come (`one_less` in `read.rs`). `test()` never shows that, as it maps nothing: extract to files as well.
 - While a task is in an `Arena` (`enter`) all memory comes from there and has to be back before the next one. What outlives the task, such as a
   finished payload, is made under `memory::outside()`.
 - First-touch page faults and memory bandwidth cost as much as the algorithms. Take working memory from a `Stock`, an `Arena` or

@@ -127,6 +127,64 @@ Tried for source code and left out:
   bytes in the index and tears apart what surrounds it. Where LZ sees all the text, even those from 512 bytes on are better left to it:
   in a folder of style sheets the list of them took 2.4 % of the archive. There it is 2 KB now.
 
+### What was still missing with 1.4
+
+With 1.4 three of nine sets were behind zstd in time, two behind 7-Zip in size, and packages took six times as long as zstd. Where `-2` was far ahead on one side, that lead was
+spent on the other. All times of this part were taken in turns with zstd on a busy PC, best / middle of several runs.
+
+**What is packed in files** was what cost packages and py their time. The packages have 55,892 units of DEFLATE, 244 MB packed and 873 MB of content. To take notes needs 45 s of processor time
+and to make them again 34 s (13 to 33 and 19 to 42 MB of content per second and thread, which depends on the packer). So the price goes by the content, and what is saved by the packed bytes: `-2`
+takes the streams with the least content for a packed byte first and stops when a budget is used up. By how much content that is, in proportion to the size of the files:
+
+| packages, content opened | none | 1/10 | 1/4 | 2/5 | 3/5 | as much | all |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| archive in MB (7-Zip 228.3) | 232.2 | 225.2 | 216.9 | 209.7 | 202.0 | 183.5 | 136.5 |
+| packing in s (zstd 0.5 to 0.65) | 0.41 | 0.62 | 0.74 | 0.90 | 1.05 | 1.73 | 3.52 |
+
+An eighth and 16 MB on top it is now. In `py` it is pictures with 65 MB of content in 2.1 MB that nobody wants to open: they save 0.28 MB. With no more than 0, 6, 12, 20, 40 times the content, and all: 19.79, 18.34, 18.28,
+18.18, 18.12 and 17.67 MB. The limit is 64. The sizes come from headers and directories; only streams without any are looked at.
+
+**Around the work** there was more to be gained than in it, as such a job is over after 80 to 600 ms: to map a file once instead of twice, not to search a TAR file whose members do not say that they are packed,
+to unpack contents where they stay instead of copying them there, to look at everything once and not again after opening, and to let the blocks in front of the last text be written while it is still being packed.
+
+**Large folders.** Tar reads one file after the other, 210 to 540 MB/s here, so for a folder of several gigabytes there is much more time than for a file of that size. The direct way needed half of it. `bigfolder` (what the compiler
+leaves behind for a Rust project, 5.9 GB in 10,061 files) and, to check it, the same of another project (3.7 GB in 6,027):
+
+| | bigfolder | | bigfolder2 | |
+|---|---:|---:|---:|---:|
+| 7-Zip -mx9 | 947.5 MB | | 538.6 MB | |
+| tar and zstd | 1,569.7 | 15.2 / 16.0 s | 985.3 | 9.6 / 10.6 s |
+| the direct way | 1,066.4 | 7.5 / 8.1 | 739.1 | 5.3 |
+| the thorough way as for small files | 766.4 | 19.5 | 539.1 | 14.3 / 17 |
+| the same in haste: `MUCH` in `thorough.rs` | 784.7 | 11.2 / 12.2 | 549.5 | 9.1 / 9.2 |
+| `-3` | 763.8 | 25.8 | 537.1 | 20.8 |
+
+- What `MUCH` leaves out, on bigfolder2: one look for eight bytes in every eighth place of the stream instead of two for six and sixteen in every second one, and blocks of 1 MB instead of 2 (550.3 MB in 9.1 s; every fourth place 545.9 in 10.9 s,
+  blocks of 2 MB 549.0 in 9.4 s). Samples for the first look and one answer for up to 16 MB of a kind instead of 4 save 1.5 s of 280 s of processor time each and change nothing.
+- **Who reads.** Groups after the first one were read when nothing else was left to do. Then the processor waited for the disk and after that the disk for the processor: five of 32 threads on average. With eight
+  threads that do nothing else 9.8 became 8.7 s. Four or sixteen of them make no difference.
+- **A lighter search**, over 430 MB of such files. Tables for 2, 3, 4 and 6 bytes take 52 ns for a byte. Without the one for 2 bytes +0.45 % and 50.6 ns, only 3 and 6 bytes +0.68 % and 44.7, only 4 bytes +1.27 % and 41.5; to pass over more
+  positions (`PER_BYTE` 6 or 10 instead of 3) +0.1 % and nothing gained. All of bigfolder2 with 3 and 6: 554.8 instead of 550.3 MB, 8.5 instead of 9.1 s. Not needed.
+- **The quick search with matches from far away.** The search of the quick codec knows nothing outside of its block. Matches from the index of the whole stream, put between its own wherever that saves something, make text 5 to 8 % smaller
+  (py.tar 15.90 to 15.09, go.tar 15.93 to 14.67 MB, only the symbols) for 24 to 25 ns a byte instead of 18 to 21, which beats sorting in blocks of 2 MB for Go (15.06) but not for Python (14.86). bigfolder2 came to 622 MB in 6.3 s with it, bigfolder to
+  882 MB in 11.5. As the full search was quick enough in the end, that was left out again. It is in commit d7d4a4e (`Weaver` in `codec/lz/parse.rs`). A full search only for blocks that keep more than 15 % of their size: 564 MB, no time saved.
+
+- **Folders full of packed files** lose by it: both sets of packages as one folder of 400 MB took 1.55 instead of 0.60 s for 321.0 instead of 325.7 MB, and tar with zstd needs 0.87. What hardly shrinks takes the full search three times as
+  long. So a group of which 15 % or more look random goes the direct way in such a folder, too: 325.3 MB in 0.78 s. In both build folders it is 4 % at most, in the packages 31 % at least.
+- **Folders of a single group** lose as well, because there no group overlaps with another one: packages 0.77 instead of 0.50 s and no smaller, packages2 twice the time for 1.6 % less.
+
+**What is still open is `py.tar`**, a single file of 80 MB full of source code: 22.1 MB, 7-Zip 20.1, and there zstd needs only 0.14 to 0.19 s. Furl takes 0.16 to 0.18 s with 32 threads, 5 s of processor time or 60 ns a byte, and to sort and code a byte of
+text takes 33 to 58 of them. What makes it smaller costs more: what is packed in it opened 20.3 MB in 0.40 s, the text the thorough way as well 19.1 MB in 0.57. The normal search with far matches makes 13.57 MB of the text instead of 14.86, for 76 to 89 ns. To reach the
+goal there, something has to find what files share over 100 MB and spend less than 40 ns a byte for everything. Tried since:
+
+- *The order of the members.* The folder itself packed the direct way makes 21.34 MB, but not because its files are in order of type: with the pieces of text sorted by the type of the member that they lie in, the TAR file gets 0.2 % larger.
+- *Repeats.* What makes the difference is 1 MB (py) and 7 MB (go) of repeats from 1 KB on, which samples do not show. The fingerprints that archives of several groups use find them in a single file as well: py.tar -1.4 %, go.tar -2.7 %,
+  silesia.tar -0.3 %, x64.tar -0.05 %, media.tar -0.5 %. But nothing else can begin before they are there, and that takes 15 ms for 100 MB: 9 % of the time for py.tar, 11 % for silesia.tar, 5 % for x64.tar.
+- *What is packed in there*, only streams with up to 4 (6) times as much content: 20.56 (20.27) MB. On top of 160 ms come 10 to search the file, 18 to copy it, 50 for the notes and 25 to look at everything once more. The names in the TAR file could spare the
+  search, and mapped memory with room behind it the copy. Then 25 to 40 ms would be left. With fingerprints that would be about 20.2 MB in 0.2 s: the size of 7-Zip, but slower than zstd. So one side would be reached and the other one lost.
+- *One round of blocks.* 91 MB of text are 51 blocks for 32 threads, and the second round looks half empty. But 32 blocks of 2.8 MB take as long (0.159 instead of 0.153 s), as do 64 smaller ones: with fewer blocks at a time each one is quicker, because
+  threads do not share cores and cache any more. 0.1 % smaller, go.tar 0.5 %.
+
 ## Repeats across groups
 
 Somebody packed the folder of a Rust project with everything the compiler had left there, 7.35 GB in 13,847 files. 7-Zip -mx9 made 897 MB of it,
