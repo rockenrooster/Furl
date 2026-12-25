@@ -1,5 +1,5 @@
 //! Password protection, all of it from Windows CNG.
-use core::ptr::{from_ref, null, null_mut};
+use core::ptr::{null, null_mut};
 
 use windows_sys::Win32::Security::Cryptography::*;
 
@@ -105,13 +105,13 @@ impl Cipher {
         wipe(&mut raw);
         Ok(Self(key?))
     }
-    fn info(nonce: *const u8, tag: *const u8, context: &u64) -> BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO {
+    fn info(nonce: *const u8, tag: *const u8, context: &[u64]) -> BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO {
         BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO {
             cbSize: size_of::<BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO>() as u32,
             dwInfoVersion: BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO_VERSION,
             pbNonce: nonce.cast_mut(),
             cbNonce: Self::NONCE as u32,
-            pbAuthData: from_ref(context).cast_mut().cast(),
+            pbAuthData: context.as_ptr().cast_mut().cast(),
             cbAuthData: size_of_val(context) as u32,
             pbTag: tag.cast_mut(),
             cbTag: Self::TAG as u32,
@@ -120,11 +120,15 @@ impl Cipher {
     }
     /// `out` takes `OVERHEAD` bytes more than `data`. `context` is authenticated along with the data.
     pub fn seal(&self, data: &[u8], context: u64, out: &mut [u8]) -> Res {
+        self.seal_in(data, &[context], out)
+    }
+    /// The same with a longer context. No two of different length are ever the same.
+    pub fn seal_in(&self, data: &[u8], context: &[u64], out: &mut [u8]) -> Res {
         assert_eq!(out.len(), data.len() + Self::OVERHEAD);
         let (nonce, rest) = out.split_at_mut(Self::NONCE);
         let (coded, tag) = rest.split_at_mut(data.len());
         random(nonce)?;
-        let info = Self::info(nonce.as_ptr(), tag.as_mut_ptr(), &context);
+        let info = Self::info(nonce.as_ptr(), tag.as_mut_ptr(), context);
         let (n, mut done) = (data.len() as u32, 0);
         check(unsafe {
             BCryptEncrypt(
@@ -144,13 +148,17 @@ impl Cipher {
     /// `out` takes `OVERHEAD` bytes less than `data`. False when the data was changed or the password is wrong.
     #[must_use]
     pub fn open(&self, data: &[u8], context: u64, out: &mut [u8]) -> bool {
+        self.open_in(data, &[context], out)
+    }
+    #[must_use]
+    pub fn open_in(&self, data: &[u8], context: &[u64], out: &mut [u8]) -> bool {
         if data.len() < Self::OVERHEAD {
             return false;
         }
         assert_eq!(out.len(), data.len() - Self::OVERHEAD);
         let (nonce, rest) = data.split_at(Self::NONCE);
         let (coded, tag) = rest.split_at(out.len());
-        let info = Self::info(nonce.as_ptr(), tag.as_ptr(), &context);
+        let info = Self::info(nonce.as_ptr(), tag.as_ptr(), context);
         let (n, mut done) = (out.len() as u32, 0);
         let status = unsafe {
             BCryptDecrypt(
@@ -249,7 +257,7 @@ mod tests {
         c.seal(&data, 5, &mut sealed).unwrap();
         let mut out = vec![0; data.len()];
         assert!(c.open(&sealed, 5, &mut out) && out == data);
-        assert!(!c.open(&sealed, 6, &mut out));
+        assert!(!c.open(&sealed, 6, &mut out) && !c.open_in(&sealed, &[5, 0], &mut out));
         assert!(!Cipher::new("Geheim", &salt, 1000).unwrap().open(&sealed, 5, &mut out));
         sealed[500] ^= 1;
         assert!(!c.open(&sealed, 5, &mut out));

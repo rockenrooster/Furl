@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
@@ -86,6 +86,14 @@ impl File {
     /// Nobody else can change the file while it is open; fails if somebody could at the moment.
     pub fn open_still(path: &Path) -> Result<Self> {
         Self::open_shared(path, FILE_SHARE_READ | FILE_SHARE_DELETE)
+    }
+    /// To write to a file that is there. As long as it is open others can only read it, and nobody can open it like this if somebody else
+    /// has done so already. With `alone` nobody may even be reading it.
+    pub fn open_to_change(path: &Path, alone: bool) -> Result<Self> {
+        let (access, share) = (GENERIC_READ | GENERIC_WRITE, if alone { 0 } else { FILE_SHARE_READ });
+        let h = Self::open_handle(&native(path), access, share, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
+        let handle = h.ok_or_else(|| last_error(path))?;
+        Ok(Self { handle, path: path.to_path_buf(), together: OnceLock::new() })
     }
     fn open_shared(path: &Path, share: u32) -> Result<Self> {
         let h = Self::open_handle(&native(path), GENERIC_READ, share, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN);
@@ -209,6 +217,10 @@ impl File {
             done += put as usize;
         }
         Ok(())
+    }
+    /// Does not come back before everything that has been written is on the disk, in whatever caches it was.
+    pub fn flush(&self) -> Result {
+        if unsafe { FlushFileBuffers(self.raw()) } == 0 { Err(last_error(&self.path)) } else { Ok(()) }
     }
     fn set<T>(&self, what: FILE_INFO_BY_HANDLE_CLASS, info: &T) -> Result {
         let (info, size) = (from_ref(info).cast::<c_void>(), size_of::<T>() as u32);
@@ -385,7 +397,7 @@ pub struct NewFile {
     // The same as the system wants them, made early so that nothing can fail at the end.
     from: Vec<u16>,
     to: Vec<u16>,
-    file: Option<File>,
+    file: Option<Arc<File>>,
     /// The file, under its temporary name.
     there: bool,
 }
@@ -417,9 +429,17 @@ impl NewFile {
             ERROR_PATH_NOT_FOUND => Error { path: folder.to_path_buf(), ..e },
             _ => Error { path: target.to_path_buf(), ..e },
         })?;
-        Ok(Self { target: target.to_path_buf(), placed: None, temporary, from, to, file: Some(file), there: true })
+        Ok(Self {
+            target: target.to_path_buf(),
+            placed: None,
+            temporary,
+            from,
+            to,
+            file: Some(Arc::new(file)),
+            there: true,
+        })
     }
-    pub fn file(&self) -> &File {
+    pub fn file(&self) -> &Arc<File> {
         self.file.as_ref().unwrap()
     }
     pub fn temporary(&self) -> &Path {

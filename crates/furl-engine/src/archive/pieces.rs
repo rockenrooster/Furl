@@ -639,12 +639,19 @@ pub fn least_count(text: u64) -> u32 {
     (text >> 22).clamp(8, 16) as u32
 }
 
-/// Finds the words of a group's text that are worth a code. Looks at samples, repeats included.
+/// Finds the words of a group's text that are worth a code. Looks at samples, repeats included. `closed`: what comes from other groups or is
+/// made again. Only if that is nearly everything it is left out: a list of its words would take more than what is left of the text.
 ///
 /// # Safety
 /// The bytes stay for as long as this takes.
-pub unsafe fn choose_words(raw: RawBytes, survey: &Survey, job: &Job) -> Res<Dictionary> {
-    let total = survey.text();
+pub unsafe fn choose_words(raw: RawBytes, survey: &Survey, closed: &[Repeat], job: &Job) -> Res<Dictionary> {
+    let copied: u64 = closed.iter().map(|c| c.size).sum();
+    let closed = if copied * 4 > raw.len() as u64 * 3 { closed } else { &[] };
+    let is_own = |at: usize, size: usize| {
+        let first = closed.partition_point(|c| c.end() <= at as u64);
+        closed.get(first).is_none_or(|c| c.to >= (at + size) as u64)
+    };
+    let total = survey.text().saturating_sub(if closed.is_empty() { 0 } else { copied });
     let every = if total > 64 << 20 {
         8
     } else if total > 8 << 20 {
@@ -653,7 +660,8 @@ pub unsafe fn choose_words(raw: RawBytes, survey: &Survey, job: &Job) -> Res<Dic
         1
     };
     const BATCH: usize = 128;
-    let samples = survey.text_samples(every);
+    let mut samples = survey.text_samples(every);
+    samples.retain(|&(at, size, _)| is_own(at, size));
     let mut counts: Vec<WordCounter> = Vec::new();
     counts.resize_with(samples.len().div_ceil(BATCH), WordCounter::default);
     job.pool.each_of(&mut counts, Priority::Urgent, |b, counts| {

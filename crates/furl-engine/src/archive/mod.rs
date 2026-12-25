@@ -15,9 +15,12 @@ pub mod decode;
 pub mod direct;
 pub mod earlier;
 pub mod encode;
+pub mod forget;
 pub mod group;
 pub mod index;
 pub mod io;
+pub mod ledger;
+pub mod older;
 pub mod opened;
 pub mod other;
 pub mod pieces;
@@ -26,18 +29,23 @@ pub mod progress;
 pub mod read;
 pub mod repeats;
 pub mod thorough;
+pub mod versions;
 pub mod writer;
 
 /// Reads the list of what is in an archive of any kind.
 pub fn open(path: &Path, password: &str, stop: &StopToken) -> Result<Box<dyn Archive>> {
-    open_with(path, stop, || match read::open(path, password, stop) {
+    open_with(path, stop, || match read::open(path, password, None, stop) {
         Err(Fault::Error(e)) if e.code == Errc::NotAnArchive => Ok(Box::new(other::open(path, password, stop)?)),
         own => Ok(Box::new(own?)),
     })
 }
+/// The same for one of the versions that an archive keeps, see `ArchiveInfo::versions`.
+pub fn open_version(path: &Path, password: &str, number: u32, stop: &StopToken) -> Result<Box<dyn Archive>> {
+    open_with(path, stop, || Ok(Box::new(read::open(path, password, Some(number), stop)?)))
+}
 /// The same for Furl's own kind alone. A program that uses this instead does not have to have all the others inside.
 pub fn open_own(path: &Path, password: &str, stop: &StopToken) -> Result<Box<dyn Archive>> {
-    open_with(path, stop, || Ok(Box::new(read::open(path, password, stop)?)))
+    open_with(path, stop, || Ok(Box::new(read::open(path, password, None, stop)?)))
 }
 fn open_with(path: &Path, stop: &StopToken, open: impl FnOnce() -> Res<Box<dyn Archive>>) -> Result<Box<dyn Archive>> {
     let open = || {

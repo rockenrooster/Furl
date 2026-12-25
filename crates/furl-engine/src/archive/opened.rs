@@ -155,6 +155,29 @@ impl Batch {
             heap::gather(self.units.iter().flat_map(|u| u.0.places()).map(|(at, n)| (at, at + n)));
         pieces.iter_mut().for_each(|list| list.retain(|p| !touches(&gone, p.at(), p.end())));
     }
+    /// The same for copies from older groups: what is made again is not copied as well.
+    pub fn sort_out_copies(&self, copies: &mut Vec<Repeat>) {
+        let mut gone = self.units.iter().flat_map(|u| u.0.places()).peekable();
+        if gone.peek().is_none() {
+            return;
+        }
+        let gone: Vec<(u64, u64)> = heap::gather(gone.map(|(at, n)| (at, at + n)));
+        let mut rest = Vec::new();
+        for c in core::mem::take(copies) {
+            let mut at = c.to;
+            let mut part = |a: u64, b: u64| {
+                if a < b {
+                    rest.add(Repeat { to: a, from: c.from + (a - c.to) as i64, size: b - a });
+                }
+            };
+            for &(a, b) in gone[gone.partition_point(|x| x.1 <= at)..].iter().take_while(|x| x.0 < c.end()) {
+                part(at, a);
+                at = at.max(b);
+            }
+            part(at, c.end());
+        }
+        *copies = rest;
+    }
     /// Cuts the contents like files, so that they are found in files with the same content. Pieces lie `from` bytes behind their
     /// place in the contents.
     pub fn cut(&self, knife: &Knife, from: u64, pool: &Pool, priority: Priority) -> Res<Vec<Vec<Piece>>> {
@@ -365,6 +388,12 @@ pub struct Found {
     pub enough: bool,
     /// The last file ends in the middle of a stream.
     pub unfinished: Option<Unfinished>,
+}
+impl Found {
+    /// When nobody has looked.
+    pub fn nothing() -> Self {
+        Self { streams: Vec::new(), content: 0, room: 0, enough: true, unfinished: None }
+    }
 }
 /// Looks for what is packed in some files of a group. `room`: for contents and notes together. Streams are taken in the order in which
 /// they come, as far as there is room. `before`: if the first file goes on in the middle of a stream, and the bytes of it from

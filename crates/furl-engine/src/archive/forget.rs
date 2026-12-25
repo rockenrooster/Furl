@@ -1,0 +1,503 @@
+//! Takes versions out of an archive and gives their space back.
+//!
+//! Groups that no other version needs go. Those of which others need a part only are packed once more if enough of them is waste: everything
+//! that is needed stays at its place in the stream, so whoever refers to it does not notice, and the rest becomes a hole. Then what lies at
+//! the end of the file moves into the gaps, and the file gets as much shorter. In between, a page is turned whenever something is to be
+//! overwritten that the pages still know of. So whatever happens, all versions that are to stay are there at any moment.
+use core::sync::atomic::Ordering;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use super::classify::Survey;
+use super::container::{Container, cipher_context, stored_size};
+use super::contents::thread_count;
+use super::crypto::Cipher;
+use super::decode::{Ends, Ranges, Stretch, decode_group, needed};
+use super::encode::encode_group;
+use super::group::{FilePart, Job, Owner, PATIENCE, RawBytes, RawGroup};
+use super::index::{Group, Item, LiveMap, Remake, Repeat, group_at};
+use super::io::{File, FrontToBack};
+use super::ledger::{Book, Edition, FIRST_DATA, Ledger, PayloadPiece, Scribe, pieces_of};
+use super::older::{Prints, note, write_prints};
+use super::progress::{Status, reporting};
+use super::read::{Kept, restore};
+use super::repeats::RepeatFinder;
+use super::versions::{Undo, refused};
+use crate::base::heap::{self, Roomy};
+use crate::base::memory::Stock;
+use crate::base::pool::{Pool, Priority, attempt};
+use crate::base::{Buffer, Fault, Res, Sent, trace};
+use crate::*;
+
+/// A group is packed once more when one part in so many of it is waste.
+const WASTE: u64 = 8;
+
+/// What is needed of a group.
+struct Live {
+    /// By files of other versions, and by later groups.
+    wanted: Ranges,
+    /// All that it takes to restore that.
+    all: Ranges,
+    /// The parts of far copies among it.
+    far: Vec<Repeat>,
+}
+/// Of every group, or nothing if nobody needs it. `files`: where they lie in the stream, sorted.
+fn what_is_needed(groups: &[Group], files: &BTreeMap<u64, u64>) -> Vec<Option<Live>> {
+    let mut wanted: Vec<Ranges> = heap::gather(groups.iter().map(|_| Ranges::default()));
+    for (&start, &size) in files {
+        let end = start + size;
+        let first = groups.partition_point(|g| g.end() <= start);
+        for (g, to) in groups.iter().zip(&mut wanted).skip(first).take_while(|(g, _)| g.start < end) {
+            let (a, b) = (start.max(g.start), end.min(g.end()));
+            to.add(a - g.start, b - a);
+        }
+    }
+    let mut out: Vec<Option<Live>> = heap::gather(groups.iter().map(|_| None));
+    // copies always come from earlier groups
+    for (i, g) in groups.iter().enumerate().rev() {
+        if wanted[i].is_empty() {
+            continue;
+        }
+        let wanted_here = core::mem::take(&mut wanted[i]);
+        let (all, far) = needed(g, wanted_here.clone());
+        for c in &far {
+            let at = g.source_of(c);
+            let from = group_at(groups, at).unwrap();
+            wanted[from].add(at - groups[from].held, c.size);
+        }
+        out[i] = Some(Live { wanted: wanted_here, all, far });
+    }
+    out
+}
+/// About how much of a group's payload is there for nobody.
+fn waste_in(g: &Group, live: &Live) -> u64 {
+    let map = LiveMap::new(&g.repeats, g.whole());
+    let mut waste = 0;
+    for b in g.blocks.iter().filter(|b| !b.pieces.is_empty()) {
+        let (mut size, mut used) = (0, 0);
+        for p in &b.pieces {
+            size += u64::from(p.size);
+            map.each(p.offset, p.size.into(), |at, n| live.all.each(at, n, |_, n| used += n));
+        }
+        waste += (u128::from(b.size) * u128::from(size - used) / u128::from(size.max(1))) as u64;
+    }
+    waste
+}
+/// Far copies that nobody needs become holes: what they were copied from may be one.
+fn without_dead_copies(g: &Group, live: &Live) -> Group {
+    let mut repeats = heap::list(g.repeats.len());
+    let mut far = live.far.iter().peekable();
+    for c in &g.repeats {
+        if !c.is_far() {
+            repeats.add(*c);
+            continue;
+        }
+        let mut at = c.to;
+        let hole = |at: u64, end: u64, repeats: &mut Vec<Repeat>| {
+            if at < end {
+                repeats.add(Repeat { to: at, from: at as i64, size: end - at });
+            }
+        };
+        while let Some(x) = far.next_if(|x| x.to < c.end()) {
+            hole(at, x.to, &mut repeats);
+            repeats.add(*x);
+            at = x.end();
+        }
+        hole(at, c.end(), &mut repeats);
+    }
+    Group { repeats, ..g.clone() }
+}
+
+struct Work<'a> {
+    options: &'a CreateOptions,
+    status: &'a Status,
+    stop: &'a StopToken,
+}
+impl Work<'_> {
+    fn check(&self) -> Res {
+        if self.stop.stopped() { Err(Fault::Cancelled) } else { Ok(()) }
+    }
+
+    fn run(&self, target: &Path, numbers: &[u32]) -> Res<Stats> {
+        // nobody may be reading: what is there is going to move
+        let c = Container::of(File::open_to_change(target, true)?, &self.options.password, None, self.stop)?;
+        let Some(book) = c.book.as_deref() else {
+            return Err(refused("This archive does not keep versions.", target));
+        };
+        if let Some(n) = numbers.iter().find(|n| book.find(Some(**n)).is_none()) {
+            return Err(refused(&format!("There is no version {n} in this archive."), target));
+        }
+        let stay: Vec<usize> =
+            heap::gather((0..book.versions.len()).filter(|&k| !numbers.contains(&book.versions[k].about.number)));
+        let Some(&last) = stay.last() else {
+            let why = "One version has to stay. To get rid of all of them, delete the archive.";
+            return Err(refused(why, target));
+        };
+        self.status.phase(Phase::Compressing);
+        let pool = Pool::new(thread_count(self.options.threads))?;
+        let file = &c.file;
+        let mut undo = Undo::new(file.clone(), book.ledger.end);
+        let write = |at: u64, data: &[u8]| -> Res { Ok(file.write_at(at, data)?) };
+        let (at, serial) = (book.ledger.end, book.ledger.next_serial);
+        let mut scribe = Scribe { write: &write, cipher: c.cipher.as_deref(), pool: &pool, at, serial };
+
+        let mut new = Book::new();
+        new.ledger = Ledger { versions: Vec::new(), groups: Vec::new(), ..book.ledger.clone() };
+        let files = self.rewrite_lists(&c, book, &stay, &mut new, &mut scribe)?;
+        let live = what_is_needed(&c.index.groups, &files);
+        let mut groups = heap::list(live.len());
+        let mut renewed = heap::filled(false, live.len());
+        let dead: Vec<u64> =
+            heap::gather(c.index.groups.iter().zip(&live).map(|(g, l)| l.as_ref().map_or(0, |l| waste_in(g, l))));
+        let is_waste = |i: usize| dead[i] * WASTE >= c.index.groups[i].size.max(1);
+        let total =
+            (0..live.len()).filter(|&i| live[i].is_some() && is_waste(i)).map(|i| c.index.groups[i].whole()).sum();
+        self.status.bytes_total.store(total, Ordering::Relaxed);
+        for (i, g) in c.index.groups.iter().enumerate() {
+            self.check()?;
+            let Some(l) = &live[i] else { continue };
+            if !is_waste(i) {
+                groups.add(without_dead_copies(g, l));
+                continue;
+            }
+            let new = self.renew(&c, i, l, &files, scribe.at, &pool)?;
+            let size = |g: &Group| stored_size(g, c.cipher.is_some());
+            if size(&new) < size(g) {
+                scribe.at += size(&new);
+                renewed[i] = true;
+                groups.add(new);
+            } else {
+                groups.add(without_dead_copies(g, l));
+            }
+        }
+
+        let mut prints = Prints::load(&c)?.all;
+        let before = prints.len();
+        prints.retain(|p| {
+            let Some(i) = group_at(&c.index.groups, p.at) else { return false };
+            let from = p.at - c.index.groups[i].held;
+            let mut there = 0;
+            live[i].as_ref().is_some_and(|l| {
+                l.wanted.each(from, p.size.into(), |_, n| there += n);
+                !renewed[i] || there == u64::from(p.size)
+            })
+        });
+        if prints.len() != before {
+            new.ledger.prints.clear();
+            let write = |from: usize| write_prints(&prints[from..]);
+            scribe.shelve(&mut new.ledger.prints, &mut Vec::new(), prints.len(), write)?;
+        }
+        new.ledger.next_serial = scribe.serial;
+        self.check()?;
+        let first = new.ledger.count + 1;
+        let turned = new.rewrite(scribe.at, &groups, file, &c.cipher, &pool);
+        if turned.is_ok() || Ledger::is_there(file, first) {
+            undo.not_needed();
+        }
+        turned?;
+        // From here on the versions are gone. Whoever cancels now gets less space back, but the next one who tries gets the rest.
+        self.status.phase(Phase::Finishing);
+        self.close_gaps(&mut new, &mut groups, file, &c.cipher, &pool)?;
+
+        let v = new.versions.last().unwrap().about.clone();
+        debug_assert_eq!(v.number, book.versions[last].about.number);
+        pool.trim_memory();
+        Ok(Stats {
+            bytes_in: v.bytes,
+            bytes_packed: new.ledger.end,
+            files: v.files,
+            folders: v.folders,
+            seconds: self.status.seconds(),
+            archive: target.to_path_buf(),
+            ..Default::default()
+        })
+    }
+
+    /// Versions that were told as the difference to one that goes are told in another way. Returns all files of those that stay.
+    fn rewrite_lists(
+        &self, c: &Container, book: &Book, stay: &[usize], new: &mut Book, scribe: &mut Scribe,
+    ) -> Res<BTreeMap<u64, u64>> {
+        let mut files = BTreeMap::new();
+        let mut before: Option<Vec<Item>> = None;
+        for &k in stay {
+            self.check()?;
+            let list = c.items_of(k)?;
+            for x in list.iter().filter(|x| !x.folder && x.size != 0) {
+                // a hostile archive may have several of different size there
+                let size: &mut u64 = files.entry(x.start).or_default();
+                *size = x.size.max(*size);
+            }
+            let v = &book.versions[k];
+            let count = new.versions.len();
+            let base = k.checked_sub(v.back as usize).filter(|_| v.back != 0).map(|b| stay.binary_search(&b));
+            match base {
+                None => new.versions.add(v.clone()),
+                Some(Ok(b)) => new.versions.add(Edition { back: (count - b) as u32, ..v.clone() }),
+                Some(Err(_)) => {
+                    let base = before.as_ref().map(|list| (count - 1, &list[..]));
+                    new.add(v.clone(), &list, base, &[], scribe)?;
+                }
+            }
+            before = Some(list);
+        }
+        Ok(files)
+    }
+
+    /// Packs what is needed of a group once more.
+    fn renew(
+        &self, c: &Container, i: usize, live: &Live, files: &BTreeMap<u64, u64>, position: u64, pool: &Pool,
+    ) -> Res<Group> {
+        let _span = trace::span("(renew)");
+        let groups = &c.index.groups;
+        let old = &groups[i];
+        // Contents stay behind the files as far as something is made of them or somebody copies from there. Notes follow.
+        let mut all = live.wanted.clone();
+        let remakes: Vec<&Remake> =
+            heap::gather(old.remakes.iter().filter(|m| live.wanted.touches(m.to, m.end() - m.to)));
+        remakes.iter().for_each(|m| all.add(m.from - m.window, m.window + m.content));
+        let contents_end = all.iter().last().map_or(0, |s| s.offset + s.size).max(old.raw_size);
+        let notes: u64 = remakes.iter().map(|m| m.notes_size).sum();
+        let whole = contents_end + notes;
+
+        // what is made again is not needed for that
+        let mut wanted = Ranges::default();
+        let mut made = old.remakes.iter().flat_map(Remake::holes).peekable();
+        for s in all.iter() {
+            let (mut at, end) = (s.offset, s.offset + s.size);
+            while let Some(h) = made.next_if(|h| h.end() <= at || h.to < end) {
+                if h.end() <= at {
+                    continue;
+                }
+                wanted.add(at, h.to.saturating_sub(at));
+                at = h.end();
+            }
+            wanted.add(at, end.saturating_sub(at));
+        }
+        remakes.iter().for_each(|m| wanted.add(m.notes, m.notes_size));
+        let (_, far) = needed(old, wanted.clone());
+        let mut sources: Vec<(usize, Ranges)> = Vec::new();
+        for c in &far {
+            let at = old.source_of(c);
+            let from = group_at(groups, at).unwrap();
+            note(&mut sources, from, at - groups[from].held, c.size);
+        }
+        let not_counted = Default::default();
+        let job = Job { pool, stop: self.stop, bytes_done: &not_counted };
+        let mut kept: Vec<(usize, Kept)> = heap::list(sources.len());
+        for (from, which) in &sources {
+            kept.push((*from, restore(c, &groups[*from], which, job, false)?));
+        }
+        let mut memory = Buffer::<u8>::with_size(old.whole() as usize);
+        memory.fill_with_zeros();
+        memory.clear_slack();
+        let raw = Sent(memory.mut_ptr());
+        let earlier = |at: u64, to: &mut [u8]| {
+            let from = group_at(groups, at).ok_or(Fault::Damaged)?;
+            let k = kept.binary_search_by_key(&from, |x| x.0).map_err(|_| Fault::Damaged)?;
+            kept[k].1.copy(at, to)
+        };
+        let ends =
+            Ends { raw: &|| Ok(raw.get()), payload: &|b| c.read(old, b), ready: &|_, _| Ok(()), earlier: &earlier };
+        let stretches: Vec<Stretch> = heap::gather(wanted.iter());
+        if !stretches.is_empty() {
+            decode_group(old, &stretches, ends, job, false)?;
+        }
+        drop(kept);
+        let mut at = contents_end;
+        let mut moved = heap::list(remakes.len());
+        for m in &remakes {
+            let from = m.notes as usize;
+            memory.copy_within(from..from + m.notes_size as usize, at as usize);
+            moved.push(Remake { notes: at, ..(*m).clone() });
+            at += m.notes_size;
+        }
+        memory.resize(whole as usize);
+        memory.clear_slack();
+
+        // files, what others copy from beside them, contents and notes
+        let mut parts: Vec<FilePart> = Vec::new();
+        let first = files.range(..=old.start).next_back().map_or(old.start, |x| *x.0);
+        for (&start, &size) in files.range(first..old.end()) {
+            let (a, b) = (start.max(old.start), (start + size).min(old.end()));
+            let begin = (a - old.start).max(parts.last().map_or(0, |p: &FilePart| p.offset + p.size));
+            if begin < b.saturating_sub(old.start) {
+                let size = b - old.start - begin;
+                parts.add(FilePart { offset: begin, size, file_offset: old.start + begin - start });
+            }
+        }
+        let mut others = Vec::new();
+        for s in all.iter() {
+            let (mut at, end) = (s.offset, s.offset + s.size);
+            for p in parts[parts.partition_point(|p| p.offset + p.size <= at)..].iter().take_while(|p| p.offset < end) {
+                if at < p.offset {
+                    others.add(FilePart { offset: at, size: p.offset - at, file_offset: 0 });
+                }
+                at = at.max(p.offset + p.size);
+            }
+            if at < end {
+                others.add(FilePart { offset: at, size: end - at, file_offset: 0 });
+            }
+        }
+        if notes != 0 {
+            others.add(FilePart { offset: contents_end, size: notes, file_offset: 0 });
+        }
+        parts.add_each(others);
+        parts.sort_unstable_by_key(|p| p.offset);
+
+        let bytes = RawBytes::new(memory.ptr(), whole as usize);
+        let survey = Survey::new(&parts, bytes.len(), false);
+        let repeats = RepeatFinder::new(bytes.len());
+        let base = Sent(bytes.ptr());
+        pool.each(bytes.len().div_ceil(Survey::STRETCH), Priority::Normal, |i| {
+            self.check()?;
+            unsafe {
+                survey.look(base.get(), i);
+                repeats.sample_all(base.get(), i);
+            }
+            Ok(())
+        })?;
+        let level = c.index.level;
+        let (count, sum) = (parts.len() as u64, parts.iter().map(|p| p.size).sum::<u64>());
+        let small = sum <= count.saturating_mul(PATIENCE.file.load(Ordering::Relaxed));
+        let mut holes: Vec<Repeat> = heap::gather(moved.iter().flat_map(Remake::holes));
+        holes.sort_unstable_by_key(|h| h.to);
+        let space = Stock::new();
+        let from = RawGroup {
+            bytes,
+            scratch: true,
+            owner: Some(Owner::new(move || drop(memory))),
+            read: None,
+            view: None,
+            leaves: &[],
+            words: &[],
+            space: &space,
+            opened: whole - old.raw_size,
+            remakes: moved,
+            holes: &holes,
+            last: true,
+            alone: false,
+            thorough: level == Level::Maximum || (level == Level::Balanced && small),
+            nearly_done: &|| {},
+        };
+        let order = FrontToBack::new(position);
+        let sink = |block: usize, at: u64, payload: &[u8]| -> Res {
+            let mut sealed = Buffer::<u8>::new();
+            let (mut at, mut data) = (position + at, payload);
+            if let Some(cipher) = &c.cipher {
+                sealed.resize(payload.len() + Cipher::OVERHEAD);
+                cipher.seal(payload, cipher_context(old.start, block), &mut sealed)?;
+                (at, data) = (at + (block * Cipher::OVERHEAD) as u64, &sealed);
+            }
+            Ok(unsafe { order.write(&c.file, at, data, false) }?)
+        };
+        let job = Job { pool, stop: self.stop, bytes_done: &self.status.bytes_done };
+        let new = encode_group(from, &parts, &survey, Some(&repeats), &far, level, job, &sink)?;
+        if !order.settle() {
+            return Err(Error::new(Errc::Io, "Writing failed.", c.file.path()).into());
+        }
+        Ok(Group { start: old.start, held: old.held, at: position, ..new })
+    }
+
+    /// Moves what lies at the end of the file into the gaps in front of it, and cuts the file.
+    fn close_gaps(
+        &self, book: &mut Book, groups: &mut [Group], file: &Arc<File>, cipher: &Option<Arc<Cipher>>, pool: &Pool,
+    ) -> Res {
+        let _span = trace::span("(close gaps)");
+        let mut pieces: Vec<(PayloadPiece, usize)> = Vec::new();
+        for (i, g) in groups.iter().enumerate() {
+            pieces.add_each(pieces_of(g, cipher.is_some()).filter(|p| p.size != 0).map(|p| (p, i)));
+        }
+        pieces.sort_unstable_by_key(|x| x.0.at);
+        let end = FIRST_DATA + pieces.iter().map(|x| x.0.size).sum::<u64>();
+        let mut gaps = Vec::new();
+        let mut at = FIRST_DATA;
+        for (p, _) in &pieces {
+            if at < p.at.min(end) {
+                gaps.add((at, p.at.min(end)));
+            }
+            at = p.at + p.size;
+        }
+        // what lies behind the new end, and where it goes
+        let (mut there, mut moves) = (Vec::new(), Vec::new());
+        let mut gaps = gaps.into_iter();
+        let mut gap = (0, 0);
+        for (p, i) in pieces {
+            let mut p = p;
+            if p.at < end {
+                let stays = PayloadPiece { size: p.size.min(end - p.at), ..p };
+                there.add((i, stays));
+                p = PayloadPiece { from: p.from + stays.size, at: p.at + stays.size, size: p.size - stays.size };
+            }
+            while p.size != 0 {
+                if gap.0 == gap.1 {
+                    // all gaps together are as large as all that has to go there
+                    gap = gaps.next().ok_or(Fault::Damaged)?;
+                }
+                let n = p.size.min(gap.1 - gap.0);
+                moves.add((p.at, gap.0, n));
+                there.add((i, PayloadPiece { at: gap.0, size: n, ..p }));
+                gap.0 += n;
+                p = PayloadPiece { from: p.from + n, at: p.at + n, size: p.size - n };
+            }
+        }
+        if !moves.is_empty() {
+            let mut buffer = Buffer::<u8>::new();
+            for (from, to, size) in moves {
+                let mut done = 0;
+                while done < size {
+                    if self.stop.stopped() {
+                        return Ok(());
+                    }
+                    buffer.resize((size - done).min(16 << 20) as usize);
+                    if file.read(from + done, &mut buffer, false)? != buffer.len() {
+                        return Err(Fault::Damaged);
+                    }
+                    file.write_at(to + done, &buffer)?;
+                    done += buffer.len() as u64;
+                }
+            }
+            there.sort_unstable_by_key(|(i, p)| (*i, p.from));
+            groups.iter_mut().for_each(|g| (g.at, g.cuts) = (FIRST_DATA, Vec::new()));
+            let mut last = None;
+            for (i, p) in there {
+                let g = &mut groups[i];
+                if p.from == 0 {
+                    g.at = p.at;
+                } else if last != Some((i, p.at)) {
+                    g.cuts.add((p.from, p.at));
+                }
+                last = Some((i, p.at + p.size));
+            }
+            book.rewrite(book.ledger.end, groups, file, cipher, pool)?;
+        } else {
+            groups.iter_mut().filter(|g| g.size == 0).for_each(|g| g.at = FIRST_DATA);
+        }
+        // The sheets lie side by side now, somewhere behind the rest. There they go in the end, but never over themselves.
+        let sheets = book.versions.iter().map(|v| &v.items).chain(&book.ledger.versions);
+        let sheets = sheets.chain(&book.ledger.groups).chain(&book.ledger.prints);
+        let (mut first, mut size) = (u64::MAX, 0);
+        sheets.for_each(|s| (first, size) = (first.min(s.at), size + s.size));
+        if first > end {
+            let room = end + size + size / 16 + 4096;
+            if first < room {
+                book.rewrite(book.ledger.end.max(room), groups, file, cipher, pool)?;
+            }
+            book.rewrite(end, groups, file, cipher, pool)?;
+        }
+        if file.size()? > book.ledger.end {
+            file.set_size(book.ledger.end)?;
+        }
+        Ok(())
+    }
+}
+
+/// Takes versions out of an archive that keeps them, by their numbers. What only they had goes, and the file gets smaller. One version
+/// has to stay. Nobody else may have the archive open.
+pub fn forget(
+    archive: &Path, numbers: &[u32], options: &CreateOptions, progress: Option<ProgressFn<'_>>, stop: &StopToken,
+) -> Result<Stats> {
+    let status = Status::new(Phase::Scanning);
+    let work = Work { options, status: &status, stop };
+    reporting(&status, progress, || attempt(|| work.run(archive, numbers))).map_err(|e| e.into_error(archive))
+}

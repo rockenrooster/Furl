@@ -96,6 +96,13 @@ pub fn needed_from_earlier(group: &Group, wanted: &[Stretch], mut f: impl FnMut(
     copies.far.iter().for_each(|c| f(group.source_of(c), c.size));
 }
 
+/// What it takes to restore some parts of a group: everything in the group itself, and the parts of far copies among it.
+pub fn needed(group: &Group, wanted: Ranges) -> (Ranges, Vec<Repeat>) {
+    let mut all = wanted;
+    let far = Copies::of(group, Some(&mut all)).far;
+    (all, far)
+}
+
 /// Restores the parts of the group that lie in `wanted` (sorted, disjoint stretches; empty = everything). `chained`: whether
 /// LZ blocks probably need earlier ones, a guess that only decides on the order of work.
 pub fn decode_group(group: &Group, wanted: &[Stretch], ends: Ends, job: Job, chained: bool) -> Res {
@@ -120,7 +127,7 @@ pub fn decode_group(group: &Group, wanted: &[Stretch], ends: Ends, job: Job, cha
 }
 
 /// Disjoint stretches of the group. There can be as many as there are copies, each of which adds one.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Ranges(BTreeMap<u64, u64>); // beginnings and ends
 impl Ranges {
     fn of(all: &[Stretch]) -> Self {
@@ -150,12 +157,12 @@ impl Ranges {
         }
         self.0.insert(offset, end);
     }
-    fn touches(&self, offset: u64, size: u64) -> bool {
+    pub fn touches(&self, offset: u64, size: u64) -> bool {
         // the last one that begins before the end
         size != 0 && self.0.range(..offset + size).next_back().is_some_and(|(_, &end)| end > offset)
     }
     /// Calls f(offset, size) for everything in [offset, offset + size) that belongs to a stretch.
-    fn each(&self, offset: u64, size: u64, mut f: impl FnMut(u64, u64)) {
+    pub fn each(&self, offset: u64, size: u64, mut f: impl FnMut(u64, u64)) {
         let first = self.0.range(..=offset).next_back().map_or(offset, |(&a, _)| a);
         for (&a, &b) in self.0.range(first..offset + size) {
             let (a, b) = (a.max(offset), b.min(offset + size));

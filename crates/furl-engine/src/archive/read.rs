@@ -1,6 +1,6 @@
 //! Furl's own archives: listing and decoding.
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -22,10 +22,13 @@ const LEAF: u64 = HASH_LEAF as u64;
 pub struct Own {
     /// Without the items: these are in the list.
     c: Container,
+    /// Nobody has asked for a certain version, so a test is about all of them.
+    whole: bool,
 }
 
-pub fn open(path: &Path, password: &str, stop: &StopToken) -> Res<Contents<Own>> {
-    let mut c = Container::open(path, password, stop)?;
+/// `version`: if it keeps several, and not the latest one is wanted.
+pub fn open(path: &Path, password: &str, version: Option<u32>, stop: &StopToken) -> Res<Contents<Own>> {
+    let mut c = Container::of(io::File::open(path)?, password, version, stop)?;
     let items = core::mem::take(&mut c.index.items);
     let mut info = ArchiveInfo {
         bytes_packed: c.file_size,
@@ -36,6 +39,11 @@ pub fn open(path: &Path, password: &str, stop: &StopToken) -> Res<Contents<Own>>
         comment: c.index.comment.clone(),
         ..Default::default()
     };
+    if let Some(book) = &c.book {
+        info.versions = heap::gather(book.versions.iter().map(|v| v.about.clone()));
+        info.version = version.or(info.versions.last().map(|v| v.number)).unwrap_or(0);
+        info.damaged = book.lost_the_newest;
+    }
     if c.start != 0 {
         info.format = Format::SelfExtracting;
         info.format_name = "Furl, self-extracting".into();
@@ -64,7 +72,7 @@ pub fn open(path: &Path, password: &str, stop: &StopToken) -> Res<Contents<Own>>
     info.methods = shares.into_iter().filter(|s| s.bytes_in != 0).collect();
     let mut list = Listing::new(path.to_path_buf(), items, info);
     share_out(&mut list, &c.index.groups);
-    Ok(Contents { list, kind: Own { c } })
+    Ok(Contents { list, kind: Own { c, whole: version.is_none() } })
 }
 
 /// The share of every file in the packed size: by the compression of the data it lies in.
@@ -225,10 +233,10 @@ impl Room {
 }
 
 /// Stretches of a group that later ones copy from, set aside until the last of them is done.
-struct Kept {
+pub struct Kept {
     /// Their beginnings among all that groups have, and where they lie in `data`.
-    places: Vec<(u64, usize)>,
-    data: Buffer<u8>,
+    pub places: Vec<(u64, usize)>,
+    pub data: Buffer<u8>,
 }
 impl Kept {
     /// # Safety
@@ -254,7 +262,7 @@ impl Kept {
         })?;
         Ok(Self { places, data })
     }
-    fn copy(&self, at: u64, to: &mut [u8]) -> Res {
+    pub fn copy(&self, at: u64, to: &mut [u8]) -> Res {
         let i = self.places.partition_point(|x| x.0 <= at).checked_sub(1).ok_or(Fault::Damaged)?;
         let (begin, place) = self.places[i];
         let from = place + (at - begin) as usize;
@@ -327,23 +335,21 @@ impl<'a> Lending<'a> {
     }
 }
 
-impl Own {
-    /// Restores parts of a group that others copy from, which never takes a third group.
-    fn restore(&self, g: &Group, which: &Ranges, job: Job, chained: bool) -> Res<Kept> {
-        let _span = trace::span("(restore again)");
-        let wanted: Vec<Stretch> = heap::gather(which.iter());
-        let mut memory = Buffer::<u8>::with_size(g.whole() as usize);
-        let raw = Sent(memory.mut_ptr());
-        let not_counted = AtomicU64::new(0);
-        let ends = Ends {
-            raw: &|| Ok(raw.get()),
-            payload: &|b| self.c.read(g, b),
-            ready: &|_, _| Ok(()),
-            earlier: &|_, _| Err(Fault::Damaged),
-        };
-        decode_group(g, &wanted, ends, Job { bytes_done: &not_counted, ..job }, chained)?;
-        unsafe { Kept::new(g, which, raw.get(), job.pool) }
-    }
+/// Restores parts of a group that others copy from, which never takes a third group.
+pub fn restore(c: &Container, g: &Group, which: &Ranges, job: Job, chained: bool) -> Res<Kept> {
+    let _span = trace::span("(restore again)");
+    let wanted: Vec<Stretch> = heap::gather(which.iter());
+    let mut memory = Buffer::<u8>::with_size(g.whole() as usize);
+    let raw = Sent(memory.mut_ptr());
+    let not_counted = AtomicU64::new(0);
+    let ends = Ends {
+        raw: &|| Ok(raw.get()),
+        payload: &|b| c.read(g, b),
+        ready: &|_, _| Ok(()),
+        earlier: &|_, _| Err(Fault::Damaged),
+    };
+    decode_group(g, &wanted, ends, Job { bytes_done: &not_counted, ..job }, chained)?;
+    unsafe { Kept::new(g, which, raw.get(), job.pool) }
 }
 
 impl Kind for Own {
@@ -352,134 +358,158 @@ impl Kind for Own {
         true
     }
     fn decode(&self, list: &Listing, request: Request) -> Res {
-        let _span = trace::span("(contents)");
-        let Request { items: mut wanted, target, job, status, limit } = request;
-        let items = &list.items;
-        let item = |i: u32| &items[i as usize];
-        wanted.retain(|&i| !item(i).folder && item(i).size != 0);
-        wanted.sort_unstable_by_key(|&i| item(i).start);
-        let check = limit.is_none();
-        let size_of = |f: &Item| f.size.min(limit.unwrap_or(u64::MAX));
-        let new = |i: &u32| State { left: AtomicU64::new(size_of(item(*i))), ..Default::default() };
-        let mut states: Vec<State> = heap::gather(wanted.iter().map(new));
-        let part_size = io::part_size();
-        // which stretches of a group are wanted, and by whom; to be asked for one group after the other
-        let parts_of = |g: &Group, first: &mut usize| {
-            while wanted.get(*first).is_some_and(|&i| item(i).start + size_of(item(i)) <= g.start) {
-                *first += 1;
-            }
-            let mut parts: Vec<Part> = Vec::new();
-            for (state, &i) in wanted.iter().enumerate().skip(*first) {
-                let f = item(i);
-                if f.start >= g.end() {
-                    break;
-                }
-                let (a, b) = (f.start, f.start + size_of(f));
-                if b > g.start {
-                    let (from, to) = (a.max(g.start), b.min(g.end()));
-                    parts.add(Part { offset: from - g.start, size: to - from, item_offset: from - a, item: i, state });
-                }
-            }
-            parts
-        };
-        let groups = &self.c.index.groups;
-        let chained = list.info.level == Level::Maximum;
-        let mut lending = Lending::new(groups);
-        if lending.any() {
-            let mut first = 0;
-            for (k, g) in groups.iter().enumerate() {
-                job.check()?;
-                let parts = parts_of(g, &mut first);
-                if !parts.is_empty() {
-                    lending.note(k, &stretches(g, &parts));
+        decode_items(&self.c, &list.items, list.info.level == Level::Maximum, request)
+    }
+    /// The files of all versions, each once.
+    fn all_there_is(&self) -> Res<Option<Vec<Item>>> {
+        let Some(book) = self.c.book.as_ref().filter(|_| self.whole) else { return Ok(None) };
+        if book.lost_the_newest {
+            let what = "The newest version in there is damaged. The older ones can still be tested one by one.";
+            return Err(Error::new(Errc::Unsupported, what, self.c.file.path()).into());
+        }
+        let mut files: BTreeMap<u64, Item> = BTreeMap::new();
+        for k in 0..book.versions.len() {
+            for x in self.c.items_of(k)?.into_iter().filter(|x| !x.folder && x.size != 0) {
+                let there = files.entry(x.start).or_insert_with(|| x.clone());
+                if (there.size, there.checksum) != (x.size, x.checksum) {
+                    return Err(Fault::Damaged);
                 }
             }
         }
+        let all: Vec<Item> = heap::gather(files.into_values());
+        if all.windows(2).any(|x| x[0].start + x[0].size > x[1].start) {
+            return Err(Fault::Damaged);
+        }
+        Ok(Some(all))
+    }
+}
+/// Restores some files. `chained`: see `decode_group()`.
+pub fn decode_items(c: &Container, items: &[Item], chained: bool, request: Request) -> Res {
+    let _span = trace::span("(contents)");
+    let Request { items: mut wanted, target, job, status, limit } = request;
+    let item = |i: u32| &items[i as usize];
+    wanted.retain(|&i| !item(i).folder && item(i).size != 0);
+    wanted.sort_unstable_by_key(|&i| item(i).start);
+    let check = limit.is_none();
+    let size_of = |f: &Item| f.size.min(limit.unwrap_or(u64::MAX));
+    let new = |i: &u32| State { left: AtomicU64::new(size_of(item(*i))), ..Default::default() };
+    let mut states: Vec<State> = heap::gather(wanted.iter().map(new));
+    let part_size = io::part_size();
+    // which stretches of a group are wanted, and by whom; to be asked for one group after the other
+    let parts_of = |g: &Group, first: &mut usize| {
+        while wanted.get(*first).is_some_and(|&i| item(i).start + size_of(item(i)) <= g.start) {
+            *first += 1;
+        }
+        let mut parts: Vec<Part> = Vec::new();
+        for (state, &i) in wanted.iter().enumerate().skip(*first) {
+            let f = item(i);
+            if f.start >= g.end() {
+                break;
+            }
+            let (a, b) = (f.start, f.start + size_of(f));
+            if b > g.start {
+                let (from, to) = (a.max(g.start), b.min(g.end()));
+                parts.add(Part { offset: from - g.start, size: to - from, item_offset: from - a, item: i, state });
+            }
+        }
+        parts
+    };
+    let groups = &c.index.groups;
+    let mut lending = Lending::new(groups);
+    if lending.any() {
         let mut first = 0;
         for (k, g) in groups.iter().enumerate() {
             job.check()?;
             let parts = parts_of(g, &mut first);
-            if parts.is_empty() && lending.of(k).is_none() {
-                continue;
-            }
-            let mut again: Vec<usize> = Vec::new();
-            if lending.any() && !parts.is_empty() {
-                // what there was no room for has to be restored once more, as much of it as this group needs
-                let mut missing: Vec<(usize, Ranges)> = Vec::new();
-                needed_from_earlier(g, &stretches(g, &parts), |at, size| {
-                    let from = group_at(groups, at).unwrap();
-                    if lending.kept[from].is_none() {
-                        let i = missing.partition_point(|x| x.0 < from);
-                        if missing.get(i).is_none_or(|x| x.0 != from) {
-                            missing.make_room(1);
-                            missing.insert(i, (from, Ranges::default()));
-                        }
-                        missing[i].1.add(at - groups[from].held, size);
-                    }
-                });
-                for (from, which) in missing {
-                    lending.kept[from] = Some(self.restore(&groups[from], &which, job, chained)?);
-                    again.add(from);
-                }
-            }
-            let keep = lending.of(k).is_some() && lending.has_room_for(k);
-            if parts.is_empty() && !keep {
-                continue; // whoever needs it will ask for it
-            }
-            for p in &parts {
-                // the next group goes on where a leaf begins
-                if check && p.item_offset % LEAF != 0 {
-                    return Err(Fault::Damaged);
-                }
-                let (s, f, until) = (&mut states[p.state], item(p.item), p.item_offset + p.size);
-                if check && f.size > part_size {
-                    s.parts.grow(until, f.size, part_size);
-                }
-                // room for as many checksums as there is content, not for as many as a file claims to need
-                let more = until.div_ceil(LEAF).saturating_sub(s.leaves.len() as u64);
-                s.leaves.add_each((0..more as usize).map(|_| AtomicU64::default()));
-            }
-            // it is work as well
-            status.bytes_opened.fetch_add(g.opened, Ordering::Relaxed);
-            let of_group = OfGroup {
-                own: self,
-                g,
-                items,
-                target,
-                request: Common { job, status, check, part_size },
-                states: &states,
-                parts: &parts,
-                keep: lending.of(k).filter(|_| keep),
-                lending: &lending,
-            };
-            let kept = of_group.decode(chained)?;
-            for from in again {
-                lending.kept[from] = None;
-            }
-            if keep {
-                lending.kept[k] = kept;
-            }
-            lending.done(k);
-            for p in &parts {
-                let s = &mut states[p.state];
-                if *s.left.get_mut() == 0 {
-                    s.leaves = Vec::new();
-                }
+            if !parts.is_empty() {
+                lending.note(k, &stretches(g, &parts));
             }
         }
-        job.pool.trim_memory();
-        for (s, &i) in states.iter().zip(&wanted) {
-            let path = Path::new(&item(i).path);
-            if s.bad.load(Ordering::Relaxed) {
-                return Err(not_good(path).into());
-            }
-            // nobody writes to holes, so a file that lies over one never gets complete
-            if s.left.load(Ordering::Relaxed) != 0 {
-                return Err(Error::new(Errc::Corrupt, "A part of the content is missing.", path).into());
-            }
-        }
-        Ok(())
     }
+    let mut first = 0;
+    for (k, g) in groups.iter().enumerate() {
+        job.check()?;
+        let parts = parts_of(g, &mut first);
+        if parts.is_empty() && lending.of(k).is_none() {
+            continue;
+        }
+        let mut again: Vec<usize> = Vec::new();
+        if lending.any() && !parts.is_empty() {
+            // what there was no room for has to be restored once more, as much of it as this group needs
+            let mut missing: Vec<(usize, Ranges)> = Vec::new();
+            needed_from_earlier(g, &stretches(g, &parts), |at, size| {
+                let from = group_at(groups, at).unwrap();
+                if lending.kept[from].is_none() {
+                    let i = missing.partition_point(|x| x.0 < from);
+                    if missing.get(i).is_none_or(|x| x.0 != from) {
+                        missing.make_room(1);
+                        missing.insert(i, (from, Ranges::default()));
+                    }
+                    missing[i].1.add(at - groups[from].held, size);
+                }
+            });
+            for (from, which) in missing {
+                lending.kept[from] = Some(restore(c, &groups[from], &which, job, chained)?);
+                again.add(from);
+            }
+        }
+        let keep = lending.of(k).is_some() && lending.has_room_for(k);
+        if parts.is_empty() && !keep {
+            continue; // whoever needs it will ask for it
+        }
+        for p in &parts {
+            // the next group goes on where a leaf begins
+            if check && p.item_offset % LEAF != 0 {
+                return Err(Fault::Damaged);
+            }
+            let (s, f, until) = (&mut states[p.state], item(p.item), p.item_offset + p.size);
+            if check && f.size > part_size {
+                s.parts.grow(until, f.size, part_size);
+            }
+            // room for as many checksums as there is content, not for as many as a file claims to need
+            let more = until.div_ceil(LEAF).saturating_sub(s.leaves.len() as u64);
+            s.leaves.add_each((0..more as usize).map(|_| AtomicU64::default()));
+        }
+        // it is work as well
+        status.bytes_opened.fetch_add(g.opened, Ordering::Relaxed);
+        let of_group = OfGroup {
+            c,
+            g,
+            items,
+            target,
+            request: Common { job, status, check, part_size },
+            states: &states,
+            parts: &parts,
+            keep: lending.of(k).filter(|_| keep),
+            lending: &lending,
+        };
+        let kept = of_group.decode(chained)?;
+        for from in again {
+            lending.kept[from] = None;
+        }
+        if keep {
+            lending.kept[k] = kept;
+        }
+        lending.done(k);
+        for p in &parts {
+            let s = &mut states[p.state];
+            if *s.left.get_mut() == 0 {
+                s.leaves = Vec::new();
+            }
+        }
+    }
+    job.pool.trim_memory();
+    for (s, &i) in states.iter().zip(&wanted) {
+        let path = Path::new(&item(i).path);
+        if s.bad.load(Ordering::Relaxed) {
+            return Err(not_good(path).into());
+        }
+        // nobody writes to holes, so a file that lies over one never gets complete
+        if s.left.load(Ordering::Relaxed) != 0 {
+            return Err(Error::new(Errc::Corrupt, "A part of the content is missing.", path).into());
+        }
+    }
+    Ok(())
 }
 
 /// Everything if that is what the parts are together.
@@ -498,7 +528,7 @@ struct Common<'a> {
     part_size: u64,
 }
 struct OfGroup<'a> {
-    own: &'a Own,
+    c: &'a Container,
     g: &'a Group,
     items: &'a [Item],
     target: &'a dyn Target,
@@ -681,7 +711,7 @@ impl OfGroup<'_> {
             let payload = |b: usize| {
                 let _span = trace::span("read");
                 status.bytes_packed.fetch_add(g.blocks[b].size.into(), Ordering::Relaxed);
-                self.own.c.read(g, b)
+                self.c.read(g, b)
             };
             // what repeats are copied from is needed until all of them have been made, and what is kept until it is
             let mut sources: Vec<usize> = Vec::new();

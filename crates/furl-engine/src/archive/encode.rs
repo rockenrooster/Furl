@@ -27,6 +27,12 @@ pub fn encode_group(
     let size = raw.len() as u64;
     let sequence = Sequence::new(sink, job.pool);
     let text = survey.text();
+    // nobody else copies to or from there
+    let mut closed: Vec<Repeat> = heap::list(far.len() + from.holes.len());
+    closed.extend_from_slice(far);
+    closed.extend_from_slice(from.holes);
+    closed.sort_unstable_by_key(|r| r.to);
+    let closed = &closed[..];
     let copies = std::thread::scope(|scope| -> Res<Vec<Repeat>> {
         // Nothing depends on both, so they share the time. Whoever counts keeps the data: after an error elsewhere nobody
         // else might need them any more.
@@ -37,7 +43,10 @@ pub fn encode_group(
                 let _span = trace::span("dictionary");
                 return Dictionary::build(from.words, survey.every(), least_count(text), job.pool);
             }
-            if level == Level::Store { Ok(Dictionary::default()) } else { unsafe { choose_words(raw, survey, &job) } }
+            if level == Level::Store {
+                return Ok(Dictionary::default());
+            }
+            unsafe { choose_words(raw, survey, closed, &job) }
         })?;
         let one_stream =
             from.thorough || (level == Level::Balanced && from.alone && text <= PATIENCE.text.load(Ordering::Relaxed));
@@ -45,17 +54,12 @@ pub fn encode_group(
             text: if one_stream { Reach::ONE_STREAM } else { Reach::SMALL_BLOCKS },
             other: if from.thorough { Reach::EVERYTHING } else { Reach::ALONE },
         };
-        // nobody else copies to or from there
-        let mut closed: Vec<Repeat> = heap::list(far.len() + from.holes.len());
-        closed.extend_from_slice(far);
-        closed.extend_from_slice(from.holes);
-        closed.sort_unstable_by_key(|r| r.to);
         let mut found = match repeats {
-            Some(x) => unsafe { x.find(raw, files, survey, ways, &closed, job.pool) }?,
+            Some(x) => unsafe { x.find(raw, files, survey, ways, closed, job.pool) }?,
             None => Repeats::default(),
         };
         if !closed.is_empty() {
-            found.taken.add_all(&closed);
+            found.taken.add_all(closed);
             found.taken.sort_unstable_by_key(|r| r.to);
         }
         job.done(found.taken.iter().map(|r| r.size).sum());

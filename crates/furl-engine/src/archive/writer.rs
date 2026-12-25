@@ -16,10 +16,12 @@ use super::encode::encode_group;
 use super::group::{FilePart, GROUP_SIZES, Job, Owner, PATIENCE, RawBytes, RawGroup, pack_in_parts};
 use super::index::{Group, Index, Item, LATEST_VERSION, MOST_RAW, Remake, Repeat};
 use super::io::{self, File, Found, FrontToBack, Mapping, NewFile, View};
+use super::ledger::FIRST_DATA;
+use super::older::{Compared, Hands as Comparing, NewPart, NewPrint, Older, Print, SHORTEST};
 use super::opened::{self, Hands, Opened, Placed, Unfinished};
 use super::other::content_of_zip;
 use super::progress::Status;
-use super::repeats::{Pair, RepeatFinder, Window};
+use super::repeats::{Pair, RepeatFinder, Window, keep_in_step};
 use crate::base::aside::Aside;
 use crate::base::bytes::ByteWriter;
 use crate::base::hash::{HASH_LEAF, hash_combine, hash_leaf};
@@ -59,6 +61,8 @@ struct Source {
     failed: AtomicBool,
     /// True size, when it is more than the folder listing said.
     larger: AtomicU64,
+    /// Where an earlier version has the same content in the stream, plus 1: then that is where this file lies as well.
+    whole: AtomicU64,
 }
 impl Source {
     fn failed(&self) -> bool {
@@ -144,6 +148,8 @@ struct Loaded {
     repeats: Option<RepeatFinder>,
     /// What earlier groups have already.
     far: Vec<Repeat>,
+    /// What an archive that keeps versions is to remember of it.
+    prints: Vec<NewPrint>,
     /// If only samples of it have been seen so far: the words in them, ...
     words: Vec<WordCounter>,
     /// ... and whose checksums are still to be made.
@@ -241,13 +247,19 @@ impl Drop for Flight {
 
 /// The file that is being made. Many threads fill it at once, before its size is known. It grows by a window at a time and
 /// is cut to size in the end.
-struct Output {
+pub struct Output {
     windows: Mutex<Windows>,
     /// Instead of further windows.
     in_order: OnceLock<FrontToBack>,
-    new: NewFile,
+    to: Place,
     /// Where the archive begins.
     start: u64,
+}
+pub enum Place {
+    /// Takes the place of what was there when it is complete.
+    New(NewFile),
+    /// The archive itself, behind all that it has.
+    Same(Arc<File>),
 }
 #[derive(Default)]
 struct Windows {
@@ -262,10 +274,38 @@ struct WindowMap {
 }
 const WINDOW: u64 = 16 << 20;
 impl Output {
-    fn write_fault(&self) -> Fault {
-        io::error_of(ERROR_WRITE_FAULT, self.new.target()).into()
+    fn new(target: &Path, start: u64) -> Res<Self> {
+        let to = Place::New(NewFile::new(target)?);
+        Ok(Self { windows: Mutex::default(), in_order: OnceLock::new(), to, start })
     }
-    fn put_early(&self, mut at: u64, mut data: &[u8]) -> Res {
+    /// Goes on in a file from a position on.
+    fn behind(file: Arc<File>, end: u64) -> Self {
+        // Mapped, it would have to grow by whole windows, and when the power fails nobody knows which of them have reached the disk.
+        let windows = Mutex::new(Windows { unmapped: true, ..Default::default() });
+        Self { windows, in_order: FrontToBack::new(end).into(), to: Place::Same(file), start: 0 }
+    }
+    fn file(&self) -> &File {
+        match &self.to {
+            Place::New(new) => new.file(),
+            Place::Same(file) => file,
+        }
+    }
+    fn target(&self) -> &Path {
+        match &self.to {
+            Place::New(new) => new.target(),
+            Place::Same(file) => file.path(),
+        }
+    }
+    fn write_fault(&self) -> Fault {
+        io::error_of(ERROR_WRITE_FAULT, self.target()).into()
+    }
+    /// Waits until everything has been written to the file, though not to the disk. Nothing can come after that.
+    pub fn settle(self) -> Res<Place> {
+        let fault = self.write_fault();
+        drop(self.windows);
+        if self.in_order.get().is_some_and(|x| !x.settle()) { Err(fault) } else { Ok(self.to) }
+    }
+    pub fn put_early(&self, mut at: u64, mut data: &[u8]) -> Res {
         while !data.is_empty() {
             let w = at / WINDOW;
             let n = (data.len() as u64).min((w + 1) * WINDOW - at);
@@ -280,7 +320,7 @@ impl Output {
                         lock(&self.windows).open.remove(&w);
                     }
                 }
-                None => unsafe { self.in_order.get().unwrap().write(self.new.file(), at, part, false) }?,
+                None => unsafe { self.in_order.get().unwrap().write(self.file(), at, part, false) }?,
             }
             at += n;
         }
@@ -294,7 +334,7 @@ impl Output {
             return Some(window.clone());
         }
         if !s.unmapped
-            && let Ok(Some(map)) = Mapping::for_writing(self.new.file(), w * WINDOW, WINDOW, false)
+            && let Ok(Some(map)) = Mapping::for_writing(self.file(), w * WINDOW, WINDOW, false)
         {
             let window = Arc::new(WindowMap { map, filled: AtomicU64::new(0) });
             s.end = s.end.max(w + 1);
@@ -316,7 +356,9 @@ struct Works<'a> {
     status: &'a Status,
     stop: &'a StopToken,
     out: Output,
-    cipher: Option<Cipher>,
+    cipher: Option<Arc<Cipher>>,
+    /// If the archive keeps versions, what it has from earlier ones.
+    older: Option<&'a Older<'a>>,
     /// Of the tasks of all groups.
     space: Stock<Arena>,
     /// What has been in the groups so far. None as long as there is only one.
@@ -341,6 +383,20 @@ pub struct Writer<'a> {
     stream: u64,
     /// The end of what all groups have, see `Group::held`.
     held: u64,
+    prints: Vec<Print>,
+}
+/// What a writer has made, for whoever finishes the archive in another way.
+pub struct Written {
+    pub out: Output,
+    pub header: Header,
+    pub cipher: Option<Arc<Cipher>>,
+    pub groups: Vec<Group>,
+    pub items: Vec<Item>,
+    pub prints: Vec<Print>,
+    /// Where it goes on, in the file, in the stream, and among all that groups have.
+    pub position: u64,
+    pub stream: u64,
+    pub held: u64,
 }
 
 /// What `Writer::add()` found out about the files.
@@ -357,21 +413,47 @@ impl<'a> Writer<'a> {
         target: &Path, options: &'a CreateOptions, status: &'a Status, pool: &'a Pool, stop: &'a StopToken,
         old: Option<&Header>, front: &[u8],
     ) -> Res<Self> {
-        let new = NewFile::new(target)?;
+        let start = front.len() as u64;
+        let out = Output::new(target, start)?;
         let mut header = old.cloned().unwrap_or_default();
         if old.is_none() && !options.password.is_empty() {
             header.encrypted = true;
             random(&mut header.salt)?;
         }
         let cipher = match header.encrypted {
-            true => Some(Cipher::new(&options.password, &header.salt, header.rounds)?),
+            true => Some(Arc::new(Cipher::new(&options.password, &header.salt, header.rounds)?)),
             false => None,
         };
-        let start = front.len() as u64;
-        let out = Output { windows: Mutex::default(), in_order: OnceLock::new(), new, start };
         out.put_early(0, front)?;
+        let position = start + HEADER_SIZE as u64;
+        Ok(Self::with(out, header, cipher, position, None, options, status, pool, stop, old.is_some()))
+    }
+    /// For another version of an archive that keeps them, behind everything that is there: `at`, in the file, in the stream, and among
+    /// all that groups have. The first one if there is no archive yet; `old` is the header of an ordinary one whose groups it takes over.
+    pub fn go_on(
+        target: &Path, options: &'a CreateOptions, status: &'a Status, pool: &'a Pool, stop: &'a StopToken,
+        there: Option<(&Container, [u64; 3])>, old: Option<&Header>, older: &'a Older<'a>,
+    ) -> Res<Self> {
+        if let Some((c, [position, stream, held])) = there {
+            let out = Output::behind(c.file.clone(), position);
+            let (header, cipher) = (c.header.clone(), c.cipher.clone());
+            let w = Self::with(out, header, cipher, position, Some(older), options, status, pool, stop, true);
+            return Ok(Self { stream, held, ..w });
+        }
+        let mut w = Self::new(target, options, status, pool, stop, old, &[])?;
+        // header and pages come last
+        w.works.out.put_early(HEADER_SIZE as u64, &[0; FIRST_DATA as usize - HEADER_SIZE])?;
+        w.position = FIRST_DATA;
+        w.works.older = Some(older);
+        Ok(w)
+    }
+    #[expect(clippy::too_many_arguments)]
+    fn with(
+        out: Output, header: Header, cipher: Option<Arc<Cipher>>, position: u64, older: Option<&'a Older<'a>>,
+        options: &'a CreateOptions, status: &'a Status, pool: &'a Pool, stop: &'a StopToken, updates: bool,
+    ) -> Self {
         let (earlier, lost, errors) = (Mutex::new(None), Mutex::new(None), Mutex::default());
-        Ok(Self {
+        Self {
             works: Works {
                 pool,
                 options,
@@ -379,6 +461,7 @@ impl<'a> Writer<'a> {
                 stop,
                 out,
                 cipher,
+                older,
                 space: Stock::new(),
                 earlier,
                 unfinished: Mutex::new(None),
@@ -387,12 +470,17 @@ impl<'a> Writer<'a> {
                 errors,
             },
             header,
-            updates: old.is_some(),
+            updates,
             index: Index::default(),
-            position: start + HEADER_SIZE as u64,
+            position,
             stream: 0,
             held: 0,
-        })
+            prints: Vec::new(),
+        }
+    }
+    pub fn stop_here(self) -> Written {
+        let Self { works: Works { out, cipher, .. }, header, index, prints, position, stream, held, .. } = self;
+        Written { out, header, cipher, groups: index.groups, items: index.items, prints, position, stream, held }
     }
 
     /// Takes a group over from another archive as it is. It must be encrypted with the same key.
@@ -476,15 +564,19 @@ impl<'a> Writer<'a> {
         }
         // whether it takes more than one group; these may have something in common
         let room = if thorough { GROUP_SIZES.thorough.load(Ordering::Relaxed) } else { most_together() };
-        let several = bytes > GROUP_SIZES.usual.load(Ordering::Relaxed)
+        let several = works.older.is_some()
+            || bytes > GROUP_SIZES.usual.load(Ordering::Relaxed)
             || (opens_files(level) && bytes + works.packed_contents(&sources)? > room);
-        if several && level != Level::Store && lock(&works.earlier).is_none() {
-            *lock(&works.earlier) = Some(Earlier::new(bytes)?);
+        if several && (level != Level::Store || works.older.is_some()) && lock(&works.earlier).is_none() {
+            let mut earlier = Earlier::new(bytes)?;
+            earlier.has_begun(works.older.iter().flat_map(|x| x.groups()).map(|g| g.held));
+            *lock(&works.earlier) = Some(earlier);
         }
 
         let sources = &sources[..];
         let cutter = Mutex::new((Cutter { sources, order: &order, at: 0 }, first, first_held));
         let (index, position, held_end) = (&mut self.index, &mut self.position, &mut self.held);
+        let prints = &mut self.prints;
         let encrypted = works.cipher.is_some();
         // Everything about the files is known once the last of them has been read.
         let collect = |items: &mut Vec<Item>| -> Res<Outcome> {
@@ -512,7 +604,7 @@ impl<'a> Writer<'a> {
                     modified: s.found.modified,
                     attributes: s.found.attributes,
                     checksum: if read != 0 { hash_combine(&leaves, read) } else { 0 },
-                    start: s.start,
+                    start: s.whole.load(Ordering::Relaxed).checked_sub(1).unwrap_or(s.start),
                 });
             }
             if outcome.again.is_empty() {
@@ -546,7 +638,9 @@ impl<'a> Writer<'a> {
         };
         let pack_items = |index: &mut Index| {
             let mut plain = ByteWriter::new();
-            index.serialize_items(&mut plain);
+            if works.older.is_none() {
+                index.serialize_items(&mut plain);
+            }
             plain.into_data()
         };
         std::thread::scope(|scope| -> Res<(Outcome, Option<Vec<u8>>)> {
@@ -565,7 +659,11 @@ impl<'a> Writer<'a> {
                 group.at = *position - works.out.start;
                 *position += stored_size(&group, encrypted);
                 works.status.bytes_packed.store(*position, Ordering::Relaxed);
-                index.groups.add(group);
+                // if earlier versions have everything that is in it, nobody is ever going to ask for it
+                let is_empty = || group.blocks.is_empty() && group.repeats.iter().all(Repeat::is_hole);
+                if works.older.is_none() || !is_empty() {
+                    index.groups.add(group);
+                }
                 drop(flight);
                 match flights.front() {
                     Some((next, _)) => works.place(next, *position),
@@ -576,9 +674,11 @@ impl<'a> Writer<'a> {
             let mut outcome = None;
             let mut items = None;
             let mut next = if bytes != 0 { Some(load_group(true)?) } else { None };
-            while let Some(loaded) = next {
+            while let Some(mut loaded) = next {
                 let mut reading: Option<Aside<Loaded>> = None;
                 let (start, held, last) = (loaded.start, loaded.held, loaded.last);
+                let new = core::mem::take(&mut loaded.prints).into_iter();
+                prints.add_each(new.map(|p| Print { digest: p.digest, at: held + p.at, size: p.size }));
                 *held_end = held + loaded.size + loaded.opened;
                 // some checksums are only made while the group is packed
                 late |= loaded.unread.is_some();
@@ -669,12 +769,7 @@ impl<'a> Writer<'a> {
         out.put_early(position, &packed)?;
         out.put_early(out.start, &header.pack())?;
         let total = position + packed.len() as u64;
-        let fault = out.write_fault();
-        let Output { windows, in_order, new, .. } = out;
-        drop(windows);
-        if in_order.get().is_some_and(|x| !x.settle()) {
-            return Err(fault);
-        }
+        let Place::New(new) = out.settle()? else { unreachable!("an index goes into a new file") };
         new.file().set_size(total)?;
         if stop.stopped() {
             return Err(Fault::Cancelled);
@@ -700,6 +795,7 @@ struct Draft {
     there: Vec<FilePart>,
     far: Vec<Repeat>,
     near: Vec<Pair>,
+    prints: Vec<NewPrint>,
     opened: Opened,
 }
 /// Files that consist of streams of DEFLATE for the most part.
@@ -900,7 +996,7 @@ impl Reading<'_> {
         let mut earlier = earlier.as_mut().filter(|_| self.several);
         if let Some(earlier) = &mut earlier {
             earlier.begin(self.held);
-            if self.thorough || works.is_full.load(Ordering::Relaxed) {
+            if self.thorough || works.older.is_some() || works.is_full.load(Ordering::Relaxed) {
                 return self.fill_up(cutter, earlier);
             }
         }
@@ -973,7 +1069,8 @@ impl Reading<'_> {
             (far, near) = (again.far, again.near);
         }
         if !opened.is_empty() {
-            let draft = Draft { memory: Memory::Own(raw), size, files: planned, there, far, near, opened };
+            let (memory, prints) = (Memory::Own(raw), Vec::new());
+            let draft = Draft { memory, size, files: planned, there, far, near, prints, opened };
             return self.finish(draft, last, earlier);
         }
         if earlier.is_some() {
@@ -997,6 +1094,7 @@ impl Reading<'_> {
             survey,
             repeats: None,
             far: Vec::new(),
+            prints: Vec::new(),
             words: Vec::new(),
             unread: None,
         }
@@ -1081,7 +1179,7 @@ impl Reading<'_> {
     /// Puts what has been opened behind the files of a group, and looks at all of it.
     fn finish(&self, draft: Draft, last: bool, earlier: Option<&mut Earlier>) -> Res<Loaded> {
         let works = self.works;
-        let Draft { mut memory, size, mut files, mut there, mut far, mut near, opened } = draft;
+        let Draft { mut memory, size, mut files, mut there, mut far, mut near, mut prints, opened } = draft;
         let (mut remakes, mut holes, more) = (Vec::new(), Vec::new(), opened.size());
         let several = earlier.is_some();
         if !opened.is_empty() {
@@ -1103,6 +1201,12 @@ impl Reading<'_> {
             there.add_each(placed.files);
             (remakes, holes) = (placed.remakes, placed.holes);
         }
+        // Whoever copies from there later must find it all in this group.
+        let of_others = |all: &[Repeat], p: &NewPrint| {
+            let first = all.partition_point(|c| c.end() <= p.at);
+            all.get(first).is_some_and(|c| c.to < p.at + u64::from(p.size))
+        };
+        prints.retain(|p| !of_others(&far, p) && !of_others(&holes, p));
         let whole = size + more as usize;
         let repeats = if several { RepeatFinder::with(whole, near) } else { RepeatFinder::new(whole) };
         let survey = self.look(RawBytes::new(memory.ptr(), whole), &files, (!several).then_some(&repeats))?;
@@ -1116,6 +1220,7 @@ impl Reading<'_> {
             parts: there,
             repeats: Some(repeats),
             far,
+            prints,
             ..self.nothing(survey)
         })
     }
@@ -1167,6 +1272,7 @@ impl Reading<'_> {
         };
         let (mut files, mut there, mut far, mut near) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut fill, mut copied) = (0, 0);
+        let mut prints = Vec::new();
         let (mut opened, mut known) = (Opened::default(), 0);
         let (mut shorter, mut is_limited) = (u64::MAX, false);
         let mut unfinished = lock(&works.unfinished).take();
@@ -1194,15 +1300,24 @@ impl Reading<'_> {
                     other => other,
                 },
             };
-            let (good, mut pieces) = seen?;
+            let (mut good, mut pieces) = seen?;
             let end = size_of_parts(&parts) as u64;
             let raw = RawBytes::new(memory.ptr(), end as usize);
+            let mut expected = planned(&parts);
+            let mut gone = 0;
+            if works.older.is_some() {
+                gone = self.leave_out_known(raw, &parts, [&mut good, &mut expected], &mut pieces)?;
+            }
+            let Compared { mut copies, new, .. } = self.compare(raw, &parts, &good, &pieces, earlier)?;
             let most_here = if is_limited { most_coded } else { most_of_all };
             let left = most_here.saturating_sub(end + opened.size());
             let lead = self.go_on(&parts[0], &good, unfinished.as_ref());
-            let found = opened::find(raw, &good, lead, left, &hands)?;
+            let found = match opens_files(works.options.level) {
+                true => opened::find(raw, &good, lead, left, &hands)?,
+                false => opened::Found::nothing(),
+            };
             // what there is to code if all goes well
-            let mut all = coded(end, &opened) + found.content - found.packed();
+            let mut all = coded(end, &opened) + found.content - found.packed() - gone;
             if found.enough && all > most_coded {
                 // unless much of it is known
                 let contents = found.contents(raw, &good, &hands)?.cut(&earlier.knife, 0, pool, priority)?;
@@ -1236,13 +1351,28 @@ impl Reading<'_> {
                 let contents = batch.cut(&earlier.knife, 0, pool, priority)?;
                 more = earlier.count_known(&contents, pool, priority)?;
                 batch.sort_out(&mut pieces);
+                batch.sort_out_copies(&mut copies);
+            }
+            if !copies.is_empty() {
+                let is_copy = |p: &Piece| {
+                    let first = copies.partition_point(|c| c.end() <= p.at());
+                    copies.get(first).is_some_and(|c| c.to < p.end())
+                };
+                pieces.iter_mut().for_each(|list| list.retain(|p| !is_copy(p)));
             }
             (shorter, is_limited) = (u64::MAX, false);
             fill = end;
-            let again = earlier.find(&pieces, &good, pool, priority)?;
-            copied += again.far.iter().map(|c| c.size).sum::<u64>();
-            files.add_each(planned(&parts));
+            let mut again = earlier.find(&pieces, &good, pool, priority)?;
+            if !copies.is_empty() {
+                again.far.add_each(copies);
+                again.far.sort_unstable_by_key(|c| c.to);
+                keep_in_step(&mut again.far, &good);
+                again.far.retain(|c| c.size >= SHORTEST);
+            }
+            copied += again.far.iter().map(|c| c.size).sum::<u64>() + gone;
+            files.add_each(expected);
             there.add_each(good);
+            prints.add_each(new);
             far.add_each(again.far);
             near.add_each(again.near);
             known += more;
@@ -1258,7 +1388,60 @@ impl Reading<'_> {
             raw.resize(size);
             raw.clear_slack();
         }
-        self.finish(Draft { memory, size, files, there, far, near, opened }, cutter.is_done(), Some(earlier))
+        let draft = Draft { memory, size, files, there, far, near, prints, opened };
+        self.finish(draft, cutter.is_done(), Some(earlier))
+    }
+    /// Files that an earlier version has as they are do not go into the group: they become holes in it that nobody asks for. Returns how
+    /// many bytes they have.
+    fn leave_out_known(
+        &self, raw: RawBytes, parts: &[PartRef], files: [&mut Vec<FilePart>; 2], pieces: &mut [Vec<Piece>],
+    ) -> Res<u64> {
+        let older = self.works.older.unwrap();
+        // they may have come once before, for a group that was too full
+        for p in parts {
+            if let Some(start) = self.source(p).whole.swap(0, Ordering::Relaxed).checked_sub(1) {
+                older.let_go(start);
+            }
+        }
+        let new = self.new_parts(parts, files[0]);
+        let found = older.find_whole(raw, &new, self.comparing())?;
+        let mut gone: Vec<(u64, u64)> = Vec::new();
+        for (p, start) in new.iter().zip(found) {
+            if let Some(start) = start {
+                let part = &parts[parts.partition_point(|x| x.offset < p.at.offset)];
+                self.source(part).whole.store(start + 1, Ordering::Relaxed);
+                gone.add((p.at.offset, p.at.offset + p.at.size));
+                self.works.status.bytes_done.fetch_add(p.at.size, Ordering::Relaxed);
+            }
+        }
+        let is_gone = |at: u64| gone.get(gone.partition_point(|x| x.1 <= at)).is_some_and(|x| x.0 <= at);
+        files.into_iter().for_each(|list| list.retain(|f| !is_gone(f.offset)));
+        pieces.iter_mut().for_each(|list| list.retain(|p| !is_gone(p.at())));
+        Ok(gone.iter().map(|x| x.1 - x.0).sum())
+    }
+    fn comparing(&self) -> Comparing<'_> {
+        Comparing { pool: self.works.pool, stop: self.works.stop, priority: self.priority }
+    }
+    fn new_parts(&self, parts: &[PartRef], good: &[FilePart]) -> Vec<NewPart> {
+        heap::gather(good.iter().filter(|f| f.size != 0).map(|f| {
+            let s = self.source(&parts[parts.partition_point(|p| p.offset < f.offset)]);
+            let ends = f.file_offset + f.size == s.found.size;
+            let whole = (f.size == s.found.size).then(|| {
+                let leaves: Vec<u64> = heap::gather(s.leaves.iter().map(|x| x.load(Ordering::Relaxed)));
+                (f.size, hash_combine(&leaves, f.size))
+            });
+            NewPart { at: *f, older: s.found.older, whole, ends }
+        }))
+    }
+    /// If the archive keeps versions: what it has of these files already.
+    fn compare(
+        &self, raw: RawBytes, parts: &[PartRef], good: &[FilePart], pieces: &[Vec<Piece>], earlier: &mut Earlier,
+    ) -> Res<Compared> {
+        let Some(older) = self.works.older else { return Ok(Compared::default()) };
+        let (new, hands) = (self.new_parts(parts, good), self.comparing());
+        let found = older.compare(raw, self.held, &new, pieces, &earlier.knife, hands)?;
+        earlier.learn(&found.known, hands.pool, hands.priority)?;
+        Ok(found)
     }
     /// The next `room` bytes where they lie, if they all belong to one file.
     fn big_file(&self, cutter: &Cutter, room: u64) -> Option<(File, View)> {
