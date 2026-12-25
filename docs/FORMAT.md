@@ -312,7 +312,7 @@ divided by a power of two that follows from how large the errors nearby were; th
 that size, the remainder is noise and goes out as it is.
 
 Sound in groups of vintage 1 has another filter in front of that (`samples/learn.rs`). Its 24 inputs are the latest samples of the channel, or 16 of them and eight of the channel before, up to two places
-ahead. The weights are what would have foretold the samples so far best, by least squares: after every 128 samples the equations are solved once more, and what is older counts 0.3 times as much then. The
+ahead. The weights are what would have foretold the samples so far best, by least squares: after every 256 samples the equations are solved once more, and what is older counts 0.2 times as much then. The
 LMS filter gets what the first one has left of the latest samples. Of samples with three and four bytes the upper 24 bits are predicted, of floats the whole number that they are made into; the bits below
 go out as they are. All of this is IEEE arithmetic in a fixed order.
 

@@ -141,7 +141,7 @@ takes the streams with the least content for a packed byte first and stops when 
 | archive in MB (7-Zip 228.3) | 232.2 | 225.2 | 216.9 | 209.7 | 202.0 | 183.5 | 136.5 |
 | packing in s (zstd 0.5 to 0.65) | 0.41 | 0.62 | 0.74 | 0.90 | 1.05 | 1.73 | 3.52 |
 
-An eighth and 16 MB on top it is now. In `py` it is pictures with 65 MB of content in 2.1 MB that nobody wants to open: they save 0.28 MB. With no more than 0, 6, 12, 20, 40 times the content, and all: 19.79, 18.34, 18.28,
+An eighth and 16 MB on top it is now. (Streams are handed out one by one to be cut into units: in handfuls of eight a thread could get five long ones in a row, and all others waited for 40 ms.) In `py` it is pictures with 65 MB of content in 2.1 MB that nobody wants to open: they save 0.28 MB. With no more than 0, 6, 12, 20, 40 times the content, and all: 19.79, 18.34, 18.28,
 18.18, 18.12 and 17.67 MB. The limit is 64. The sizes come from headers and directories; only streams without any are looked at.
 
 **Around the work** there was more to be gained than in it, as such a job is over after 80 to 600 ms: to map a file once instead of twice, not to search a TAR file whose members do not say that they are packed,
@@ -379,8 +379,9 @@ turned into other formats, and the sets with most sound in them:
   solve for the best 24 weights again and again, from the products of all inputs, made the 16 bits 14 % (-2) and 18 % (-3) smaller at once. Good constants made 3.7 % more of the sounds in `media`: what is older has to be
   forgotten much sooner than simulations had said (0.6 instead of 0.88 for every 64 samples), 100 on the diagonal instead of 0.5, and a step of 0.05 for the small filter behind it, which gets what the
   first one leaves.
-- **How often to solve.** After every 128 samples instead of every 64 archives are 0.04 % (`media`) and 0.11 % (`wav`) larger, and packed 6 to 9 % and unpacked 7 to 10 % quicker.
-- **What that costs.** With a solution every 128 samples, as it is now, one thread packs 66 MB of 16 bits in a second and unpacks 75, of 24 bits 76 and 93, of floats 106 and 129. A sample took 104 cycles to pack and 84 to unpack before; with a solution every 64 samples it was 145 and 129. Most of the sums need not be added up: the products of two inputs are nearly those of
+- **How often to solve.** After every 128 samples instead of every 64 archives are 0.04 % (`media`) and 0.11 % (`wav`) larger, and packed 6 to 9 % and unpacked 7 to 10 % quicker. After every
+  256, as it is now, `media` gets another 0.15 % larger and `wav` 0.05 % smaller, and both unpack 5 % quicker, which `media.tar` needed to keep up with zstd at `-2`. From 512 on nothing gets quicker any more. What is older counts 0.2 times as much then; 0.1, 0.3 and 0.45 make 0.04 to 0.2 % more in all.
+- **What that costs.** With a solution every 128 samples one thread packs 66 MB of 16 bits in a second and unpacks 75, of 24 bits 76 and 93, of floats 106 and 129. A sample took 104 cycles to pack and 84 to unpack before; with a solution every 64 samples it was 145 and 129. Most of the sums need not be added up: the products of two inputs are nearly those of
   their predecessors, but for the first and the last. That is only quick when the sums lie along the diagonals, so that nothing has to be read again right after it was written. To solve for both
   lanes at the same time, row by row in turns, brought nothing; to move the equations around instead of building them where they are used took 1.6 times as long.
 - **Did not pay:** more on the diagonal for sounds with larger errors (-0.03 % on noise, +0.05 % on others). In a simulation 48 inputs instead of 24 gave 0.1 %, and a second filter with 256 inputs 1.1 % for

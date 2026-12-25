@@ -5,7 +5,7 @@
 use core::arch::x86_64::*;
 
 /// Samples between two solutions.
-pub const BLOCK: usize = 128;
+pub const BLOCK: usize = 256;
 /// Inputs: the latest samples of the channel, newest first; the last ones of these make room for some of the channel before, if there is one.
 pub const TAPS: usize = 24;
 pub const OWN: usize = 16;
@@ -16,7 +16,7 @@ pub const AHEAD: usize = 2;
 pub const BACK: usize = TAPS + 4;
 
 /// What is left of older blocks each time.
-const KEEP: f64 = 0.3;
+const KEEP: f64 = 0.2;
 
 pub type Row = [f64; TAPS];
 

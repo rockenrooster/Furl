@@ -600,34 +600,30 @@ pub fn find(
             });
         }
     }
-    const HANDFUL: usize = 8;
-    let mut handfuls: Vec<&mut [Option<Stream>]> = heap::gather(found.chunks_mut(HANDFUL));
-    pool.each_of(&mut handfuls, priority, |k, found| {
+    // One by one: long ones often come one after the other, and whoever got several of them would make all others wait.
+    pool.each_of(&mut found, priority, |k, found| {
         check()?;
         let _span = trace::span("follow streams");
-        for (&Spot { file: i, at, .. }, found) in places[k * HANDFUL..].iter().zip(found.iter_mut()) {
-            let slices = slices_of_png(file(i), at);
-            let mut together = Vec::new();
-            slices.iter().for_each(|s| together.add_all(&file(i)[s.clone()]));
-            let (units, manner) = (Vec::new(), AtomicUsize::new(0));
-            let before = Vec::new();
-            let mut stream = Stream { file: i, at, slices, together, units, content: 0, before, manner };
-            let (units, more) = replay::follow([stream.data(file(i)), &[]], 0, &[], unit, room);
-            // nobody can know after a few bytes
-            if let Some(more) = more.filter(|x| stream.slices.is_empty() && (x.at != 0 || file(i).len() - at < 1 << 20))
-            {
-                offer(i, at, Unfinished::new(more, files[i].file_offset + at as u64));
-            }
-            stream.units = units;
-            let packed = stream.packed();
-            // what hardly got smaller will not do so now
-            if packed >= LEAST && packed < stream.size() / 100 * 97 {
-                *found = Some(stream);
-            }
+        let Spot { file: i, at, .. } = places[k];
+        let slices = slices_of_png(file(i), at);
+        let mut together = Vec::new();
+        slices.iter().for_each(|s| together.add_all(&file(i)[s.clone()]));
+        let (units, manner) = (Vec::new(), AtomicUsize::new(0));
+        let before = Vec::new();
+        let mut stream = Stream { file: i, at, slices, together, units, content: 0, before, manner };
+        let (units, more) = replay::follow([stream.data(file(i)), &[]], 0, &[], unit, room);
+        // nobody can know after a few bytes
+        if let Some(more) = more.filter(|x| stream.slices.is_empty() && (x.at != 0 || file(i).len() - at < 1 << 20)) {
+            offer(i, at, Unfinished::new(more, files[i].file_offset + at as u64));
+        }
+        stream.units = units;
+        let packed = stream.packed();
+        // what hardly got smaller will not do so now
+        if packed >= LEAST && packed < stream.size() / 100 * 97 {
+            *found = Some(stream);
         }
         Ok(())
     })?;
-    drop(handfuls);
     let (mut streams, mut end, mut content): (Vec<Stream>, _, u64) = (Vec::new(), (0, 0), 0);
     let mut enough = true;
     for mut s in first.into_iter().chain(found.into_iter().flatten()) {
