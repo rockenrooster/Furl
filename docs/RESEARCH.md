@@ -185,6 +185,16 @@ goal there, something has to find what files share over 100 MB and spend less th
 - *One round of blocks.* 91 MB of text are 51 blocks for 32 threads, and the second round looks half empty. But 32 blocks of 2.8 MB take as long (0.159 instead of 0.153 s), as do 64 smaller ones: with fewer blocks at a time each one is quicker, because
   threads do not share cores and cache any more. 0.1 % smaller, go.tar 0.5 %.
 
+### The quickest level and small files
+
+`-1` was quicker than zstd everywhere, and smaller on 33 of 34 sets. 1,030 small SVG files came out 7 % larger: blocks of a megabyte know nothing of each other, and zstd looks back 2 MB in the TAR file. As it takes longer to open small files than to pack them, there is time for
+the coder of `-2` with the same quick search: 5 to 8 % smaller for ten folders of small files, for 10 to 20 % more time. Up to 8 MB of text there are fewer blocks than threads, so blocks of 3 MB cost little and let files see each other: SVG 1.54 MB (zstd 1.61), CSS and scripts another 4 to 7 % less.
+Sorted text would be 10 to 20 % smaller than before, but takes twice the time, and SVG gets larger with it.
+
+**Unpacking thousands of small files** takes as long as with tar on Windows, or longer: 11,476 files 9.2 s, tar 4.7. Nothing in Furl is slow there. A program of 60 lines that only writes these files takes 9.0 to 9.8 s, whether with 1, 2, 4 or 32 threads, for reading and writing or only for writing, with or without a date.
+Closing is what takes the time, and not evenly: about every hundredth file waits for 40 to 100 ms, these are 1 % of the files and 91 % of the time. So the virus scanner lets a program that it does not know make 1,200 files a second in the long run, and 2,000 to 2,500 for the first thousand. Windows' own `tar.exe` it
+lets alone. On Linux the same archive takes 0.7 s.
+
 ## Repeats across groups
 
 Somebody packed the folder of a Rust project with everything the compiler had left there, 7.35 GB in 13,847 files. 7-Zip -mx9 made 897 MB of it,

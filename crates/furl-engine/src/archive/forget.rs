@@ -373,6 +373,7 @@ impl Work<'_> {
             holes: &holes,
             last: true,
             alone: false,
+            small,
             thorough: level == Level::Maximum || (level == Level::Balanced && small),
             much: false,
             nearly_done: &|| {},

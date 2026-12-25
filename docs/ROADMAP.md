@@ -30,7 +30,7 @@ What the goals for the other levels leave to do, after the tasks above:
 
 | | | state |
 |---|---|---|
-| 9 | `-1` always ahead of zstd | measured on 25 December (34 sets, in turns). Smaller in 33 of them, by 0.4 to 49 %, and quicker to pack in all. Two gaps: many small SVG files get 7 % larger than with zstd, as blocks of a megabyte know nothing of each other, and folders of many small files unpack no quicker than with tar, or slower (go: 9.7 instead of 4.7 s), because of the virus scanner |
+| 9 | `-1` always ahead of zstd | done as far as it is up to Furl: smaller on all 34 sets that were measured, by 0.4 to 49 %, and two to five times as quick to pack. Unpacking is quicker, too, but for folders of thousands of small files, where the virus scanner of Windows holds up programs that nobody has signed (see `RESEARCH.md` and "For the owner") |
 | 10 | `-3` much smaller than 7-Zip everywhere | against `-mx9`: 11 to 52 % smaller on eleven sets, but no better on source code of Go (-0.3 %, as a tar file +1.2 %) and on `bigfolder2` (-0.3 %). There is a lot of time to spend: `-3` packs six to sixty times as fast. See the research list |
 
 ## Research list

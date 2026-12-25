@@ -128,6 +128,8 @@ pub struct RawGroup<'a> {
     pub last: bool,
     /// ... nor before.
     pub alone: bool,
+    /// Files are so small that to open them takes longer than all else, see `Patience::file`.
+    pub small: bool,
     /// How to pack it, see `Patience`.
     pub thorough: bool,
     /// There are many files, and so much in them that time counts in the thorough way as well. Not at the highest level.

@@ -726,7 +726,7 @@ impl<'a> Writer<'a> {
                         }
                     }
                     let _tell = Tell(mine.nearly_done.clone());
-                    works.encode(&mine, loaded, sources, thorough, much)
+                    works.encode(&mine, loaded, sources, [small, thorough, much])
                 })?;
                 flights.push_back((flight, group));
                 next = reading.map(Aside::get).transpose()?;
@@ -1805,7 +1805,9 @@ impl Works<'_> {
         }
     }
 
-    fn encode(&self, f: &Flight, loaded: Loaded, sources: &[Source], thorough: bool, much: bool) -> Res<Group> {
+    /// `how`: `small`, `thorough` and `much` of the group.
+    fn encode(&self, f: &Flight, loaded: Loaded, sources: &[Source], how: [bool; 3]) -> Res<Group> {
+        let [small, thorough, much] = how;
         let Loaded { size, opened, remakes, holes, memory, parts, survey, repeats, far, words, unread, .. } = loaded;
         let scratch = matches!(memory, Memory::Own(_));
         let hard = much && survey.random() * 100 >= (size + opened) * PATIENCE.random.load(Ordering::Relaxed);
@@ -1862,6 +1864,7 @@ impl Works<'_> {
             holes: &holes,
             last: f.last,
             alone: f.alone,
+            small,
             thorough,
             much,
             nearly_done: &|| f.nearly_done.give(),
