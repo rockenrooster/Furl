@@ -106,9 +106,10 @@ if ($iscc) {
 } else {
     Write-Warning 'Inno Setup 6 is not there, so there is no installer.'
 }
-$bash = if (Get-Command git -ErrorAction SilentlyContinue) { Join-Path (git --exec-path) '..\..\..\bin\bash.exe' }
-if ($bash -and (Test-Path $bash)) {
-    Run $bash "$($root -replace '\\', '/')/build-linux.sh"
+$bash = Get-ChildItem "$env:ProgramFiles\Git\bin\bash.exe", "$env:LOCALAPPDATA\Programs\Git\bin\bash.exe" -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+if ($bash) {
+    Run $bash.FullName "$($root -replace '\\', '/')/build-linux.sh"
 } else {
     Write-Warning 'Git for Windows is not there, so there is no package for Linux.'
 }
