@@ -1617,7 +1617,7 @@ use How::{Archive as A, ByHand as H};
 /// The slow ones are not for the quick run.
 const SLOW: bool = true;
 #[rustfmt::skip]
-const ATTACKS: [(&str, How, bool); 66] = [
+const ATTACKS: [(&str, How, bool); 67] = [
     ("an index of no bytes", A(no_index), false),
     ("an index of two empty halves", A(empty_halves), false),
     ("a dictionary of no bytes", A(no_dictionary), false),

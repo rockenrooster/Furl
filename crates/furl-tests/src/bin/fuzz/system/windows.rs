@@ -52,6 +52,10 @@ pub const WRITE: u32 = FILE_MAP_WRITE;
 const PAGE: usize = 4096;
 static BAD_PLACE: AtomicPtr<u8> = AtomicPtr::new(null_mut());
 
+/// The bytes that go to the disk instead of those that somebody wants to write there, if it is time for that.
+unsafe fn lie_about(name: &str, a: &[usize]) -> Option<Vec<u8>> {
+    if name == "WriteFile" { lied(std::slice::from_raw_parts(a[1] as *const u8, a[2])) } else { None }
+}
 unsafe fn write_down(name: &str, a: &[usize]) {
     let op = match name {
         "WriteFile" if a[4] != 0 => {
@@ -118,11 +122,7 @@ macro_rules! lead {
                 if is_recording() {
                     write_down(stringify!($name), &[$($a as usize),*]);
                 }
-                let mut other = None;
-                if stringify!($name) == "WriteFile" {
-                    let all = [$($a as usize),*];
-                    other = lied(std::slice::from_raw_parts(all[1] as *const u8, all[2]));
-                }
+                let other = lie_about(stringify!($name), &[$($a as usize),*]);
                 let mut k = 0;
                 $(let $a = instead(k, $a, &other); k += 1;)*
                 _ = k;
