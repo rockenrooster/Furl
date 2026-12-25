@@ -472,7 +472,10 @@ impl Codecs {
             let whole = self.source.exactly(&spoiled, rng);
             for u in units.iter().filter(|u| u.begin >= 8) {
                 let mut content = vec![0; u.size as usize];
-                replay::note(whole, u, &mut content, &mut rng.below(MANNERS.len()), rng.one_in(2));
+                let (known, in_a_hurry) = (rng.one_in(2), rng.one_in(2));
+                let mut manner = replay::recognise(whole, u, rng.below(MANNERS.len()), in_a_hurry).unwrap_or(0);
+                replay::note(whole, u, &mut content, &mut manner, known, in_a_hurry);
+                replay::peek(whole, rng.size(1 << 20) as u64);
             }
             return;
         }
@@ -480,7 +483,7 @@ impl Codecs {
         check(units.last().is_some_and(|u| u.last), "streams of DEFLATE: a good one does not come to its end");
         let Some(u) = units.get(rng.below(units.len().max(1))) else { return };
         let mut content = vec![0; u.size as usize];
-        let Some(mut notes) = replay::note(&packed, u, &mut content, &mut packer.manner.clone(), true) else {
+        let Some(mut notes) = replay::note(&packed, u, &mut content, &mut packer.manner.clone(), true, false) else {
             return count("streams of DEFLATE, stay closed");
         };
         let range = u.bytes();

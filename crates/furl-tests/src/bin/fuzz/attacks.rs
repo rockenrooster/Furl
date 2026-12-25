@@ -285,7 +285,7 @@ fn made_again(content: &[u8], manner: usize) -> Model {
     let (units, _) = replay::follow([&stream, &[]], 0, &[], u64::MAX, u64::MAX);
     let mut same = vec![0; content.len()];
     let notes =
-        replay::note(&stream, &units[0], &mut same, &mut { manner }, true).expect("a usual stream stays closed");
+        replay::note(&stream, &units[0], &mut same, &mut { manner }, true, false).expect("a usual stream stays closed");
     let more = pattern(100);
     let (size, raw_size) = (stream.len() as u64, stream.len() as u64 + 100);
     let whole = [&more[..], content, &notes].concat();
@@ -959,6 +959,7 @@ fn busy_files(desk: &Desk, rng: &mut Rng) {
 fn choose_way(number: usize) {
     PATIENCE.file.store(if number % 3 != 0 { 0 } else { 48 << 10 }, Relaxed);
     PATIENCE.text.store(if number % 3 == 2 { 0 } else { 64 << 20 }, Relaxed);
+    PATIENCE.share.store(if number % 2 == 0 { 1 } else { 4 }, Relaxed);
 }
 fn hard_to_pack(desk: &Desk, rng: &mut Rng) {
     let before = story();
