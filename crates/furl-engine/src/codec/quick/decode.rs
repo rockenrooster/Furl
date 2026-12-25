@@ -33,14 +33,17 @@ unsafe fn get_number(input: &mut *const u8, end: *const u8) -> usize {
     MAX_BLOCK + 1 // more than any list can have
 }
 
-/// Turns a list of rests into numbers, with a zero behind them. Returns how many there are.
-unsafe fn expand_rests(list: *mut u8, n: usize, to: *mut u32) -> usize {
+/// Turns a list of rests into numbers, with a zero behind them. Returns how many there are, or None on truncation.
+unsafe fn expand_rests(list: *mut u8, n: usize, to: *mut u32) -> Option<usize> {
     store::<u32>(list.add(n), 0);
     let mut count = 0;
     let mut i = 0;
     while i < n {
         let mut v = u32::from(*list.add(i));
         if unlikely(v == LONG_REST) {
+            if i + 4 > n {
+                return None;
+            }
             v = load::<u32>(list.add(i + 1)) & 0xff_ffff;
             i += 3;
         }
@@ -49,7 +52,7 @@ unsafe fn expand_rests(list: *mut u8, n: usize, to: *mut u32) -> usize {
         i += 1;
     }
     *to.add(count) = 0;
-    count
+    Some(count)
 }
 
 /// Marks where runs of literals begin and checks that the numbers of all things agree.
@@ -224,11 +227,15 @@ pub unsafe fn decode(input: *const u8, size: usize, out: *mut u8, n: usize, ws: 
         if !read(none, tokens, token_count) || !read(none, list, literal_rests) {
             return false;
         }
-        let a = expand_rests(list, literal_rests, more_literals);
+        let Some(a) = expand_rests(list, literal_rests, more_literals) else {
+            return false;
+        };
         if !read(none, list, length_rests) {
             return false;
         }
-        let b = expand_rests(list, length_rests, more_length);
+        let Some(b) = expand_rests(list, length_rests, more_length) else {
+            return false;
+        };
         let mut p = Parts {
             tokens,
             literals,

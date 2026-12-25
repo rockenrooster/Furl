@@ -117,7 +117,9 @@ impl Io for Encoder {
     }
     #[inline(always)]
     unsafe fn next(&self) -> (u32, u32) {
-        (u32::from(*self.pos), run_length(self.pos, self.end) as u32)
+        const MAX_RUN: usize = 67_108_935;
+        let len = run_length(self.pos, self.end).min(MAX_RUN);
+        (u32::from(*self.pos), len as u32)
     }
     #[inline(always)]
     unsafe fn code<const KIND: usize>(&mut self, dist: __m256i, s: u32) -> u32 {
@@ -324,6 +326,7 @@ unsafe fn code_all<I: Io>(io: &mut I, models: &mut Buffer<Cdf16>, impossible_fir
         was_short: 0,
     };
     while !io.at_end() {
+        crate::base::pool::cancel_point();
         if !io.begin_segment() {
             return false;
         }

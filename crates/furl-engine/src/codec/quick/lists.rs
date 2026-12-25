@@ -310,6 +310,9 @@ unsafe fn read_codes(input: *const u8, size: usize, contexts: usize, tables: *mu
         }
     }
     let used = &used[..n];
+    if used.is_empty() {
+        return none;
+    }
     let mut entries = [0u16; 256];
     let b = bits_for(contexts);
     for s in used {
@@ -351,6 +354,9 @@ unsafe fn read_codes(input: *const u8, size: usize, contexts: usize, tables: *mu
         let mut length = [0u8; 256];
         for l in &mut length[..n] {
             let q = quick[r.peek(LENGTH_BITS as u32) as usize & 127];
+            if q & 15 == 0 {
+                return none;
+            }
             r.at += usize::from(q & 15);
             *l = q >> 4;
         }

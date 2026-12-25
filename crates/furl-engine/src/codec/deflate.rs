@@ -500,6 +500,9 @@ impl Inflater {
     }
     /// Writes down what comes, or not any more. Returns what there is so far.
     pub fn log(&mut self, log: Option<Box<Log>>) -> Option<Box<Log>> {
+        if self.large && log.is_some() {
+            return core::mem::take(&mut self.log);
+        }
         core::mem::replace(&mut self.log, log)
     }
     /// All content so far, with the window from which it went on.
@@ -728,7 +731,15 @@ impl Inflater {
         while self.match_left != 0 && self.at < ROOM {
             self.copy_match();
         }
+        let mut empty_blocks = 0u32;
+        let mut ticks = 0u32;
         while self.at < ROOM && self.state != State::Done {
+            ticks = ticks.wrapping_add(1);
+            if ticks & 255 == 0 {
+                crate::base::pool::cancel_point();
+            }
+            let was_between = self.state == State::Between;
+            let before_at = self.at;
             let good = match self.state {
                 State::Between if self.last => {
                     self.state = State::Done;
@@ -742,6 +753,14 @@ impl Inflater {
             };
             if !good {
                 return Err(from.fault());
+            }
+            if self.at > before_at || self.stored_left > 0 {
+                empty_blocks = 0;
+            } else if was_between && self.state == State::Between {
+                empty_blocks += 1;
+                if empty_blocks > 4096 {
+                    return Err(Fault::Damaged);
+                }
             }
         }
         Ok(&self.out[begin..self.at])

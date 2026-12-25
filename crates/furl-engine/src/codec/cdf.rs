@@ -190,7 +190,10 @@ impl<const N: usize> Weights<N> {
         let rate: f32 = 1.0 / (1u32 << RATE) as f32;
         const SHARE: f32 = 0.02;
         // c[s] and c[s + 1] of every model in one 32-bit lane each; the borders are 0 and 32768 by definition
-        let at = |i: usize| load::<i32>(m[i].cast::<u8>().add(2 * s as usize));
+        let at = |i: usize| {
+            let p = m[i].cast::<u8>().add(2 * s as usize);
+            if s == 15 { i32::from(load::<u16>(p)) } else { load::<i32>(p) }
+        };
         let mut x = _mm_cvtsi32_si128(at(0));
         x = _mm_insert_epi32::<1>(x, at(1));
         if N > 2 {

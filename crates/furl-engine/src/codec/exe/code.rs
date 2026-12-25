@@ -455,7 +455,6 @@ pub struct CodeWriter {
     sinks: [SymbolSink; STREAMS],
     chunks: Vec<ChunkSize>,
     functions: Functions,
-    pages: Vec<u32>, // number of the first function in or after every 256 bytes
     calls: PendingList,
     data: PendingList,
     copy: HeadCopy,
@@ -472,7 +471,6 @@ impl CodeWriter {
             sinks: [const { SymbolSink::new() }; STREAMS],
             chunks: Vec::new(),
             functions: Vec::new(),
-            pages: Vec::new(),
             calls: list(),
             data: list(),
             copy: HeadCopy { bytes: Vec::new() },
@@ -604,27 +602,12 @@ impl CodeWriter {
 
     /// The next code has nothing to do with the last.
     pub fn end_image(&mut self) {
-        // An index for finding functions by address.
-        self.pages.clear();
         let functions = &self.functions[..];
-        let base = functions.first().map_or(0, |f| f & !0xff);
-        for (i, &f) in functions.iter().enumerate() {
-            let page = (f.wrapping_sub(base) >> 8) as usize;
-            if page >= self.pages.len() {
-                self.pages.stretch(page + 1, i as u32);
-            }
-        }
-        let (pages, origin) = (&self.pages[..], self.origin);
+        let origin = self.origin;
         let name = |address: u32| -> Target {
-            let page = (address.wrapping_sub(base) >> 8) as usize;
-            if page < pages.len() {
-                let mut i = pages[page] as usize;
-                while i < functions.len() && functions[i] < address {
-                    i += 1;
-                }
-                if i < functions.len() && functions[i] == address {
-                    return FUNCTION_TARGET | i as u32;
-                }
+            let i = functions.partition_point(|&f| f < address);
+            if i < functions.len() && functions[i] == address {
+                return FUNCTION_TARGET | i as u32;
             }
             let plain = address.wrapping_sub(origin).wrapping_add(PLAIN_BIAS);
             if plain & FUNCTION_TARGET != 0 { RAW_TARGET } else { plain }

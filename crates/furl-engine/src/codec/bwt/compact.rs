@@ -489,8 +489,10 @@ impl<S: Symbol> Level<S> {
         for a in 0..symbols {
             let mut i = *begin.add(a);
             while i < *place.add(a) as u32 {
-                let later = *array.add((i + AHEAD).min(n) as usize);
-                prefetch(s.wrapping_add(later as usize).wrapping_sub(1));
+                if let Some(later_i) = i.checked_add(AHEAD).filter(|&k| k < *place.add(a) as u32) {
+                    let later = *array.add(later_i as usize);
+                    prefetch(s.wrapping_add(later as usize).wrapping_sub(1));
+                }
                 place_left_of(*array.add(i as usize));
                 i += 1;
             }
@@ -512,9 +514,11 @@ impl<S: Symbol> Level<S> {
         for a in 0..symbols {
             *place.add(a) = u64::from(*begin.add(a + 1)) | OPEN;
         }
-        let mut handle = |i: u32| {
-            let later = *array.add(i.saturating_sub(AHEAD) as usize);
-            prefetch(s.wrapping_add(later as usize).wrapping_sub(1));
+        let mut handle = |i: u32, floor: u32| {
+            if let Some(later_i) = i.checked_sub(AHEAD).filter(|&k| k >= floor) {
+                let later = *array.add(later_i as usize);
+                prefetch(s.wrapping_add(later as usize).wrapping_sub(1));
+            }
             let j = *array.add(i as usize);
             note(j, i);
             if unlikely(j == 0) {
@@ -531,13 +535,15 @@ impl<S: Symbol> Level<S> {
             let mut i = *begin.add(a + 1);
             while i > *place.add(a) as u32 {
                 i -= 1;
-                handle(i);
+                let floor = *place.add(a) as u32;
+                handle(i, floor);
             }
             *place.add(a) = u64::from(n);
             let mut i = *self.middle.add(a);
-            while i > *begin.add(a) {
+            let floor = *begin.add(a);
+            while i > floor {
                 i -= 1;
-                handle(i);
+                handle(i, floor);
             }
         }
     }

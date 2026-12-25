@@ -543,12 +543,14 @@ impl FarIndex {
     /// The stream can be read SLACK bytes past its end.
     pub unsafe fn new(stream: &[u8], borders: &[usize], effort: Effort, pool: &Pool, priority: Priority) -> Res<Self> {
         let mut index = Self { finds: Vec::new(), ends: Vec::new(), _memory: Vec::new() };
+        assert!(stream.len() <= u32::MAX as usize, "stream too large for 32-bit far-match offsets");
         if stream.len() < 2 * NEAR_LONG as usize {
             return Ok(index);
         }
         let mut chunks = Vec::new();
         for (b, w) in borders.windows(2).enumerate() {
             let size = w[1] - w[0];
+            assert!(size <= MAX_BLOCK, "block span exceeds MAX_BLOCK");
             let parts = size.div_ceil(1 << CHUNK_BITS);
             for i in 0..parts {
                 let (begin, end) = (w[0] + size * i / parts, w[0] + size * (i + 1) / parts);

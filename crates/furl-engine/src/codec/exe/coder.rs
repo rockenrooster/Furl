@@ -189,9 +189,10 @@ impl Port for SymbolSink {
     type Cursor = SinkCursor;
     #[inline(always)]
     fn open(&mut self, symbols: usize) -> SinkCursor {
-        if self.intervals.capacity() < self.size + symbols {
+        let needed = self.size.checked_add(symbols).unwrap_or_else(|| crate::base::memory::no_memory());
+        if self.intervals.capacity() < needed {
             self.intervals.resize(self.size); // it does not know how much of it is in use
-            self.intervals.grow((self.size + symbols).max(Self::FIRST_CAPACITY));
+            self.intervals.grow(needed.max(Self::FIRST_CAPACITY));
         }
         SinkCursor { next: unsafe { self.intervals.mut_ptr().add(self.size) } }
     }

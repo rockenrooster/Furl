@@ -524,17 +524,19 @@ impl<'a> Scanner<'a> {
             let v = if BACKWARDS { q.sub(8) } else { q };
             q = if BACKWARDS { v } else { q.add(8) };
             count -= 8;
-            let later = if BACKWARDS { v.wrapping_sub(24) } else { v.wrapping_add(24) };
-            let mut m = flags(load(later.cast()));
-            while unlikely(m != 0) {
-                let e = *later.add(m.trailing_zeros() as usize);
-                m &= m - 1;
-                if e < POSITION {
-                    prefetch(self.links.add((e >> 8 & (MAX_LINKS - 1)) as usize));
-                } else if e < RUN {
-                    prefetch(self.text.add((e & POSITION_MASK) as usize));
-                } else if e & (THEN_LIST | LONGEST_RUN << RUN_SHIFT) == THEN_LIST | 1 << RUN_SHIFT {
-                    prefetch(self.links.add((e & (MAX_LINKS - 1)) as usize));
+            if count >= 32 {
+                let later = if BACKWARDS { v.wrapping_sub(24) } else { v.wrapping_add(24) };
+                let mut m = flags(load(later.cast()));
+                while unlikely(m != 0) {
+                    let e = *later.add(m.trailing_zeros() as usize);
+                    m &= m - 1;
+                    if e < POSITION {
+                        prefetch(self.links.add((e >> 8 & (MAX_LINKS - 1)) as usize));
+                    } else if e < RUN {
+                        prefetch(self.text.add((e & POSITION_MASK) as usize));
+                    } else if e & (THEN_LIST | LONGEST_RUN << RUN_SHIFT) == THEN_LIST | 1 << RUN_SHIFT {
+                        prefetch(self.links.add((e & (MAX_LINKS - 1)) as usize));
+                    }
                 }
             }
             let entries: __m256i = load(v.cast());

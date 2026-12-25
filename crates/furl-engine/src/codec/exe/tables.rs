@@ -369,15 +369,17 @@ fn classify(step: u32) -> u32 {
 }
 
 pub unsafe fn relocations<P: Port>(port: &mut P, tables: &mut RelocationTables, data: *mut u8, size: usize) {
-    let mut cursor = port.open(size * 4 + 64);
-    let io = &mut cursor;
     let mut bytes = TableBytes::<P::Cursor>::new(data, size);
     let (mut last_page, mut last_kind, mut last_width, mut step1, mut step2) = (0u32, 0, 0, 0, 0);
     while bytes.left >= 8 {
+        let limit = (bytes.left - 8).min(2 * 4096) / 2;
+        let mut cursor = port.open(limit * 3 + 32);
+        let io = &mut cursor;
         // Type 0 says that the rest is something else.
         let kind = if P::Cursor::DECODE { 0 } else { check_relocations(bytes.at, bytes.left) };
         let kind = code_single(io, &mut tables.kind, (last_kind != 0) as u32, kind);
         if kind == 0 {
+            port.close(cursor);
             break;
         }
         let page = bytes.peek::<u32>(0);
@@ -387,7 +389,6 @@ pub unsafe fn relocations<P: Port>(port: &mut P, tables: &mut RelocationTables, 
         let pages = code_number(io, width, &mut tables.page_top, known);
         last_page = last_page.wrapping_add(pages << 12);
         last_width = bit_width(pages).min(15);
-        let limit = (bytes.left - 8).min(2 * 4096) / 2;
         let entries = (bytes.peek::<u32>(4) as usize).wrapping_sub(8) / 2; // encoder only
         let header = bytes.at;
         bytes.put(last_page);
@@ -449,9 +450,17 @@ pub unsafe fn relocations<P: Port>(port: &mut P, tables: &mut RelocationTables, 
             store(header.add(4), (8 + 2 * n) as u32);
         }
         last_kind = kind;
+        port.close(cursor);
     }
-    bytes.raw(io);
-    port.close(cursor);
+    while bytes.left > 0 {
+        let chunk = bytes.left.min(4096);
+        let mut cursor = port.open(chunk * 2);
+        let mut part = TableBytes::<P::Cursor>::new(bytes.at, chunk);
+        part.raw(&mut cursor);
+        port.close(cursor);
+        bytes.at = bytes.at.add(chunk);
+        bytes.left -= chunk;
+    }
 }
 
 /// The type of pointers in a well-formed block of relocations at `p`, or 0. `left` >= 8.

@@ -152,7 +152,7 @@ unsafe fn find_row(data: *const u8, size: usize, all_places: &[usize], s: &Shape
     }
     let mut bits = error_bits(data, &places, s, 0) - 0.04;
     let mut row = 0;
-    for r in best_row.max(MIN_ROW + 2) - 2..=best_row + 2 {
+    for r in best_row.max(MIN_ROW + 2) - 2..=(best_row + 2).min(MAX_ROW) {
         let b = error_bits(data, &places, s, r);
         if b < bits {
             bits = b;

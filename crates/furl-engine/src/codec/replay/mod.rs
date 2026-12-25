@@ -519,7 +519,11 @@ fn play_with<G: Guess>(
                     let distance = r.number_up_to(WINDOW as u64) as u16;
                     let same = token.distance;
                     token = Token { length: length + 2, distance: if distance == 0 { same } else { distance } };
-                    if token.distance == 0 || usize::from(token.length) > bytes.len() - at || token.length < 3 {
+                    if token.distance == 0
+                        || usize::from(token.distance) > at
+                        || usize::from(token.length) > bytes.len() - at
+                        || token.length < 3
+                    {
                         return false;
                     }
                 }

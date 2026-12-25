@@ -101,8 +101,15 @@ fn parse_elf(file: &Bytes, out: &mut Vec<CodeRange>) -> Extent {
     let mut extent = 64;
     let before = out.len();
     // Section headers sit at the end of the file and are more precise; segments are always at hand.
-    let table_end = table.wrapping_add(section_size * section_count);
-    if section_size >= 40 && table != 0 && table_end <= file.0.len() as u64 {
+    if section_count > 1024 {
+        return 0;
+    }
+    let table_end = section_size.checked_mul(section_count).and_then(|n| table.checked_add(n));
+    if let Some(table_end) = table_end
+        && section_size >= 40
+        && table != 0
+        && table_end <= file.0.len() as u64
+    {
         extent = table_end;
         for i in 0..section_count {
             let s = table.wrapping_add(section_size * i);
@@ -125,7 +132,9 @@ fn parse_elf(file: &Bytes, out: &mut Vec<CodeRange>) -> Extent {
         let (what, flags) = (file.u32(s), file.u32(at(either(4, 24))));
         let (offset, address) = (word(at(either(8, 4))), word(at(either(16, 8))));
         let size = word(at(either(32, 16)));
-        extent = extent.max(offset.wrapping_add(size));
+        if let Some(end) = offset.checked_add(size) {
+            extent = extent.max(end);
+        }
         if let Some(kind) = kind
             && what == 1
             && flags & 1 != 0
@@ -549,7 +558,7 @@ fn untangle(regions: &mut Vec<Region>) {
 pub fn code_ranges(file_begin: &[u8]) -> Vec<CodeRange> {
     let mut ranges = Vec::new();
     parse_image(file_begin, &mut ranges);
-    ranges.sort_by_key(|r| r.offset);
+    heap::sort_by_key(&mut ranges, |r| r.offset);
     ranges
 }
 /// ... and appends the regions of every block that holds bytes [begin, begin + size) of the file at offset `at`.
@@ -608,6 +617,7 @@ pub fn find_code(block: &[u8], position: u32, out: &mut Vec<Region>) {
     let mut parts = Vec::new();
     let n = block.len();
     let mut done = 0; // everything before is settled
+    let mut scanned_to = 0usize; // high-water mark for PE/ELF code ranges
     let mut i = next_header(block, 0);
     while i < n {
         ranges.clear();
@@ -618,17 +628,18 @@ pub fn find_code(block: &[u8], position: u32, out: &mut Vec<Region>) {
         }
         find_x86(block, done, i, position.wrapping_add(done as u32), None, out);
         parts.add(Part { from: done, to: i, origin: position.wrapping_neg() });
-        ranges.sort_by_key(|r| r.offset);
+        heap::sort_by_key(&mut ranges, |r| r.offset);
         let left = (n - i) as u64;
-        let mut after = i; // end of the last range: sections should not overlap, but who knows
+        let mut after = i.max(scanned_to); // sections should not overlap, and don't rescan previous code ranges
         for r in &ranges {
             let from = i + r.offset.min(left) as usize;
-            let to = i + r.offset.wrapping_add(r.size).min(left) as usize;
+            let to = i + r.offset.saturating_add(r.size).min(left) as usize;
             if from < after || from >= to {
                 continue;
             }
             find_x86(block, from, to, r.address, Some(r.kind), out);
             after = to;
+            scanned_to = scanned_to.max(to);
         }
         let end = i + extent.min(left) as usize;
         parts.add(Part { from: i, to: end, origin: i as u32 });

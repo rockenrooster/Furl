@@ -582,12 +582,14 @@ impl<'a, I: Io> Coding<'a, I> {
         let row = self.plan.row;
         let middle = self.plan.half * row;
         for r in 0..self.plan.half {
+            crate::base::pool::cancel_point();
             if !self.rows::<0, 1>(r * row, middle + r * row, row) {
                 return false;
             }
         }
         let mut at = 2 * middle;
         while at < self.plan.frames {
+            crate::base::pool::cancel_point();
             let count = row.min(self.plan.frames - at);
             if !self.rows::<1, 1>(at, at, count) {
                 return false;

@@ -205,7 +205,7 @@ unsafe fn code_literals<const PRICED: bool>(
             );
         if PRICED {
             let price = prices.add((before | byte << 8) as usize);
-            *price = (i32::from(*price) + ((cost - i32::from(*price)) >> 2)) as u8;
+            *price = (i32::from(*price) + ((cost - i32::from(*price)) >> 2)).clamp(0, 255) as u8;
         }
     }
 }
@@ -342,7 +342,22 @@ impl BlockEncoder {
             let events =
                 _mm_add_epi16(_mm_setr_epi16(0, 2, 4, 6, 8, 10, 12, 14), _mm_set1_epi16((first + 2 * k) as i16));
             store(event.add(k).cast(), events);
-            store(expected.add(k), if none { 0 } else { load::<u64>(from.add(k)) });
+            let expected_word = if none || self.pos + k < rep {
+                0
+            } else {
+                let start = self.pos + k - rep;
+                if start + 8 <= self.seen {
+                    load::<u64>(from.add(k))
+                } else if start < self.seen {
+                    let mut buf = [0u8; 8];
+                    let avail = self.seen - start;
+                    core::ptr::copy_nonoverlapping(from.add(k), buf.as_mut_ptr(), avail);
+                    u64::from_le_bytes(buf)
+                } else {
+                    0
+                }
+            };
+            store(expected.add(k), expected_word);
             k += 8;
         }
         self.literals += run;
@@ -694,18 +709,20 @@ impl Decoder {
         s
     }
     #[inline(always)]
-    unsafe fn exceed(&mut self, model: *mut Cdf16) -> u32 {
+    unsafe fn exceed(&mut self, model: *mut Cdf16) -> Option<u32> {
         let mut g = self.single(TOKEN_A, model);
         if g == 15 {
             g += self.source.bits_in(TOKEN_B, 4);
         }
-        g = g.min(24);
+        if g > 24 {
+            return None;
+        }
         let mut v = 0;
         if g > 12 {
             v = self.source.bits_in(TOKEN_B, g - 12) << 12;
         }
         v |= self.source.bits_in(TOKEN_B, g.min(12));
-        v + (1 << g) - 1
+        Some(v + (1 << g) - 1)
     }
 }
 
@@ -771,7 +788,10 @@ unsafe fn decode_block(
                 let s = d.pair(TOKEN_B, model!(run_length, last_len * 4 + kind), model!(run_run, last_run * 4 + al));
                 run += s;
                 if unlikely(s == 15) {
-                    run += d.exceed(model!(more, 0));
+                    let Some(more) = d.exceed(model!(more, 0)) else {
+                        return false;
+                    };
+                    run += more;
                 }
             }
             if unlikely(run as usize > end.offset_from(d.p) as usize) {
@@ -795,7 +815,10 @@ unsafe fn decode_block(
                 model!(len_run, (repeats * 8 + size_class(run)) * 4 + here),
             );
             if unlikely(len == 15) {
-                len += d.exceed(model!(more, 1 + u32::from(kind > 0)));
+                let Some(more) = d.exceed(model!(more, 1 + u32::from(kind > 0))) else {
+                    return false;
+                };
+                len += more;
             }
             len += MIN_MATCH;
             let distance;
@@ -835,7 +858,9 @@ unsafe fn decode_block(
                 }
             }
             if unlikely(
-                len as usize > end.offset_from(d.p) as usize
+                distance == 0
+                    || distance > super::MAX_DISTANCE
+                    || len as usize > end.offset_from(d.p) as usize
                     || u64::from(distance) > before + u64::from(pos)
                     || d.source.overrun(),
             ) {
