@@ -606,6 +606,33 @@ impl OfGroup<'_> {
                 *lock(&early) = thread.ok();
             }
 
+            // A file that is complete is closed, and if the group has been made right in it, that takes the memory away. So whoever
+            // still wants to read from there afterwards counts as one more byte to come.
+            let one_less = |p: &Part, n: u64| -> Res {
+                let s = &self.states[p.state];
+                if s.left.fetch_sub(n, Ordering::AcqRel) != n {
+                    return Ok(());
+                }
+                let _span = trace::span("finish file");
+                let f = &self.items[p.item as usize];
+                let leaves: Vec<u64> = heap::gather(s.leaves.iter().map(|x| x.load(Ordering::Relaxed)));
+                let good = !check || hash_combine(&leaves, f.size) == f.checksum;
+                if one_file && let Some(early) = lock(&early).take() {
+                    enough.store(true, Ordering::Relaxed);
+                    let _ = early.join();
+                }
+                target.close(p.item, good)?;
+                if !good {
+                    s.bad.store(true, Ordering::Relaxed);
+                }
+                status.files_done.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            };
+            let stays = one_file && self.keep.is_some();
+            if stays {
+                self.states[parts[0].state].left.fetch_add(1, Ordering::Relaxed);
+            }
+
             // Every stretch goes out as soon as it is there, by the thread that has it in its cache. Checksums need whole
             // leaves; the thread that brings the last bytes of one computes it. Small files wait until they are complete and are
             // written at once.
@@ -650,22 +677,7 @@ impl OfGroup<'_> {
                         self.done_with(p, (p.item_offset / part_size) as usize);
                     }
                 }
-                if s.left.fetch_sub(p.size, Ordering::AcqRel) == p.size {
-                    let _span = trace::span("finish file");
-                    let f = &self.items[p.item as usize];
-                    let leaves: Vec<u64> = heap::gather(s.leaves.iter().map(|x| x.load(Ordering::Relaxed)));
-                    let good = !check || hash_combine(&leaves, f.size) == f.checksum;
-                    if direct && let Some(early) = lock(&early).take() {
-                        enough.store(true, Ordering::Relaxed);
-                        let _ = early.join();
-                    }
-                    target.close(p.item, good)?;
-                    if !good {
-                        s.bad.store(true, Ordering::Relaxed);
-                    }
-                    status.files_done.fetch_add(1, Ordering::Relaxed);
-                }
-                Ok(())
+                one_less(p, p.size)
             };
             let ready = |offset: u64, size: u64| {
                 let first = parts.partition_point(|p| p.offset + p.size <= offset);
@@ -709,6 +721,9 @@ impl OfGroup<'_> {
             };
             for part in sources {
                 self.done_with(&parts[0], part);
+            }
+            if stays {
+                one_less(&parts[0], 1)?;
             }
             Ok(kept)
         })

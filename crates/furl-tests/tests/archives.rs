@@ -339,6 +339,16 @@ fn version_of_the_format() {
     save(folder.join("5.dat"), load(folder.join("0.dat")));
     good(pack(&archive, &folder, &Balanced.options()), "create");
     assert_eq!(version("a file that comes twice"), 2);
+    // It is made right in a mapping of the file, which has to stay as long as somebody copies from it, also when the file is complete.
+    // Then once more with a file that has several parts.
+    let usual = part_size();
+    for part in [usual, 256 << 10] {
+        set_part_size(part);
+        let out = s.join(&format!("out {part}"));
+        good(good(open_with(&archive, ""), "open").extract_all(&out), "extract");
+        same_files(&files_in(&out), &files_in(&folder), &format!("extracted in parts of {part}"));
+    }
+    set_part_size(usual);
     // the group of the first one has to stay as long as the other one is there
     remove(&["0.dat"]);
     assert_eq!(version("without the first one"), 2);

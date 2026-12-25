@@ -46,7 +46,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "furl-app"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "embed-resource",
  "furl-engine",
@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "furl-cli"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "embed-resource",
  "furl-engine",
@@ -68,14 +68,14 @@ dependencies = [
 
 [[package]]
 name = "furl-engine"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "furl-tests"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "furl-engine",
  "windows-sys 0.101.0",

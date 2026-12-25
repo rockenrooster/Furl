@@ -2,6 +2,11 @@
 
 What is new in each version, for people who use Furl. The app shows these lines when it offers an update.
 
+## 1.4.2
+
+- Fixed: Furl could crash while it extracted large folders, usually after a few seconds. That happened if something in a later part of the archive also
+  occurs in a big file (100 MB and more) further in front. Nothing is wrong with such archives: this version extracts them.
+
 ## 1.4.1
 
 - "Furl here" in the right-click menu no longer makes self-extracting archives after you have made one in the app. That choice is for one archive only
