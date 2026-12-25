@@ -1,0 +1,133 @@
+# What programs can ask of the libraries that every Linux has: the names in glibc 2.17 (2012) and GCC 4.8, with the version that each of them got when it last
+# changed. build-linux.sh makes stand-ins of this, against which the program is linked. So it cannot come to need anything newer by accident, on
+# whatever system it is built: then the linker says that something is undefined.
+#
+# These are the names that Rust's library and the crate libc know. If another one is needed: `nm -D /lib/x86_64-linux-gnu/libc.so.6 | grep NAME` tells the
+# versions there are, and the highest one up to GLIBC_2.17 is the right one. If there is none, the function is newer, and has to be asked for by
+# another way (dlsym, syscall). A star marks what is no function.
+
+[libc.so.6]
+GLIBC_2.2.5: _Exit __cxa_atexit __cxa_finalize __environ* __errno_location __fxstat64 __libc_current_sigrtmax __libc_current_sigrtmin
+    __libc_start_main __lxstat64 __res_init __xpg_basename __xstat64 _exit a64l abort abs accept access acct addmntent adjtime adjtimex alarm asctime
+    asctime_r atof atoi atol atoll backtrace backtrace_symbols backtrace_symbols_fd basename bcmp bcopy bind brk bsearch bzero calloc cfgetispeed
+    cfgetospeed cfmakeraw cfsetispeed cfsetospeed cfsetspeed chdir chmod chown chroot clearenv clearerr clock clone close closedir closelog confstr
+    connect creat creat64 ctermid ctime ctime_r daemon difftime dirfd dirname div dl_iterate_phdr drand48 dup dup2 endgrent endmntent endnetent
+    endpwent endservent endspent endutent endutxent environ* erand48 euidaccess execl execle execlp execv execve execvp exit fchdir fchmod fchown
+    fclose fcntl fdatasync fdopen feof ferror fexecve fflush ffs fgetc fgetgrent_r fgetpos fgetpos64 fgetpwent_r fgets fgetspent_r fileno flock
+    flockfile fmemopen fnmatch fopen fopen64 fork fpathconf fprintf fputc fputs fread fread_unlocked free freeaddrinfo freopen freopen64 fscanf fseek
+    fseeko fseeko64 fsetpos fsetpos64 fstatfs fstatfs64 fstatvfs fstatvfs64 fsync ftell ftello ftello64 ftok ftruncate ftruncate64 ftrylockfile
+    funlockfile fwrite gai_strerror getaddrinfo getc getc_unlocked getchar getchar_unlocked getcontext getcwd getdomainname getdtablesize getegid
+    getenv geteuid getgid getgrent getgrent_r getgrgid getgrgid_r getgrnam getgrnam_r getgrouplist getgroups gethostid gethostname getitimer getline
+    getloadavg getlogin getmntent getmntent_r getnameinfo getnetbyaddr getnetbyaddr_r getnetbyname getnetbyname_r getnetent getnetent_r getopt
+    getopt_long getpeername getpgid getpgrp getpid getppid getpriority getprotobyname getprotobynumber getpt getpwent getpwent_r getpwnam getpwnam_r
+    getpwuid getpwuid_r getresgid getresuid getrlimit getrlimit64 getrusage gets getservbyname getservbyport getservent getsid getsockname getsockopt
+    getspent getspent_r getspnam getspnam_r getsubopt gettimeofday getuid getutent getutmp getutmpx getutxent getutxid getutxline getw getwd glob
+    glob64 globfree globfree64 gmtime gmtime_r gnu_get_libc_release gnu_get_libc_version grantpt hasmntopt hstrerror iconv iconv_close iconv_open
+    if_freenameindex if_indextoname if_nameindex if_nametoindex in6addr_any* in6addr_loopback* initgroups initstate ioctl ioperm iopl isalnum isalpha
+    isatty isblank iscntrl isdigit isgraph islower isprint ispunct isspace isupper isxdigit jrand48 kill killpg klogctl l64a labs lchown lcong48 ldiv
+    link listen llabs lldiv localeconv localtime localtime_r lockf lockf64 lrand48 lseek lseek64 madvise makecontext mallinfo malloc malloc_stats
+    malloc_trim malloc_usable_size mallopt mblen mbstowcs mbtowc memalign memccpy memchr memcmp memmem memmove mempcpy memrchr memset mincore mkdir
+    mkdtemp mkfifo mkstemp mkstemp64 mktemp mktime mlock mlockall mmap mmap64 mount mprotect mrand48 mremap msgctl msgget msgrcv msgsnd msync munlock
+    munlockall munmap nanosleep nice nl_langinfo nrand48 ntp_adjtime ntp_gettime open open64 open_memstream opendir openlog optarg* opterr* optind*
+    optopt* pathconf pause pclose perror personality pipe poll popen posix_fadvise posix_fadvise64 posix_fallocate posix_fallocate64 posix_madvise
+    posix_memalign posix_openpt posix_spawn_file_actions_addclose posix_spawn_file_actions_adddup2 posix_spawn_file_actions_addopen
+    posix_spawn_file_actions_destroy posix_spawn_file_actions_init posix_spawnattr_destroy posix_spawnattr_getflags posix_spawnattr_getpgroup
+    posix_spawnattr_getschedparam posix_spawnattr_getschedpolicy posix_spawnattr_getsigdefault posix_spawnattr_getsigmask posix_spawnattr_init
+    posix_spawnattr_setflags posix_spawnattr_setpgroup posix_spawnattr_setschedparam posix_spawnattr_setschedpolicy posix_spawnattr_setsigdefault
+    posix_spawnattr_setsigmask prctl pread pread64 printf pselect pthread_attr_destroy pthread_attr_getdetachstate pthread_attr_getinheritsched
+    pthread_attr_getschedparam pthread_attr_getschedpolicy pthread_attr_getscope pthread_attr_init pthread_attr_setdetachstate
+    pthread_attr_setinheritsched pthread_attr_setschedparam pthread_attr_setschedpolicy pthread_attr_setscope pthread_condattr_destroy
+    pthread_condattr_init pthread_equal pthread_exit pthread_getschedparam pthread_mutex_destroy pthread_mutex_init pthread_mutex_lock
+    pthread_mutex_unlock pthread_self pthread_setcancelstate pthread_setcanceltype pthread_setschedparam ptrace ptsname ptsname_r putc putc_unlocked
+    putchar putchar_unlocked putenv putgrent putpwent puts pututxline putw pwrite pwrite64 qsort quotactl raise rand rand_r random read readdir
+    readdir64 readdir64_r readdir_r readlink readv realloc reboot recv recvfrom recvmsg regcomp regerror regfree remove rename rewind rewinddir rindex
+    rmdir sbrk scanf sched_get_priority_max sched_get_priority_min sched_getparam sched_getscheduler sched_rr_get_interval sched_setparam
+    sched_setscheduler sched_yield seed48 seekdir select semctl semget semop send sendfile sendmsg sendto setbuf setcontext setdomainname setegid
+    setenv seteuid setfsgid setfsuid setgid setgrent setgroups sethostid sethostname setitimer setlocale setlogmask setmntent setnetent setpgid
+    setpgrp setpriority setpwent setregid setresgid setresuid setreuid setrlimit setrlimit64 setservent setsid setsockopt setspent setstate
+    settimeofday setuid setutent setutxent setvbuf sgetspent_r shmat shmctl shmdt shmget shutdown sigaction sigaddset sigaltstack sigdelset
+    sigemptyset sigfillset sigismember signal sigpending sigprocmask sigqueue sigsuspend sigtimedwait sigwait sigwaitinfo sleep snprintf socket
+    socketpair sprintf srand srand48 srandom sscanf statfs statfs64 statvfs statvfs64 stderr* stdin* stdout* stpcpy stpncpy strcasecmp strcasestr
+    strcat strchr strchrnul strcmp strcoll strcpy strcspn strdup strerror strerror_r strftime strlen strncasecmp strncat strncmp strncpy strndup
+    strnlen strpbrk strptime strrchr strsep strsignal strspn strstr strtod strtof strtok strtok_r strtol strtold strtoll strtoq strtoul strtoull
+    strtouq strxfrm swapcontext swapoff swapon symlink sync syscall sysconf sysctl sysinfo syslog system tcdrain tcflow tcflush tcgetattr tcgetpgrp
+    tcgetsid tcsendbreak tcsetattr tcsetpgrp telldir tempnam time timegm times tmpfile tmpfile64 tmpnam tolower toupper truncate truncate64 ttyname
+    ttyname_r tzset umask umount umount2 uname ungetc unlink unlockpt unsetenv updwtmpx usleep utime utimes utmpname utmpxname vfork vfprintf vhangup
+    vprintf vsnprintf vsprintf wait wait4 waitid waitpid wcslen wcstombs wctomb wmemchr write writev
+GLIBC_2.3: duplocale fgetxattr flistxattr freeifaddrs freelocale fremovexattr fsetxattr futimes getifaddrs getxattr lgetxattr listxattr llistxattr
+    lremovexattr lsetxattr lutimes newlocale nl_langinfo_l readahead realpath removexattr sendfile64 setxattr strcoll_l strftime_l strtod_l strtof_l
+    strtol_l strtold_l strtoul_l strxfrm_l uselocale
+GLIBC_2.3.2: epoll_create epoll_ctl epoll_wait pthread_cond_broadcast pthread_cond_destroy pthread_cond_init pthread_cond_signal
+    pthread_cond_timedwait pthread_cond_wait
+GLIBC_2.3.3: remap_file_pages strtoll_l strtoull_l
+GLIBC_2.3.4: __xpg_strerror_r regexec sched_getaffinity sched_setaffinity
+GLIBC_2.4: __fxstatat64 __stack_chk_fail eaccess faccessat fchmodat fchownat fdopendir inotify_add_watch inotify_init inotify_rm_watch linkat mkdirat
+    mkfifoat open_wmemstream openat openat64 ppoll readlinkat renameat symlinkat unlinkat unshare
+GLIBC_2.5: splice tee vmsplice
+GLIBC_2.6: __sched_cpucount epoll_pwait futimens sched_getcpu strerror_l sync_file_range utimensat
+GLIBC_2.7: __isoc99_fscanf __isoc99_scanf __isoc99_sscanf eventfd eventfd_read eventfd_write mkostemp mkostemp64 signalfd
+GLIBC_2.8: qsort_r timerfd_create timerfd_gettime timerfd_settime
+GLIBC_2.9: dup3 epoll_create1 inotify_init1 pipe2
+GLIBC_2.10: accept4 fallocate fallocate64 malloc_info preadv preadv64 pwritev pwritev64 quick_exit
+GLIBC_2.11: execvpe mkostemps mkostemps64 mkstemps mkstemps64
+GLIBC_2.12: ntp_gettimex recvmmsg
+GLIBC_2.13: fanotify_init fanotify_mark prlimit prlimit64
+GLIBC_2.14: clock_adjtime memcpy name_to_handle_at open_by_handle_at sendmmsg setns syncfs
+GLIBC_2.15: posix_spawn posix_spawnp process_vm_readv process_vm_writev
+GLIBC_2.16: aligned_alloc getauxval
+GLIBC_2.17: clock_getcpuclockid clock_getres clock_gettime clock_nanosleep clock_settime
+
+[libm.so.6]
+GLIBC_2.2.5: acos acosf acosh acoshf asin asinf asinh asinhf atan atan2 atan2f atanf atanh atanhf cabs cabsf cacos cacosf cacosh cacoshf carg cargf
+    casin casinf casinh casinhf catan catanf catanh catanhf cbrt cbrtf ccos ccosf ccosh ccoshf ceil ceilf cexp cexpf cimag cimagf clog clog10 clog10f
+    clogf conj conjf copysign copysignf cos cosf cosh coshf cpow cpowf cproj cprojf creal crealf csin csinf csinh csinhf csqrt csqrtf ctan ctanf ctanh
+    ctanhf drem dremf erf erfc erfcf erff exp exp10 exp10f exp2 exp2f expf expm1 expm1f fabs fabsf fdim fdimf feclearexcept fedisableexcept
+    feenableexcept fegetenv fegetexcept fegetexceptflag fegetround feholdexcept feraiseexcept fesetenv fesetexceptflag fesetround fetestexcept
+    feupdateenv finite finitef floor floorf fma fmaf fmax fmaxf fmin fminf fmod fmodf frexp frexpf gamma gammaf hypot hypotf ilogb ilogbf j0 j0f j1
+    j1f jn jnf ldexp ldexpf lgamma lgamma_r lgammaf lgammaf_r lgammal_r llrint llrintf llround llroundf log log10 log10f log1p log1pf log2 log2f logb
+    logbf logf lrint lrintf lround lroundf matherr modf modff nan nanf nearbyint nearbyintf nextafter nextafterf nexttoward nexttowardf pow pow10
+    pow10f powf remainder remainderf remquo remquof rint rintf round roundf scalb scalbf scalbln scalblnf scalbn scalbnf significand significandf sin
+    sincos sincosf sinf sinh sinhf sqrt sqrtf tan tanf tanh tanhf tgamma tgammaf trunc truncf y0 y0f y1 y1f yn ynf
+
+[libpthread.so.0]
+GLIBC_2.2.5: pthread_atfork pthread_attr_getguardsize pthread_attr_getstack pthread_attr_getstackaddr pthread_attr_getstacksize
+    pthread_attr_setguardsize pthread_attr_setstack pthread_attr_setstackaddr pthread_attr_setstacksize pthread_barrier_destroy pthread_barrier_init
+    pthread_barrier_wait pthread_barrierattr_destroy pthread_barrierattr_init pthread_barrierattr_setpshared pthread_cancel
+    pthread_condattr_getpshared pthread_condattr_setpshared pthread_create pthread_detach pthread_getattr_np pthread_getcpuclockid pthread_getspecific
+    pthread_join pthread_key_create pthread_key_delete pthread_kill pthread_mutex_timedlock pthread_mutex_trylock pthread_mutexattr_destroy
+    pthread_mutexattr_getpshared pthread_mutexattr_gettype pthread_mutexattr_init pthread_mutexattr_setpshared pthread_mutexattr_settype pthread_once
+    pthread_rwlock_destroy pthread_rwlock_init pthread_rwlock_rdlock pthread_rwlock_tryrdlock pthread_rwlock_trywrlock pthread_rwlock_unlock
+    pthread_rwlock_wrlock pthread_rwlockattr_destroy pthread_rwlockattr_getkind_np pthread_rwlockattr_getpshared pthread_rwlockattr_init
+    pthread_rwlockattr_setkind_np pthread_rwlockattr_setpshared pthread_setspecific pthread_sigmask pthread_spin_destroy pthread_spin_init
+    pthread_spin_lock pthread_spin_trylock pthread_spin_unlock sem_close sem_destroy sem_getvalue sem_init sem_open sem_post sem_timedwait sem_trywait
+    sem_unlink sem_wait
+GLIBC_2.3.3: pthread_barrierattr_getpshared pthread_condattr_getclock pthread_condattr_setclock pthread_timedjoin_np pthread_tryjoin_np
+GLIBC_2.3.4: pthread_attr_getaffinity_np pthread_attr_setaffinity_np pthread_getaffinity_np pthread_setaffinity_np pthread_setschedprio
+GLIBC_2.4: pthread_mutex_getprioceiling pthread_mutex_setprioceiling pthread_mutexattr_getprioceiling pthread_mutexattr_getprotocol
+    pthread_mutexattr_setprioceiling pthread_mutexattr_setprotocol
+GLIBC_2.11: pthread_sigqueue
+GLIBC_2.12: pthread_getname_np pthread_mutex_consistent pthread_mutexattr_getrobust pthread_mutexattr_setrobust pthread_setname_np
+
+[libdl.so.2]
+GLIBC_2.2.5: dladdr dlclose dlerror dlopen dlsym dlvsym
+GLIBC_2.3.3: dladdr1 dlinfo
+GLIBC_2.3.4: dlmopen
+
+[librt.so.1]
+GLIBC_2.2.5: aio_cancel aio_cancel64 aio_error aio_error64 aio_fsync aio_read aio_read64 aio_return aio_return64 aio_suspend aio_write aio_write64
+    shm_open shm_unlink
+GLIBC_2.3.3: timer_create timer_delete timer_getoverrun timer_gettime timer_settime
+GLIBC_2.3.4: mq_close mq_getattr mq_notify mq_open mq_receive mq_send mq_setattr mq_timedreceive mq_timedsend mq_unlink
+GLIBC_2.4: lio_listio lio_listio64
+
+[libutil.so.1]
+GLIBC_2.2.5: forkpty login_tty openpty
+
+[ld-linux-x86-64.so.2]
+GLIBC_2.3: __tls_get_addr
+
+[libgcc_s.so.1]
+GCC_3.0: _Unwind_DeleteException _Unwind_Find_FDE _Unwind_ForcedUnwind _Unwind_GetDataRelBase _Unwind_GetGR _Unwind_GetIP
+    _Unwind_GetLanguageSpecificData _Unwind_GetRegionStart _Unwind_GetTextRelBase _Unwind_RaiseException _Unwind_Resume _Unwind_SetGR _Unwind_SetIP
+GCC_3.3: _Unwind_Backtrace _Unwind_FindEnclosingFunction _Unwind_GetCFA _Unwind_Resume_or_Rethrow
+GCC_4.2.0: _Unwind_GetIPInfo

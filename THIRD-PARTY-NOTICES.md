@@ -1,12 +1,12 @@
 # Third-party notices
 
 Furl itself is released under the MIT License (`LICENSE`; beside the programs it is called `License.txt`). This lists what others have
-contributed to `FurlApp.exe`, `furl.exe` and `Furl.sfx`, and to what comes with them. `Furl.sfx` is a part of every self-extracting archive that Furl
+contributed to `FurlApp.exe`, `furl.exe`, `Furl.sfx` and `furl` for Linux, and to what comes with them. `Furl.sfx` is a part of every self-extracting archive that Furl
 makes; it is built from the same parts as `FurlApp.exe`.
 
 ## 7-Zip
 
-`7z.dll`, which lies beside the programs, is the unchanged library of 7-Zip 26.06, Copyright (C) 1999-2026 Igor Pavlov. It is loaded when an
+`7z.dll`, which lies beside the programs for Windows, is the unchanged library of 7-Zip 26.06, Copyright (C) 1999-2026 Igor Pavlov. It is loaded when an
 archive needs it. It is licensed under the GNU LGPL, version 2.1 or later, some of its code under BSD licenses, and its code for RAR may not be used
 to make a program that creates RAR archives. The licences are in `third_party/7-Zip/License.txt`, beside the programs in
 `7-Zip License.txt`. The source code is at <https://www.7-zip.org>.
@@ -29,7 +29,7 @@ none of their code, but it follows their algorithms and settings step by step. S
 
 ## Rust crates
 
-Both programs are built from these crates, `furl.exe` only from ash, windows-sys and windows-link. Each is used under its MIT licence.
+The programs for Windows are built from these crates, `furl.exe` only from ash, windows-sys and windows-link. Each is used under its MIT licence.
 
 | Crate | Version | Licence | Source |
 |---|---|---|---|
@@ -41,12 +41,28 @@ Both programs are built from these crates, `furl.exe` only from ash, windows-sys
 | zmij | 1.0.23 | MIT | <https://github.com/dtolnay/zmij> |
 | memchr | 2.8.4 | Unlicense OR MIT, Copyright (c) 2015 Andrew Gallant | <https://github.com/BurntSushi/memchr> |
 
+`furl` for Linux is built from these instead, each under its MIT licence as well:
+
+| Crate | Licence | Source |
+|---|---|---|
+| libc 0.2.191 | MIT OR Apache-2.0, Copyright (c) The Rust Project Developers | <https://github.com/rust-lang/libc> |
+| aes 0.9.4 | MIT OR Apache-2.0, Copyright (c) 2018-2024 The RustCrypto Project Developers, Copyright (c) 2018 Artyom Pavlov | <https://github.com/RustCrypto/block-ciphers> |
+| aes-gcm 0.11.1 | Apache-2.0 OR MIT, Copyright (c) 2019-2026 The RustCrypto Project Developers | <https://github.com/RustCrypto/AEADs> |
+| aead 0.6.1, cipher 0.5.3, crypto-common 0.2.2, digest 0.11.3, universal-hash 0.6.1 | MIT OR Apache-2.0, Copyright (c) 2016-2026 The RustCrypto Project Developers, Copyright (c) 2017 Artyom Pavlov, Copyright (c) 2019 MobileCoin, LLC | <https://github.com/RustCrypto/traits> |
+| ctr 0.10.1 | MIT OR Apache-2.0, Copyright (c) 2018-2022 RustCrypto Developers, Copyright (c) 2018 Artyom Pavlov | <https://github.com/RustCrypto/block-modes> |
+| ghash 0.6.0, polyval 0.7.3 | Apache-2.0 OR MIT, Copyright (c) 2019-2026 The RustCrypto Project Developers | <https://github.com/RustCrypto/universal-hashes> |
+| sha2 0.11.3 | MIT OR Apache-2.0, Copyright (c) 2006-2009 Graydon Hoare, Copyright (c) 2009-2013 Mozilla Foundation, Copyright (c) 2016 Artyom Pavlov, Copyright (c) 2016-2026 The RustCrypto Project Developers | <https://github.com/RustCrypto/hashes> |
+| hybrid-array 0.4.16 | MIT OR Apache-2.0, Copyright (c) 2022-2026 The RustCrypto Project Developers | <https://github.com/RustCrypto/hybrid-array> |
+| block-buffer 0.12.3, cmov 0.5.4, cpubits 0.1.1, cpufeatures 0.3.2, ctutils 0.4.9, inout 0.2.6, zeroize 1.9.2 | MIT OR Apache-2.0, Copyright (c) 2018-2026 The RustCrypto Project Developers, Copyright (c) 2022 Artyom Pavlov | <https://github.com/RustCrypto/utils> |
+| typenum 1.20.1 | MIT OR Apache-2.0, Copyright (c) 2014 Paho Lurie-Gregg | <https://github.com/paholg/typenum> |
+| cfg-if 1.0.5 | MIT OR Apache-2.0, Copyright (c) 2014 Alex Crichton | <https://github.com/rust-lang/cfg-if> |
+
 Crates that are only needed while building (windows-implement, windows-interface, syn, quote, proc-macro2, unicode-ident, embed-resource and
 what that needs) are not part of the programs.
 
 ## Rust's standard library
 
-Both programs contain parts of the standard library of Rust 1.96.0, Copyright (c) The Rust Project Developers (see
+All programs contain parts of the standard library of Rust 1.96.0, Copyright (c) The Rust Project Developers (see
 <https://thanks.rust-lang.org>), licensed under MIT OR Apache-2.0 and used under the MIT licence. Its source code is at
 <https://github.com/rust-lang/rust>. It contains in turn:
 
@@ -55,6 +71,7 @@ Both programs contain parts of the standard library of Rust 1.96.0, Copyright (c
 | backtrace | MIT OR Apache-2.0, Copyright (c) 2014 Alex Crichton |
 | rustc-demangle 0.1.27 | MIT OR Apache-2.0, Copyright (c) 2014 Alex Crichton |
 | hashbrown 0.16.1 | MIT OR Apache-2.0, Copyright (c) 2016 Amanieu d'Antras |
+| addr2line 0.25.1, gimli 0.32.3, object, miniz_oxide 0.8.9, adler2 (only for Linux) | MIT OR Apache-2.0, some of it also under others, Copyright (c) 2016-2018 The gimli Developers, Copyright (c) 2015 The Rust Project Developers, Copyright (c) 2017-2024 Frommi and oyvindln, Copyright (C) Jonas Schievink |
 | compiler-builtins | MIT AND Apache-2.0 WITH LLVM-exception |
 | tables about the characters of Unicode | Unicode License v3, Copyright © 1991-2024 Unicode, Inc. |
 
@@ -105,7 +122,8 @@ the sale, use or other dealings in these Data Files or Software without prior wr
 
 ## Anything else
 
-The C runtime library of Microsoft Visual C++ is linked into both programs. The installer is made with Inno Setup
+The C runtime library of Microsoft Visual C++ is linked into the programs for Windows. The one for Linux contains no library of the system: it loads that
+of the computer it runs on, and `libarchive.so.13` and `7z.so` when an archive needs them. The installer is made with Inno Setup
 (<https://jrsoftware.org/isinfo.php>), Copyright (C) 1997-2026 Jordan Russell, portions Copyright (C) 2000-2026 Martijn Laan.
 
 The icons inside the app come from the fonts Segoe Fluent Icons or Segoe MDL2 Assets of Windows and are drawn at run time; no font is included.
