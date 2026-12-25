@@ -13,7 +13,7 @@ What is new in each version, for people who use Furl. The app shows these lines 
 - Lists of identifiers and checksums get as small as they should: tables full of GUIDs or hashes came out at their full size with Maximum and hardly smaller with
   Balanced, now at a fifth.
 - Maximum takes about a tenth less time for source code and other text, for archives of the same size.
-- Extracting much text that was packed with Maximum: from about a gigabyte on 1.5 to 1.8 times as fast on PCs with a graphics card that has memory of its own and a
+- Extracting much text that was packed with Maximum: from about a gigabyte on 1.3 to 1.8 times as fast on PCs with a graphics card that has memory of its own and a
   driver for Vulkan 1.3. Every block that comes from the card is checked, and without a card everything works as before. `furl --no-card` does without it.
 - New archives can only be opened by Furl 1.5 and later; earlier versions say that they were made by a newer one. This version opens all that earlier ones have made.
 

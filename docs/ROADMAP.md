@@ -22,7 +22,7 @@ new ones. Pushing and releasing is left to the owner.
 | 4 | New kinds of data: JPEG, sound with 24 bits and floats, lines of PNG, then tuning of the models | JPEG done and merged, the rest under way on branch `new-kinds` |
 | 5 | Snapshots: many versions of a folder in one archive | done and merged |
 | 6 | Drive images | under way, branch `snapshots` |
-| 7 | Vulkan as an experiment | done and merged: 1.5 to 1.8 times as fast, so it stays |
+| 7 | Vulkan as an experiment | done and merged: unpacking 1 GB of text 1.3 to 1.5 times as fast, 3 GB 1.7 to 1.8 times, so it stays |
 | 8 | A release for Linux (added by the owner while the others were under way) | under way, branch `packer-gaps` |
 
 ## Decisions
@@ -41,3 +41,8 @@ new ones. Pushing and releasing is left to the owner.
 - **`py.tar` stays as it is.** Everything that makes it smaller costs two to three times the processor time, and there is none left: zstd needs 0.15 s for it. `RESEARCH.md` says what it would take.
 - **A crash of released versions came up on the way:** extracting folders of several groups with version 1.4 can end with an access violation. Archives are not damaged. The fix is in this branch and, alone,
   ready to be released as 1.4.2 on branch `fix-1.4.2`, which begins at `main`.
+
+## For the owner
+
+- **A signature for the programs** would make Furl quicker for many small files. The virus scanner of Windows looks longer at files from programs that nobody has signed: 0.6 ms for each file from Furl and 0.63 from 7-Zip, 0.38 from Python and
+  0.41 from Windows' own `tar.exe`, which are signed (4,498 files, one after the other). That takes a certificate, which costs money every year.
