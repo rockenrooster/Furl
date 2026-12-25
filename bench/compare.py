@@ -15,7 +15,8 @@ zstd only knows single files, so for a folder it works together with the tar.exe
 by a pipe: tar | zstd to pack, zstd | tar to unpack. The tools take turns, run one at a time a little above normal priority (tools/benchlock.py), read from and
 write to the same disk, and everything unpacked is compared with the original. Files are in the system's cache for all
 of them. The best and the middle one of all runs are shown; slow settings run less often. --slow adds the strongest
-settings of the other tools. --cores gives every tool only so many cores, with both of
+settings of the other tools. Windows Defender decides how long many small files take, and Windows switches it on again by itself: every
+result says whether it was on, and is not valid if that has changed meanwhile. --cores gives every tool only so many cores, with both of
 their threads. --json brings a file with the numbers up to date, from which bench/chart.py draws the chart in the README.
 """
 import argparse, ctypes, filecmp, json, os, shutil, statistics, subprocess, sys, tempfile, time
@@ -128,12 +129,21 @@ def write_down(path, name, raw, files, results, o):
     version = subprocess.run([o.furl, "--version"], capture_output=True, text=True).stdout.strip()
     rounded = lambda times: [round(min(times), 3), round(statistics.median(times), 3)]
     everything["inputs"][name] = dict(
-        bytes=raw, files=files, furl=version, day=time.strftime("%Y-%m-%d"), threads=processors(),
+        bytes=raw, files=files, furl=version, day=time.strftime("%Y-%m-%d"), threads=processors(), scanner=scanner(),
         tools={tool: dict(size=r["size"], pack=rounded(r["pack"]), unpack=rounded(r["unpack"]), memory=[round(r["memory"] / 1e6), round(r["memory_x"] / 1e6)],
                           runs=r.get("count") or len(r["pack"])) for tool, r in results.items()})
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(everything, f, indent=1)
         f.write("\n")
+
+
+def scanner():
+    """Whether Windows Defender looks at files while they are used: "on", "off", or "unknown". It decides how long many small files take, and Windows
+    switches it on again by itself."""
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}  # that of another PowerShell keeps this one from finding its own
+    ask = ["powershell.exe", "-NoProfile", "-Command", "(Get-MpComputerStatus).RealTimeProtectionEnabled"]
+    said = subprocess.run(ask, capture_output=True, text=True, env=env).stdout.strip().lower()
+    return {"true": "on", "false": "off"}.get(said, "unknown")
 
 
 def main():
@@ -184,7 +194,7 @@ def main():
         raw, files = size_of(source)
         known = stored(o.others, label, raw, files)
         work = tempfile.mkdtemp(prefix="furl-compare-", dir=o.work)
-        before = processors()
+        before, scan = processors(), scanner()
         try:
             results = {}
             for name, (pack, unpack, end), share in tools:
@@ -233,6 +243,10 @@ def main():
             if processors() != before:
                 print(f"NOT VALID: first there were {before} processors, then {processors()}", flush=True)
                 continue
+            if scanner() != scan:
+                print(f"NOT VALID: the virus scanner was {scan} in the beginning and is {scanner()} now", flush=True)
+                continue
+            print(f"virus scanner: {scan}\n", flush=True)
             if o.json:
                 write_down(o.json, label, raw, files, results, o)
             others = {n: r for n, r in results.items() if not n.startswith("Furl")}

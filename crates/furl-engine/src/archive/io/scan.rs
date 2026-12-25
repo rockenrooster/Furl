@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::names::{order_in_folder, wildcard_match};
-use super::{File, archive_name, facts_of, list_folder};
+use super::{File, MadeUp, archive_name, facts_of, list_folder};
 use crate::archive::attributes::is_link;
 use crate::base::agenda::Agenda;
 use crate::base::heap::Roomy;
@@ -34,22 +34,33 @@ pub struct Found {
     pub folder: bool,
     /// What an earlier version of the archive has of it: where that begins in the stream, and its size.
     pub older: Option<(u64, u64)>,
+    /// There is no such file: this is what is read instead.
+    pub made: Option<Arc<dyn MadeUp>>,
 }
 
 impl Found {
     fn new(source: PathBuf, name: String, facts: &Facts) -> Self {
         let Facts { size, modified, attributes, folder, .. } = *facts;
-        Self { source, name, size, modified, attributes, folder, older: None }
+        Self { source, name, size, modified, attributes, folder, older: None, made: None }
     }
     /// The file, or where the link leads.
     pub fn open(&self) -> Result<File> {
-        if is_link(self.attributes) { File::open_link(&self.source) } else { File::open(&self.source) }
+        match &self.made {
+            Some(made) => Ok(File::made_up(made.clone(), &self.source)),
+            None if is_link(self.attributes) => File::open_link(&self.source),
+            None => File::open(&self.source),
+        }
+    }
+    /// Nobody else can change it while it is open. Fails if that is not certain.
+    pub fn open_still(&self) -> Result<File> {
+        if self.made.as_ref().is_some_and(|m| m.is_still()) { self.open() } else { File::open_still(&self.source) }
     }
 }
 
 /// Asks for the size of the file itself instead of what its folder says about it.
 pub fn refresh_size(file: &mut Found) {
     if !is_link(file.attributes)
+        && file.made.is_none()
         && let Ok(facts) = facts_of(&file.source)
     {
         file.size = facts.size;

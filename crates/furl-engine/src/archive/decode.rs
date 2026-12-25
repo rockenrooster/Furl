@@ -58,7 +58,7 @@ impl<'a> Copies<'a> {
     /// Adds the sources of the near ones to `wanted`, or wants everything if there is none.
     fn of(group: &'a Group, mut wanted: Option<&mut Ranges>) -> Self {
         // First of all, because contents can be copies of something. Nobody copies what is made again.
-        let is_wanted = |x: &&Remake| wanted.as_ref().is_none_or(|w| w.touches(x.to, x.end() - x.to));
+        let is_wanted = |x: &&Remake| wanted.as_ref().is_none_or(|w| w.has_some_of(x));
         let remakes: Vec<&Remake> = heap::gather(group.remakes.iter().filter(is_wanted));
         if let Some(wanted) = &mut wanted {
             for x in &remakes {
@@ -170,6 +170,10 @@ impl Ranges {
     pub fn touches(&self, offset: u64, size: u64) -> bool {
         // the last one that begins before the end
         size != 0 && self.0.range(..offset + size).next_back().is_some_and(|(_, &end)| end > offset)
+    }
+    /// Whether it has bytes that are made again there. What lies between slices is not: that is the file's own.
+    pub fn has_some_of(&self, x: &Remake) -> bool {
+        self.touches(x.to, x.end() - x.to) && x.places().any(|(at, size)| self.touches(at, size))
     }
     /// Calls f(offset, size) for everything in [offset, offset + size) that belongs to a stretch.
     pub fn each(&self, offset: u64, size: u64, mut f: impl FnMut(u64, u64)) {
@@ -1326,6 +1330,21 @@ mod tests {
         w.number(40 << 20);
         (0..40).for_each(|_| w.sized(&pack_small(&zeros[..METADATA_PART])));
         assert!(unpack_parts(w.data()).is_none());
+    }
+
+    #[test]
+    fn what_lies_between_slices() {
+        // three slices of a stream whose content comes from an earlier group
+        let x = Remake { to: 100, size: 300, slices: vec![100, 100], from: 1000, content: 500, ..Default::default() };
+        let mut group = Group { held: 5000, raw_size: 1000, opened: 500, remakes: vec![x], ..Default::default() };
+        group.repeats = vec![Repeat { to: 1000, from: -700, size: 500 }];
+        let far = |offset, size| {
+            let mut wanted = Ranges::default();
+            wanted.add(offset, size);
+            needed(&group, wanted).1.len()
+        };
+        assert_eq!((far(200, 12), far(312, 12), far(0, 100), far(424, 500)), (0, 0, 0, 0), "the file's own");
+        assert_eq!((far(199, 1), far(212, 1), far(300, 40), far(423, 1)), (1, 1, 1, 1), "made again");
     }
 
     #[test]

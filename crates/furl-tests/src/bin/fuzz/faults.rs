@@ -68,6 +68,39 @@ pub enum Op {
     Size(u64),
     Flush,
 }
+/// Writes since `lie()`, and the one that puts something else on the disk, which nobody is told.
+static WRITES: AtomicI64 = AtomicI64::new(0);
+static LIES_AT: AtomicI64 = AtomicI64::new(-1);
+pub fn lie(which: Option<i64>) {
+    WRITES.store(0, Relaxed);
+    LIES_AT.store(which.unwrap_or(-1), Relaxed);
+}
+pub fn writes() -> i64 {
+    LIES_AT.store(-1, Relaxed);
+    WRITES.load(Relaxed)
+}
+/// What somebody who wants to write these bytes is to write instead, if it is their turn.
+pub fn lied(bytes: &[u8]) -> Option<Vec<u8>> {
+    if WRITES.fetch_add(1, Relaxed) != LIES_AT.load(Relaxed) || bytes.is_empty() {
+        return None;
+    }
+    // it is not the engine that asks for this memory
+    let mut other = heap::prepared(|| bytes.to_vec());
+    let at = bytes.len() * 5 / 7; // anywhere is as good as anywhere else
+    other[at] ^= 1 << (at % 8);
+    Some(other)
+}
+/// The argument with number k of a function that writes, unless it is where the bytes lie and there are others.
+pub unsafe fn instead<T: Copy>(k: usize, x: T, other: &Option<Vec<u8>>) -> T {
+    match other {
+        Some(bytes) if k == 1 => {
+            assert!(size_of::<T>() == size_of::<*const u8>());
+            std::mem::transmute_copy(&bytes.as_ptr())
+        }
+        _ => x,
+    }
+}
+
 static RECORDS: AtomicBool = AtomicBool::new(false);
 static JOURNAL: Mutex<Vec<Op>> = Mutex::new(Vec::new());
 /// From here on everything is written down that is written to files, whichever these are.

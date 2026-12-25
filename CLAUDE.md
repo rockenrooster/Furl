@@ -27,7 +27,7 @@ cargo clippy --workspace --all-targets        and again with --features furl-app
                                  extractor; then cargo fmt --all
 python tools/fuzz.py             the stages of the fuzzer side by side, 40 seconds each; --guard: behind every block of memory is a page that nobody may touch,
                                  and what was given back is gone (`base/guard.rs`): finds who reads or writes in the wrong place
-cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|versions|formats] [--guard]
+cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|versions|images|formats] [--guard]
                                  hostile archives with valid checksums, and a system that fails: memory, system calls, single
                                  pages of mapped files; a failure prints the command that repeats it
 cargo run --profile quick -p furl-app --features mock [-- --selftest [--only NAME] | -- --shot SCENE|all OUT]
@@ -40,7 +40,7 @@ cargo test -p furl-app -- --ignored --nocapture online       the updater asks th
 ```
 
 Unit tests stand beside what they test. `crates/furl-tests/tests` looks at the engine from outside: `archives` (whole archives through
-the public interface), `versions` (archives that keep them), `codecs` (each by itself), `formats` (archives of other kinds: made here, by hand, old, hostile and
+the public interface), `versions` (archives that keep them), `images` (of drives; Windows and Linux as witnesses), `codecs` (each by itself), `formats` (archives of other kinds: made here, by hand, old, hostile and
 damaged) and `inside` (pool, memory, mapped files). `FURL_TESTS=long` makes them thorough, `FURL_SEED=5` gives them other
 contents, `FURL_WITHOUT_7ZIP=1` leaves everything to the library of Windows.
 
@@ -48,7 +48,7 @@ contents, `FURL_WITHOUT_7ZIP=1` leaves everything to the library of Windows.
 `cargo fuzz --quick`, and clippy with the same three packages. That needs `gcc`, and for the archives of others `libarchive13t64` and `7zip` (so they are
 called in Ubuntu 24.04). In WSL copy the sources to its own disk first (`rsync -a --delete --exclude /target /mnt/... ~/furl/`): the disks of Windows are slow
 there and never mapped, and `target\` of Windows stays as it is. On Windows
-`cargo check -p furl-engine -p furl-cli -p furl-tests --features furl-tests/fuzz --tests --target x86_64-unknown-linux-gnu` tells within seconds whether it still
+`cargo check -p furl-engine -p furl-cli -p furl-tests --features furl-tests/fuzz --all-targets --target x86_64-unknown-linux-gnu` tells within seconds whether it still
 compiles. WSL shares the processors with Windows, so `tools/benchlock.py` is for `wsl.exe` as well.
 
 Performance: wrap every timing run and every program that keeps all processors busy in `python tools/benchlock.py [--limit S]
@@ -146,8 +146,15 @@ changes them. `ParallelPacker` (`pack.rs`) lets the library's single-threaded co
 **Versions** (`ledger.rs`, `versions.rs`, `older.rs`, `forget.rs`). An archive that keeps versions grows in place: `ledger.rs` has the two pages that take turns, the sheets, and `Book`, all that is known of
 versions. `versions.rs` makes another one, for `snapshot()` as well as for `update()`: `sort_out` finds what has not changed by size and date, the rest goes through the `Writer`, always by way of
 `fill_up`. There `Older` says what earlier versions have of these files: whole files under any name (`find_whole` unpacks the old one and compares), large pieces by fingerprints, and what lies in between by
-comparing it with the older self of the file byte by byte (`OldFile`). `forget.rs` takes versions out: `what_is_needed` goes through the groups from the last one on, `renew` packs one once more
-in place, `close_gaps` moves payloads. Whatever such an archive is changed by, `turn_page` is the only thing that makes it count.
+comparing it with the older self of the file byte by byte (`OldFile`). What is packed in files is looked up by its large pieces (`see_contents`). `forget.rs` takes versions out: `what_is_needed` goes through the groups from the last one on, `renew` packs one once more
+in place, `close_gaps` moves payloads. Whatever such an archive is changed by, `turn_page` is the only thing that makes it count, and before that it reads back what is `Fresh`: new sheets, and the files of a new version if they
+have 2 GB or less. `renew` compares checksums before and after, because the only other copy is about to go. Whoever opens an archive says how versions are read (`container::Versions`): `open_own` does without, so `Furl.sfx` does not have
+any of that inside.
+
+**Images of drives** (`crates/furl-engine/src/image`). An image is one large file in an archive that keeps versions: a virtual disk (VHDX), which nobody ever writes to a disk before it is extracted. `Image` makes it up while the
+`Writer` reads it (`io::MadeUp`, `Found::made`), so versions share what they have in common like those of any large file. `table.rs` finds the partitions of a disk, or makes a table around a single volume; `ntfs.rs`
+says which clusters are in use, and takes out `pagefile.sys` and the like; `vhdx.rs` has what stands in front of the blocks, and reads virtual disks of others. `volume.rs` and `shadow.rs` are for drives that are in use, on Windows alone: that takes
+administrator rights, and nobody has tried it so far, but for tests with a stand-in for what Windows does.
 
 **Self-extracting archives** are a program with an archive behind it (`archive/program.rs`); `Container::start` says where that begins, and all
 positions in the index count from there. The program is `Furl.sfx`, which lies beside Furl's own: furl-app built with the feature `extractor` and the
@@ -179,6 +186,8 @@ works for everybody who uses the PC. All it wants to have done in Explorer or to
 
 ## Rules that are easy to break
 
+- What lies between the files of a group and belongs to none is a hole, whatever is in memory there while the group is packed: files that an earlier version has, or parts that were only restored as the source of a copy. Nobody may copy from there;
+  `encode_group` closes these gaps before anybody looks for repeats. `nothing_is_copied_from_holes` has both cases.
 - What a far copy takes must be its group's own: neither a far copy itself nor a hole, and no copy within a group may begin in a far one. So
   nobody has to follow chains. `Index::parse` refuses everything else, and the packer must never make it: always the first place that has a piece.
 - Every archive that a released version of Furl has made must open for ever; `released_archives` in `tests/archives.rs` tries some of each. Older versions of Furl
@@ -197,6 +206,8 @@ works for everybody who uses the PC. All it wants to have done in Explorer or to
 - In an archive that keeps versions nobody writes to a place that one of the two pages knows of, or whose page may still be the one that counts. First everything new, then `flush()`, then the page, then
   `flush()`: that is `turn_page()`. Before something is overwritten that the current state no longer needs, both pages have to know the new state (`Book::rewrite`). The end of the file is only cut by `Undo`, which looks at
   the pages itself, because the code may be unwinding, or behind what the current page knows of. `torn_writes`, `killed_at_any_moment` and `cargo fuzz --only attacks` (from "the power fails" on) try all of that.
+- A file that is made up (`MadeUp`) has to be the same whenever and in whatever order somebody reads it: the `Writer` reads some parts several times. What is random in it is made once, in `Image::of`.
+- No test and no fuzzer opens a real drive or partition. Volumes for tests are files; `crates/furl-tests/tests/images/make.py` makes them on Linux, and says itself which clusters are in use.
 - Fingerprints that are kept for later versions (`older.rs`) are of pieces that are their group's own from the first byte to the last. How `cut_by()` cuts must not change: old ones would find nothing any more.
 - Fingerprints stand for contents that nobody can compare any more. Pieces are only remembered if their bytes really go into the archive. Whatever
   has been read for them and cannot be read again later ends the job (`Works::lost`), because other groups may rely on it.

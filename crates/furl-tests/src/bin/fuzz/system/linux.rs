@@ -13,7 +13,7 @@ use libc::{
     pthread_t, sigaction, siginfo_t, size_t, ssize_t, stat64,
 };
 
-use crate::faults::{Op, bad_page_in, hit, is_recording, note_op, note_page_error};
+use crate::faults::{Op, bad_page_in, hit, instead, is_recording, lied, note_op, note_page_error};
 use crate::watch::die;
 
 /// Which mappings a bad page can be in.
@@ -102,6 +102,10 @@ macro_rules! lead {
                 if is_recording() {
                     write_down(stringify!($name), &[$($a as usize),*]);
                 }
+                let other = lie_about(stringify!($name), &[$($a as usize),*]);
+                let mut k = 0;
+                $(let $a = instead(k, $a, &other); k += 1;)*
+                _ = k;
                 ORIGINAL.get().unwrap()($($a),*)
             }
             pub unsafe fn install() {
@@ -129,6 +133,10 @@ lead! {
     mkdir(name: *const c_char, mode: libc::mode_t) -> c_int, -1, EACCES;
     readdir64(folder: *mut DIR) -> *mut dirent64, null_mut(), EIO;
     pthread_create(id: *mut pthread_t, how: *const pthread_attr_t, f: Start, x: *mut c_void) -> c_int, EAGAIN, EAGAIN;
+}
+/// The bytes that go to the disk instead of those that somebody wants to write there, if it is time for that.
+unsafe fn lie_about(name: &str, a: &[usize]) -> Option<Vec<u8>> {
+    if name == "pwrite64" { lied(std::slice::from_raw_parts(a[1] as *const u8, a[2])) } else { None }
 }
 unsafe fn write_down(name: &str, a: &[usize]) {
     note_op(match name {

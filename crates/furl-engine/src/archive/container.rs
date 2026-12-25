@@ -16,9 +16,9 @@ use std::sync::Arc;
 
 use super::crypto::Cipher;
 use super::decode::{unpack_parts, unpack_small};
-use super::index::{FIRST_VERSION, Group, Index, LATEST_VERSION};
+use super::index::{FIRST_VERSION, Group, Index, Item, LATEST_VERSION};
 use super::io::{File, IN_USE, error_of};
-use super::ledger::{Book, is_book, pieces_of};
+use super::ledger::{Book, VERSIONS, is_book, pieces_of};
 use super::program::archive_behind;
 use crate::base::hash::hash_leaf;
 use crate::base::{Buffer, Fault, Res};
@@ -116,6 +116,15 @@ impl Header {
     }
 }
 
+/// How to read an archive that keeps versions. Whoever opens one says so, because then programs that never have to do with one do not
+/// have all of that inside: those in front of self-extracting archives.
+pub struct Versions {
+    /// `Container::open_book`
+    pub open: fn(&mut Container, Option<u32>) -> Res,
+    /// `Container::all_files`
+    pub all_files: fn(&Container) -> Res<Vec<Item>>,
+}
+
 /// An archive file opened for reading.
 pub struct Container {
     pub file: Arc<File>,
@@ -127,13 +136,16 @@ pub struct Container {
     pub index: Index,
     /// If it keeps versions.
     pub book: Option<Box<Book>>,
+    pub versions: Option<&'static Versions>,
 }
 impl Container {
     pub fn open(path: &Path, password: &str, stop: &StopToken) -> Res<Self> {
-        Self::of(File::open(path)?, password, None, stop)
+        Self::of(File::open(path)?, password, None, Some(&VERSIONS), stop)
     }
     /// `which`: a version, if it keeps several. The latest one if there is no number.
-    pub fn of(file: File, password: &str, which: Option<u32>, stop: &StopToken) -> Res<Self> {
+    pub fn of(
+        file: File, password: &str, which: Option<u32>, versions: Option<&'static Versions>, stop: &StopToken,
+    ) -> Res<Self> {
         let file = Arc::new(file);
         let path = file.path();
         let file_size = file.size()?;
@@ -168,9 +180,13 @@ impl Container {
             cipher = Some(Arc::new(Cipher::new(password, &header.salt, header.rounds)?));
         }
         if header.keeps_versions {
+            let Some(how) = versions else {
+                let detail = "This archive keeps versions. It takes Furl itself to open it.";
+                return Err(Error::new(Errc::Unsupported, detail, path).into());
+            };
             let index = Index::default();
-            let mut c = Self { start, header, file_size, cipher, index, book: None, file: file.clone() };
-            c.open_book(which)?;
+            let mut c = Self { start, header, file_size, cipher, index, book: None, versions, file: file.clone() };
+            (how.open)(&mut c, which)?;
             return Ok(c);
         }
         if let Some(n) = which {
@@ -202,14 +218,15 @@ impl Container {
             Index::parse(&unpack(groups)?, &unpack(items)?, at, packed_items, header.version)
         };
         let Some(index) = parse() else { return Err(corrupt(path)) };
-        Ok(Self { start, header, file_size, cipher, index, book: None, file: file.clone() })
+        Ok(Self { start, header, file_size, cipher, index, book: None, versions, file: file.clone() })
     }
     /// Nothing but groups, whose payloads nobody asks for.
     #[cfg(test)]
     pub fn for_tests(groups: Vec<Group>) -> Self {
         let file = Arc::new(File::open(&std::env::current_exe().unwrap()).unwrap());
         let index = Index { groups, ..Default::default() };
-        Self { file, start: 0, header: Header::default(), file_size: 0, cipher: None, index, book: None }
+        let (header, versions) = (Header::default(), None);
+        Self { file, start: 0, header, file_size: 0, cipher: None, index, book: None, versions }
     }
     /// Reads and, if needed, decrypts the payload of a block.
     pub fn read(&self, group: &Group, block: usize) -> Res<Buffer<u8>> {

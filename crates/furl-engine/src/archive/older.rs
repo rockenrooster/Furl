@@ -391,6 +391,25 @@ impl<'a> Older<'a> {
         Ok(out)
     }
 
+    /// The same for contents of files that are packed, which have no older selves. `pieces` are those that they have been cut into; all of it counts
+    /// from the beginning of the contents.
+    pub fn compare_contents(
+        &self, contents: RawBytes, streams: &[FilePart], pieces: &[Vec<Piece>], hands: Hands,
+    ) -> Res<Compared> {
+        let parts: Vec<NewPart> =
+            heap::gather(streams.iter().map(|at| NewPart { at: *at, older: None, whole: None, ends: true }));
+        let (runs, new) = self.find_large_pieces(contents, &parts, hands)?;
+        let mut out = Compared { new, ..Default::default() };
+        let mut next = runs.iter().peekable();
+        for p in pieces.iter().flatten() {
+            while next.next_if(|r| r.at + r.size <= p.at()).is_some() {}
+            if let Some(r) = next.peek().filter(|r| r.at <= p.at() && p.end() <= r.at + r.size) {
+                out.known.add(Known::as_in(p, r.place + (p.at() - r.at)));
+            }
+        }
+        Ok(out)
+    }
+
     fn find_large_pieces(&self, raw: RawBytes, parts: &[NewPart], hands: Hands) -> Res<(Vec<Run>, Vec<NewPrint>)> {
         let mut slices: Vec<(u64, u64)> = Vec::new();
         for p in parts.iter().filter(|p| p.at.size >= LEAST) {

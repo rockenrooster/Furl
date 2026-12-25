@@ -12,6 +12,8 @@ pub mod base;
 pub mod card;
 #[doc(hidden)]
 pub mod codec;
+#[doc(hidden)]
+pub mod image;
 
 pub use api::*;
 pub use archive::create::{create, update};
@@ -20,3 +22,4 @@ pub use archive::io::{pattern_for, shown_path, wildcard_match as matches};
 pub use archive::versions::snapshot;
 pub use archive::{open, open_version};
 pub use card::{Program as ProgramWithCard, allow as allow_card};
+pub use image::image;

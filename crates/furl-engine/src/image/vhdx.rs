@@ -1,0 +1,342 @@
+//! Virtual disks as Windows has them (VHDX): what stands in front of the contents of a new one, and reading those of others.
+//!
+//! The order of a new one: names and heads, 1 MB; a log that is empty, 1 MB; facts about the disk, 1 MB; the table with the places of all
+//! blocks; then the blocks. A block of the disk in which there is nothing has no place.
+use core::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u64};
+use std::path::Path;
+
+use super::{Disk, MB, unusable};
+use crate::archive::io::File;
+use crate::base::Res;
+use crate::base::bytes::ByteWriter;
+use crate::base::heap::{self, Roomy};
+use crate::{Error, Result};
+
+/// The smallest that there is: that way the least of what is free comes along.
+pub const BLOCK: u64 = MB;
+/// The largest disk that can be described.
+pub const LARGEST: u64 = 64 << 40;
+
+const KB: usize = 1 << 10;
+const NAME: &[u8; 8] = b"vhdxfile";
+const TABLE: Id = id(0x2DC27766, 0xF623, 0x4200, 0x9D64115E9BFD4A08);
+const FACTS: Id = id(0x8B7CA206, 0x4790, 0x4B9A, 0xB8FE575F050F886E);
+const PARAMETERS: Id = id(0xCAA16737, 0xFA36, 0x4D43, 0xB3B633F0AA44E76B);
+const DISK_SIZE: Id = id(0x2FA54224, 0xCD1B, 0x4876, 0xB2115DBED83BF4B8);
+const DISK_ID: Id = id(0xBECA12AB, 0xB2E6, 0x4523, 0x93EFC309E000C746);
+const SECTOR: Id = id(0x8141BF1D, 0xA96F, 0x4709, 0xBA47F233A8FAAB5F);
+const PHYSICAL_SECTOR: Id = id(0xCDA348C7, 0x445D, 0x4471, 0x9CC9E9885251C556);
+
+type Id = [u8; 16];
+/// As they are written in documents. The first three numbers stand in the file with their last byte first.
+const fn id(a: u32, b: u16, c: u16, d: u64) -> Id {
+    let (a, b, c, d) = (a.to_le_bytes(), b.to_le_bytes(), c.to_le_bytes(), d.to_be_bytes());
+    [a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]
+}
+
+/// CRC-32C, for which processors have an instruction.
+fn checksum(data: &[u8]) -> u32 {
+    // every processor on which Furl runs has it
+    unsafe {
+        let mut c = u64::from(u32::MAX);
+        let (eights, rest) = data.as_chunks::<8>();
+        for x in eights {
+            c = _mm_crc32_u64(c, u64::from_le_bytes(*x));
+        }
+        !rest.iter().fold(c as u32, |c, &b| _mm_crc32_u8(c, b))
+    }
+}
+/// The checksum of a part of the file that has it behind its first four bytes.
+pub fn put_checksum(part: &mut [u8]) {
+    part[4..8].fill(0);
+    let check = checksum(part);
+    part[4..8].copy_from_slice(&check.to_le_bytes());
+}
+fn is_right(part: &[u8]) -> bool {
+    let mut copy = part.to_vec();
+    copy[4..8].fill(0);
+    checksum(&copy).to_le_bytes() == part[4..8]
+}
+
+/// How many blocks of the disk come between two entries of the table that are not about blocks, but about which sectors of them are in
+/// this file. Only disks that go on with another one use these.
+fn per_bitmap(sector: u64, block: u64) -> u64 {
+    (sector << 23) / block
+}
+
+/// All that stands in front of the first block, for a disk of this size in which there is something in these blocks.
+pub fn head(size: u64, sector: u64, blocks: &[u32], ids: [Id; 3]) -> Vec<u8> {
+    let count = size.div_ceil(BLOCK);
+    let ratio = per_bitmap(sector, BLOCK);
+    let entries = count + count.saturating_sub(1) / ratio;
+    let table = (entries * 8).next_multiple_of(MB);
+    let total = 3 * MB + table;
+    let mut out: Vec<u8> = heap::filled(0, total as usize);
+    out[..8].copy_from_slice(NAME);
+    for (to, c) in out[8..].chunks_exact_mut(2).zip("Furl".encode_utf16()) {
+        to.copy_from_slice(&c.to_le_bytes());
+    }
+    // two heads that take turns, of which the one with the higher number counts
+    for (number, at) in [(1u64, 64 * KB), (2, 128 * KB)] {
+        let mut w = ByteWriter::new();
+        w.bytes(b"head\0\0\0\0");
+        w.fixed64(number);
+        w.bytes(&ids[0]);
+        w.bytes(&ids[1]);
+        w.bytes(&[0; 16]); // nothing in the log is still to be done
+        w.bytes(&[0, 0, 1, 0]); // versions of the log and of the format
+        w.bytes(&(MB as u32).to_le_bytes());
+        w.fixed64(MB);
+        let head = &mut out[at..at + 4 * KB];
+        let data = w.into_data();
+        head[..data.len()].copy_from_slice(&data);
+        put_checksum(head);
+    }
+    let mut w = ByteWriter::new();
+    w.bytes(b"regi\0\0\0\0");
+    w.bytes(&2u64.to_le_bytes());
+    for (what, at, size) in [(&TABLE, 3 * MB, table), (&FACTS, 2 * MB, MB)] {
+        w.bytes(what);
+        w.fixed64(at);
+        w.bytes(&(size as u32).to_le_bytes());
+        w.bytes(&1u32.to_le_bytes()); // nobody may ignore it
+    }
+    let regions = w.into_data();
+    for at in [192 * KB, 256 * KB] {
+        let part = &mut out[at..at + 64 * KB];
+        part[..regions.len()].copy_from_slice(&regions);
+        put_checksum(part);
+    }
+
+    // The facts: a table with their places, and 64 KB behind its beginning they themselves
+    /// They are about the disk and not only about the file. Nobody may ignore them.
+    const OF_DISK: u32 = 2 | 4;
+    let mut parameters = [0; 8];
+    parameters[..4].copy_from_slice(&(BLOCK as u32).to_le_bytes());
+    let facts: [(&Id, &[u8], u32); 5] = [
+        (&PARAMETERS, &parameters, 4),
+        (&DISK_SIZE, &size.to_le_bytes(), OF_DISK),
+        (&DISK_ID, &ids[2], OF_DISK),
+        (&SECTOR, &(sector as u32).to_le_bytes(), OF_DISK),
+        (&PHYSICAL_SECTOR, &4096u32.to_le_bytes(), OF_DISK),
+    ];
+    let (mut list, mut values) = (ByteWriter::new(), ByteWriter::new());
+    list.bytes(b"metadata\0\0");
+    list.bytes(&(facts.len() as u16).to_le_bytes());
+    list.bytes(&[0; 20]);
+    for (what, value, flags) in facts {
+        list.bytes(what);
+        for n in [(64 * KB + values.len()) as u32, value.len() as u32, flags, 0] {
+            list.bytes(&n.to_le_bytes());
+        }
+        values.bytes(value);
+    }
+    let at = 2 * MB as usize;
+    for (at, data) in [(at, list.into_data()), (at + 64 * KB, values.into_data())] {
+        out[at..at + data.len()].copy_from_slice(&data);
+    }
+
+    /// The block is there, with all that is in it.
+    const PRESENT: u64 = 6;
+    for (i, &block) in blocks.iter().enumerate() {
+        let block = u64::from(block);
+        let at = (3 * MB + 8 * (block + block / ratio)) as usize;
+        let place = total + i as u64 * BLOCK;
+        out[at..at + 8].copy_from_slice(&(place / MB << 20 | PRESENT).to_le_bytes());
+    }
+    out
+}
+
+/// A disk in a file that somebody else has made.
+pub struct Vhdx {
+    file: File,
+    size: u64,
+    sector: u64,
+    block: u64,
+    /// Where its blocks lie; 0 for those in which there is nothing.
+    places: Vec<u64>,
+}
+impl Vhdx {
+    pub fn is_one(file: &File) -> bool {
+        let mut start = [0; 8];
+        file.read_at(0, &mut start).is_ok_and(|n| n == 8) && &start == NAME
+    }
+    pub fn open(file: File) -> Res<Self> {
+        let damaged = || unusable("This virtual disk is damaged.", file.path());
+        let end = file.size()?;
+        let part = |at: u64, size: usize| -> Res<Vec<u8>> {
+            if at.checked_add(size as u64).is_none_or(|last| last > end) {
+                return Err(damaged());
+            }
+            let mut data = heap::filled(0, size);
+            if file.read_at(at, &mut data)? != size { Err(damaged()) } else { Ok(data) }
+        };
+        let (u32_at, u64_at) = (
+            |data: &[u8], at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()),
+            |data: &[u8], at: usize| u64::from_le_bytes(data[at..at + 8].try_into().unwrap()),
+        );
+        let mut newest: Option<(u64, Vec<u8>)> = None;
+        for at in [64 * KB, 128 * KB] {
+            let head = part(at as u64, 4 * KB)?;
+            if &head[..4] == b"head" && is_right(&head) && newest.as_ref().is_none_or(|n| u64_at(&head, 8) > n.0) {
+                newest = Some((u64_at(&head, 8), head));
+            }
+        }
+        let (_, head) = newest.ok_or_else(damaged)?;
+        if head[48..64] != [0; 16] {
+            let what = "This virtual disk was not closed properly. Let Windows open it once, that repairs it.";
+            return Err(unusable(what, file.path()));
+        }
+
+        let (mut table, mut facts) = (None, None);
+        for at in [192 * KB, 256 * KB] {
+            let part = part(at as u64, 64 * KB)?;
+            if &part[..4] != b"regi" || !is_right(&part) {
+                continue;
+            }
+            for entry in part[16..].chunks_exact(32).take(u32_at(&part, 8).min(2047) as usize) {
+                let place = (u64_at(entry, 16), u32_at(entry, 24) as usize);
+                match entry[..16].try_into().unwrap() {
+                    TABLE => table = Some(place),
+                    FACTS => facts = Some(place),
+                    _ => {}
+                }
+            }
+            break;
+        }
+        let ((table, table_size), (facts, facts_size)) = table.zip(facts).ok_or_else(damaged)?;
+        let list = part(facts, 64 * KB)?;
+        if &list[..8] != b"metadata" {
+            return Err(damaged());
+        }
+        let count = usize::from(u16::from_le_bytes([list[10], list[11]])).min(2047);
+        let value = |what: Id| -> Res<u64> {
+            let mut entries = list[32..].chunks_exact(32).take(count);
+            let entry = entries.find(|e| e[..16] == what).ok_or_else(damaged)?;
+            let (at, size) = (u32_at(entry, 16) as usize, u32_at(entry, 20) as usize);
+            if !(4..=8).contains(&size) || at + size > facts_size {
+                return Err(damaged());
+            }
+            let mut value = [0; 8];
+            value[..size].copy_from_slice(&part(facts + at as u64, size)?);
+            Ok(u64::from_le_bytes(value))
+        };
+        let (parameters, size, sector) = (value(PARAMETERS)?, value(DISK_SIZE)?, value(SECTOR)?);
+        let (block, flags) = (parameters & 0xFFFF_FFFF, parameters >> 32);
+        if flags & 2 != 0 {
+            return Err(unusable("This virtual disk goes on with another one, which Furl cannot follow.", file.path()));
+        }
+        let fits = block.is_power_of_two() && (MB..=256 * MB).contains(&block) && matches!(sector, 512 | 4096);
+        if !fits || size % sector != 0 || !(1..=LARGEST).contains(&size) {
+            return Err(damaged());
+        }
+        let (count, ratio) = (size.div_ceil(block), per_bitmap(sector, block));
+        let entries = count + (count - 1) / ratio;
+        if entries * 8 > table_size as u64 {
+            return Err(damaged());
+        }
+        let table = part(table, entries as usize * 8)?;
+        let mut places = Vec::new();
+        for block_number in 0..count {
+            let entry = u64_at(&table, 8 * (block_number + block_number / ratio) as usize);
+            let place = entry >> 20 << 20;
+            match entry & 7 {
+                // not there, nobody knows, zeros, given back
+                0..=3 => places.add(0),
+                6 if place >= MB && place.checked_add(block).is_some_and(|e| e <= end) => places.add(place),
+                _ => return Err(damaged()),
+            }
+        }
+        Ok(Self { file, size, sector, block, places })
+    }
+}
+impl Disk for Vhdx {
+    fn size(&self) -> u64 {
+        self.size
+    }
+    fn sector(&self) -> u32 {
+        self.sector as u32
+    }
+    fn read(&self, mut at: u64, mut to: &mut [u8]) -> Result {
+        if at.checked_add(to.len() as u64).is_none_or(|end| end > self.size) {
+            return Err(super::behind_the_end(self.path()));
+        }
+        while !to.is_empty() {
+            let inside = at % self.block;
+            let n = (self.block - inside).min(to.len() as u64) as usize;
+            let (part, rest) = to.split_at_mut(n);
+            match self.places[(at / self.block) as usize] {
+                0 => part.fill(0),
+                place if self.file.read(place + inside, part, true)? == n => {}
+                _ => return Err(Error::new(crate::Errc::Corrupt, "The virtual disk ends too early.", self.path())),
+            }
+            (at, to) = (at + n as u64, rest);
+        }
+        Ok(())
+    }
+    fn is_empty(&self, at: u64, size: u64) -> bool {
+        let blocks = at / self.block..(at + size).min(self.size).div_ceil(self.block);
+        blocks.into_iter().all(|b| self.places[b as usize] == 0)
+    }
+    fn path(&self) -> &Path {
+        self.file.path()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checksums() {
+        // from RFC 3720
+        assert_eq!(checksum(&[0; 32]), 0x8A91_36AA);
+        assert_eq!(checksum(&[0xFF; 32]), 0x62A8_AB43);
+        assert_eq!(checksum(b"123456789"), 0xE306_9283);
+    }
+
+    #[test]
+    fn there_and_back() {
+        let folder = std::env::temp_dir().join(format!("furl-vhdx-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for (sector, size) in [(512, 9000 * MB + 512), (4096, 40000 * MB), (512, MB)] {
+            let last = (size.div_ceil(BLOCK) - 1) as u32;
+            let blocks: Vec<u32> =
+                [0, 3, 4095, 4096, 4097, 8192, 32768, last].into_iter().filter(|b| *b <= last).collect();
+            let blocks: std::collections::BTreeSet<u32> = blocks.into_iter().collect();
+            let blocks: Vec<u32> = blocks.into_iter().collect();
+            let mut file = head(size, sector, &blocks, [[1; 16], [2; 16], [3; 16]]);
+            assert_eq!(file.len() as u64 % MB, 0);
+            for b in &blocks {
+                file.extend(std::iter::repeat_n(*b as u8 | 1, MB as usize));
+            }
+            let path = folder.join("a.vhdx");
+            std::fs::write(&path, &file).unwrap();
+            let there = File::open(&path).unwrap();
+            assert!(Vhdx::is_one(&there));
+            let disk = Vhdx::open(there).ok().unwrap();
+            assert_eq!((disk.size(), u64::from(disk.sector())), (size, sector));
+            for b in 0..=last {
+                let mut data = [7; 512];
+                let at = u64::from(b) * MB;
+                disk.read(at, &mut data).unwrap();
+                let has = blocks.contains(&b);
+                assert_eq!(data, [if has { b as u8 | 1 } else { 0 }; 512], "{b}");
+                assert_eq!(disk.is_empty(at, MB), !has);
+            }
+            assert!(disk.read(size - 100, &mut [0; 101]).is_err());
+            // whatever is wrong with it, somebody notices
+            for at in [64 * KB + 100, 192 * KB + 20, 2 * MB as usize + 40, 3 * MB as usize] {
+                let mut bad = file.clone();
+                bad[at] ^= 2;
+                if at < MB as usize {
+                    bad[at + 64 * KB] ^= 2; // both copies
+                }
+                std::fs::write(&path, &bad).unwrap();
+                let worked = Vhdx::open(File::open(&path).unwrap());
+                assert!(worked.is_err() || at == 64 * KB + 100, "{at}");
+            }
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

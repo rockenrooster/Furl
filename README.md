@@ -39,7 +39,7 @@ name and kind first. Archives of all kinds also have "Unfurl here" and "Unfurl t
 went well. Windows 11 shows the entry under "Show more options".
 
 **Versions of a folder.** An archive can keep every state of a folder that you give it, like a backup does. Only what has changed since the last time is read and stored, so another version of
-a folder with 4,500 files takes half a second, and as much room as the changes. Any version can be looked at, tested and extracted, and forgotten again, which frees its space. If the PC goes
+a folder with 4,500 files takes less than a second, and as much room as the changes. Any version can be looked at, tested and extracted, and forgotten again, which frees its space. If the PC goes
 off in the middle of it, all earlier versions are still there.
 
 **Self-extracting archives.** Choose `.furl.exe` for a new one: it unpacks itself on any PC with Windows 10 or 11, for people who do not have Furl. They
@@ -71,6 +71,7 @@ furl i photos.furl                    details
 furl s work.furl D:\Work              keep another version of a folder: only what has changed is read and stored
 furl v work.furl                      list the versions; -v 3 picks one for l, x, t and i
 furl f work.furl 1-9                  forget versions and free their space
+furl m backup.furl D:                 keep an image of a whole drive; it is extracted as a virtual disk (.vhdx). Still an experiment
 ```
 
 `-1`, `-2` (default) and `-3` choose between fast, balanced and maximum, `-p` sets a password, `furl` alone lists the rest.

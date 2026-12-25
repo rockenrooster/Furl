@@ -1,15 +1,16 @@
 //! Furl's own archives: listing and decoding.
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-use super::container::Container;
+use super::container::{Container, Versions};
 use super::contents::{Contents, Kind, Listing, Request, Target, not_good};
 use super::decode::{Ends, Ranges, Stretch, decode_group, needed_from_earlier, symbols_for_card};
 use super::group::Job;
 use super::index::{Group, Item, LANES, LiveMap, Repeat, group_at};
 use super::io;
+use super::progress::Status;
 use crate::base::hash::{HASH_LEAF, hash_combine, hash_leaf};
 use crate::base::heap::{self, Roomy, RoomyTable};
 use crate::base::memory;
@@ -27,9 +28,11 @@ pub struct Own {
     whole: bool,
 }
 
-/// `version`: if it keeps several, and not the latest one is wanted.
-pub fn open(path: &Path, password: &str, version: Option<u32>, stop: &StopToken) -> Res<Contents<Own>> {
-    let mut c = Container::of(io::File::open(path)?, password, version, stop)?;
+/// `version`: if it keeps several, and not the latest one is wanted. `versions`: how to read such an archive; without that it is refused.
+pub fn open(
+    path: &Path, password: &str, version: Option<u32>, versions: Option<&'static Versions>, stop: &StopToken,
+) -> Res<Contents<Own>> {
+    let mut c = Container::of(io::File::open(path)?, password, version, versions, stop)?;
     let items = core::mem::take(&mut c.index.items);
     let mut info = ArchiveInfo {
         bytes_packed: c.file_size,
@@ -355,6 +358,24 @@ pub fn restore(c: &Container, g: &Group, which: &Ranges, job: Job, chained: bool
     unsafe { Kept::new(g, which, raw.get(), job.pool) }
 }
 
+/// Reads files as if somebody extracted them, and says whether they are what they should be.
+pub fn read_back(c: &Container, files: &[Item], pool: &Pool, stop: &StopToken) -> Res {
+    struct Judge;
+    impl Target for Judge {
+        unsafe fn write(&self, _: u32, _: u64, _: &[u8]) -> Res {
+            Ok(())
+        }
+        fn close(&self, _: u32, good: bool) -> Res {
+            if good { Ok(()) } else { Err(Fault::Damaged) }
+        }
+    }
+    let _span = trace::span("(read back)");
+    let status = Status::new(Phase::Finishing);
+    let job = Job { pool, stop, bytes_done: &status.bytes_done };
+    let items = heap::gather(0..files.len() as u32);
+    decode_items(c, files, false, Request { items, target: &Judge, job, status: &status, limit: None })
+}
+
 impl Kind for Own {
     /// The index has been checked: there is as much content as it says.
     fn sizes_are_certain(&self) -> bool {
@@ -363,26 +384,9 @@ impl Kind for Own {
     fn decode(&self, list: &Listing, request: Request) -> Res {
         decode_items(&self.c, &list.items, list.info.level == Level::Maximum, request)
     }
-    /// The files of all versions, each once.
     fn all_there_is(&self) -> Res<Option<Vec<Item>>> {
-        let Some(book) = self.c.book.as_ref().filter(|_| self.whole) else { return Ok(None) };
-        if book.lost_the_newest {
-            return Err(Error::new(Errc::Corrupt, "The newest version is damaged.", self.c.file.path()).into());
-        }
-        let mut files: BTreeMap<u64, Item> = BTreeMap::new();
-        for k in 0..book.versions.len() {
-            for x in self.c.items_of(k)?.into_iter().filter(|x| !x.folder && x.size != 0) {
-                let there = files.entry(x.start).or_insert_with(|| x.clone());
-                if (there.size, there.checksum) != (x.size, x.checksum) {
-                    return Err(Fault::Damaged);
-                }
-            }
-        }
-        let all: Vec<Item> = heap::gather(files.into_values());
-        if all.windows(2).any(|x| x[0].start + x[0].size > x[1].start) {
-            return Err(Fault::Damaged);
-        }
-        Ok(Some(all))
+        let all = self.c.versions.filter(|_| self.whole && self.c.book.is_some()).map(|v| (v.all_files)(&self.c));
+        all.transpose()
     }
 }
 /// Restores some files. `chained`: see `decode_group()`.

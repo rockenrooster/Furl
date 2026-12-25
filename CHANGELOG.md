@@ -4,6 +4,9 @@ What is new in each version, for people who use Furl. The app shows these lines 
 
 ## 1.5.0
 
+- New: archives that keep versions. Choose "Keep versions" for a new archive, or "Versions" in an open one. Whenever you add the folder again, only what has changed is read and
+  stored: a few kilobytes for 50 changed files of 4,500, in less than a second. Look into any version, extract it, or delete those you no longer need, which gives back their
+  space. If the PC goes off in the middle, all earlier versions are still there. Command line: `furl s`, `v` and `f`.
 - Balanced makes large folders a quarter smaller: many files of a few hundred kilobytes, more than 300 MB in all, like a program with everything that belongs to it or
   what a compiler leaves behind. 6 GB of the latter: 785 MB instead of 1,066, and 947 with 7-Zip at its strongest setting. It takes longer than before, but still
   less than with zstd.
@@ -18,6 +21,8 @@ What is new in each version, for people who use Furl. The app shows these lines 
   driver for Vulkan 1.3. Every block that comes from the card is checked, and without a card everything works as before. `furl --no-card` does without it.
 - New: Furl for Linux, the command line tool for x86-64. Unpack `furl-1.5.0-linux-x64.tar.gz` and start `./furl`. Archives are the same as on Windows; the rights of files, symbolic links
   and names that Windows does not take are kept. For kinds other than .furl and .zip it uses the libarchive and 7-Zip of the system.
+- New in the command line, and still an experiment: images of drives. `furl m backup.furl D:` keeps a whole drive as another version, without free space, page file and hibernation
+  file, and it is extracted as a virtual disk (.vhdx). Files with the contents of a disk (.vhdx, .img) work as well. Drives in use need administrator rights.
 - New archives can only be opened by Furl 1.5 and later; earlier versions say that they were made by a newer one. This version opens all that earlier ones have made.
 
 ## 1.4.2

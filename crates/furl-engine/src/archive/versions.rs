@@ -9,7 +9,9 @@ use super::contents::thread_count;
 use super::create::{Going, kind_of_new, leave_out_names, make_unique};
 use super::index::{Group, Item};
 use super::io::{self, File, Found};
-use super::ledger::{Book, Edition, FIRST_DATA, Scribe, Undo, new_header, put_in_order, settle, turn_page};
+use super::ledger::{
+    Book, Edition, FIRST_DATA, Fresh, Scribe, Undo, VERSIONS, new_header, put_in_order, settle, turn_page,
+};
 use super::older::{Older, Prints, write_prints};
 use super::progress::{Status, reporting};
 use super::writer::{Place, Writer, Written};
@@ -18,6 +20,8 @@ use crate::base::pool::{Pool, attempt};
 use crate::base::{Fault, Res, trace};
 use crate::*;
 
+/// So many bytes of new files, and no more, are read back before a version counts. For whole drives that would take too long.
+const READ_BACK: u64 = 2 << 30;
 /// The times of some disks are no more exact than that, in ticks of 100 ns.
 const TWO_SECONDS: u64 = 20_000_000;
 
@@ -28,6 +32,8 @@ enum What<'a> {
     Exactly,
     /// What the latest one has, with some changes.
     Changes(&'a UpdateRequest),
+    /// What this finds instead of looking for files on the disk.
+    Made(&'a (dyn Fn() -> Res<Vec<Found>> + Sync)),
 }
 
 /// Reads the beginning of a file: whether it is an archive that keeps versions. None: it is none of Furl's own kind at all.
@@ -75,7 +81,7 @@ impl Work<'_> {
         let only_own = "Only archives of Furl's own kind can keep versions.";
         let file = match File::open_to_change(target, false) {
             Ok(file) => file,
-            Err(e) if e.code == Errc::NotFound && matches!(self.what, What::Exactly) => {
+            Err(e) if e.code == Errc::NotFound && !matches!(self.what, What::Changes(_)) => {
                 if kind_of_new(target, self.options) != Format::Furl {
                     return Err(refused(only_own, target));
                 }
@@ -83,7 +89,7 @@ impl Work<'_> {
             }
             Err(e) => return Err(e.into()),
         };
-        let c = Container::of(file, &self.options.password, None, self.stop).map_err(|e| match e {
+        let c = Container::of(file, &self.options.password, None, Some(&VERSIONS), self.stop).map_err(|e| match e {
             Fault::Error(e) if e.code == Errc::NotAnArchive => refused(only_own, target),
             e => e,
         })?;
@@ -98,11 +104,18 @@ impl Work<'_> {
     ) -> Res<Vec<Found>> {
         let _span = trace::span("(scan)");
         let (target, status) = (self.target, self.status);
-        let (mut found, problems) = io::scan(inputs, &self.options.exclude, pool, &|f| {
+        let count = |f: &Found| {
             status.bytes_total.fetch_add(f.size, Ordering::Relaxed);
             status.files_total.fetch_add(u32::from(!f.folder), Ordering::Relaxed);
             !self.stop.stopped()
-        })?;
+        };
+        let (mut found, problems) = match self.what {
+            What::Made(look) => (look()?, Vec::new()),
+            _ => io::scan(inputs, &self.options.exclude, pool, &count)?,
+        };
+        if matches!(self.what, What::Made(_)) {
+            found.iter().for_each(|f| _ = count(f));
+        }
         skipped.add_each(problems);
         leave_out_names(&mut found, skipped);
         // never swallow the archive itself
@@ -284,7 +297,7 @@ impl Work<'_> {
             created: began,
             comment: match self.what {
                 What::Changes(request) => request.comment.clone().unwrap_or_default(),
-                What::Exactly => options.comment.clone(),
+                What::Exactly | What::Made(_) => options.comment.clone(),
             },
             files,
             folders: items.len() as u32 - files,
@@ -371,9 +384,13 @@ fn finish(
     if stop.stopped() {
         return Err(Fault::Cancelled);
     }
+    // The first version of an archive is made like any other archive. From then on what is new may consist of what is old.
+    let bytes = written.items.iter().map(|x| x.size).sum::<u64>();
+    let files = if there.is_some() && bytes <= READ_BACK { &written.items[..] } else { &[] };
+    let fresh = Fresh { from: end, files, pool, stop };
     let archive = match written.out.settle()? {
         Place::Same(file) => {
-            turn_page(&file, ledger, &cipher)?;
+            turn_page(&file, ledger, &cipher, fresh)?;
             // what an interrupted run has left behind
             if file.size()? > ledger.end {
                 let _ = file.set_size(ledger.end);
@@ -386,7 +403,7 @@ fn finish(
             let file = new.file();
             file.write_at(0, &header.pack())?;
             file.set_size(ledger.end)?;
-            turn_page(file, ledger, &cipher)?;
+            turn_page(file, ledger, &cipher, fresh)?;
             // the old content comes from where it came from
             let mark = if there.is_some() { io::web_mark(new.target()) } else { Vec::new() };
             *there = None; // before it can be replaced
@@ -414,6 +431,13 @@ pub fn snapshot(
         return Err(Error::new(Errc::InvalidArgument, "There is nothing to add.", ""));
     }
     work_on(archive, inputs, options, progress, stop, What::Exactly)
+}
+/// The same with files that are not on any disk: `look` tells what there is.
+pub fn keep(
+    archive: &Path, look: &(dyn Fn() -> Res<Vec<Found>> + Sync), options: &CreateOptions,
+    progress: Option<ProgressFn<'_>>, stop: &StopToken,
+) -> Result<Stats> {
+    work_on(archive, &[], options, progress, stop, What::Made(look))
 }
 /// What `update()` does to an archive that keeps versions: the changes make another one.
 pub fn change(

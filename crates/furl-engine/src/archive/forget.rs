@@ -18,12 +18,13 @@ use super::encode::encode_group;
 use super::group::{FilePart, Job, Owner, PATIENCE, RawBytes, RawGroup};
 use super::index::{Group, Item, LiveMap, Remake, Repeat, group_at};
 use super::io::{File, FrontToBack};
-use super::ledger::{Book, Edition, FIRST_DATA, Ledger, PayloadPiece, Scribe, Undo, pieces_of};
+use super::ledger::{Book, Edition, FIRST_DATA, Ledger, PayloadPiece, Scribe, Undo, VERSIONS, mistake, pieces_of};
 use super::older::{Prints, note, write_prints};
 use super::progress::{Status, reporting};
 use super::read::{Kept, restore};
 use super::repeats::RepeatFinder;
 use super::versions::refused;
+use crate::base::hash::hash_leaf;
 use crate::base::heap::{self, Roomy};
 use crate::base::memory::Stock;
 use crate::base::pool::{Pool, Priority, attempt};
@@ -109,6 +110,35 @@ fn without_dead_copies(g: &Group, live: &Live) -> Group {
     Group { repeats, ..g.clone() }
 }
 
+/// Where the pieces of a stretch begin, and their sizes.
+fn in_megabytes(s: Stretch) -> impl Iterator<Item = (usize, usize)> {
+    let (at, size) = (s.offset as usize, s.size as usize);
+    (0..size).step_by(1 << 20).map(move |skip| (at + skip, (size - skip).min(1 << 20)))
+}
+/// Checksums of pieces.
+fn sums<'x>(
+    pool: &Pool, pieces: Vec<(usize, usize)>, bytes: impl Fn(usize, usize) -> &'x [u8] + Sync,
+) -> Res<Vec<u64>> {
+    let mut all: Vec<((usize, usize), u64)> = heap::gather(pieces.into_iter().map(|p| (p, 0)));
+    pool.each_of(&mut all, Priority::Normal, |_, ((at, n), sum)| {
+        *sum = hash_leaf(bytes(*at, *n), 0);
+        Ok(())
+    })?;
+    Ok(heap::gather(all.into_iter().map(|x| x.1)))
+}
+/// What lies between two places, but not in `others`, which are in order: positions and sizes.
+fn without(others: &[(u64, u64)], mut at: u64, end: u64, mut f: impl FnMut(u64, u64)) {
+    for &(from, to) in others[others.partition_point(|x| x.1 <= at)..].iter().take_while(|x| x.0 < end) {
+        if at < from {
+            f(at, from - at);
+        }
+        at = at.max(to);
+    }
+    if at < end {
+        f(at, end - at);
+    }
+}
+
 struct Work<'a> {
     options: &'a CreateOptions,
     status: &'a Status,
@@ -121,7 +151,13 @@ impl Work<'_> {
 
     fn run(&self, target: &Path, numbers: &[u32]) -> Res<Stats> {
         // nobody may be reading: what is there is going to move
-        let c = Container::of(File::open_to_change(target, true)?, &self.options.password, None, self.stop)?;
+        let c = Container::of(
+            File::open_to_change(target, true)?,
+            &self.options.password,
+            None,
+            Some(&VERSIONS),
+            self.stop,
+        )?;
         let Some(book) = c.book.as_deref() else {
             return Err(refused("This archive does not keep versions.", target));
         };
@@ -147,7 +183,8 @@ impl Work<'_> {
         let files = self.rewrite_lists(&c, book, &stay, &mut new, &mut scribe)?;
         let live = what_is_needed(&c.index.groups, &files);
         let mut groups = heap::list(live.len());
-        let mut renewed = heap::filled(false, live.len());
+        // what those that are packed again have as their own then
+        let mut renewed: Vec<Option<Ranges>> = heap::filled(None, live.len());
         let dead: Vec<u64> =
             heap::gather(c.index.groups.iter().zip(&live).map(|(g, l)| l.as_ref().map_or(0, |l| waste_in(g, l))));
         let is_waste = |i: usize| dead[i] * WASTE >= c.index.groups[i].size.max(1);
@@ -161,11 +198,11 @@ impl Work<'_> {
                 groups.add(without_dead_copies(g, l));
                 continue;
             }
-            let new = self.renew(&c, i, l, &files, scribe.at, &pool)?;
+            let (new, own) = self.renew(&c, i, l, &files, scribe.at, &pool)?;
             let size = |g: &Group| stored_size(g, c.cipher.is_some());
             if size(&new) < size(g) {
                 scribe.at += size(&new);
-                renewed[i] = true;
+                renewed[i] = Some(own);
                 groups.add(new);
             } else {
                 groups.add(without_dead_copies(g, l));
@@ -177,11 +214,10 @@ impl Work<'_> {
         prints.retain(|p| {
             let Some(i) = group_at(&c.index.groups, p.at) else { return false };
             let from = p.at - c.index.groups[i].held;
+            let Some(own) = &renewed[i] else { return live[i].is_some() };
             let mut there = 0;
-            live[i].as_ref().is_some_and(|l| {
-                l.wanted.each(from, p.size.into(), |_, n| there += n);
-                !renewed[i] || there == u64::from(p.size)
-            })
+            own.each(from, p.size.into(), |_, n| there += n);
+            there == u64::from(p.size)
         });
         if prints.len() != before {
             new.ledger.prints.clear();
@@ -242,14 +278,13 @@ impl Work<'_> {
     /// Packs what is needed of a group once more.
     fn renew(
         &self, c: &Container, i: usize, live: &Live, files: &BTreeMap<u64, u64>, position: u64, pool: &Pool,
-    ) -> Res<Group> {
+    ) -> Res<(Group, Ranges)> {
         let _span = trace::span("(renew)");
         let groups = &c.index.groups;
         let old = &groups[i];
         // Contents stay behind the files as far as something is made of them or somebody copies from there. Notes follow.
         let mut all = live.wanted.clone();
-        let remakes: Vec<&Remake> =
-            heap::gather(old.remakes.iter().filter(|m| live.wanted.touches(m.to, m.end() - m.to)));
+        let remakes: Vec<&Remake> = heap::gather(old.remakes.iter().filter(|m| live.wanted.has_some_of(m)));
         remakes.iter().for_each(|m| all.add(m.from - m.window, m.window + m.content));
         let contents_end = all.iter().last().map_or(0, |s| s.offset + s.size).max(old.raw_size);
         let notes: u64 = remakes.iter().map(|m| m.notes_size).sum();
@@ -339,8 +374,20 @@ impl Work<'_> {
         }
         parts.add_each(others);
         parts.sort_unstable_by_key(|p| p.offset);
+        // What has only been restored because something was copied from there is in none of these, so it becomes a hole that nobody copies from.
 
         let bytes = RawBytes::new(memory.ptr(), whole as usize);
+        // what is this group's own, and a checksum of every megabyte of it
+        let mut own = Ranges::default();
+        {
+            let mut others: Vec<(u64, u64)> = heap::gather(far.iter().map(|c| (c.to, c.end())));
+            others.add_each(moved.iter().flat_map(Remake::holes).map(|h| (h.to, h.end())));
+            others.sort_unstable();
+            for p in &parts {
+                without(&others, p.offset, p.offset + p.size, |at, n| own.add(at, n));
+            }
+        }
+        let before = sums(pool, own.iter().flat_map(in_megabytes).collect(), |at, n| unsafe { bytes.part(at, n) })?;
         let survey = Survey::new(&parts, bytes.len(), false);
         let repeats = RepeatFinder::new(bytes.len());
         let base = Sent(bytes.ptr());
@@ -394,7 +441,21 @@ impl Work<'_> {
         if !order.settle() {
             return Err(Error::new(Errc::Io, "Writing failed.", c.file.path()).into());
         }
-        Ok(Group { start: old.start, held: old.held, at: position, ..new })
+        let new = Group { start: old.start, held: old.held, at: position, ..new };
+        // The only other copy is about to go, so somebody looks whether this one is as good.
+        let after = restore(c, &new, &own, job, false).and_then(|k| {
+            let mut all: Vec<(usize, usize)> = Vec::new();
+            for s in own.iter() {
+                let begin = all.last().map_or(0, |x: &(usize, usize)| x.0 + x.1) as u64;
+                all.add_each(in_megabytes(Stretch { offset: begin, size: s.size }));
+            }
+            sums(pool, all, |at, n| &k.data[at..at + n])
+        });
+        match after {
+            Ok(after) if after == before => Ok((new, own)),
+            Ok(_) | Err(Fault::Damaged) => Err(mistake(c.file.path())),
+            Err(e) => Err(e),
+        }
     }
 
     /// Moves what lies at the end of the file into the gaps in front of it, and cuts the file.
@@ -440,7 +501,7 @@ impl Work<'_> {
             }
         }
         if !moves.is_empty() {
-            let mut buffer = Buffer::<u8>::new();
+            let (mut buffer, mut again) = (Buffer::<u8>::new(), Buffer::<u8>::new());
             for (from, to, size) in moves {
                 let mut done = 0;
                 while done < size {
@@ -452,6 +513,11 @@ impl Work<'_> {
                         return Err(Fault::Damaged);
                     }
                     file.write_at(to + done, &buffer)?;
+                    again.resize(buffer.len());
+                    if file.read(to + done, &mut again, false)? != buffer.len() || again[..] != buffer[..] {
+                        // so everything stays where it is, which only takes more room
+                        return Ok(());
+                    }
                     done += buffer.len() as u64;
                 }
             }

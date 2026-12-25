@@ -479,6 +479,23 @@ pub struct Version {
     pub left_out: u32,
 }
 
+/// What an image was made of, see `image()`.
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+pub struct ImageInfo {
+    /// In the archive.
+    pub name: String,
+    /// Of the drive, or of the disk in a file.
+    pub size: u64,
+    /// What its file systems do not use. The image has zeros there.
+    pub free: u64,
+    /// Files that Windows makes anew when it starts, and their sizes. The image has zeros in their place.
+    pub left_out: Vec<(String, u64)>,
+    /// How many of its partitions have a file system that Furl does not know. Of these everything is in the image.
+    pub unknown: u32,
+    /// Of the virtual disk that comes out of the archive.
+    pub file_size: u64,
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct MethodShare {
     /// For example "Text", "Executable", "Stored".
