@@ -30,7 +30,7 @@ What the goals for the other levels leave to do, after the tasks above:
 
 | | | state |
 |---|---|---|
-| 9 | `-1` always ahead of zstd | done as far as it is up to Furl: smaller on all 34 sets that were measured, by 0.4 to 49 %, and two to five times as quick to pack. Unpacking is quicker, too, but for folders of thousands of small files, where the virus scanner of Windows holds up programs that nobody has signed (see `RESEARCH.md` and "For the owner") |
+| 9 | `-1` always ahead of zstd | done as far as it is up to Furl: smaller on all 34 sets that were measured, by 0.4 to 49 %, and two to five times as quick to pack. Unpacking is quicker, too, twice as quick for folders of thousands of small files. But there the virus scanner of Windows holds up programs that nobody has signed: with it Furl takes as long as tar and zstd, or longer (see `RESEARCH.md` and "For the owner") |
 | 10 | `-3` much smaller than 7-Zip everywhere | against `-mx9`: 11 to 52 % smaller on eleven sets, but no better on source code of Go (-0.3 %, as a tar file +1.2 %) and on `bigfolder2` (-0.3 %). There is a lot of time to spend: `-3` packs six to sixty times as fast. See the research list |
 
 ## Research list
@@ -64,7 +64,7 @@ What the goals for the other levels leave to do, after the tasks above:
 ## For the owner
 
 - **A signature for the programs** would make Furl quicker for many small files. The virus scanner of Windows looks longer at files from programs that nobody has signed: 0.6 ms for each file from Furl and 0.63 from 7-Zip, 0.38 from Python and
-  0.41 from Windows' own `tar.exe`, which are signed (4,498 files, one after the other). That takes a certificate, which costs money every year.
+  0.41 from Windows' own `tar.exe`, which are signed (4,498 files, one after the other). After the first thousand files it gets worse: 11,476 files take 9.2 s with the scanner and 2.7 without. That takes a certificate, which costs money every year.
 - **What `release.ps1` publishes now:** the package for Linux as well. For that the PC needs Git for Windows in its usual place, and Rust downloads the target `x86_64-unknown-linux-gnu` once. The checks on GitHub have a second job
   for Linux, which has never run, as nothing has been pushed.
 

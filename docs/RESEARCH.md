@@ -193,7 +193,7 @@ Sorted text would be 10 to 20 % smaller than before, but takes twice the time, a
 
 **Unpacking thousands of small files** takes as long as with tar on Windows, or longer: 11,476 files 9.2 s, tar 4.7. Nothing in Furl is slow there. A program of 60 lines that only writes these files takes 9.0 to 9.8 s, whether with 1, 2, 4 or 32 threads, for reading and writing or only for writing, with or without a date.
 Closing is what takes the time, and not evenly: about every hundredth file waits for 40 to 100 ms, these are 1 % of the files and 91 % of the time. So the virus scanner lets a program that it does not know make 1,200 files a second in the long run, and 2,000 to 2,500 for the first thousand. Windows' own `tar.exe` it
-lets alone. On Linux the same archive takes 0.7 s.
+lets alone. On Linux the same archive takes 0.7 s. With the scanner switched off the small program takes 2.1 s with four threads or more and 3.3 with one, Furl 2.7, and tar with zstd still 4.8; Python's source code 0.9 and 2.0 to 2.2 s.
 
 ## Repeats across groups
 
