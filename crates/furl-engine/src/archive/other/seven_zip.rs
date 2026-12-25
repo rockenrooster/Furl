@@ -9,18 +9,14 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-use windows_sys::Win32::System::LibraryLoader::*;
-use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW};
-use windows_sys::core::{GUID, s, w};
-
 use super::Receiver;
 use super::library::{KIND_MASK, LINK, wide_at};
 use super::volumes::Volumes;
-use crate::archive::io::{self, File};
+use crate::archive::attributes::{HAS_MODE, REPARSE_POINT};
+use crate::archive::io::{File, HAS_LINKS, HAS_MODES};
 use crate::base::heap;
 use crate::base::pool::{attempt, lock};
+use crate::base::system::{self, OwnedTexts, Wide};
 use crate::base::{Fault, Res};
 use crate::{Errc, Error, StopToken};
 
@@ -35,30 +31,39 @@ const E_OUTOFMEMORY: Status = 0x8007_000eu32 as i32;
 const INVALID_FUNCTION: Status = 0x8003_0001u32 as i32;
 const NEGATIVE_SEEK: Status = 0x8007_0083u32 as i32;
 
-const fn id(data4: [u8; 8]) -> GUID {
-    GUID { data1: 0x2317_0f69, data2: 0x40c1, data3: 0x278a, data4 }
+/// The names of interfaces and kinds of archives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
 }
-const fn interface_id(group: u8, number: u8) -> GUID {
+const fn id(data4: [u8; 8]) -> Guid {
+    Guid { data1: 0x2317_0f69, data2: 0x40c1, data3: 0x278a, data4 }
+}
+const fn interface_id(group: u8, number: u8) -> Guid {
     id([0, 0, 0, group, 0, number, 0, 0])
 }
-const fn format_id(number: u8) -> GUID {
+const fn format_id(number: u8) -> Guid {
     id([0x10, 0, 0, 1, 0x10, number, 0, 0])
 }
-const SEQUENTIAL_IN: GUID = interface_id(3, 1);
-const SEQUENTIAL_OUT: GUID = interface_id(3, 2);
-const IN: GUID = interface_id(3, 3);
-const ASK_PASSWORD: GUID = interface_id(5, 0x10);
-const OPEN_CALLBACK: GUID = interface_id(6, 0x10);
-const EXTRACT_CALLBACK: GUID = interface_id(6, 0x20);
-const OTHER_VOLUMES: GUID = interface_id(6, 0x30);
-const IN_ARCHIVE: GUID = interface_id(6, 0x60);
-const UNKNOWN: GUID = GUID { data1: 0, data2: 0, data3: 0, data4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46] };
+const SEQUENTIAL_IN: Guid = interface_id(3, 1);
+const SEQUENTIAL_OUT: Guid = interface_id(3, 2);
+const IN: Guid = interface_id(3, 3);
+const ASK_PASSWORD: Guid = interface_id(5, 0x10);
+const OPEN_CALLBACK: Guid = interface_id(6, 0x10);
+const EXTRACT_CALLBACK: Guid = interface_id(6, 0x20);
+const OTHER_VOLUMES: Guid = interface_id(6, 0x30);
+const IN_ARCHIVE: Guid = interface_id(6, 0x60);
+const UNKNOWN: Guid = Guid { data1: 0, data2: 0, data3: 0, data4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46] };
 
 type This = *mut c_void;
-type Text = *const u16; // BSTR
+type Text = *const Wide; // BSTR
 #[repr(C)]
 struct Unknown {
-    query: unsafe extern "system" fn(This, *const GUID, *mut This) -> Status,
+    query: unsafe extern "system" fn(This, *const Guid, *mut This) -> Status,
     add_ref: unsafe extern "system" fn(This) -> u32,
     release: unsafe extern "system" fn(This) -> u32,
 }
@@ -88,7 +93,7 @@ struct OpenTable {
 struct VolumesTable {
     unknown: Unknown,
     property: unsafe extern "system" fn(This, u32, *mut Value) -> Status,
-    stream: unsafe extern "system" fn(This, *const u16, *mut This) -> Status,
+    stream: unsafe extern "system" fn(This, *const Wide, *mut This) -> Status,
 }
 #[repr(C)]
 struct ExtractTable {
@@ -129,7 +134,7 @@ const UNSUPPORTED: i32 = 1;
 const UNAVAILABLE: i32 = 4;
 const WRONG_PASSWORD: i32 = 9;
 
-type CreateObject = unsafe extern "system" fn(*const GUID, *const GUID, *mut This) -> Status;
+type CreateObject = unsafe extern "system" fn(*const Guid, *const Guid, *mut This) -> Status;
 
 /// A reference to an object, ours or theirs.
 struct Ref(This);
@@ -151,19 +156,17 @@ impl Drop for Ref {
 /// An object of ours. It begins with pointers to its tables.
 trait Object: Sized {
     /// What it can be asked for, and which table has it.
-    const IDS: &'static [(GUID, usize)];
+    const IDS: &'static [(Guid, usize)];
     fn count(&self) -> &AtomicU32;
 }
 /// The object of which `this` is table number K.
 unsafe fn object<'a, T, const K: usize>(this: This) -> &'a mut T {
     &mut *this.cast::<*const c_void>().sub(K).cast()
 }
-unsafe extern "system" fn query<T: Object, const K: usize>(this: This, id: *const GUID, out: *mut This) -> Status {
+unsafe extern "system" fn query<T: Object, const K: usize>(this: This, id: *const Guid, out: *mut This) -> Status {
     let o = object::<T, K>(this);
-    let key = |g: &GUID| (g.data1, g.data2, g.data3, g.data4);
-    let wanted = key(&*id);
-    let found = T::IDS.iter().find(|(id, _)| key(id) == wanted).map(|x| x.1);
-    let Some(k) = found.or((wanted == key(&UNKNOWN)).then_some(0)) else {
+    let found = T::IDS.iter().find(|x| x.0 == *id).map(|x| x.1);
+    let Some(k) = found.or((*id == UNKNOWN).then_some(0)) else {
         *out = null_mut();
         return E_NOINTERFACE;
     };
@@ -186,17 +189,9 @@ const fn unknown<T: Object, const K: usize>() -> Unknown {
     Unknown { query: query::<T, K>, add_ref: add_ref::<T, K>, release: release::<T, K> }
 }
 
-/// The functions for texts that own their memory. They are in a library that 7z.dll brings with it.
-#[derive(Clone, Copy)]
-struct Texts {
-    make: unsafe extern "system" fn(*const u16, u32) -> Text,
-    size: unsafe extern "system" fn(Text) -> u32,
-    free: unsafe extern "system" fn(Text),
-}
-static TEXTS: OnceLock<Texts> = OnceLock::new();
+static TEXTS: OnceLock<OwnedTexts> = OnceLock::new();
 fn make_text(s: &str) -> Text {
-    let wide: Vec<u16> = s.encode_utf16().collect();
-    TEXTS.get().map_or(null_mut(), |t| unsafe { (t.make)(wide.as_ptr(), wide.len() as u32) })
+    TEXTS.get().map_or(null_mut(), |t| t.make(s))
 }
 
 /// PROPVARIANT, as far as it is used here.
@@ -204,19 +199,17 @@ fn make_text(s: &str) -> Text {
 struct Value {
     kind: u16,
     reserved: [u16; 3],
-    data: [u64; 2],
+    data: [u64; system::WORDS_OF_VALUE],
 }
 const TEXT: u16 = 8;
 impl Value {
     const fn new() -> Self {
-        Self { kind: 0, reserved: [0; 3], data: [0; 2] }
+        Self { kind: 0, reserved: [0; 3], data: [0; system::WORDS_OF_VALUE] }
     }
     fn text(&self) -> String {
         let p = self.data[0] as Text;
         match TEXTS.get() {
-            Some(t) if self.kind == TEXT && !p.is_null() => unsafe {
-                String::from_utf16_lossy(core::slice::from_raw_parts(p, (t.size)(p) as usize))
-            },
+            Some(t) if self.kind == TEXT && !p.is_null() => unsafe { t.read(p) },
             _ => String::new(),
         }
     }
@@ -240,7 +233,7 @@ impl Drop for Value {
         if self.kind == TEXT
             && let Some(t) = TEXTS.get()
         {
-            unsafe { (t.free)(self.data[0] as Text) };
+            unsafe { t.free(self.data[0] as Text) };
         }
     }
 }
@@ -277,7 +270,7 @@ struct FileStream {
     trouble: Arc<Trouble>,
 }
 impl Object for FileStream {
-    const IDS: &'static [(GUID, usize)] = &[(IN, 0), (SEQUENTIAL_IN, 0)];
+    const IDS: &'static [(Guid, usize)] = &[(IN, 0), (SEQUENTIAL_IN, 0)];
     fn count(&self) -> &AtomicU32 {
         &self.count
     }
@@ -353,7 +346,7 @@ struct Opening {
     trouble: Arc<Trouble>,
 }
 impl Object for Opening {
-    const IDS: &'static [(GUID, usize)] = &[(OPEN_CALLBACK, 0), (OTHER_VOLUMES, 1), (ASK_PASSWORD, 2)];
+    const IDS: &'static [(Guid, usize)] = &[(OPEN_CALLBACK, 0), (OTHER_VOLUMES, 1), (ASK_PASSWORD, 2)];
     fn count(&self) -> &AtomicU32 {
         &self.count
     }
@@ -398,7 +391,7 @@ impl Opening {
         })
     }
     /// The other volumes lie next to the first one.
-    unsafe extern "system" fn stream(this: This, name: *const u16, out: *mut This) -> Status {
+    unsafe extern "system" fn stream(this: This, name: *const Wide, out: *mut This) -> Status {
         let o = object::<Self, 1>(this);
         *out = null_mut();
         o.trouble.guard(|| {
@@ -432,7 +425,7 @@ struct Extraction {
     current: Option<u32>,
 }
 impl Object for Extraction {
-    const IDS: &'static [(GUID, usize)] = &[(EXTRACT_CALLBACK, 0), (ASK_PASSWORD, 1)];
+    const IDS: &'static [(Guid, usize)] = &[(EXTRACT_CALLBACK, 0), (ASK_PASSWORD, 1)];
     fn count(&self) -> &AtomicU32 {
         &self.count
     }
@@ -516,7 +509,7 @@ struct Sink {
     at: u64,
 }
 impl Object for Sink {
-    const IDS: &'static [(GUID, usize)] = &[(SEQUENTIAL_OUT, 0)];
+    const IDS: &'static [(Guid, usize)] = &[(SEQUENTIAL_OUT, 0)];
     fn count(&self) -> &AtomicU32 {
         &self.count
     }
@@ -585,6 +578,15 @@ static KINDS: [Kind; 22] = [
     kind(0xdc, "VHD", false, b""), // these two say what they are at their end
     kind(0xe4, "DMG", true, b""),
 ];
+
+/// What a file is, judging by how it begins.
+pub fn kind_of(file: &Volumes) -> Option<&'static str> {
+    let mut head = [0; HEAD];
+    file.read_at(0, &mut head).ok()?;
+    KINDS.iter().find(|k| !k.begin.is_empty() && head[k.at..].starts_with(k.begin)).map(|k| k.name)
+}
+/// All kinds that say what they are at their beginning do so within that.
+const HEAD: usize = 32776;
 
 #[derive(Clone, Default, Debug)]
 pub struct Item {
@@ -665,37 +667,23 @@ impl SevenZip {
         if HIDDEN.load(Ordering::Relaxed) {
             return None;
         }
-        LIBRARY.get_or_init(|| [own_folder(), installed_at()].into_iter().flatten().find_map(Self::load)).as_ref()
+        LIBRARY.get_or_init(Self::load).as_ref()
     }
     /// For tests: from now on there is none.
     pub fn hide() {
         HIDDEN.store(true, Ordering::Relaxed);
     }
-    fn load(folder: PathBuf) -> Option<Self> {
-        use core::mem::transmute;
-        let name = io::wide(folder.join("7z.dll"));
-        unsafe {
-            let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
-            let module = LoadLibraryExW(name.as_ptr(), null_mut(), flags);
-            let texts = LoadLibraryExW(w!("oleaut32.dll"), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
-            if module.is_null() || texts.is_null() {
-                return None;
-            }
-            type Any = unsafe extern "system" fn() -> isize;
-            TEXTS.get_or_init(|| Texts {
-                make: transmute::<Any, _>(GetProcAddress(texts, s!("SysAllocStringLen")).unwrap()),
-                size: transmute::<Any, _>(GetProcAddress(texts, s!("SysStringLen")).unwrap()),
-                free: transmute::<Any, _>(GetProcAddress(texts, s!("SysFreeString")).unwrap()),
-            });
-            let create = GetProcAddress(module, s!("CreateObject"))?;
-            Some(Self { create: transmute::<Any, CreateObject>(create) })
-        }
+    fn load() -> Option<Self> {
+        let library = system::library_of_7zip()?;
+        let texts = OwnedTexts::get()?;
+        TEXTS.get_or_init(|| texts);
+        Some(Self { create: unsafe { library.find(c"CreateObject") }? })
     }
 
     pub fn open(&self, path: &Path, password: &str, stop: &StopToken) -> Res<Opened> {
         let error = |code| Error::new(code, "", path);
         let trouble = Arc::new(Trouble { stop: Mutex::new(stop.clone()), ..Default::default() });
-        let mut head = vec![0; 32776];
+        let mut head = vec![0; HEAD];
         let file = Volumes::open(path)?.without_program()?;
         file.read_at(0, &mut head)?;
         let in_program = file.has_program();
@@ -763,19 +751,27 @@ impl SevenZip {
         for i in 0..count {
             let attributes = property(i, ATTRIBUTES).number().unwrap_or(0) as u32;
             let mode = property(i, UNIX_MODE).number().map_or(attributes >> 16, |mode| mode as u32);
+            let (leads_to, size) = (property(i, LINK_TO).text(), property(i, SIZE).number());
+            // these are extracted like files
+            let has_target = HAS_LINKS && mode & KIND_MASK == LINK && leads_to.is_empty() && size.unwrap_or(0) != 0;
             items.push(Item {
                 name: property(i, PATH).text(),
                 folder: property(i, IS_FOLDER).yes(),
                 // some entries only say that a file has to go
-                link: !property(i, LINK_TO).text().is_empty()
-                    || mode & KIND_MASK == LINK
-                    || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                link: !leads_to.is_empty()
+                    || (mode & KIND_MASK == LINK && !has_target)
+                    || attributes & REPARSE_POINT != 0
                     || property(i, REMOVES).yes(),
                 encrypted: property(i, ENCRYPTED).yes(),
-                size: property(i, SIZE).number(),
+                size,
                 packed: property(i, PACKED).number().unwrap_or(0),
                 modified: property(i, MODIFIED).number().unwrap_or(0),
-                attributes,
+                // some only tell the mode
+                attributes: if HAS_MODES && mode != 0 {
+                    attributes & 0x7fff | HAS_MODE | mode << 16
+                } else {
+                    attributes
+                },
             });
         }
         let of_archive = |id: u32| {
@@ -794,21 +790,4 @@ impl SevenZip {
         opened.is_damaged = is_damaged;
         Ok(opened)
     }
-}
-
-/// Where it is installed, according to the part of the registry that only administrators can write to.
-fn installed_at() -> Option<PathBuf> {
-    [w!("Path64"), w!("Path")].into_iter().find_map(|name| {
-        let mut path = [0u16; 260];
-        let mut size = size_of_val(&path) as u32;
-        let (key, flags) = (w!("SOFTWARE\\7-Zip"), RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY);
-        let to = path.as_mut_ptr().cast();
-        let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, name, flags, null_mut(), to, &mut size) };
-        let end = path.iter().position(|&c| c == 0)?;
-        (r == ERROR_SUCCESS && end != 0).then(|| String::from_utf16_lossy(&path[..end]).into())
-    })
-}
-/// The folder this program is in.
-fn own_folder() -> Option<PathBuf> {
-    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
 }

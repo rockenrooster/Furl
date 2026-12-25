@@ -1,0 +1,512 @@
+//! Files and folders of Linux: positional reads and writes from many threads, links, modes, times.
+mod mapping;
+mod names;
+
+use core::ffi::{c_int, c_long, c_void};
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::ErrorKind;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
+
+use libc::*;
+
+pub use mapping::{Mapping, View, load_soon};
+pub use names::{
+    CASE_MATTERS, Name, archive_name, disk_name, key_of, key_of_path, name_for, name_for_others, name_from_outside,
+    pattern_for, shown_path, without_case,
+};
+
+use super::scan::Facts;
+use super::{MadeUp, error_of};
+use crate::archive::attributes::{self, READ_ONLY, from_mode, mode_of};
+use crate::base::heap::Roomy;
+use crate::{Errc, Error, Result};
+
+pub const WRITE_FAULT: u32 = EIO as u32;
+/// Linux has no number for this. A file that ends too early is told by the text.
+pub const END_OF_FILE: u32 = ENODATA as u32;
+/// What it says of files that somebody else has open.
+pub const IN_USE: [u32; 2] = [EAGAIN as u32, ETXTBSY as u32];
+pub const NAME_TOO_LONG: u32 = ENAMETOOLONG as u32;
+pub const NO_SUCH_NAME: u32 = EINVAL as u32;
+pub const NO_SUCH_FOLDER: u32 = ENOENT as u32;
+pub const NOT_A_NAME: &str = "The disk does not take this name for a file.";
+/// Whether links can be made of what archives say about them.
+pub const HAS_LINKS: bool = true;
+/// Whether files have the modes that TAR archives and others tell.
+pub const HAS_MODES: bool = true;
+
+pub fn classify(e: u32) -> Errc {
+    match e as c_int {
+        ENOENT | ENOTDIR | ENAMETOOLONG | EINVAL => Errc::NotFound,
+        EACCES | EPERM | EROFS | ETXTBSY | EISDIR | EBUSY | EAGAIN => Errc::AccessDenied,
+        EEXIST | ENOTEMPTY => Errc::AlreadyExists,
+        ENOSPC | EDQUOT | EFBIG => Errc::DiskFull,
+        ENOMEM => Errc::OutOfMemory,
+        _ => Errc::Io,
+    }
+}
+/// Of the last call of a function of the system by this thread.
+pub fn last_code() -> u32 {
+    unsafe { *__errno_location() as u32 }
+}
+/// The same as an error that concerns this path.
+fn last_error(path: &Path) -> Error {
+    error_of(last_code(), path)
+}
+/// Again when a signal has come between.
+fn again<T: PartialEq + From<i8>>(mut call: impl FnMut() -> T) -> T {
+    loop {
+        let r = call();
+        if r != T::from(-1) || last_code() != EINTR as u32 {
+            return r;
+        }
+    }
+}
+
+const SECOND: i64 = 10_000_000; // archives count steps of 100 ns, from 1601 on
+const UNTIL_1970: i64 = 11_644_473_600;
+/// The time as archives want it.
+fn ticks(seconds: i64, ns: i64) -> u64 {
+    // what lies beyond that is no time at which a file was written
+    let seconds = seconds.saturating_add(UNTIL_1970).clamp(0, i64::MAX / SECOND - 1);
+    (seconds * SECOND + ns / 100) as u64
+}
+fn time_of(t: u64) -> timespec {
+    let t = t.min(i64::MAX as u64) as i64;
+    timespec { tv_sec: t / SECOND - UNTIL_1970, tv_nsec: (t % SECOND * 100) as c_long }
+}
+const LEAVE_IT: timespec = timespec { tv_sec: 0, tv_nsec: UTIME_OMIT };
+pub fn now() -> u64 {
+    let t = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    ticks(t.as_secs() as i64, t.subsec_nanos().into())
+}
+
+// ---- files
+
+/// Most bytes for one call.
+const MOST: usize = 1 << 30;
+
+pub struct File {
+    /// Or what it is made of, if it is made up.
+    file: core::result::Result<OwnedFd, Arc<dyn MadeUp>>,
+    path: PathBuf,
+    /// Opened to be changed, by nobody else.
+    ours: bool,
+}
+impl File {
+    fn open_with(name: &Name, flags: c_int) -> core::result::Result<OwnedFd, u32> {
+        let file = again(|| unsafe { open(name.as_ptr(), flags | O_CLOEXEC | O_NOCTTY, 0o666) });
+        if file < 0 { Err(last_code()) } else { Ok(unsafe { OwnedFd::from_raw_fd(file) }) }
+    }
+    /// What is there already. Something that is no file, like a pipe, is not waited for.
+    fn open_there(path: &Path, access: c_int) -> Result<Self> {
+        let file = Self::open_with(&name_for(path), access | O_NONBLOCK).map_err(|e| error_of(e, path))?;
+        let file = Self { file: Ok(file), path: path.to_path_buf(), ours: false };
+        if file.facts()?.st_mode & S_IFMT == S_IFREG { Ok(file) } else { Err(no_file(path)) }
+    }
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::open_there(path, O_RDONLY)
+    }
+    /// A link itself: what is in this file is where it leads.
+    pub fn open_link(path: &Path) -> Result<Self> {
+        let target = fs::read_link(path).map_err(|e| error_of(e.raw_os_error().unwrap_or(EIO) as u32, path))?;
+        // glibc has a function for this only since 2.27
+        let file = unsafe { syscall(SYS_memfd_create, c"furl".as_ptr(), MFD_CLOEXEC) } as c_int;
+        if file < 0 {
+            return Err(last_error(path));
+        }
+        let file = Self { file: Ok(unsafe { OwnedFd::from_raw_fd(file) }), path: path.to_path_buf(), ours: false };
+        file.write_at(0, target.as_os_str().as_bytes())?;
+        Ok(file)
+    }
+    /// Nobody else can change the file while it is open; fails if somebody could at the moment. Linux cannot promise that to ordinary programs, so
+    /// it always fails, and whoever asks reads the file once instead of looking at it again and again.
+    pub fn open_still(path: &Path) -> Result<Self> {
+        Err(error_of(EBUSY as u32, path))
+    }
+    /// To write to a file that is there. As long as it is open nobody can open it like this once more, and nobody who is `held()` can be reading it if
+    /// it is to be `alone`. Only Furl itself keeps to that.
+    pub fn open_to_change(path: &Path, alone: bool) -> Result<Self> {
+        let file = Self::open_there(path, O_RDWR)?;
+        if !file.lock(F_WRLCK, WRITER) || (alone && !file.lock(F_WRLCK, READERS)) {
+            return Err(error_of(EAGAIN as u32, path));
+        }
+        Ok(Self { ours: true, ..file })
+    }
+    /// For an archive: as long as this file is open nobody else moves things around in it. False if somebody does so at the moment.
+    pub fn held(&self) -> bool {
+        self.ours || self.lock(F_RDLCK, READERS)
+    }
+    /// Locks a byte of the file for as long as it is open. True where there are no locks.
+    fn lock(&self, how: c_int, byte: i64) -> bool {
+        let mut l: flock = unsafe { core::mem::zeroed() };
+        (l.l_type, l.l_whence, l.l_start, l.l_len) = (how as _, SEEK_SET as _, byte, 1);
+        unsafe { fcntl(self.raw(), F_OFD_SETLK, &l) == 0 || !matches!(last_code() as c_int, EAGAIN | EACCES) }
+    }
+    /// Fails with `Errc::AlreadyExists` unless `replace`.
+    pub fn create(path: &Path, replace: bool) -> Result<Self> {
+        let name = name_for(path);
+        // all that needs memory comes first: a file that has just been made must not stay behind when there is none left
+        let path = path.to_path_buf();
+        let make = || Self::open_with(&name, O_RDWR | O_CREAT | O_EXCL);
+        let mut file = make();
+        if replace && matches!(file, Err(e) if e == EEXIST as u32) {
+            // The old file goes as a whole instead of being overwritten: it may be a link, or have other names elsewhere.
+            if unsafe { unlink(name.as_ptr()) } != 0 {
+                return Err(last_error(&path));
+            }
+            file = make();
+        }
+        match file {
+            Ok(file) => Ok(Self { file: Ok(file), path, ours: false }),
+            Err(e) => Err(error_of(e, &path)),
+        }
+    }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    /// `path`: what messages call it.
+    pub fn made_up(made: Arc<dyn MadeUp>, path: &Path) -> Self {
+        Self { file: Err(made), path: path.to_path_buf(), ours: false }
+    }
+    /// -1 if it is made up: then nothing works that Linux would have to do.
+    fn raw(&self) -> c_int {
+        self.file.as_ref().map_or(-1, |f| f.as_raw_fd())
+    }
+    fn facts(&self) -> Result<stat64> {
+        let mut s = unsafe { core::mem::zeroed() };
+        if unsafe { fstat64(self.raw(), &mut s) } != 0 { Err(last_error(&self.path)) } else { Ok(s) }
+    }
+    pub fn size(&self) -> Result<u64> {
+        if let Err(made) = &self.file {
+            return Ok(made.size());
+        }
+        self.facts().map(|s| s.st_size as u64)
+    }
+    /// The stretches for which something is stored, all others are zeros: offsets and sizes. None if nobody can tell.
+    pub fn stored(&self) -> Option<Vec<(u64, u64)>> {
+        let (size, mut at, mut all) = (self.size().ok()? as i64, 0, Vec::new());
+        while at < size {
+            let begin = unsafe { lseek64(self.raw(), at, SEEK_DATA) };
+            if begin < 0 {
+                // there is nothing more, or the disk does not know
+                return (last_code() == ENXIO as u32).then_some(all);
+            }
+            let end = unsafe { lseek64(self.raw(), begin, SEEK_HOLE) };
+            if end <= begin {
+                return None;
+            }
+            all.add((begin as u64, (end - begin) as u64));
+            at = end;
+        }
+        Some(all)
+    }
+
+    /// Can be called by several threads at once, like all that follows. Returns fewer bytes only at the end of the file.
+    pub fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
+        if let Err(made) = &self.file {
+            return made.read_at(offset, to);
+        }
+        let mut done = 0;
+        while done < to.len() {
+            let (rest, at) = (&mut to[done..], (offset + done as u64) as i64);
+            let (data, n) = (rest.as_mut_ptr().cast::<c_void>(), rest.len().min(MOST));
+            match again(|| unsafe { pread64(self.raw(), data, n, at) }) {
+                0 => break,
+                n if n < 0 => return Err(last_error(&self.path)),
+                n => done += n as usize,
+            }
+        }
+        Ok(done)
+    }
+    /// Reads while other threads read the same file, for systems where they would have to take turns with `read_at()`.
+    pub(super) fn read_beside_others(&self, _offset: u64, _to: &mut [u8]) -> Option<usize> {
+        None
+    }
+    pub fn write_at(&self, offset: u64, from: &[u8]) -> Result {
+        let mut done = 0;
+        while done < from.len() {
+            let (rest, at) = (&from[done..], (offset + done as u64) as i64);
+            let (data, n) = (rest.as_ptr().cast::<c_void>(), rest.len().min(MOST));
+            match again(|| unsafe { pwrite64(self.raw(), data, n, at) }) {
+                0 => return Err(error_of(WRITE_FAULT, &self.path)),
+                n if n < 0 => return Err(last_error(&self.path)),
+                n => done += n as usize,
+            }
+        }
+        Ok(())
+    }
+    /// Does not come back before everything that has been written is on the disk, in whatever caches it was.
+    pub fn flush(&self) -> Result {
+        if again(|| unsafe { fdatasync(self.raw()) }) != 0 { Err(last_error(&self.path)) } else { Ok(()) }
+    }
+    pub fn set_size(&self, n: u64) -> Result {
+        if again(|| unsafe { ftruncate64(self.raw(), n as i64) }) != 0 { Err(last_error(&self.path)) } else { Ok(()) }
+    }
+    /// Deletes the file, unless there is another one under its name by now.
+    pub fn discard(&self) {
+        if let (Ok(mine), Ok(there)) = (self.facts(), fs::symlink_metadata(&self.path))
+            && (mine.st_dev, mine.st_ino) == (there.dev(), there.ino())
+        {
+            delete(&name_for(&self.path));
+        }
+    }
+    pub fn set_modified(&self, t: u64) -> Result {
+        let times = [LEAVE_IT, time_of(t)];
+        if unsafe { futimens(self.raw(), times.as_ptr()) } != 0 { Err(last_error(&self.path)) } else { Ok(()) }
+    }
+}
+// Bytes that are locked. Whatever stands there can still be read and written.
+const WRITER: i64 = 0;
+const READERS: i64 = 1;
+
+fn no_file(path: &Path) -> Error {
+    Error::new(Errc::Unsupported, "This is neither a file nor a folder.", path)
+}
+
+/// Whether two paths lead to the same file or folder. False if one of them leads nowhere.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    let id = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    id(a).is_some_and(|a| Some(a) == id(b))
+}
+
+/// Of a file as well.
+pub fn set_folder_times(path: &Path, modified: u64) -> Result {
+    let times = [LEAVE_IT, time_of(modified)];
+    let r = unsafe { utimensat(AT_FDCWD, name_for(path).as_ptr(), times.as_ptr(), AT_SYMLINK_NOFOLLOW) };
+    if r != 0 { Err(last_error(path)) } else { Ok(()) }
+}
+
+/// What new files must not allow, as this program was started with it.
+fn umask_here() -> u32 {
+    static MASK: OnceLock<u32> = OnceLock::new();
+    *MASK.get_or_init(|| {
+        let told = fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let mask = told.lines().find_map(|line| line.strip_prefix("Umask:"));
+        mask.and_then(|x| u32::from_str_radix(x.trim(), 8).ok()).unwrap_or(0o022)
+    })
+}
+/// Who may do what with it. Files of which the archive says nothing are for everybody to read and for the owner to write. Nobody minds if that does
+/// not work.
+pub fn set_attributes(path: &Path, attributes: u32) {
+    let folder = attributes & attributes::FOLDER != 0;
+    let usual = match (folder, attributes & READ_ONLY != 0) {
+        (true, _) => 0o755,
+        (_, true) => 0o444,
+        _ => 0o644,
+    };
+    // whose files they become is for others to decide, so nobody gets the rights of their owner
+    let wanted = mode_of(attributes).map_or(usual, |mode| mode & 0o777) & !umask_here();
+    let new = if folder { 0o777 } else { 0o666 } & !umask_here();
+    if wanted != new {
+        unsafe { chmod(name_for(path).as_ptr(), wanted) };
+    }
+}
+/// False if there is something already.
+pub fn create_folder(name: &Name) -> core::result::Result<bool, u32> {
+    if unsafe { mkdir(name.as_ptr(), 0o777) } == 0 {
+        return Ok(true);
+    }
+    match last_code() {
+        e if e == EEXIST as u32 => Ok(false),
+        e => Err(e),
+    }
+}
+/// Puts a link in the place of a file. `target`: where it leads, as it stands in the archive.
+pub fn make_link(target: &[u8], path: &Path, modified: Option<u64>) -> Result {
+    let refuse = |e: c_int| error_of(e as u32, path);
+    let to = std::ffi::CString::new(target).map_err(|_| refuse(EINVAL))?;
+    let name = name_for(path);
+    unsafe {
+        if unlink(name.as_ptr()) != 0 && last_code() != ENOENT as u32 || symlink(to.as_ptr(), name.as_ptr()) != 0 {
+            return Err(last_error(path));
+        }
+    }
+    if let Some(t) = modified {
+        let _ = set_folder_times(path, t);
+    }
+    Ok(())
+}
+
+/// A name for the time until a file is complete: that of the target with something else at the end. None if the target's own is too long.
+pub fn temporary_name(target: &OsStr, end: &str) -> Option<OsString> {
+    const LONGEST: usize = 255; // name that disks take
+    let mut name = target.as_bytes();
+    if name.len() > LONGEST {
+        return None;
+    }
+    // not in the middle of a character: some disks take only UTF-8
+    while name.len() + end.len() > LONGEST
+        || (name.len() < target.len() && target.as_bytes()[name.len()] & 0xc0 == 0x80)
+    {
+        name = &name[..name.len() - 1];
+    }
+    Some(OsString::from_vec([name, end.as_bytes()].concat()))
+}
+/// In one step that nothing can come between. What has the name already is replaced or, unless `replace`, an error.
+pub fn rename(from: &Name, to: &Name, replace: bool) -> core::result::Result<(), u32> {
+    let (from, to) = (from.as_ptr(), to.as_ptr());
+    let done = |r: c_int| if r == 0 { Ok(()) } else { Err(last_code()) };
+    if replace {
+        // what only its owner may read stays like that
+        let mut s: stat64 = unsafe { core::mem::zeroed() };
+        if unsafe { stat64(to, &mut s) } == 0 && s.st_mode & S_IFMT == S_IFREG {
+            unsafe { chmod(from, s.st_mode & 0o777) };
+        }
+        return done(unsafe { libc::rename(from, to) });
+    }
+    // glibc has a function for this only since 2.28
+    let r = unsafe { syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) };
+    if r == 0 || !matches!(last_code() as c_int, EINVAL | ENOSYS | ENOTSUP) {
+        return done(r as c_int);
+    }
+    // a second name does the same where disks do not know that ...
+    if unsafe { link(from, to) } == 0 {
+        unsafe { unlink(from) };
+        return Ok(());
+    }
+    if last_code() == EEXIST as u32 {
+        return Err(EEXIST as u32);
+    }
+    // ... and some, like those of cameras, know neither
+    let mut s = unsafe { core::mem::zeroed() };
+    if unsafe { lstat64(to, &mut s) } == 0 { Err(EEXIST as u32) } else { done(unsafe { libc::rename(from, to) }) }
+}
+pub fn delete(name: &Name) {
+    unsafe { unlink(name.as_ptr()) };
+}
+
+/// Windows marks files that come from the internet. Linux does not.
+pub fn web_mark(_path: &Path) -> Vec<u8> {
+    Vec::new()
+}
+pub fn set_web_mark(_path: &Path, _mark: &[u8]) {}
+
+// ---- what is on the disk
+
+fn facts(m: &fs::Metadata) -> Option<Facts> {
+    let (attributes, folder) = (from_mode(m.mode())?, m.is_dir());
+    Some(Facts {
+        size: if folder { 0 } else { m.len() },
+        modified: ticks(m.mtime(), m.mtime_nsec()),
+        attributes,
+        folder,
+        go_inside: folder,
+    })
+}
+/// Of a file or folder, or of what a link leads to. If that is nothing, there is only the link.
+pub fn facts_of(path: &Path) -> Result<Facts> {
+    let leads_nowhere = |e: &std::io::Error| matches!(e.raw_os_error(), Some(ENOENT | ELOOP));
+    let there = fs::metadata(path);
+    let there = there.or_else(|e| if leads_nowhere(&e) { fs::symlink_metadata(path).map_err(|_| e) } else { Err(e) });
+    let m = there.map_err(|e| error_of(e.raw_os_error().unwrap_or(EIO) as u32, path))?;
+    facts(&m).ok_or_else(|| no_file(path))
+}
+/// What a new file would replace, with its size and time.
+pub fn in_the_way(path: &Path) -> Option<(u64, u64)> {
+    fs::symlink_metadata(path).ok().map(|m| (m.len(), ticks(m.mtime(), m.mtime_nsec())))
+}
+/// Calls f for all that is in a folder, until it returns false; also for what is there but cannot go into an archive, with the reason. An error if the folder cannot
+/// be listed, or only in part.
+pub fn list_folder(path: &Path, mut f: impl FnMut(OsString, Result<Facts>) -> bool) -> Result {
+    let failed = |e: std::io::Error| error_of(e.raw_os_error().unwrap_or(EIO) as u32, path);
+    for entry in fs::read_dir(path).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let own = || path.join(entry.file_name());
+        let facts = match entry.metadata() {
+            Ok(m) => facts(&m).ok_or_else(|| no_file(&own())),
+            Err(e) if e.kind() == ErrorKind::NotFound => continue, // it has just gone
+            Err(e) => Err(error_of(e.raw_os_error().unwrap_or(EIO) as u32, &own())),
+        };
+        if !f(entry.file_name(), facts) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::archive::attributes::{ARCHIVE, HAS_MODE};
+
+    #[test]
+    fn times() {
+        assert_eq!((ticks(0, 0), ticks(-UNTIL_1970, 700)), (116_444_736_000_000_000, 7));
+        for t in [0, 7, 116_444_736_000_000_123, 134_265_600_000_000_001] {
+            let x = time_of(t);
+            assert_eq!(ticks(x.tv_sec, x.tv_nsec), t);
+        }
+        assert_eq!(ticks(i64::MIN, 0), 0);
+        assert!(now() > 134_000_000_000_000_000);
+    }
+
+    #[test]
+    fn names_for_a_while() {
+        let of = |name: &str| temporary_name(OsStr::new(name), ".1.tmp").map(|n| n.into_string().unwrap());
+        assert_eq!(of("a.furl").unwrap(), "a.furl.1.tmp");
+        assert_eq!(of(&"ä".repeat(127)).unwrap(), "ä".repeat(124) + ".1.tmp");
+        assert_eq!(of(&"a".repeat(256)), None);
+    }
+
+    #[test]
+    fn links_modes_and_locks() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("furl-linux-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let at = |name: &str| folder.join(name);
+        fs::write(at("a"), b"12").unwrap();
+        let mode = |name: &str| fs::metadata(at(name)).unwrap().permissions().mode() & 0o777;
+        for (given, allowed) in [(HAS_MODE | 0o100750 << 16, 0o750), (READ_ONLY, 0o444), (ARCHIVE, 0o644)] {
+            fs::remove_file(at("a")).unwrap();
+            fs::write(at("a"), b"12").unwrap();
+            set_attributes(&at("a"), given);
+            assert_eq!(mode("a"), allowed & !umask_here());
+        }
+        fs::set_permissions(at("a"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(facts_of(&at("a")).unwrap().attributes, ARCHIVE | HAS_MODE | 0o100755 << 16);
+        fs::write(at("l"), b"in the way").unwrap();
+        make_link(b"a", &at("l"), Some(134_265_600_000_000_000)).unwrap();
+        let (link, mut target) = (File::open_link(&at("l")).unwrap(), [0; 9]);
+        assert_eq!((link.read_at(0, &mut target).unwrap(), target[0]), (1, b'a'));
+        assert_eq!(fs::read(at("l")).unwrap(), b"12");
+        unsafe { mkfifo(name_for(&at("pipe")).as_ptr(), 0o600) };
+        assert_eq!(File::open(&at("pipe")).err().unwrap().code, Errc::Unsupported);
+        assert_eq!(File::open(&folder).err().unwrap().code, Errc::Unsupported);
+        let mut seen = Vec::new();
+        list_folder(&folder, |name, facts| {
+            seen.push((name.into_string().unwrap(), facts.map(|f| (f.size, attributes::is_link(f.attributes))).ok()));
+            true
+        })
+        .unwrap();
+        seen.sort();
+        let expected = [("a", Some((2, false))), ("l", Some((1, true))), ("pipe", None)];
+        assert_eq!(seen, expected.map(|(name, x)| (name.to_string(), x)));
+
+        let reader = File::open(&at("a")).unwrap();
+        assert!(reader.held() && File::open(&at("a")).unwrap().held());
+        assert!(File::open_to_change(&at("a"), true).is_err());
+        let writer = File::open_to_change(&at("a"), false).unwrap();
+        assert!(File::open_to_change(&at("a"), false).is_err() && File::open(&at("a")).unwrap().held());
+        drop((reader, writer));
+        let alone = File::open_to_change(&at("a"), true).unwrap();
+        assert!(!File::open(&at("a")).unwrap().held());
+        drop(alone);
+
+        let (from, to) = (name_for(&at("a")), name_for(&at("b")));
+        fs::write(at("b"), b"b").unwrap();
+        fs::set_permissions(at("b"), fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(rename(&from, &to, false), Err(EEXIST as u32));
+        rename(&from, &to, true).unwrap();
+        assert_eq!((fs::read(at("b")).unwrap(), mode("b")), (b"12".to_vec(), 0o600));
+        assert!(in_the_way(&at("l")).is_some() && in_the_way(&at("a")).is_none(), "a link that leads nowhere");
+        assert!(facts_of(&at("l")).is_ok_and(|f| attributes::is_link(f.attributes)) && facts_of(&at("a")).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

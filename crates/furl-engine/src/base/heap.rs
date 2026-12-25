@@ -10,17 +10,13 @@
 //! `NoMemory`, as `memory::take()` does. The fuzzer finds those that forget it.
 use core::cell::Cell;
 use core::hash::{BuildHasher, Hash};
-use core::ptr::{null, null_mut};
+use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
-};
-
 use super::memory::{self, no_memory};
-use super::{Fault, Res, likely};
+use super::{Fault, Res, likely, system};
 
 /// What the threads may still need until all of them have noticed.
 const RESERVE: usize = 8 << 20;
@@ -49,7 +45,7 @@ pub fn lay_in() -> Res {
     if !short() && !RESERVED.load(Ordering::Relaxed).is_null() {
         return Ok(());
     }
-    let p: *mut u8 = unsafe { VirtualAlloc(null(), RESERVE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).cast() };
+    let (p, _) = system::big_block(RESERVE, RESERVE);
     if p.is_null() {
         return Err(Fault::NoMemory);
     }
@@ -59,7 +55,7 @@ pub fn lay_in() -> Res {
 }
 fn free_reserve(p: *mut u8) {
     if !p.is_null() {
-        unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
+        unsafe { system::give_back(p, RESERVE) };
     }
 }
 

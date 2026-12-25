@@ -1,4 +1,4 @@
-//! Anything that the library of Windows can read.
+//! Anything that libarchive can read, the library of the system.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +13,7 @@ use crate::base::heap::{self, Roomy, RoomyTable};
 use crate::base::{Fault, Res};
 use crate::{ArchiveInfo, Errc, Error, Format, StopToken, format_of};
 
-pub struct WindowsArchive {
+pub struct LibraryArchive {
     pub catalog: Catalog,
     /// Of the archive itself. What is listed can still be had.
     damage: Option<Error>,
@@ -30,6 +30,8 @@ pub struct WindowsArchive {
     twins: HashMap<u32, Vec<u32>>,
     /// Entries without content of their own, and why.
     links: HashMap<u32, Error>,
+    /// Where links lead, if they can be extracted: that is their content.
+    targets: HashMap<u32, Vec<u8>>,
     /// By item.
     links_among: Vec<bool>,
     /// By further names: the entry they are another name of.
@@ -44,7 +46,7 @@ fn link_error() -> Error {
 }
 
 /// `no_directory`: it may be a ZIP file whose directory cannot be used.
-pub fn open(path: &Path, password: &str, stop: &StopToken, no_directory: bool) -> Res<Contents<WindowsArchive>> {
+pub fn open(path: &Path, password: &str, stop: &StopToken, no_directory: bool) -> Res<Contents<LibraryArchive>> {
     let mut manner = Manner::default();
     let held = File::open(path).ok();
     loop {
@@ -70,12 +72,12 @@ fn next_of_damaged(r: &mut Reader, any: bool, damage: &mut Option<Error>) -> Res
     }
 }
 
-type Read = Result<(Listing, WindowsArchive), Manner>;
+type Read = Result<(Listing, LibraryArchive), Manner>;
 /// Another manner if it has to be read once more in that.
 fn read_list(path: &Path, password: &str, stop: &StopToken, no_directory: bool, manner: Manner) -> Res<Read> {
     let mut r = Reader::open(path, password, stop, manner)?;
     let mut info = ArchiveInfo::default();
-    let mut a = WindowsArchive {
+    let mut a = LibraryArchive {
         catalog: Catalog::default(),
         damage: None,
         path: path.to_path_buf(),
@@ -86,6 +88,7 @@ fn read_list(path: &Path, password: &str, stop: &StopToken, no_directory: bool, 
         begins: Vec::new(),
         twins: HashMap::new(),
         links: HashMap::new(),
+        targets: HashMap::new(),
         links_among: Vec::new(),
         needs: HashMap::new(),
     };
@@ -134,6 +137,11 @@ fn read_list(path: &Path, password: &str, stop: &StopToken, no_directory: bool, 
                 }
             }
             by_name.insert(tidy_name(&name, false), (entry, content));
+        } else if let Some(to) = r.link() {
+            item.size = to.len() as u64;
+            a.targets.make_room();
+            a.targets.insert(entry, to);
+            remember(None);
         } else if !r.is_file() {
             a.links.insert(entry, link_error());
             remember(None);
@@ -198,7 +206,7 @@ fn read_list(path: &Path, password: &str, stop: &StopToken, no_directory: bool, 
 }
 
 const TAR_BLOCK: usize = 512;
-impl WindowsArchive {
+impl LibraryArchive {
     fn reader(&self, stop: &StopToken) -> Res<Reader> {
         Reader::open(&self.path, &self.password, stop, self.manner)
     }
@@ -303,7 +311,7 @@ impl WindowsArchive {
         let good = |b: bool| if b { Ok(()) } else { Err(Fault::Damaged) };
         let mut r = self.reader(stop)?;
         let mut left = heap::copy_of(wanted);
-        for belongs in &self.catalog.belongs {
+        for (entry, belongs) in self.catalog.belongs.iter().enumerate() {
             good(r.next()?)?;
             let Belongs::To(i) = *belongs else { continue };
             if !core::mem::replace(&mut left[i as usize], false) {
@@ -312,7 +320,10 @@ impl WindowsArchive {
             receiver.begin(i)?;
             let size = list.item(i).size;
             let mut got = 0;
-            if size != 0 {
+            if let Some(to) = self.targets.get(&(entry as u32)) {
+                receiver.data(i, 0, to)?;
+                got = size;
+            } else if size != 0 {
                 r.content(|at, data| {
                     let end = at + data.len() as u64;
                     good(end <= size)?;
@@ -371,6 +382,12 @@ impl WindowsArchive {
             }
             left -= to.len();
             status.current(&list.item(to[0]).path);
+            if let Some(target) = self.targets.get(&entry) {
+                let data = &target[..target.len().min(limit.unwrap_or(u64::MAX) as usize)];
+                job.done((data.len() * to.len()) as u64);
+                others.put(Parcel { items: to, data: heap::copy_of(data), good: true })?;
+                continue;
+            }
             let size = self.sizes[entry as usize].min(limit.unwrap_or(u64::MAX));
             let small = size <= SMALL;
             let mut data_of_small = Vec::new();
@@ -444,7 +461,7 @@ fn tar_size(field: [u8; 12]) -> u64 {
     field.iter().filter(|b| (b'0'..=b'7').contains(b)).fold(0, |n, b| n * 8 + u64::from(b - b'0'))
 }
 
-impl Kind for WindowsArchive {
+impl Kind for LibraryArchive {
     fn sizes_are_certain(&self) -> bool {
         false
     }

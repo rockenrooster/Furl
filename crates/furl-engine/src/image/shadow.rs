@@ -14,7 +14,6 @@ use std::thread::JoinHandle;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::core::{GUID, HRESULT, w};
 
-use crate::archive::io::wide;
 use crate::base::{Fault, Res};
 use crate::{Errc, Error};
 
@@ -193,7 +192,8 @@ impl Functions {
                 check((self.create)(&mut backup))?;
                 let backup = Backup(Object(backup));
                 backup.begin()?;
-                let id = backup.copy(&wide(volume))?;
+                let name: Vec<u16> = volume.encode_utf16().chain([0]).collect();
+                let id = backup.copy(&name)?;
                 let device = backup.device(id, self.free)?;
                 Ok((backup, device))
             };

@@ -23,7 +23,7 @@ new ones. Pushing and releasing is left to the owner.
 | 5 | Snapshots: many versions of a folder in one archive | done and merged |
 | 6 | Drive images | under way, branch `snapshots` |
 | 7 | Vulkan as an experiment | done and merged: unpacking 1 GB of text 1.3 to 1.5 times as fast, 3 GB 1.7 to 1.8 times, so it stays |
-| 8 | A release for Linux (added by the owner while the others were under way) | under way, branch `packer-gaps` |
+| 8 | A release for Linux (added by the owner while the others were under way) | done and merged: engine, command line tool, tests, fuzzer and package. Never tried on a PC that runs Linux itself, only in WSL |
 
 ## Decisions
 
@@ -46,3 +46,10 @@ new ones. Pushing and releasing is left to the owner.
 
 - **A signature for the programs** would make Furl quicker for many small files. The virus scanner of Windows looks longer at files from programs that nobody has signed: 0.6 ms for each file from Furl and 0.63 from 7-Zip, 0.38 from Python and
   0.41 from Windows' own `tar.exe`, which are signed (4,498 files, one after the other). That takes a certificate, which costs money every year.
+- **What `release.ps1` publishes now:** the package for Linux as well. For that the PC needs Git for Windows in its usual place, and Rust downloads the target `x86_64-unknown-linux-gnu` once. The checks on GitHub have a second job
+  for Linux, which has never run, as nothing has been pushed.
+
+## Left out so far
+
+- **Linux:** the app; making self-extracting archives without `Furl.sfx` from the package for Windows; owners, access lists, extended attributes and hard links; the graphics card (WSL has none to try it with); Alpine, ARM, and packages for
+  distributions. In WSL packing takes 1.5 to 1.9 times as long as on Windows, zstd as well; nobody has looked closer.

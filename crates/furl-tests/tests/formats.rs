@@ -4,8 +4,10 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use furl_engine::archive::io::{CASE_MATTERS, HAS_LINKS};
 use furl_engine::*;
 use furl_tests::handmade::*;
+use furl_tests::system::{add_peculiar_files, make_sparse, odd_names, set_attributes};
 use furl_tests::*;
 
 // ---- looking at them
@@ -15,7 +17,7 @@ struct Expected<'a> {
     files: &'a Files,
     /// What `test()` says.
     sound: bool,
-    /// Links and the like.
+    /// Devices and the like, and links where there are none.
     refused: usize,
     format: Option<Format>,
     password: &'a str,
@@ -36,7 +38,7 @@ fn expect(s: &Scratch, path: &Path, e: Expected, what: &str) -> Box<dyn Archive>
     let mut count = 0;
     for (i, x) in a.entries().iter().enumerate().filter(|(_, x)| !x.is_folder()) {
         count += 1;
-        let Some(data) = e.files.get(&x.path) else { continue }; // a link, or extracting complains
+        let Some(data) = e.files.get(&shown_path(&x.path)) else { continue }; // refused, or extracting complains
         assert_eq!(x.size, data.len() as u64, "{what}: size of {}", x.path);
         let read = good(a.whole(i), &format!("{what}: read {}", x.path));
         assert!(read == *data, "{what}: read {} gives something else", x.path);
@@ -61,6 +63,14 @@ fn expect(s: &Scratch, path: &Path, e: Expected, what: &str) -> Box<dyn Archive>
     same_files(&files_in(&to), e.files, what);
     remove_all(&to).unwrap();
     a
+}
+/// What becomes of links: where there are some they are files that say where they lead, elsewhere they are refused. Returns how many are.
+fn add_links(files: &mut Files, links: &[(&str, &str)]) -> usize {
+    if !HAS_LINKS {
+        return links.len();
+    }
+    files.extend(links.iter().map(|(name, to)| (name.to_string(), to.as_bytes().to_vec())));
+    0
 }
 /// Extracts whatever can be had, and says whether there was a complaint.
 fn salvage(s: &Scratch, a: &dyn Archive) -> (Files, bool) {
@@ -176,20 +186,48 @@ fn archives_we_make() {
         assert_eq!((a.info().folders, a.info().files), (1, 0), "{}: one empty folder", k.name);
     }
 }
-fn set_attributes(path: &Path, read_only: bool, hidden: bool) {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::*;
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let read_only = if read_only { FILE_ATTRIBUTE_READONLY } else { 0 };
-    let attributes = read_only | if hidden { FILE_ATTRIBUTE_HIDDEN } else { 0 };
-    assert_ne!(unsafe { SetFileAttributesW(name.as_ptr(), attributes) }, 0);
+/// Rights, links and names that Windows does not know.
+#[test]
+fn peculiar_files() {
+    let s = Scratch::new("peculiar");
+    let (all, folder) = (s.join("all"), s.join("all/in"));
+    if !add_peculiar_files(&folder, false) {
+        return println!("there is nothing of that kind here");
+    }
+    let tree = look(&all);
+    let own = made(Format::Furl, "a.furl", true);
+    for k in KINDS.iter().chain([&own]) {
+        let kept = |t: Tree| as_kept(t, &Made { attributes: true, ..*k });
+        let archive = s.join(k.name);
+        good(make(&archive, &[folder.clone().into()], &CreateOptions::default()), k.name);
+        for what in ["new", "changed"] {
+            let what = format!("{}, {what}", k.name);
+            let a = good(open_with(&archive, ""), &what);
+            good(a.check(), &what);
+            let to = s.fresh();
+            let r = good(a.extract_all(&to), &what);
+            assert!(r.skipped.is_empty(), "{what}: {:?}", r.skipped);
+            same(&kept(tree.clone()), &kept(look(&to)), &what);
+            drop(a);
+            save(s.join("more"), "more");
+            for source in [s.join("more"), folder.join("usual")] {
+                let u = UpdateRequest { add: vec![input(source, "in/usual")], ..Default::default() };
+                good(change(&archive, &u, &CreateOptions::default()), &what);
+            }
+        }
+    }
+    // a link that somebody names leads to what is meant, if there is anything
+    let links = ["to a file", "to nothing"].map(|name| folder.join(name).into());
+    good(make(s.join("b.furl"), &links, &CreateOptions::default()), "links");
+    let to = s.fresh();
+    good(good(open_with(s.join("b.furl"), ""), "links").extract_all(&to), "links");
+    let there = look(&to);
+    assert_eq!(there["to a file"], tree["in/usual"]);
+    assert_eq!(there["to nothing"], tree["in/to nothing"]);
 }
-
 /// What is peculiar about the files that go into an archive, or about its own name.
 #[test]
 fn peculiar_sources() {
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
     let s = Scratch::new("sources");
     let count = AtomicU32::new(0);
     let file = |name: &Path, data: &str| {
@@ -198,13 +236,10 @@ fn peculiar_sources() {
         p
     };
     let named = |name: &str, data| file(Path::new(name), data);
-    let half = |surrogate: u16| {
-        let name = OsString::from_wide(&[u16::from(b'x'), surrogate, u16::from(b'y')]);
-        file(Path::new(&name), &format!("{surrogate:x}"))
-    };
     let (one, two) = (named("readme.txt", "1"), named("README.txt", "2"));
     let (new_one, new_two) = (named("readme.txt", "3"), named("readme.txt", "4"));
-    let halves = [half(0xd83d), half(0xd83e)];
+    let odd = odd_names();
+    let halves = [file(Path::new(&odd[0].0), "d83d"), file(Path::new(&odd[1].0), "d83e")];
     let docs = named("docs/a.txt", "7").parent().unwrap().to_path_buf();
     let more_docs = named("docs/a.txt", "8").parent().unwrap().to_path_buf();
     let all = CreateOptions::default();
@@ -215,11 +250,13 @@ fn peculiar_sources() {
         // different files, and one of them twice
         let r = good(make(&archive, &list(&[&one, &two, &one]), &all), &what);
         assert_eq!((r.files, r.skipped.len()), (2, 0), "{what}: count");
-        expect(&s, &archive, just(&files([("readme.txt", "1"), ("README (2).txt", "2")])), &what);
+        let second = if CASE_MATTERS { "README.txt" } else { "README (2).txt" };
+        expect(&s, &archive, just(&files([("readme.txt", "1"), (second, "2")])), &what);
         // new ones replace the old one of that name, but not one that just has the number they would get
         let u = UpdateRequest { add: list(&[&new_one, &new_two]), ..Default::default() };
         good(change(&archive, &u, &all), &format!("{what}: update"));
-        let now = files([("readme.txt", "3"), ("readme (3).txt", "4"), ("README (2).txt", "2")]);
+        let third = if CASE_MATTERS { "readme (2).txt" } else { "readme (3).txt" };
+        let now = files([("readme.txt", "3"), (third, "4"), (second, "2")]);
         expect(&s, &archive, just(&now), &format!("{what}: update"));
         // folders become one
         good(make(&archive, &list(&[&docs, &more_docs]), &all), &format!("{what}: folders"));
@@ -227,7 +264,8 @@ fn peculiar_sources() {
         // half a letter: nobody can write that in UTF-8
         let r = good(make(&archive, &list(&[&one, &halves[0], &halves[1]]), &all), &format!("{what}: half a letter"));
         assert_eq!((r.files, r.skipped.len()), (3, 0), "{what}: half a letter");
-        let now = files([("readme.txt", "1"), ("x\u{fffd}y", "d83d"), ("x\u{fffd}y (2)", "d83e")]);
+        let second = if odd[0].1 == odd[1].1 { &format!("{} (2)", odd[1].1) } else { &odd[1].1 };
+        let now = files([("readme.txt", "1"), (&odd[0].1, "d83d"), (second, "d83e")]);
         expect(&s, &archive, just(&now), &format!("{what}: half a letter"));
         // so long that nothing can be added to the name
         let folder = s.join("long");
@@ -242,7 +280,12 @@ fn peculiar_sources() {
     let only = list(&[&one]);
     fails(make(s.join("none/a.zip"), &only, &all), Errc::NotFound, "a folder that is not there");
     fails(make(s.join("n".repeat(260) + ".zip"), &only, &all), Errc::InvalidArgument, "a name that is too long");
-    fails(make(s.join("a?.zip"), &only, &all), Errc::InvalidArgument, "a name that cannot be");
+    let r = make(s.join("a?.zip"), &only, &all);
+    if cfg!(windows) {
+        fails(r, Errc::InvalidArgument, "a name that cannot be");
+    } else {
+        good(r, "a name that cannot be on Windows");
+    }
     if !quick() {
         file_of_unknown_size(&s, &one);
     }
@@ -250,15 +293,11 @@ fn peculiar_sources() {
 /// Larger than 4 GB, but the folder does not know: that was written through another name of the file.
 fn file_of_unknown_size(s: &Scratch, other: &Path) {
     use std::io::{Seek, SeekFrom, Write};
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::System::IO::DeviceIoControl;
-    use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
     let (a, b) = (s.join("unknown/a"), s.join("unknown/b"));
     save(&a, "");
     fs::hard_link(&a, &b).unwrap();
     let mut f = fs::OpenOptions::new().write(true).open(&b).unwrap();
-    let (none, mut done) = (core::ptr::null_mut(), 0);
-    unsafe { DeviceIoControl(f.as_raw_handle(), FSCTL_SET_SPARSE, none, 0, none, 0, &mut done, none.cast()) };
+    make_sparse(&f);
     f.seek(SeekFrom::Start(4300 << 20)).unwrap();
     f.write_all(b"end").unwrap();
     drop(f);
@@ -358,7 +397,8 @@ fn changing_archives_of_others() {
     let data = "content";
     save(s.join("one.txt"), data);
     let mut u = UpdateRequest { add: vec![input(s.join("one.txt"), "case")], ..Default::default() };
-    let want = files([("12_30", "1"), ("12_30 (2)", "2"), ("Case", "3"), ("case (2)", data)]);
+    let names = if cfg!(windows) { ["12_30", "12_30 (2)", "case (2)"] } else { ["12:30", "12?30", "case"] };
+    let want = files([(names[0], "1"), (names[1], "2"), ("Case", "3"), (names[2], data)]);
     let unix = |name, data, outside| Member { outside, ..member(name, data) };
     let members =
         [unix("12:30", "1", 0x81ed_8020), unix("12?30", "2", 0x81a4_8020), member("Case", "3"), member("case", "4")];
@@ -396,7 +436,8 @@ fn changing_archives_of_others() {
     good(change(&archive, &u, &CreateOptions::default()), "a TAR archive of others");
     let mut all = want;
     all.extend(files([("needed", "new"), ("hard", "old")]));
-    expect(&s, &archive, Expected { refused: 1, ..just(&all) }, "a TAR archive of others");
+    let refused = add_links(&mut all, &[("back\\slash", "..\\up")]);
+    expect(&s, &archive, Expected { refused, ..just(&all) }, "a TAR archive of others");
     let before = load(&archive);
     assert!(before.starts_with(&[&for_all[..], &kept].concat()), "a TAR archive of others is not the same");
     let mut gone = UpdateRequest { remove: vec!["needed".into()], ..Default::default() };
@@ -544,7 +585,9 @@ fn zip_files_with_peculiarities() {
     let dir = Member { outside: 0x10, ..member("dir", "") };
     let (unix, link) = (of_unix("unix", "", 0o040755), of_unix("link", "target", 0o120777));
     save(&p, zip(&[dir, unix, link, of_unix("file", "x", 0o100644)]));
-    let a = expect(&s, &p, Expected { refused: 1, ..just(&files([("file", "x")])) }, "folders and links");
+    let mut want = files([("file", "x")]);
+    let refused = add_links(&mut want, &[("link", "target")]);
+    let a = expect(&s, &p, Expected { refused, ..just(&want) }, "folders and links");
     assert_eq!(a.info().folders, 2, "folders without a slash");
     drop(a);
     // the two places that tell about a file contradict each other
@@ -672,7 +715,10 @@ fn hostile_names() {
         ("gap_/x", "gap_/x (2)"),
     ];
     let mut names: Vec<(&str, String)> = cases.iter().enumerate().map(|(i, c)| (c.0, i.to_string())).collect();
-    let mut want: Files = cases.iter().enumerate().map(|(i, c)| (c.1.into(), i.to_string().into())).collect();
+    // elsewhere only what leads out of the folder gets another name, or what is in the way of a folder
+    let changes = |name: &str| cfg!(windows) || name == "both" || name.split('/').any(|x| matches!(x, "" | "." | ".."));
+    let after = |c: &(&str, &str)| if changes(c.0) { c.1 } else { c.0 }.to_string();
+    let mut want: Files = cases.iter().enumerate().map(|(i, c)| (after(c), i.to_string().into())).collect();
     // the last one with the very same name counts
     names.push(("twice/file", "last".into()));
     want.insert("twice/file".into(), "last".into());
@@ -701,7 +747,11 @@ fn hostile_names() {
     let want = files([("a/b.txt", "1"), ("__/up.txt", "2")]);
     expect(&s, &s.join("b.zip"), just(&want), "backslashes in ZIP");
     save(s.join("b.tar"), tar(&[entry("a\\b.txt", "1"), entry("..\\up.txt", "2")]));
-    let want = files([("a_b.txt", "1"), (".._up.txt", "2")]);
+    let want = files(if cfg!(windows) {
+        [("a_b.txt", "1"), (".._up.txt", "2")]
+    } else {
+        [("a\\b.txt", "1"), ("..\\up.txt", "2")]
+    });
     expect(&s, &s.join("b.tar"), just(&want), "backslashes in TAR");
     // A short name can stand for thousands of folders. Their paths together would take gigabytes.
     let deep: Vec<Member> = (0..40).map(|i| member(i.to_string() + &"/a".repeat(15_000), "1")).collect();
@@ -732,7 +782,8 @@ fn names_that_are_taken() {
         let a = good(open_with(s.join(name), ""), name);
         let r = good(a.extract(&[], &to, &options, NO_PROGRESS, &never()), name);
         assert!(r.skipped.is_empty(), "{name}: {:?}", r.skipped);
-        let want = [("a.txt", "0"), ("a (3).txt", "1"), ("a (2).txt", "2"), ("B_", "2"), ("b_ (2)", "1")];
+        let last = if cfg!(windows) { "b_ (2)" } else { "b." };
+        let want = [("a.txt", "0"), ("a (3).txt", "1"), ("a (2).txt", "2"), ("B_", "2"), (last, "1")];
         same_files(&files_in(&to), &files(want), name);
     }
 }
@@ -764,7 +815,8 @@ fn tar_archives() {
     let mut want =
         files([("notes.txt", "newer"), ("ü.txt", "3"), (&long_name, "4"), (&(long_name.clone() + "2"), "5")]);
     want.extend(files([("folder/large.txt", &large), ("folder/again.txt", &large)]));
-    expect(&s, &p, Expected { refused: 2, ..of(&want, Format::Tar) }, "TAR");
+    let refused = 1 + add_links(&mut want, &[("soft", "notes.txt")]);
+    expect(&s, &p, Expected { refused, ..of(&want, Format::Tar) }, "TAR");
     // stretches of zeros that are left out, one of them at the end
     let place = |v: u32| format!("{v:011o}\0").into_bytes();
     let map = [place(1000), place(5), place(90_000), place(0), vec![0; 49], place(90_000)].concat();

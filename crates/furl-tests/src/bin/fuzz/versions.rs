@@ -15,11 +15,11 @@ use furl_engine::base::hash::hash_leaf;
 use furl_engine::base::memory;
 use furl_engine::*;
 use furl_tests::{Content, Kind, Quietly, Rng, SmallGroups, inputs_in, open_with, save};
-use windows_sys::Win32::System::Memory::FILE_MAP_READ;
 
 use crate::damage::{odd_number, spoil_bytes};
 use crate::desk::{Desk, Expected, Unmapped};
 use crate::faults::{self, Fault, Op};
+use crate::system::READ;
 use crate::watch::{
     begin_case, begin_story, check, clear, count, end_case, full, judge, note, options, print_tally, run_cases, story,
 };
@@ -269,7 +269,7 @@ fn attempts(
     print_tally();
 }
 pub fn failing_system(desk: &Desk, rng: &mut Rng) {
-    let begin = |which: Option<i64>, _| faults::begin(FILE_MAP_READ, which.map_or(Fault::None, Fault::Call));
+    let begin = |which: Option<i64>, _| faults::begin(READ, which.map_or(Fault::None, Fault::Call));
     let end = || {
         let seen = faults::end();
         (seen.calls, seen.failed.to_string())

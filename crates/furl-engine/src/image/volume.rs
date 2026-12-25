@@ -1,46 +1,12 @@
-//! What images are read from: files with the contents of a disk, and volumes themselves.
+//! Volumes themselves, or shadow copies of them.
 use std::path::{Path, PathBuf};
 
 use super::ntfs::Ntfs;
 use super::{Disk, behind_the_end};
-use crate::Result;
 use crate::archive::io::File;
 use crate::base::Res;
 use crate::base::heap;
-
-/// A file with the contents of a disk or a volume, byte by byte.
-pub struct Plain {
-    file: File,
-    size: u64,
-    /// The stretches for which something is stored. None: nobody can tell.
-    stored: Option<Vec<(u64, u64)>>,
-}
-impl Plain {
-    pub fn new(file: File) -> Res<Self> {
-        let (size, stored) = (file.size()?, file.stored());
-        Ok(Self { file, size, stored })
-    }
-}
-impl Disk for Plain {
-    fn size(&self) -> u64 {
-        self.size
-    }
-    fn sector(&self) -> u32 {
-        0
-    }
-    fn read(&self, at: u64, to: &mut [u8]) -> Result {
-        // other threads read other parts of it
-        if self.file.read(at, to, true)? == to.len() { Ok(()) } else { Err(behind_the_end(self.path())) }
-    }
-    fn is_empty(&self, at: u64, size: u64) -> bool {
-        let Some(stored) = &self.stored else { return false };
-        let next = stored.partition_point(|x| x.0 + x.1 <= at);
-        stored.get(next).is_none_or(|x| x.0 >= at + size)
-    }
-    fn path(&self) -> &Path {
-        self.file.path()
-    }
-}
+use crate::{Error, Result};
 
 /// A volume, or a shadow copy of one. Can only be read in whole sectors, so there is always an `Aligned` around it.
 ///
@@ -55,7 +21,7 @@ pub struct Device {
 impl Device {
     /// `device`: its own name; `path`: that of the drive.
     pub fn open(device: &Path, path: &Path) -> Res<Self> {
-        let file = File::open(device).map_err(|e| crate::Error { path: path.to_path_buf(), ..e })?;
+        let file = File::open(device).map_err(|e| Error { path: path.to_path_buf(), ..e })?;
         // Its last sector lies behind what its file system calls the end.
         file.allow_all_of_volume();
         let (size, sector) = file.size_of_volume().or_else(|e| {
@@ -63,7 +29,7 @@ impl Device {
             let mut boot = [0; 4096];
             let there = file.read_at(0, &mut boot).is_ok_and(|n| n == boot.len()) && Ntfs::is_one(&boot);
             let known = there.then(|| Ntfs::sector_and_size(&boot).ok()).flatten();
-            known.map(|(sector, size)| (size, sector as u32)).ok_or(crate::Error { path: path.to_path_buf(), ..e })
+            known.map(|(sector, size)| (size, sector as u32)).ok_or(Error { path: path.to_path_buf(), ..e })
         })?;
         Ok(Self { file, size, sector, path: path.to_path_buf() })
     }
@@ -76,7 +42,7 @@ impl Disk for Device {
         self.sector
     }
     fn read(&self, at: u64, to: &mut [u8]) -> Result {
-        let there = self.file.read_at(at, to).map_err(|e| crate::Error { path: self.path.clone(), ..e })?;
+        let there = self.file.read_at(at, to).map_err(|e| Error { path: self.path.clone(), ..e })?;
         if there == to.len() {
             return Ok(());
         }

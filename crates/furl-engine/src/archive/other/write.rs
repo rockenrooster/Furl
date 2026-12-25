@@ -1,25 +1,26 @@
 //! Creating and changing archives of other kinds.
+use core::ffi::c_long;
 use core::sync::atomic::Ordering;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use windows_sys::Win32::Storage::FileSystem::*;
-
 use super::catalog::Belongs;
-use super::library::{FILE, FOLDER, OK};
-use super::pack::{Filter, Method, ParallelPacker, Written as LibraryArchive};
+use super::library::{FILE, FOLDER, LINK, OK};
+use super::pack::{Method, ParallelPacker, Written as LibraryArchive, Zstd};
 use super::reader::password_strings;
 use super::seven_zip_writer::SevenZipWriter;
 use super::zip::{ZipDirectory, crc32};
 use super::zip_writer::ZipWriter;
 use super::{Receiver, open};
+use crate::archive::attributes::{self, ARCHIVE, HAS_MODE, HIDDEN, READ_ONLY, SYSTEM, is_link, mode_of};
 use crate::archive::contents::Listing;
 use crate::archive::create::Going;
 use crate::archive::io::{self, File, Found, NewFile};
 use crate::archive::progress::Status;
 use crate::base::heap::{self, Roomy, RoomyTable};
 use crate::base::pool::{Pool, Priority, lock};
+use crate::base::system::{Mode, to_wide};
 use crate::base::{Fault, Res};
 use crate::{CreateOptions, Errc, Error, Format, Level, Phase, Skipped, StopToken};
 
@@ -42,11 +43,13 @@ pub trait Writer: Send {
     fn finish(&mut self) -> Res<u64>;
 }
 
-/// ZIP archives with a password and TAR archives, written by the library of Windows. What makes TAR archives smaller is done
+/// ZIP archives with a password and TAR archives, written by the system's library. What makes TAR archives smaller is done
 /// here where the library has only one thread for it.
 struct LibraryWriter<'a> {
     w: LibraryArchive,
     rest: Rest<'a>,
+    /// Where the current entry leads, if it is a link: its header waits for that.
+    link: Option<Vec<u8>>,
 }
 /// What becomes of what the library writes.
 struct Rest<'a> {
@@ -54,7 +57,7 @@ struct Rest<'a> {
     status: &'a Status,
     stop: &'a StopToken,
     at: u64,
-    zstd: Option<Filter>,
+    zstd: Option<Zstd>,
     packer: Option<ParallelPacker<'a>>,
     /// Bytes of files so far.
     content: u64,
@@ -133,7 +136,7 @@ impl<'a> LibraryWriter<'a> {
             if !w.set("zip:encryption=aes256")
                 || unsafe { (lib.write_set_passphrase)(a, password.as_ptr().cast()) } != OK
             {
-                let detail = "This version of Windows cannot encrypt ZIP archives.";
+                let detail = "The library of this system cannot encrypt ZIP archives.";
                 return Err(Error::new(Errc::Unsupported, detail, "").into());
             }
         } else {
@@ -147,7 +150,7 @@ impl<'a> LibraryWriter<'a> {
             };
             if format == Format::TarZst {
                 let options = format!("zstd:compression-level={},zstd:threads={}", level(3, 9, 17), pool.size());
-                zstd = Some(Filter::new(lib.write_add_filter_zstd, &options)?);
+                zstd = Some(Zstd::new(&options)?);
             }
             packer = method.map(|method| ParallelPacker::new(method, options.level, pool, status, stop));
             gzip = format == Format::TarGz;
@@ -159,7 +162,7 @@ impl<'a> LibraryWriter<'a> {
             rest.sink()(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 11])?;
         }
         w.open(1 << 20)?;
-        Ok(Self { w, rest })
+        Ok(Self { w, rest, link: None })
     }
     /// A piece of a TAR archive as it is, before anything else.
     fn copy(&mut self, data: &[u8]) -> Res {
@@ -169,48 +172,66 @@ impl<'a> LibraryWriter<'a> {
 }
 impl Writer for LibraryWriter<'_> {
     fn begin(&mut self, new: &New) -> Res {
-        let Self { w, rest } = self;
-        let lib = w.lib;
+        let lib = self.w.lib;
         unsafe {
-            (lib.entry_free)(w.entry);
-            w.entry = (lib.entry_new)();
-            if w.entry.is_null() {
+            (lib.entry_free)(self.w.entry);
+            self.w.entry = (lib.entry_new)();
+            if self.w.entry.is_null() {
                 return Err(Fault::NoMemory);
             }
-            let e = w.entry;
+            let e = self.w.entry;
             let name = if new.folder { format!("{}/", new.name) } else { new.name.into() };
-            (lib.entry_copy_pathname_w)(e, io::wide(name).as_ptr());
+            (lib.entry_copy_pathname_w)(e, to_wide(&name).as_ptr());
             (lib.entry_set_filetype)(e, if new.folder { FOLDER } else { FILE });
-            let read_only = new.attributes & FILE_ATTRIBUTE_READONLY != 0;
-            let mode = match (new.folder, read_only) {
+            let mode = mode_of(new.attributes).unwrap_or(match (new.folder, new.attributes & READ_ONLY != 0) {
                 (true, _) => 0o755,
                 (_, true) => 0o444,
                 _ => 0o644,
-            };
-            (lib.entry_set_perm)(e, mode);
+            });
+            (lib.entry_set_perm)(e, (mode & 0o7777) as Mode);
             (lib.entry_set_size)(e, if new.folder { 0 } else { new.size as i64 });
             const UNTIL_1970: i64 = 11_644_473_600; // seconds since 1601
             if new.modified != 0 {
                 let (seconds, parts) = ((new.modified / 10_000_000) as i64, new.modified % 10_000_000);
-                (lib.entry_set_mtime)(e, seconds - UNTIL_1970, parts as i32 * 100);
+                (lib.entry_set_mtime)(e, seconds - UNTIL_1970, parts as c_long * 100);
             }
-            const KEEP: u32 = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
-            (lib.entry_set_fflags)(e, new.attributes & KEEP, 0);
+            if !io::HAS_MODES {
+                (lib.entry_set_fflags)(e, (new.attributes & (READ_ONLY | HIDDEN | SYSTEM)).into(), 0);
+            }
         }
+        if is_link(new.attributes) {
+            self.link = Some(Vec::new());
+            return Ok(());
+        }
+        let Self { w, rest, .. } = self;
         w.begin(&mut |data| rest.arrived(data))
     }
     fn put(&mut self, data: &[u8]) -> Res {
-        let Self { w, rest } = self;
+        let Self { w, rest, link } = self;
         rest.came(data.len());
+        if let Some(to) = link {
+            to.add_all(data);
+            return Ok(());
+        }
         let stop = rest.stop;
         w.put(data, stop, &mut |data| rest.arrived(data))
     }
     fn end(&mut self) -> Res {
-        let Self { w, rest } = self;
+        let Self { w, rest, link } = self;
+        if let Some(to) = link.take() {
+            // where it leads stands in the header
+            let to = to_wide(&String::from_utf8_lossy(&to));
+            unsafe {
+                (w.lib.entry_set_filetype)(w.entry, LINK);
+                (w.lib.entry_set_size)(w.entry, 0);
+                (w.lib.entry_copy_symlink_w)(w.entry, to.as_ptr());
+            }
+            w.begin(&mut |data| rest.arrived(data))?;
+        }
         w.end(&mut |data| rest.arrived(data))
     }
     fn finish(&mut self) -> Res<u64> {
-        let Self { w, rest } = self;
+        let Self { w, rest, .. } = self;
         w.finish(&mut |data| rest.arrived(data))?;
         rest.finish()
     }
@@ -223,11 +244,10 @@ fn add_files(out: &mut dyn Writer, found: &[Found], task: &Task) -> Res {
     const AHEAD: u64 = 64 << 20;
     const STEP: usize = 1 << 20;
     // others mean something else in archives
-    const KEEP: u32 = FILE_ATTRIBUTE_READONLY
-        | FILE_ATTRIBUTE_HIDDEN
-        | FILE_ATTRIBUTE_SYSTEM
-        | FILE_ATTRIBUTE_DIRECTORY
-        | FILE_ATTRIBUTE_ARCHIVE;
+    let kept = |a: u32| {
+        let mode = mode_of(a).map_or(0, |mode| HAS_MODE | mode << 16);
+        a & (READ_ONLY | HIDDEN | SYSTEM | attributes::FOLDER | ARCHIVE) | mode
+    };
     let Task { status, stop, .. } = *task;
     let leave_out = |f: &Found, reason: Error| {
         lock(&task.skipped).add(Skipped { path: f.source.clone(), reason });
@@ -258,7 +278,7 @@ fn add_files(out: &mut dyn Writer, found: &[Found], task: &Task) -> Res {
             }
             let read = || {
                 let mut data = heap::filled(0, f.size as usize + 1);
-                let n = File::open(&f.source)?.read_at(0, &mut data)?;
+                let n = f.open()?.read_at(0, &mut data)?;
                 data.truncate(n);
                 Ok(data)
             };
@@ -267,8 +287,9 @@ fn add_files(out: &mut dyn Writer, found: &[Found], task: &Task) -> Res {
         })?;
         for (f, ahead) in some.iter().zip(ahead) {
             check()?;
-            let (name, modified, attributes) = (&f.name[..], f.modified, f.attributes & KEEP);
-            let new = |size| New { name, folder: f.folder, size, modified, attributes };
+            let name = io::name_for_others(&f.name, !matches!(task.format, Format::Zip | Format::SevenZip));
+            let (modified, attributes) = (f.modified, kept(f.attributes));
+            let new = |size| New { name: &name, folder: f.folder, size, modified, attributes };
             let data = match ahead {
                 Some(Err(e)) => {
                     leave_out(f, e);
@@ -286,7 +307,7 @@ fn add_files(out: &mut dyn Writer, found: &[Found], task: &Task) -> Res {
                 out.put(&data)?;
             } else {
                 // nobody else may change it while it is read: its size stands in front of its content
-                let opened = File::open_still(&f.source).or_else(|_| File::open(&f.source));
+                let opened = File::open_still(&f.source).or_else(|_| f.open());
                 let (file, size) = match opened.and_then(|f| f.size().map(|size| (f, size))) {
                     Ok(x) => x,
                     Err(e) => {

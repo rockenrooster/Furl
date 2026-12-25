@@ -1,8 +1,7 @@
 //! Archives in pieces: they can be taken apart, changed at will, and put together again with checksums that are right for
 //! whatever they say.
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::os::windows::fs::OpenOptionsExt;
+use std::fs;
 
 use furl_engine::archive::container::{Container, HEADER_SIZE, Header, INDEX_CONTEXT, cipher_context, stored_size};
 use furl_engine::archive::crypto::Cipher;
@@ -18,6 +17,7 @@ use furl_engine::codec::{bwt, lz, quick, runs};
 use furl_engine::{CreateOptions, Input, Level, StopToken};
 use furl_tests::{Rng, make};
 
+use crate::system::lock;
 use crate::watch::{begin_story, clear, die, literal, options, save_file};
 
 pub type Bytes = Vec<u8>;
@@ -317,11 +317,6 @@ impl NewFile {
         Self { name: name.into(), data, locked: false }
     }
 }
-/// So that nobody else can open the file.
-pub fn lock(path: &std::path::Path) -> File {
-    File::options().read(true).share_mode(0).open(path).unwrap()
-}
-
 pub fn make_base(name: &'static str, files: &[NewFile], level: Level, password: &str) -> Base {
     begin_story(&format!("making the archive \"{name}\""));
     let folder = literal(&options().folder);

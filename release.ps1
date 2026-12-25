@@ -1,5 +1,5 @@
 # Makes a release of the commit that is checked out: builds it in a folder of its own on the system drive, runs the quick
-# tests, packs ZIP file and installer, and signs the installer's update manifest with the key in keys\. Run from PowerShell 7.
+# tests, packs ZIP file, installer and the package for Linux, and signs the installer's update manifest with the key in keys\. Run from PowerShell 7.
 #
 #   .\release.ps1              everything into dist\, nothing is published
 #   .\release.ps1 -Publish     the same, then the tag v<version>, a push, and the release on GitHub
@@ -66,11 +66,12 @@ try {
         if (git ls-remote --tags origin "refs/tags/$tag") { throw "GitHub has a tag $tag already." }
     }
 
-    $names = 'Furl-Setup.exe', "Furl-$version.zip"
+    $names = 'Furl-Setup.exe', "Furl-$version.zip", "furl-$version-linux-x64.tar.gz"
     if (!$NotBuilt) {
         $work = Join-Path ([IO.Path]::GetTempPath()) "furl-release-$PID"
         New-Item -ItemType Directory $work | Out-Null
         $target, $env:CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR, $null # build.ps1 looks for the programs in the folder
+        $env:SOURCE_DATE_EPOCH = git log -1 --format=%ct # what the files for Linux are dated, as nobody can ask Git there
         try {
             Run git archive --format=zip -o "$work.zip" HEAD
             Expand-Archive "$work.zip" $work
@@ -83,12 +84,14 @@ try {
                 Write-Host "$(($passed | Measure-Object -Sum).Sum) tests passed."
                 .\build.ps1
                 if (!(Test-Path dist\Furl-Setup.exe)) { throw 'There is no installer.' }
+                if (!(Test-Path "dist\furl-$version-linux-x64.tar.gz")) { throw 'There is no package for Linux.' }
             } finally { Pop-Location }
             New-Item -ItemType Directory -Force $dist | Out-Null
             foreach ($name in $names) { Copy-Item (Join-Path $work "dist\$name") $dist -Force }
             Copy-Item (Join-Path $work "dist\Furl-$version") $dist -Recurse -Force
         } finally {
             $env:CARGO_TARGET_DIR = $target
+            $env:SOURCE_DATE_EPOCH = $null
             Remove-Item "$work.zip" -ErrorAction SilentlyContinue
             Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -103,7 +106,8 @@ try {
     $assets = ($names + 'Furl-Setup.exe.manifest.json', 'Furl-Setup.exe.manifest.sig', 'SHA256SUMS.txt') | ForEach-Object { Join-Path $dist $_ }
     $text = Join-Path $dist 'notes.md'
     $notes += "`n`n**Install:** download ``Furl-Setup.exe`` and start it. It installs Furl for everybody who uses the PC, so Windows asks for administrator rights. Furl can update itself afterwards. Windows may warn because the program is not signed with a bought certificate.`n`n" +
-        "**Without installing:** unpack ``Furl-$version.zip`` anywhere and start ``FurlApp.exe``."
+        "**Without installing:** unpack ``Furl-$version.zip`` anywhere and start ``FurlApp.exe``.`n`n" +
+        "**Linux** (the command line tool, for x86-64): unpack ``furl-$version-linux-x64.tar.gz`` and start ``./furl``. ``SHA256SUMS.txt`` has the checksums."
     [IO.File]::WriteAllText($text, $notes)
     Run git push origin HEAD
     Run git tag $tag

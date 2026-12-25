@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use furl_engine::base::Buffer;
-use furl_engine::card::{self, Helper, LIMITS, Program, has_failed, vulkan};
+use furl_engine::card::{self, Helper, LIMITS, Open, Program, has_failed};
 use furl_engine::codec::bwt;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,7 +44,7 @@ impl Pretended {
         }
         has_failed();
         DONE.store(0, Relaxed);
-        card::pretend(Some(if how.is_some() { Self::open } else { vulkan::open }), program);
+        card::pretend(how.map(|_| Self::open as Open).or_else(card::real), program);
         Card(before)
     }
     /// How many this one has done.

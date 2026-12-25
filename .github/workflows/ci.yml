@@ -1,7 +1,7 @@
 name: CI
 
-# Builds everything and runs the short tests, the fuzzer and the lints. Releases are made by release.ps1 on the PC that has the
-# signing key.
+# Builds everything and runs the short tests, the fuzzer and the lints, on Windows and on Linux. Releases are made by release.ps1 on the PC that has
+# the signing key.
 on:
   push:
     branches: [main]
@@ -60,3 +60,37 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           cargo clippy --locked -p furl-app --all-targets --features extractor -- -D warnings
           if ($LASTEXITCODE) { exit 1 }
+
+  # Everything but the app, which is for Windows only.
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # pinned to the commit of its major tag
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component clippy --target x86_64-unknown-linux-gnu
+
+      # Furl opens the archives of others with them.
+      - name: Install libarchive and 7-Zip
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libarchive13t64 7zip
+
+      - name: Tests
+        run: cargo test --locked --profile quick -p furl-engine -p furl-cli -p furl-tests
+
+      - name: Fuzzer
+        run: cargo --locked fuzz --quick
+
+      - name: Lints
+        run: cargo clippy --locked -p furl-engine -p furl-cli -p furl-tests --all-targets --features furl-tests/fuzz -- -D warnings
+
+      # What people get. It is not kept.
+      - name: Package
+        run: ./build-linux.sh

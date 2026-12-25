@@ -7,10 +7,7 @@ use furl_engine::base::agenda::{Agenda, Team};
 use furl_engine::base::memory::{self, Arena};
 use furl_engine::base::per_thread::PerThread;
 use furl_engine::base::pool::{Pool, Priority};
-use furl_engine::base::{Buffer, Fault, Res};
-use furl_engine::card::Helper;
-use furl_engine::card::vulkan::{Card, undo};
-use furl_engine::codec::bwt::{self, MAX_BLOCK, MAX_LANES};
+use furl_engine::base::{Fault, Res};
 use furl_tests::*;
 
 #[derive(Default)]
@@ -231,8 +228,13 @@ fn views_of_a_file() {
 }
 
 /// What the graphics card makes of sorted blocks, if there is one that can do it, both with votes of 64 and of 32.
+#[cfg(windows)]
 #[test]
 fn blocks_from_the_card() {
+    use furl_engine::base::Buffer;
+    use furl_engine::card::Helper;
+    use furl_engine::card::vulkan::{Card, undo};
+    use furl_engine::codec::bwt::{self, MAX_BLOCK, MAX_LANES};
     let (mut rng, mut content, mut space) = (Rng::new("card"), Content::new("card"), bwt::Workspace::default());
     for size in [64, 32] {
         let Some(card) = Card::open(Some(size)).filter(|card| card.grow()) else {

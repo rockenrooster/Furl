@@ -1,79 +1,43 @@
-//! Files and folders through the Win32 API: positional reads and writes from many threads, long paths, times.
-mod mapping;
+//! Files and folders: positional reads and writes from many threads, files as memory, names and times. What is special about a system is in a
+//! folder of its own, with the same functions for all of them.
+#[cfg(target_os = "linux")]
+mod linux;
 mod names;
 mod scan;
+#[cfg(windows)]
+mod windows;
 
-use core::ffi::c_void;
-use core::ptr::{from_ref, null, null_mut};
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 
-use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Storage::FileSystem::*;
-use windows_sys::Win32::System::IO::{DeviceIoControl, GetOverlappedResult, OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0};
-use windows_sys::Win32::System::Ioctl::{
-    DISK_GEOMETRY, FILE_ALLOCATED_RANGE_BUFFER, FSCTL_ALLOW_EXTENDED_DASD_IO, FSCTL_QUERY_ALLOCATED_RANGES,
-    GET_LENGTH_INFORMATION, IOCTL_DISK_GET_DRIVE_GEOMETRY, IOCTL_DISK_GET_LENGTH_INFO,
-};
-use windows_sys::Win32::System::SystemInformation::GetTickCount;
-use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcessId, Sleep};
+#[cfg(target_os = "linux")]
+use linux as system;
+#[cfg(windows)]
+use windows as system;
 
-pub use mapping::{Mapping, View, load_soon, never_map, part_size, set_part_size};
-pub use names::{lower, lower_wide, native, numbered, wide, wildcard_match};
-pub use scan::{Found, now, refresh_size, scan, size_and_time};
+pub use names::{lower, lower_wide, numbered, wildcard_match};
+pub use scan::{Found, refresh_size, scan};
+pub use system::*;
 
 use crate::base::Sent;
 use crate::base::heap;
 use crate::base::pool::{lock, wait};
 use crate::{Errc, Error, Result, numbered_archive};
 
-fn classify(e: u32) -> Errc {
-    match e {
-        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_NAME | ERROR_BAD_NETPATH | ERROR_BAD_NET_NAME => {
-            Errc::NotFound
-        }
-        ERROR_ACCESS_DENIED
-        | ERROR_SHARING_VIOLATION
-        | ERROR_LOCK_VIOLATION
-        | ERROR_WRITE_PROTECT
-        | ERROR_VIRUS_INFECTED => Errc::AccessDenied,
-        ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS => Errc::AlreadyExists,
-        ERROR_DISK_FULL | ERROR_HANDLE_DISK_FULL | ERROR_DISK_QUOTA_EXCEEDED => Errc::DiskFull,
-        ERROR_NOT_ENOUGH_MEMORY | ERROR_OUTOFMEMORY | ERROR_COMMITMENT_LIMIT => Errc::OutOfMemory,
-        _ => Errc::Io,
-    }
-}
+/// `os_code`: as the system counts them.
 pub fn error_of(os_code: u32, path: &Path) -> Error {
     Error { code: classify(os_code), path: path.to_path_buf(), os_code, ..Default::default() }
 }
-/// What went wrong in the last call of a Windows function by this thread.
-pub fn last_error(path: &Path) -> Error {
-    error_of(unsafe { GetLastError() }, path)
-}
-fn filetime(t: u64) -> FILETIME {
-    FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 }
-}
-fn ticks(t: FILETIME) -> u64 {
-    u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)
-}
-/// Where to read or write.
-fn at(offset: u64, event: HANDLE) -> OVERLAPPED {
-    let place = OVERLAPPED_0_0 { Offset: offset as u32, OffsetHigh: (offset >> 32) as u32 };
-    OVERLAPPED { Anonymous: OVERLAPPED_0 { Anonymous: place }, hEvent: event, ..Default::default() }
-}
-/// Most bytes for one call.
-const MOST: usize = 1 << 30;
 
 /// Something that is read like a file, although nobody has written one.
 pub trait MadeUp: Send + Sync {
     fn size(&self) -> u64;
-    /// Returns fewer bytes only at the end. Whoever asks twice has to get the same.
+    /// Returns fewer bytes only at the end. Whoever asks twice has to get the same, if it `is_still`.
     fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize>;
+    /// Nobody can change what it is made of.
+    fn is_still(&self) -> bool;
 }
 impl core::fmt::Debug for dyn MadeUp {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
@@ -81,130 +45,40 @@ impl core::fmt::Debug for dyn MadeUp {
     }
 }
 
-pub struct File {
-    /// None if it is made up.
-    handle: core::result::Result<OwnedHandle, Arc<dyn MadeUp>>,
-    path: PathBuf,
-    /// A second handle through which several threads can read at the same time, opened when the first one asks.
-    together: OnceLock<Option<OwnedHandle>>,
+static NEVER_MAP: AtomicBool = AtomicBool::new(false);
+/// Files are only mapped into memory on disks whose file system is known to do that well. This treats all disks as if they had another one, for
+/// tests.
+pub fn never_map(never: bool) {
+    NEVER_MAP.store(never, Ordering::Relaxed);
 }
+static PART_SIZE: AtomicU64 = AtomicU64::new(16 << 20);
+/// Big files that are being made are mapped in parts of so many bytes: 16 MB unless a test wants something else, always a
+/// multiple of `HASH_LEAF`.
+pub fn part_size() -> u64 {
+    PART_SIZE.load(Ordering::Relaxed)
+}
+/// Not to be changed while anything is extracted.
+pub fn set_part_size(bytes: u64) {
+    PART_SIZE.store(bytes, Ordering::Relaxed);
+}
+
+/// Below this a plain read is quicker than setting up a mapping.
+const MAP_FROM: u64 = 256 * 1024;
+
 impl File {
-    const ALL: FILE_SHARE_MODE = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-
-    /// Null if it does not work.
-    fn open_handle(name: &[u16], access: u32, share: u32, how: u32, flags: u32) -> Option<OwnedHandle> {
-        debug_assert_eq!(name.last(), Some(&0));
-        let h = unsafe { CreateFileW(name.as_ptr(), access, share, null(), how, flags, null_mut()) };
-        if h == INVALID_HANDLE_VALUE { None } else { Some(unsafe { OwnedHandle::from_raw_handle(h) }) }
-    }
-    pub fn open(path: &Path) -> Result<Self> {
-        Self::open_shared(path, Self::ALL)
-    }
-    /// Nobody else can change the file while it is open; fails if somebody could at the moment.
-    pub fn open_still(path: &Path) -> Result<Self> {
-        Self::open_shared(path, FILE_SHARE_READ | FILE_SHARE_DELETE)
-    }
-    /// To write to a file that is there. As long as it is open others can only read it, and nobody can open it like this if somebody else
-    /// has done so already. With `alone` nobody may even be reading it.
-    pub fn open_to_change(path: &Path, alone: bool) -> Result<Self> {
-        let (access, share) = (GENERIC_READ | GENERIC_WRITE, if alone { 0 } else { FILE_SHARE_READ });
-        let h = Self::open_handle(&native(path), access, share, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
-        let handle = Ok(h.ok_or_else(|| last_error(path))?);
-        Ok(Self { handle, path: path.to_path_buf(), together: OnceLock::new() })
-    }
-    /// `path`: what messages call it.
-    pub fn made_up(made: Arc<dyn MadeUp>, path: &Path) -> Self {
-        Self { handle: Err(made), path: path.to_path_buf(), together: OnceLock::new() }
-    }
-    fn open_shared(path: &Path, share: u32) -> Result<Self> {
-        let h = Self::open_handle(&native(path), GENERIC_READ, share, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN);
-        let handle = Ok(h.ok_or_else(|| last_error(path))?);
-        Ok(Self { handle, path: path.to_path_buf(), together: OnceLock::new() })
-    }
-    /// Fails with `Errc::AlreadyExists` unless `replace`.
-    pub fn create(path: &Path, replace: bool) -> Result<Self> {
-        let name = native(path);
-        // all that needs memory comes first: a file that has just been made must not stay behind when there is none left
-        let (path, together) = (path.to_path_buf(), OnceLock::new());
-        let access = GENERIC_READ | GENERIC_WRITE | DELETE;
-        let make = || Self::open_handle(&name, access, FILE_SHARE_READ, CREATE_NEW, FILE_ATTRIBUTE_NORMAL);
-        let mut handle = make();
-        if handle.is_none() && replace && unsafe { GetLastError() } == ERROR_FILE_EXISTS {
-            // The old file goes as a whole instead of being overwritten: it may be a link, or have other names elsewhere.
-            unsafe {
-                let old = GetFileAttributesW(name.as_ptr());
-                if old != INVALID_FILE_ATTRIBUTES
-                    && old & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY) == FILE_ATTRIBUTE_READONLY
-                {
-                    SetFileAttributesW(name.as_ptr(), FILE_ATTRIBUTE_NORMAL);
-                }
-                if DeleteFileW(name.as_ptr()) == 0 {
-                    return Err(last_error(&path));
-                }
-            }
-            handle = make();
-        }
-        match handle {
-            Some(handle) => Ok(Self { handle: Ok(handle), path, together }),
-            None => Err(last_error(&path)),
-        }
-    }
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-    /// Null if it is made up: then nothing works that Windows would have to do.
-    fn raw(&self) -> HANDLE {
-        self.handle.as_ref().map_or(null_mut(), |h| h.as_raw_handle())
-    }
-    pub fn size(&self) -> Result<u64> {
-        if let Err(made) = &self.handle {
-            return Ok(made.size());
-        }
-        let mut n = 0;
-        if unsafe { GetFileSizeEx(self.raw(), &mut n) } == 0 {
-            return Err(last_error(&self.path));
-        }
-        Ok(n as u64)
-    }
-
-    /// Can be called by several threads at once, like all that follows. Returns fewer bytes only at the end of the file.
-    pub fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
-        if let Err(made) = &self.handle {
-            return made.read_at(offset, to);
-        }
-        let mut done = 0;
-        while done < to.len() {
-            let (rest, mut got) = (&mut to[done..], 0);
-            let mut place = at(offset + done as u64, null_mut());
-            let n = rest.len().min(MOST) as u32;
-            if unsafe { ReadFile(self.raw(), rest.as_mut_ptr(), n, &mut got, &mut place) } == 0 {
-                let e = unsafe { GetLastError() };
-                if e == ERROR_HANDLE_EOF {
-                    break;
-                }
-                return Err(error_of(e, &self.path));
-            }
-            if got == 0 {
-                break;
-            }
-            done += got as usize;
-        }
-        Ok(done)
-    }
     /// Like `read_at()`, but in steps: `seen` is called for every `step` bytes as soon as they are there and still in the
     /// cache, with their position in `to`. `together`: other threads read the same file at the same time. They would have
     /// to take turns with `read_at()`.
     pub fn read_steps(
         &self, offset: u64, to: &mut [u8], together: bool, step: usize, mut seen: impl FnMut(&[u8], usize),
     ) -> Result<usize> {
-        let shared = if together { self.parallel() } else { None };
         let mut done = 0;
         while done < to.len() {
             let n = step.min(to.len() - done);
             let part = &mut to[done..done + n];
             let from = offset + done as u64;
             // the plain way also tells what went wrong
-            let got = match shared.and_then(|h| read_overlapped(h, from, part)) {
+            let got = match together.then(|| self.read_beside_others(from, part)).flatten() {
                 Some(got) => got,
                 None => self.read_at(from, part)?,
             };
@@ -222,143 +96,6 @@ impl File {
     pub fn read(&self, offset: u64, to: &mut [u8], together: bool) -> Result<usize> {
         self.read_steps(offset, to, together, 1 << 20, |_, _| {})
     }
-    fn parallel(&self) -> Option<&OwnedHandle> {
-        let open = || {
-            self.handle.as_ref().ok()?;
-            // By its name, like any other program would. Some drivers get rarer ways wrong.
-            let flags = FILE_FLAG_OVERLAPPED | FILE_FLAG_SEQUENTIAL_SCAN;
-            let other = Self::open_handle(&native(&self.path), GENERIC_READ, Self::ALL, OPEN_EXISTING, flags)?;
-            // somebody may have put another file in its place
-            let mine = id_of(self.raw())?;
-            (id_of(other.as_raw_handle()) == Some(mine)).then_some(other)
-        };
-        self.together.get_or_init(open).as_ref()
-    }
-    pub fn write_at(&self, offset: u64, from: &[u8]) -> Result {
-        let mut done = 0;
-        while done < from.len() {
-            let (rest, mut put) = (&from[done..], 0);
-            let mut place = at(offset + done as u64, null_mut());
-            let n = rest.len().min(MOST) as u32;
-            if unsafe { WriteFile(self.raw(), rest.as_ptr(), n, &mut put, &mut place) } == 0 {
-                return Err(last_error(&self.path));
-            }
-            done += put as usize;
-        }
-        Ok(())
-    }
-    /// Does not come back before everything that has been written is on the disk, in whatever caches it was.
-    pub fn flush(&self) -> Result {
-        if unsafe { FlushFileBuffers(self.raw()) } == 0 { Err(last_error(&self.path)) } else { Ok(()) }
-    }
-    fn set<T>(&self, what: FILE_INFO_BY_HANDLE_CLASS, info: &T) -> Result {
-        let (info, size) = (from_ref(info).cast::<c_void>(), size_of::<T>() as u32);
-        if unsafe { SetFileInformationByHandle(self.raw(), what, info, size) } == 0 {
-            return Err(last_error(&self.path));
-        }
-        Ok(())
-    }
-    pub fn set_size(&self, n: u64) -> Result {
-        self.set(FileEndOfFileInfo, &FILE_END_OF_FILE_INFO { EndOfFile: n as i64 })
-    }
-    /// Marks the file for deletion when it is closed.
-    pub fn discard(&self) {
-        let _ = self.set(FileDispositionInfo, &FILE_DISPOSITION_INFO { DeleteFile: 1 });
-    }
-    /// Asks the file system or the driver of a volume.
-    fn control<T, R: Default + Clone>(&self, code: u32, ask: &T, answer: &mut [R]) -> Option<usize> {
-        let (mut got, size) = (0, size_of_val(answer) as u32);
-        let (ask, n) = (from_ref(ask).cast::<c_void>(), size_of::<T>() as u32);
-        let good = unsafe {
-            DeviceIoControl(self.raw(), code, ask, n, answer.as_mut_ptr().cast(), size, &mut got, null_mut()) != 0
-                || GetLastError() == ERROR_MORE_DATA
-        };
-        good.then(|| got as usize / size_of::<R>().max(1))
-    }
-    /// The stretches for which something is stored, all others are zeros: offsets and sizes. None if nobody can tell.
-    pub fn stored(&self) -> Option<Vec<(u64, u64)>> {
-        let (size, mut at, mut all) = (self.size().ok()? as i64, 0, Vec::new());
-        while at < size {
-            let ask = FILE_ALLOCATED_RANGE_BUFFER { FileOffset: at, Length: size - at };
-            let mut some = [FILE_ALLOCATED_RANGE_BUFFER::default(); 512];
-            let n = self.control(FSCTL_QUERY_ALLOCATED_RANGES, &ask, &mut some)?;
-            for x in &some[..n] {
-                heap::Roomy::add(&mut all, (x.FileOffset as u64, x.Length as u64));
-            }
-            let Some(last) = some[..n].last().filter(|_| n == some.len()) else { break };
-            at = last.FileOffset + last.Length;
-        }
-        Some(all)
-    }
-    /// Lets somebody read a volume to its very end. It does no harm if that does not work.
-    pub fn allow_all_of_volume(&self) {
-        let _ = self.control::<_, u8>(FSCTL_ALLOW_EXTENDED_DASD_IO, &0u8, &mut []);
-    }
-    /// Of a volume: all its bytes, and those of a sector.
-    pub fn size_of_volume(&self) -> Result<(u64, u32)> {
-        let mut size = [GET_LENGTH_INFORMATION::default()];
-        let mut shape = [DISK_GEOMETRY::default()];
-        if self.control(IOCTL_DISK_GET_LENGTH_INFO, &0u8, &mut size) != Some(1)
-            || self.control(IOCTL_DISK_GET_DRIVE_GEOMETRY, &0u8, &mut shape) != Some(1)
-        {
-            return Err(last_error(&self.path));
-        }
-        Ok((size[0].Length as u64, shape[0].BytesPerSector))
-    }
-    pub fn set_modified(&self, t: u64) -> Result {
-        if unsafe { SetFileTime(self.raw(), null(), null(), &filetime(t)) } == 0 {
-            return Err(last_error(&self.path));
-        }
-        Ok(())
-    }
-}
-
-/// Which file on which disk.
-fn id_of(h: HANDLE) -> Option<(u64, [u8; 16])> {
-    let mut id = FILE_ID_INFO::default();
-    let size = size_of::<FILE_ID_INFO>() as u32;
-    let good = unsafe { GetFileInformationByHandleEx(h, FileIdInfo, (&raw mut id).cast(), size) } != 0;
-    good.then_some((id.VolumeSerialNumber, id.FileId.Identifier))
-}
-/// Whether two paths lead to the same file or folder. False if one of them leads nowhere.
-pub fn same_file(a: &Path, b: &Path) -> bool {
-    let id = |p: &Path| {
-        let flags = FILE_FLAG_BACKUP_SEMANTICS;
-        File::open_handle(&native(p), 0, File::ALL, OPEN_EXISTING, flags).and_then(|h| id_of(h.as_raw_handle()))
-    };
-    id(a).is_some_and(|a| Some(a) == id(b))
-}
-
-/// Reads through a handle that was opened for overlapped operations. Nothing if it fails; fewer bytes only at the end of
-/// the file.
-fn read_overlapped(file: &OwnedHandle, offset: u64, to: &mut [u8]) -> Option<usize> {
-    thread_local!(static EVENT: Option<OwnedHandle> = {
-        let h = unsafe { CreateEventW(null(), 1, 0, null()) };
-        if h.is_null() { None } else { Some(unsafe { OwnedHandle::from_raw_handle(h) }) }
-    });
-    let event = EVENT.with(|e| e.as_ref().map(|e| e.as_raw_handle()))?;
-    let file = file.as_raw_handle();
-    let mut done = 0;
-    while done < to.len() {
-        let (rest, mut got) = (&mut to[done..], 0);
-        let mut place = at(offset + done as u64, event);
-        let n = rest.len().min(MOST) as u32;
-        unsafe {
-            let begun =
-                ReadFile(file, rest.as_mut_ptr(), n, null_mut(), &mut place) != 0 || GetLastError() == ERROR_IO_PENDING;
-            if !begun || GetOverlappedResult(file, &place, &mut got, 1) == 0 {
-                if GetLastError() == ERROR_HANDLE_EOF {
-                    break;
-                }
-                return None;
-            }
-        }
-        if got == 0 {
-            break;
-        }
-        done += got as usize;
-    }
-    Some(done)
 }
 
 /// Fills a file from front to back although its pieces come from many threads and in any order. Files that are not mapped
@@ -446,14 +183,23 @@ impl FrontToBack {
     }
 }
 
-pub fn set_folder_times(path: &Path, modified: u64) -> Result {
-    let h =
-        File::open_handle(&native(path), FILE_WRITE_ATTRIBUTES, File::ALL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
-    let h = h.ok_or_else(|| last_error(path))?;
-    if unsafe { SetFileTime(h.as_raw_handle(), null(), null(), &filetime(modified)) } == 0 {
-        return Err(last_error(path));
+/// Makes a folder, and those above it that are missing. It may be there already.
+pub fn make_folder(p: &Path) -> Result {
+    let name = name_for(p);
+    let make = || create_folder(&name).map(|_| ()).map_err(|e| error_of(e, p));
+    match (make(), p.parent()) {
+        (Err(e), Some(above)) if e.code == Errc::NotFound && !above.as_os_str().is_empty() && above != p => {
+            make_folder(above).map_err(|above| Error { path: p.to_path_buf(), ..above })?;
+            make()
+        }
+        (done, _) => done,
     }
-    Ok(())
+}
+/// Where something from an archive goes. `name`: with '/', in a folder.
+pub fn local_path(folder: &Path, name: &str) -> PathBuf {
+    let mut p = folder.to_path_buf();
+    p.extend(name.split('/').map(disk_name));
+    p
 }
 
 /// A file that is written under another name and takes the place of `target` when it is complete. If that does not happen,
@@ -464,8 +210,8 @@ pub struct NewFile {
     placed: Option<PathBuf>,
     temporary: PathBuf,
     // The same as the system wants them, made early so that nothing can fail at the end.
-    from: Vec<u16>,
-    to: Vec<u16>,
+    from: Name,
+    to: Name,
     file: Option<Arc<File>>,
     /// The file, under its temporary name.
     there: bool,
@@ -473,29 +219,23 @@ pub struct NewFile {
 impl NewFile {
     pub fn new(target: &Path) -> Result<Self> {
         static COUNT: AtomicU32 = AtomicU32::new(0);
-        let refuse = |why| Error {
+        let refuse = |os_code| Error {
             code: Errc::InvalidArgument,
-            detail: "Windows does not take this name for a file.".into(),
+            detail: NOT_A_NAME.into(),
             path: target.to_path_buf(),
-            os_code: why,
+            os_code,
         };
-        let (process, time) = unsafe { (GetCurrentProcessId(), GetTickCount() % 100_000) };
+        let (process, time) = (std::process::id(), now() / 10_000 % 100_000);
         let end = format!(".{process}-{time}-{}.tmp", COUNT.fetch_add(1, Ordering::Relaxed) + 1);
-        const LONGEST: usize = 255; // name that disks take
-        let mut name: Vec<u16> = target.file_name().unwrap_or_default().encode_wide().collect();
-        if name.len() > LONGEST {
-            return Err(refuse(ERROR_FILENAME_EXCED_RANGE)); // not after all the work
-        }
-        name.truncate(LONGEST - end.len());
-        let mut leaf = OsString::from_wide(&name);
-        leaf.push(end);
+        // not after all the work
+        let leaf = temporary_name(target.file_name().unwrap_or_default(), &end).ok_or_else(|| refuse(NAME_TOO_LONG))?;
         let folder = target.parent().unwrap_or(Path::new(""));
         let temporary = folder.join(leaf);
-        let (from, to) = (native(&temporary), native(target));
+        let (from, to) = (name_for(&temporary), name_for(target));
         let file = File::create(&temporary, true).map_err(|e| match e.os_code {
-            ERROR_INVALID_NAME => refuse(e.os_code),
+            NO_SUCH_NAME => refuse(e.os_code),
             // it is not the new file that is missing
-            ERROR_PATH_NOT_FOUND => Error { path: folder.to_path_buf(), ..e },
+            NO_SUCH_FOLDER => Error { path: folder.to_path_buf(), ..e },
             _ => Error { path: target.to_path_buf(), ..e },
         })?;
         Ok(Self {
@@ -526,33 +266,16 @@ impl NewFile {
     pub fn put_in_place(mut self, web_mark: &[u8], keep_existing: bool) -> Result<PathBuf> {
         self.close();
         set_web_mark(&self.temporary, web_mark);
-        let how = if keep_existing { 0 } else { MOVEFILE_REPLACE_EXISTING };
         let mut number = 2;
-        // Virus scanners and backup programs look at files that have just been written, and as long as they do nobody can
-        // replace them. That is over in a moment.
-        let old = unsafe { GetFileAttributesW(self.to.as_ptr()) };
-        let locked = old != INVALID_FILE_ATTRIBUTES && old & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY) != 0;
-        let mut wait = 1;
-        while unsafe { MoveFileExW(self.from.as_ptr(), self.to.as_ptr(), how) } == 0 {
-            let e = last_error(&self.target);
-            if keep_existing && matches!(e.os_code, ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) {
-                let next = numbered_archive(&self.target, number);
-                self.to = native(&next);
-                self.placed = Some(next);
-                number += 1;
-                continue;
-            }
-            let busy = matches!(e.os_code, ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION);
-            if locked || !busy {
+        while let Err(e) = rename(&self.from, &self.to, !keep_existing) {
+            let e = error_of(e, &self.target);
+            if !keep_existing || e.code != Errc::AlreadyExists {
                 return Err(e);
             }
-            if wait > 1024 {
-                // "access denied" is all one learns here, whatever the reason
-                let opened = File::open_handle(&self.to, DELETE, File::ALL, OPEN_EXISTING, 0);
-                return Err(if opened.is_none() { last_error(&self.target) } else { e });
-            }
-            unsafe { Sleep(wait) };
-            wait *= 2;
+            let next = numbered_archive(&self.target, number);
+            self.to = name_for(&next);
+            self.placed = Some(next);
+            number += 1;
         }
         self.there = false;
         Ok(self.placed.take().unwrap_or_else(|| core::mem::take(&mut self.target)))
@@ -562,42 +285,8 @@ impl Drop for NewFile {
     fn drop(&mut self) {
         self.close();
         if self.there {
-            unsafe { DeleteFileW(self.from.as_ptr()) };
+            delete(&self.from);
         }
-    }
-}
-
-fn mark_of(path: &Path) -> PathBuf {
-    let mut s = path.as_os_str().to_os_string();
-    s.push(":Zone.Identifier");
-    s.into()
-}
-/// What marks a file as coming from the internet, to be handed on to files made from it. Empty if it does not.
-pub fn web_mark(path: &Path) -> Vec<u8> {
-    const MOST: usize = 4096;
-    let Ok(stream) = File::open(&mark_of(path)) else { return Vec::new() };
-    let mut text = vec![0; MOST];
-    let n = stream.read_at(0, &mut text);
-    text.truncate(*n.as_ref().unwrap_or(&0));
-    // 3 is the internet, 4 are untrusted sites. The mark also holds the address the file came from, which others choose:
-    // one that is very long must not make the mark disappear, so then the zone goes on alone.
-    let whole = n.is_ok_and(|n| n < MOST);
-    let says = |what: &str| text.windows(what.len()).any(|x| x == what.as_bytes());
-    let zone = if says("ZoneId=4") {
-        4
-    } else if says("ZoneId=3") || !whole {
-        3
-    } else {
-        return Vec::new();
-    };
-    if whole { text } else { format!("[ZoneTransfer]\r\nZoneId={zone}\r\n").into_bytes() }
-}
-/// Does nothing when the mark is empty or the disk has no place for it.
-pub fn set_web_mark(path: &Path, mark: &[u8]) {
-    if !mark.is_empty()
-        && let Ok(stream) = File::create(&mark_of(path), true)
-    {
-        let _ = stream.write_at(0, mark);
     }
 }
 
@@ -650,7 +339,7 @@ mod tests {
         assert_eq!(new.put_in_place(b"[ZoneTransfer]\r\nZoneId=3\r\n", false).unwrap(), path);
         assert!(!temporary.exists());
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
-        assert_eq!(web_mark(&path), b"[ZoneTransfer]\r\nZoneId=3\r\n");
+        assert_eq!(web_mark(&path), if cfg!(windows) { &b"[ZoneTransfer]\r\nZoneId=3\r\n"[..] } else { b"" });
         // several that want the same name at the same time: nobody loses anything
         std::fs::create_dir(folder.0.join("b (3).tar.gz")).unwrap();
         let places = Mutex::new(Vec::new());
@@ -675,8 +364,12 @@ mod tests {
         assert_eq!(File::open(&folder.0.join("none")).err().unwrap().code, Errc::NotFound);
         let nowhere = NewFile::new(&folder.0.join("no/b")).err().unwrap();
         assert_eq!((nowhere.code, nowhere.path), (Errc::NotFound, folder.0.join("no")));
-        let e = NewFile::new(&folder.0.join("a?b")).err().unwrap();
-        assert_eq!((e.code, e.os_code), (Errc::InvalidArgument, ERROR_INVALID_NAME));
+        if cfg!(windows) {
+            let e = NewFile::new(&folder.0.join("a?b")).err().unwrap();
+            assert_eq!((e.code, e.os_code), (Errc::InvalidArgument, NO_SUCH_NAME));
+        }
+        let e = NewFile::new(&folder.0.join("a".repeat(256))).err().unwrap();
+        assert_eq!((e.code, e.os_code), (Errc::InvalidArgument, NAME_TOO_LONG));
     }
 
     #[test]
@@ -748,7 +441,7 @@ mod tests {
         ];
         let seen = AtomicU32::new(0);
         let list = |more: bool| {
-            scan(&inputs, &["*.TMP".into()], &pool, &|_| {
+            scan(&inputs, &["*.tmp".into()], &pool, &|_| {
                 seen.fetch_add(1, Ordering::Relaxed);
                 more
             })

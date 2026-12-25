@@ -266,6 +266,7 @@ fn what_is_no_drive() {
 }
 
 /// Windows has the last word on what a virtual disk is. To look into one and to copy it needs no special rights.
+#[cfg(windows)]
 #[test]
 fn windows_reads_them() {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};

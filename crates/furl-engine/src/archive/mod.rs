@@ -7,6 +7,7 @@ use crate::base::{Fault, Res};
 use crate::{Archive, Errc, Result, StopToken};
 use ledger::VERSIONS;
 
+pub mod attributes;
 pub mod classify;
 pub mod container;
 pub mod contents;

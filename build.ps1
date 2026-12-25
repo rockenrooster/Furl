@@ -1,5 +1,6 @@
-# Builds Furl and puts what people get into dist\: the folder Furl-<version>, the same as Furl-<version>.zip, and the installer
-# Furl-Setup.exe (that needs Inno Setup 6). Run from PowerShell 7. release.ps1 calls this, signs the result and publishes it.
+# Builds Furl and puts what people get into dist\: the folder Furl-<version>, the same as Furl-<version>.zip, the installer
+# Furl-Setup.exe (that needs Inno Setup 6), and the command line tool for Linux, furl-<version>-linux-x64.tar.gz (that needs the Bash of
+# Git for Windows, see build-linux.sh). Run from PowerShell 7. release.ps1 calls this, signs the result and publishes it.
 #
 #   .\build.ps1                 everything
 #   .\build.ps1 -ProgramsOnly   only target\release\FurlApp.exe, furl.exe and Furl.sfx
@@ -105,5 +106,12 @@ if ($iscc) {
 } else {
     Write-Warning 'Inno Setup 6 is not there, so there is no installer.'
 }
-Get-Item $archive, $setup -ErrorAction SilentlyContinue | ForEach-Object { '{0,12:N0}  {1}' -f $_.Length, $_.Name }
+$bash = Get-ChildItem "$env:ProgramFiles\Git\bin\bash.exe", "$env:LOCALAPPDATA\Programs\Git\bin\bash.exe" -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+if ($bash) {
+    Run $bash.FullName "$($root -replace '\\', '/')/build-linux.sh"
+} else {
+    Write-Warning 'Git for Windows is not there, so there is no package for Linux.'
+}
+Get-Item $archive, $setup, "$dist\furl-$version-linux-x64.tar.gz" -ErrorAction SilentlyContinue | ForEach-Object { '{0,12:N0}  {1}' -f $_.Length, $_.Name }
 Get-ChildItem $folder | ForEach-Object { '{0,12:N0}    {1}' -f $_.Length, $_.Name }

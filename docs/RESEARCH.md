@@ -383,3 +383,39 @@ more that Windows counts as given away, so it has to be there: with less than 4 
 what everybody waits for.
 
 Not tried: the sort itself while packing, and other codecs. Their models adapt after every symbol, so that they cannot be cut into thousands of chains without another format.
+
+## Linux
+
+- **Which C library.** A program with musl starts everywhere but cannot load libraries, so it could not open the archives of others. One that is built on
+  Ubuntu 24.04 in the usual way wants glibc 2.34 and does not start on what is older. So it is linked against stand-ins: libraries that have nothing but
+  the names and versions of glibc 2.17 in them, made from a list. That takes neither a C compiler nor a Linux, so `build-linux.sh` works on Windows as well. The
+  program has 3.8 MB, the package 1.8, and runs on Ubuntu 14.04 (glibc 2.19) and 24.04.
+- **The same archives.** go, py, media, packages2, photos2 and silesia.tar at `-1`, `-2` and `-3`: all payloads are the same on both systems to the byte, and what one of them
+  packs comes out of the other one with the same contents and times. So do ZIP, 7z and all kinds of TAR, archives with a password, and one that got its versions on both
+  systems by turns.
+- **How to say what only Linux has.** Rights and links fit into the upper half of the attributes, which was always zero, and only files whose rights are not the usual ones
+  use it. A section of its own in the index would have made every archive different from one of Windows.
+- **Files are read, not mapped,** as nobody can be kept from changing them. There are leases, but only for one's own files, and whoever wants to write
+  to one waits for the holder. The tests use them, though, to keep a file from the engine.
+- **An older libarchive** (3.7.2 in Ubuntu 24.04, against 3.8.9 in Windows) has peculiarities. If the format ISO is registered before TAR, a small TAR archive that ends in the middle
+  passes for a complete one: so they are registered in its own order now. It writes ZSTD without a checksum, so Furl adds it (XXH64, one bit in the header and
+  four bytes at the end). And it calls an entry with holes damaged if a folder comes before it.
+- **A disk that is full:** `fallocate` takes everything there is before it says that this is not enough, and meanwhile nobody else can write anything. Now the free space is
+  asked for first.
+
+Time in WSL 2 and on Windows, on the same PC (Ryzen 9 5950X), best and middle of five runs, in seconds. A virtual machine is not a PC with Linux: `zstd -T0` takes 0.33 s
+for silesia.tar there and 0.20 on Windows.
+
+| | pack: Linux | Windows | test: Linux | Windows | extract: Linux | Windows |
+|---|---:|---:|---:|---:|---:|---:|
+| silesia.tar `-1` | 0.279 / 0.359 | 0.148 / 0.151 | 0.144 / 0.151 | 0.083 / 0.109 | 0.191 / 0.205 | 0.096 / 0.103 |
+| silesia.tar `-2` | 0.444 / 0.463 | 0.292 / 0.297 | 0.280 / 0.288 | 0.209 / 0.225 | 0.296 / 0.338 | 0.198 / 0.209 |
+| silesia.tar `-3` | 2.458 / 2.625 | 1.339 / 1.828 | 0.491 / 0.562 | 0.271 / 0.334 | 0.542 / 0.644 | 0.340 / 0.388 |
+| go, 11,476 files, `-1` | 0.209 / 0.244 | 0.436 / 0.608 | 0.116 / 0.123 | 0.073 / 0.114 | 0.697 / 0.741 | 9.740 / 10.437 |
+| py, 4,498 files, `-1` | 0.190 / 0.262 | 0.152 / 0.164 | 0.103 / 0.105 | 0.059 / 0.065 | 0.302 / 0.323 | 1.849 / 1.964 |
+| py `-2` | 1.016 / 1.112 | 0.630 / 0.735 | 0.267 / 0.326 | 0.191 / 0.193 | 0.428 / 0.448 | 1.960 / 1.999 |
+| media, 106 files, `-1` | 0.111 / 0.115 | 0.096 / 0.105 | 0.075 / 0.084 | 0.049 / 0.056 | 0.099 / 0.102 | 0.081 / 0.090 |
+
+Whatever is in few files takes 1.2 to 2 times as long there. Thousands of small ones come out 5 to 14 times as fast, presumably because no virus scanner looks at them. For silesia.tar at `-1` the system
+itself takes 2.4 s of all processors together, beside 3.1 s of Furl's own, with 60,000 fresh pages. Neither memory without pages of 2 MB nor a heap that gives nothing back (`MALLOC_TRIM_THRESHOLD_`,
+`MALLOC_TOP_PAD_`) made a difference that shows in 6 or 7 runs. Where that time goes has not been looked into any further, and nobody has measured on a PC with Linux.

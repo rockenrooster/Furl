@@ -20,7 +20,10 @@ test = false
 [dependencies]
 furl-engine.workspace = true
 
-[dependencies.windows-sys]
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
 workspace = true
 features = [
     "Win32_Foundation",

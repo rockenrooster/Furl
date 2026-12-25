@@ -3,17 +3,15 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex};
 
-use windows_sys::Win32::Foundation::FILETIME;
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FileTimeToLocalFileTime};
-use windows_sys::Win32::System::WindowsProgramming::FileTimeToDosDateTime;
-
 use super::pack::{Method, ParallelPacker, pack_part};
 use super::zip::*;
+use crate::archive::attributes::{self, mode_of};
 use crate::archive::classify::{Look, look_at};
-use crate::archive::io::{File, Found};
+use crate::archive::io::{File, Found, name_for_others};
 use crate::archive::progress::Status;
 use crate::base::heap::{self, Roomy};
 use crate::base::pool::{Pool, Priority, lock, wait};
+use crate::base::system::local_time;
 use crate::base::{Fault, Res, SLACK};
 use crate::{Errc, Error, Level, Skipped, StopToken};
 
@@ -52,12 +50,8 @@ struct DosTime {
     date: u16,
 }
 fn dos_time(modified: u64) -> DosTime {
-    let utc = FILETIME { dwLowDateTime: modified as u32, dwHighDateTime: (modified >> 32) as u32 };
-    let (mut local, mut date, mut time) = (FILETIME::default(), 0, 0);
-    let good = unsafe {
-        FileTimeToLocalFileTime(&utc, &mut local) != 0 && FileTimeToDosDateTime(&local, &mut date, &mut time) != 0
-    };
-    if good { DosTime { time, date } } else { DosTime { time: 0, date: 0x21 } } // 1980, the first day there is
+    let (date, time) = local_time(modified).and_then(to_dos).unwrap_or((0x21, 0)); // 1980, the first day there is
+    DosTime { time, date }
 }
 /// Seconds since 1970, UTC; that is what most programs understand.
 fn unix_time(modified: u64) -> Vec<u8> {
@@ -71,7 +65,7 @@ fn unix_time(modified: u64) -> Vec<u8> {
     b.0
 }
 fn name_in_zip(f: &Found) -> Res<String> {
-    let name = if f.folder { format!("{}/", f.name) } else { f.name.clone() };
+    let name = name_for_others(&f.name, false) + if f.folder { "/" } else { "" };
     if name.len() > 0xffff {
         let detail = "This name is too long for a ZIP archive.";
         return Err(Error::new(Errc::InvalidArgument, detail, &f.source).into());
@@ -222,7 +216,7 @@ impl<'a> ZipWriter<'a> {
     fn pack(&self, found: &Found, job: &mut Job, turns: &Turns, pool: &Pool) -> Res {
         const STEP: usize = 1 << 20;
         // The listing of a folder can be behind.
-        let opened = File::open(&found.source).and_then(|f| f.size().map(|size| (f, size)));
+        let opened = found.open().and_then(|f| f.size().map(|size| (f, size)));
         let (file, now) = match opened {
             Ok(x) => x,
             Err(e) => {
@@ -433,10 +427,14 @@ impl<'a> ZipWriter<'a> {
             fields.u16(NTFS).u16(32).u32(0).u16(1).u16(24).u64(f.modified).u64(f.modified).u64(f.modified);
         }
         let version = if large.0.is_empty() && !job.large { 20 } else { 45 };
-        b.u32(CENTRAL).u16(version).u16(version).u16(UTF8_NAMES).u16(job.method).u16(t.time).u16(t.date);
+        // whoever knows the mode of a file made it on another system than those that do not
+        let mode = mode_of(f.attributes);
+        let made_by = version | if mode.is_some() { 3 << 8 } else { 0 };
+        b.u32(CENTRAL).u16(made_by).u16(version).u16(UTF8_NAMES).u16(job.method).u16(t.time).u16(t.date);
         b.u32(job.crc).u32(packed).u32(size).u16(name.len() as u16);
         b.u16(fields.0.len() as u16).u16(0).u16(0).u16(0);
-        b.u32(f.attributes & 0x37 | if f.folder { FILE_ATTRIBUTE_DIRECTORY } else { 0 }).u32(at);
+        let folder = if f.folder { attributes::FOLDER } else { 0 };
+        b.u32(f.attributes & 0x37 | folder | mode.unwrap_or(0) << 16).u32(at);
         b.put(name.as_bytes()).put(&fields.0);
         p.directory.add_all(&b.0);
         p.count += 1;

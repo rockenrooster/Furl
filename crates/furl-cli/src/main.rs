@@ -1,17 +1,17 @@
 //! furl: the command line tool.
 use std::ffi::OsString;
 use std::fmt;
-use std::io::{Write, stderr, stdin, stdout};
+use std::io::{Write, stderr, stdout};
 use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+use console::answer;
 use furl_engine::base::trace;
 use furl_engine::*;
-use windows_sys::Win32::Foundation::{ERROR_OPERATION_ABORTED, FILETIME, GetLastError, SYSTEMTIME, SetLastError};
-use windows_sys::Win32::System::Console::*;
-use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+
+mod console;
 
 furl_engine::checks_processor!();
 
@@ -58,8 +58,10 @@ Options
 
 /// When nobody listens any more, as behind `furl l x | more`, there is nothing left to do.
 fn put(to: &mut dyn Write, text: fmt::Arguments) {
-    // other tools of Windows look for lines that end like this
-    let text = text.to_string().replace('\n', "\r\n");
+    let mut text = text.to_string();
+    if console::LINE_END != "\n" {
+        text = text.replace('\n', console::LINE_END);
+    }
     if to.write_all(text.as_bytes()).and_then(|()| to.flush()).is_err() {
         exit(1);
     }
@@ -88,17 +90,10 @@ fn bytes(n: u64) -> String {
 }
 
 fn date(time: u64) -> String {
-    let utc = FILETIME { dwLowDateTime: time as u32, dwHighDateTime: (time >> 32) as u32 };
-    let (mut t, mut s) = (SYSTEMTIME::default(), SYSTEMTIME::default());
-    unsafe {
-        let known = time != 0
-            && FileTimeToSystemTime(&utc, &mut t) != 0
-            && SystemTimeToTzSpecificLocalTime(core::ptr::null(), &t, &mut s) != 0;
-        if !known {
-            return " ".repeat(16);
-        }
-    }
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", s.wYear, s.wMonth, s.wDay, s.wHour, s.wMinute)
+    let Some([y, m, d, hour, minute]) = Some(time).filter(|t| *t != 0).and_then(console::local_date) else {
+        return " ".repeat(16);
+    };
+    format!("{y:04}-{m:02}-{d:02} {hour:02}:{minute:02}")
 }
 
 fn gain(before: u64, after: u64) -> String {
@@ -134,10 +129,6 @@ static SCREEN: Mutex<()> = Mutex::new(());
 static STOP: OnceLock<StopToken> = OnceLock::new();
 fn stop() -> &'static StopToken {
     STOP.get_or_init(StopToken::new)
-}
-unsafe extern "system" fn on_ctrl_c(_: u32) -> i32 {
-    stop().stop();
-    1
 }
 
 /// What the program ends with.
@@ -198,43 +189,6 @@ impl Options {
         }
     }
 }
-/// Reads a line. A `secret` one does not appear on the screen. None after Ctrl+C: the standard library would just go on
-/// reading then.
-fn answer(secret: bool) -> Option<String> {
-    let mut line = String::new();
-    unsafe {
-        let (keyboard, mut mode) = (GetStdHandle(STD_INPUT_HANDLE), 0);
-        if GetConsoleMode(keyboard, &mut mode) == 0 {
-            // a file, or another program
-            _ = stdin().read_line(&mut line);
-        } else {
-            if secret {
-                SetConsoleMode(keyboard, mode & !ENABLE_ECHO_INPUT);
-            }
-            let (mut all, mut part) = (Vec::new(), [0u16; 256]);
-            let good = loop {
-                let mut n = 0;
-                SetLastError(0);
-                let read =
-                    ReadConsoleW(keyboard, part.as_mut_ptr().cast(), part.len() as u32, &mut n, core::ptr::null());
-                if read == 0 || GetLastError() == ERROR_OPERATION_ABORTED {
-                    break false;
-                }
-                all.extend_from_slice(&part[..n as usize]);
-                if n == 0 || all.ends_with(&[u16::from(b'\n')]) {
-                    break true;
-                }
-            };
-            SetConsoleMode(keyboard, mode);
-            if !good {
-                return None;
-            }
-            line = String::from_utf16_lossy(&all);
-        }
-    }
-    Some(line.trim_end_matches(['\r', '\n']).into())
-}
-
 fn report_skipped(skipped: &[Skipped]) {
     for s in skipped {
         complain!("skipped: {}: {}", path_of(&s.path), plain(&s.reason.to_string()));
@@ -245,13 +199,14 @@ fn report_skipped(skipped: &[Skipped]) {
 fn select(a: &dyn Archive, names: &[OsString]) -> (Vec<u32>, bool) {
     let (mut found, mut missing) = (Vec::new(), false);
     for name in names {
-        let name = name.to_string_lossy().replace('\\', "/");
+        let shown = name.to_string_lossy();
+        let name = pattern_for(name);
         let name = name.trim_end_matches('/');
         let before = found.len();
         let fits = a.entries().iter().enumerate().filter(|(_, e)| matches(name, &e.path));
         found.extend(fits.map(|(i, _)| i as u32));
         if found.len() == before {
-            complain!("furl: nothing in the archive is called {}", plain(name));
+            complain!("furl: nothing in the archive is called {}", plain(&shown));
             missing = true;
         }
     }
@@ -514,7 +469,7 @@ fn list(o: &Options) -> Code {
         let folder = e.is_folder();
         let number = |n: u64| if folder { String::new() } else { n.to_string() };
         let (size, packed, end) = (number(e.size), number(e.packed), if folder { "/" } else { "" });
-        out += &format!("{}  {size:>14}  {packed:>14}  {}{end}\n", date(e.modified), plain(&e.path));
+        out += &format!("{}  {size:>14}  {packed:>14}  {}{end}\n", date(e.modified), plain(&shown_path(&e.path)));
         if out.len() > 1 << 16 {
             show!("{out}");
             out.clear();
@@ -683,7 +638,7 @@ fn parse(o: &mut Options, mut arguments: impl Iterator<Item = OsString>) -> Opti
                     "-p" => o.create.password = text(v),
                     "-o" => o.folder = v.into(),
                     "-t" => o.create.threads = text(v).trim().parse().unwrap_or(0),
-                    "-x" => o.create.exclude.push(text(v)),
+                    "-x" => o.create.exclude.push(pattern_for(&v)),
                     "--open" => o.create.open_after = text(v),
                     _ => {
                         o.create.comment = text(v);
@@ -706,7 +661,9 @@ fn parse(o: &mut Options, mut arguments: impl Iterator<Item = OsString>) -> Opti
         }
     }
     if o.names.is_empty() || matches!(&o.command[..], "" | "help") {
-        show!("{}", HELP.replace("{version}", VERSION));
+        let here = |text: String, (from, to): &(&str, &str)| text.replace(from, to);
+        let help = console::IN_HELP.iter().fold(HELP.replace("{version}", VERSION), here);
+        show!("{help}");
         return Some(if matches!(&o.command[..], "" | "help") { 0 } else { 2 });
     }
     None
@@ -714,12 +671,9 @@ fn parse(o: &mut Options, mut arguments: impl Iterator<Item = OsString>) -> Opti
 
 fn main() {
     let span = trace::span("(main)");
-    let mut o = Options::default();
-    unsafe {
-        let mut mode = 0;
-        o.terminal = GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mut mode) != 0;
-        SetConsoleCtrlHandler(Some(on_ctrl_c), 1);
-    }
+    let mut o = Options { terminal: console::is_terminal(), ..Default::default() };
+    stop(); // is there before anybody can want it
+    console::on_cancel(|| stop().stop());
     let wrong = parse(&mut o, std::env::args_os().skip(1));
     if !o.no_card {
         allow_card(ProgramWithCard::EndsSoon);

@@ -4,7 +4,7 @@
 use core::ffi::c_void;
 use core::mem::transmute;
 use core::ptr::{null, null_mut};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::OnceLock;
 
@@ -17,29 +17,11 @@ use windows_sys::core::{s, w};
 
 use super::File;
 use crate::Result;
+use crate::archive::io::{MAP_FROM, NEVER_MAP, part_size};
 use crate::base::disk::with_disk;
 use crate::base::heap;
 use crate::base::{SLACK, trace};
 
-static NEVER_MAP: AtomicBool = AtomicBool::new(false);
-/// Files are only mapped into memory on disks that one of Microsoft's own file systems runs. This treats all disks as if
-/// they were run by something else, for tests.
-pub fn never_map(never: bool) {
-    NEVER_MAP.store(never, Ordering::Relaxed);
-}
-static PART_SIZE: AtomicU64 = AtomicU64::new(16 << 20);
-/// Big files that are being made are mapped in parts of so many bytes: 16 MB unless a test wants something else, always a
-/// multiple of `HASH_LEAF`.
-pub fn part_size() -> u64 {
-    PART_SIZE.load(Ordering::Relaxed)
-}
-/// Not to be changed while anything is extracted.
-pub fn set_part_size(bytes: u64) {
-    PART_SIZE.store(bytes, Ordering::Relaxed);
-}
-
-/// Below this a plain read is quicker than setting up a mapping.
-const MAP_FROM: u64 = 256 * 1024;
 const PAGE: u64 = 4096;
 
 fn granularity() -> u64 {

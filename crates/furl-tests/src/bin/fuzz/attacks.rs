@@ -1,11 +1,10 @@
 //! Attacks by hand, one for every trick that came to mind.
 use std::fs::{self, File};
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::FileExt;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
-use std::{panic, ptr, thread};
+use std::{panic, thread};
 
+use furl_engine::archive::attributes::{A_LINK, HAS_MODE};
 use furl_engine::archive::container::Header;
 use furl_engine::archive::group::PATIENCE;
 use furl_engine::archive::index::{CODE, Codec, Group, Index, Item, Lane, REPEATS, Remake, Repeat, WORDS};
@@ -21,23 +20,18 @@ use furl_engine::codec::lz::Sequence;
 use furl_engine::codec::{bwt, lz, replay};
 use furl_engine::*;
 use furl_tests::handmade::{Member, entry, gzip, member, program, seven_zip, tar, zip};
+use furl_tests::system::write_at;
 use furl_tests::{
     Content, Kind, Mistake, Packer, Pretended, Quietly, Rng, SmallGroups, change, hard_content, input, make, open_with,
 };
-use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, GetLastError};
-use windows_sys::Win32::Storage::FileSystem::{
-    CreateHardLinkW, CreateSymbolicLinkW, FILE_SHARE_READ, GetDiskFreeSpaceExW, LOCKFILE_EXCLUSIVE_LOCK,
-    LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
-};
-use windows_sys::Win32::System::IO::OVERLAPPED;
-use windows_sys::Win32::System::Memory::{FILE_MAP_READ, FILE_MAP_WRITE};
 
 use crate::damage::{below, odd_number};
 use crate::desk::{Desk, Expected, Inputs, Unmapped, code, plain};
 use crate::faults::{self, Fault};
 use crate::model::{
-    Bytes, Matched, Model, Part, block_of, file_item, honestly, lock, piece, sort_block, write, write_sequences,
+    Bytes, Matched, Model, Part, block_of, file_item, honestly, piece, sort_block, write, write_sequences,
 };
+use crate::system::{Lock, READ, WRITE, free_space, link_to_file, lock, lock_part};
 use crate::watch::{
     begin_case, begin_story, check, clear, count, end_case, enough, failures, full, how_to_repeat,
     look_for_carelessness, names_in, note, numbers_of, options, peak, print_tally, save_file, story,
@@ -538,7 +532,7 @@ fn small_groups(desk: &Desk, _: &mut Rng) {
 /// Names that mean something else to Windows, or lead elsewhere.
 fn names(desk: &Desk, rng: &mut Rng) {
     #[rustfmt::skip]
-    const NAMES: [&str; 77] = [
+    const NAMES: [&str; 84] = [
         "../up", "a/../../up", "..", ".", "/up", "//up", "a//b", "a/", "..\\up", "\\up", "C:up", "C:/up", "C:\\up", "\\\\?\\C:\\up",
         "\\\\.\\pipe\\up", "//localhost/c$/up", "... ", ".. ", " ..", "..\u{a0}", ". .", "a/.. /b", "a/.. ./b", "...", "a/.../b",
         "\u{ff0e}\u{ff0e}/up", "\u{ff0e}\u{ff0e}\u{ff0f}\u{ff0e}\u{ff0e}/up", "\u{2024}\u{2024}/up", "..\u{2215}up", "file:stream",
@@ -547,6 +541,8 @@ fn names(desk: &Desk, rng: &mut Rng) {
         "trailing. . .", "a ./b", "a./b.", "tab\there", "line\nend", "zero\0byte", "a*b", "a?b", "a|b", "a<b", "a>b", "a\"b",
         "\u{202e}gpj.log", "\u{fffd}", "\u{fffe}", "\u{ffff}", "$MFT", "desktop.ini", "LONGNA~1.TXT", "~", "%TEMP%", "-rf", "&calc",
         "\u{feff}bom", "\u{200b}", "\u{1f600}",
+        // what Linux has in names that Windows does not take
+        "\u{f02e}\u{f02e}/up", "\u{f02e}\u{f02e}\u{f02f}up", "\u{f02f}up", "\u{f000}", "\u{f03a}", "\u{f0ff}\u{f05c}", "x\u{f07f}",
     ];
     const TWINS: [(&str, &str); 7] =
         [("x", "x"), ("x", "X"), ("x", "x/y"), ("x/y", "x"), ("X/y", "x"), ("x.", "x_"), ("x /y", "x_/y")];
@@ -604,9 +600,6 @@ fn names(desk: &Desk, rng: &mut Rng) {
     }
 }
 
-fn wide(p: &std::path::Path) -> Vec<u16> {
-    p.to_string_lossy().encode_utf16().chain([0]).collect()
-}
 /// A file that is replaced may have another name elsewhere, or lead there. What it is there must stay as it was.
 fn links(desk: &Desk, _: &mut Rng) {
     save_file(&desk.archive, &write(&mut one_file(300), &mut honestly));
@@ -614,15 +607,7 @@ fn links(desk: &Desk, _: &mut Rng) {
     let precious = [b'p'; 100];
     for hard in [true, false] {
         save_file(&there, &precious);
-        let (from, to) = (wide(&link), wide(&there));
-        let made = unsafe {
-            if hard {
-                CreateHardLinkW(from.as_ptr(), to.as_ptr(), ptr::null()) != 0
-            } else {
-                let flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
-                CreateSymbolicLinkW(from.as_ptr(), to[4..].as_ptr(), flags) != 0
-            }
-        };
+        let made = if hard { fs::hard_link(&there, &link).is_ok() } else { link_to_file(&there, &link) };
         let kind = if hard { "hard" } else { "symbolic" };
         note(format!("{kind} link{}", if made { "" } else { " is not possible here" }));
         if !made {
@@ -640,12 +625,87 @@ fn links(desk: &Desk, _: &mut Rng) {
     fs::remove_file(there).unwrap();
 }
 
+enum What<'a> {
+    File,
+    Folder,
+    Link(&'a str),
+}
+/// An archive of files that all have something else in them.
+fn archive_of(list: &[(&str, What)]) -> Model {
+    let mut m = Model::default();
+    let mut start = 0;
+    for (i, (path, what)) in list.iter().enumerate() {
+        let content = match what {
+            What::File => pattern(300 + i),
+            What::Folder => {
+                m.index.items.push(Item { path: path.to_string(), folder: true, ..Default::default() });
+                continue;
+            }
+            What::Link(to) => to.as_bytes().to_vec(),
+        };
+        let n = content.len() as u32;
+        let blocks = vec![block_of(Codec::Stored, Lane::Stored, vec![piece(0, n, n, 0)])];
+        m.index.groups.push(Group { start, raw_size: n.into(), blocks, ..Default::default() });
+        let attributes = if matches!(what, What::Link(_)) { HAS_MODE | A_LINK } else { 0 };
+        m.index.items.push(Item { attributes, ..file_item(*path, start, &content) });
+        m.payloads.push(vec![content]);
+        start += u64::from(n);
+    }
+    m
+}
+/// Links that archives bring may lead anywhere, but nothing may go through them, and what is there must stay as it is.
+fn links_inside(desk: &Desk, rng: &mut Rng) {
+    use What::*;
+    let outside = desk.more.join("outside");
+    fs::create_dir_all(outside.join("deep")).unwrap();
+    save_file(&outside.join("precious"), &[b'p'; 100]);
+    let whole = outside.to_string_lossy().into_owned();
+    let before = story();
+    for to in [&whole, "../more/outside", "./../more//outside/deep/..", "../../box/more/outside"] {
+        let file = format!("{to}/precious");
+        let cases = [
+            vec![vec![("x", Link(to))], vec![("x/precious", File), ("x/new", File), ("x/deep", Folder)]],
+            vec![vec![("x", Link(to))], vec![("x", Folder), ("x/deep/new", Link("nowhere"))]],
+            vec![vec![("x/y", Link(to))], vec![("x/y/precious", File), ("x/z", File)], vec![("x/y", File)]],
+            vec![vec![("x", Link(&file))], vec![("x", File)], vec![("x", Link(&file))], vec![("x", Folder)]],
+            vec![vec![("x", Link(to)), ("x/precious", File), ("x/new", File)]],
+            vec![vec![("x/new", File), ("x", Link(to))], vec![("x", Link(to)), ("x/new", Link(&file))]],
+            vec![vec![("x", Link("y")), ("y", Link(to))], vec![("x/precious", File), ("y/new", File)]],
+            vec![vec![("x", Link("."))], vec![("x/../../more/outside/new", File), ("x/x/new", File)]],
+        ];
+        for (n, steps) in cases.iter().enumerate() {
+            begin_story(&format!("{before}; case {n} to {}", if to == whole { "the whole path" } else { to }));
+            for list in steps {
+                save_file(&desk.archive, &write(&mut archive_of(list), &mut honestly));
+                let Ok(a) = open_with(&desk.archive, "") else { continue };
+                note("extract");
+                let o = ExtractOptions { restore_attributes: true, threads: options().threads, ..Default::default() };
+                let r = a.extract(&[], &desk.out, &o, NO_PROGRESS, &StopToken::new());
+                check(r.is_ok(), format!("extracting fails: {}", full(&r)));
+            }
+            let kept = fs::read(outside.join("precious")).is_ok_and(|b| b == [b'p'; 100]);
+            let there = (names_in(&outside).len(), names_in(&outside.join("deep")).len());
+            check(kept && there == (2, 0), "extracting changes something outside through a link");
+            clear(&desk.out);
+        }
+    }
+    // all of them at once, in every way
+    let list =
+        [("a", Link(&whole)), ("b/c", Link("../a")), ("d", File), ("e", Link("")), ("f", Link("d")), ("g", Folder)];
+    desk.try_everything(&write(&mut archive_of(&list), &mut honestly), "", rng, IN_ALL_WAYS);
+    clear(&outside);
+    fs::remove_dir(outside).unwrap();
+}
+
 /// Files from an archive that came from the internet carry the same mark, whatever the archive looks like.
 fn web_mark(desk: &Desk, _: &mut Rng) {
     const MARK: &str = "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://example.com/\r\nHostUrl=https://example.com/";
     let of = |p: &std::path::Path| std::path::PathBuf::from(format!("{}:Zone.Identifier", p.to_string_lossy()));
     let is_marked = |p: &std::path::Path| fs::read_to_string(of(p)).is_ok_and(|s| s.contains("ZoneId=3"));
     let marked = |name: &str| is_marked(&desk.out.join(name));
+    if !cfg!(windows) {
+        return println!("  only Windows has it");
+    }
     let before = story();
     for length in [0, 10, 3900, 4096, 10_000] {
         begin_story(&format!("{before}; with an address of {length} letters"));
@@ -790,8 +850,8 @@ fn unreadable(desk: &Desk, rng: &mut Rng) {
             parts.push(c.make(Kind::Random, 5_000_000)); // read in several slices
         }
         let mut files = vec![Bytes::new(); 3 + rng.below(8)];
-        let (mut locks, mut closed) = (Vec::<File>::new(), 0);
-        let put = |file: &mut Bytes, i: usize, locks: &mut Vec<File>, closed: &mut usize, rng: &mut Rng| {
+        let (mut locks, mut closed) = (Vec::<Lock>::new(), 0);
+        let put = |file: &mut Bytes, i: usize, locks: &mut Vec<Lock>, closed: &mut usize, rng: &mut Rng| {
             file.clear();
             for _ in 0..1 + rng.below(4) {
                 let p = rng.pick(&parts).clone();
@@ -807,18 +867,7 @@ fn unreadable(desk: &Desk, rng: &mut Rng) {
                     *closed += 1;
                 }
                 // ... or read a part of it
-                1 => {
-                    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-                    let f = File::options().read(true).share_mode(FILE_SHARE_READ).open(&path).unwrap();
-                    unsafe {
-                        let mut at: OVERLAPPED = std::mem::zeroed();
-                        at.Anonymous.Anonymous.Offset = below(rng, file.len()) as u32;
-                        let how = LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY;
-                        let r = LockFileEx(f.as_raw_handle(), how, 0, 100, 0, &mut at);
-                        check(r != 0 || GetLastError() == ERROR_IO_PENDING, "a part of a file cannot be locked");
-                    }
-                    locks.push(f);
-                }
+                1 => locks.extend(lock_part(&path, below(rng, file.len()))),
                 _ => {}
             }
         };
@@ -897,7 +946,7 @@ fn busy_files(desk: &Desk, rng: &mut Rng) {
             let open = |name: &str| File::options().write(true).open(folder.join(name)).unwrap();
             let put = |f: &File, at: usize, n: usize, r: &mut Rng| {
                 let from = r.below(data.len() - n);
-                _ = f.seek_write(&data[from..from + n], at as u64);
+                write_at(f, at as u64, &data[from..from + n]);
             };
             let (changing, shrinking, growing) = (open("changing"), open("shrinking"), open("growing"));
             let mut size = data.len();
@@ -1061,12 +1110,9 @@ fn small_disk(desk: &Desk, _: &mut Rng) {
     let mapped = |f: &io::File| matches!(Mapping::in_parts(f, 1 << 20), Ok(Some(_)));
     let mappable = io::File::create(&probe, true).is_ok_and(|f| mapped(&f));
     _ = fs::remove_file(&probe);
-    let folder: Vec<u16> = desk.out.as_os_str().encode_wide().chain([0]).collect();
-    let mut free = 0;
-    let known = unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), &mut free, ptr::null_mut(), ptr::null_mut()) } != 0;
-    if !mappable || !known {
+    let (true, Some(free)) = (mappable, free_space(&desk.out)) else {
         return println!("  this disk is not for it");
-    }
+    };
     // groups of zeros: the first ones are stored, and everything else repeats what is in front of it
     let size = (free / GROUP + 40) * GROUP;
     let zeros = vec![0; HASH_LEAF];
@@ -1292,7 +1338,7 @@ fn failing_system(desk: &Desk, rng: &mut Rng, archive: &str, alone: bool) {
         }
     }
     for (name, b) in &files {
-        let p = desk.more.join(name.replace('/', "\\"));
+        let p = io::local_path(&desk.more, name);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         save_file(&p, b);
     }
@@ -1320,7 +1366,7 @@ fn failing_system(desk: &Desk, rng: &mut Rng, archive: &str, alone: bool) {
         let mut attempt =
             |what: &str, times: usize, access: u32, f: &dyn Fn() -> Option<Errc>, right: &dyn Fn() -> bool| {
                 let paged = access != 0;
-                let access = if paged { access } else { FILE_MAP_READ };
+                let access = if paged { access } else { READ };
                 let _off = Unmapped::if_(unmapped && !paged);
                 faults::begin(access, Fault::None);
                 f();
@@ -1382,9 +1428,9 @@ fn failing_system(desk: &Desk, rng: &mut Rng, archive: &str, alone: bool) {
         };
         let pack = || noted(make(&made, &inputs, &o));
         attempt("create", 60, 0, &pack, &is_right);
-        attempt("create", 60, FILE_MAP_WRITE, &pack, &is_right);
+        attempt("create", 60, WRITE, &pack, &is_right);
         if alone {
-            attempt("create", 60, FILE_MAP_READ, &pack, &is_right);
+            attempt("create", 60, READ, &pack, &is_right);
         }
         for name in names_in(&desk.more).iter().filter(|n| n.ends_with(".tmp")) {
             _ = fs::remove_file(desk.more.join(name)); // if it was the deleting that failed
@@ -1399,7 +1445,7 @@ fn failing_system(desk: &Desk, rng: &mut Rng, archive: &str, alone: bool) {
         }
         let a = a.unwrap();
         let is_there = |e: &Entry| {
-            let p = desk.out.join(e.path.replace('/', "\\"));
+            let p = io::local_path(&desk.out, &e.path);
             // reported as left out, itself or a folder it lies in
             skipped.borrow().iter().any(|s| plain(&p).starts_with(&plain(&s.path)))
                 || fs::read(&p).is_ok_and(|b| b == files[&e.path])
@@ -1411,7 +1457,7 @@ fn failing_system(desk: &Desk, rng: &mut Rng, archive: &str, alone: bool) {
         attempt("open", 20, 0, &|| code(&open_with(&made, "")), &fine);
         attempt("test", 60, 0, &|| code(&a.check()), &fine);
         attempt("extract", 60, 0, &unpack, &extracted);
-        attempt("extract", 100, FILE_MAP_WRITE, &unpack, &extracted);
+        attempt("extract", 100, WRITE, &unpack, &extracted);
     }
     choose_way(0);
     KEEP_AT_MOST.store(u64::MAX, Relaxed);
@@ -1465,7 +1511,7 @@ fn many_files(desk: &Desk, _: &mut Rng) {
     }
     let folder = Inputs::new(desk);
     for i in 0..PACKED {
-        let path = folder.join(name(i).replace('/', "\\"));
+        let path = io::local_path(&folder, &name(i));
         if i < 100 {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
         }
@@ -1581,6 +1627,7 @@ const ATTACKS: [(&str, How, bool); 66] = [
     ("a lane that nobody reads", A(lane_nobody_reads), false),
     ("names", H(names), false),
     ("links in the way", H(links), false),
+    ("links in archives", H(links_inside), false),
     ("the mark of the web", H(web_mark), false),
     ("files that cannot be read", H(unreadable), false),
     ("files that change", H(busy_files), false),

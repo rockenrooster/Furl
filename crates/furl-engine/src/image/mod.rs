@@ -4,27 +4,33 @@
 //! with, and behind them those blocks in which there is something. What the file system calls free reads as zeros, and so do files that
 //! were memory of Windows until it was shut down. Archives know nothing of all this: for them it is a large file that changes a little
 //! from one version to the next.
-mod device;
 mod ntfs;
+mod plain;
+#[cfg(windows)]
 mod shadow;
 mod table;
 pub mod vhdx;
+#[cfg(windows)]
+mod volume;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::archive::crypto::random;
-use crate::archive::io::{File, Found, MadeUp, now, size_and_time};
+use crate::archive::io::{File, Found, MadeUp, facts_of, now};
 use crate::archive::versions;
 use crate::base::heap::{self, Roomy};
 use crate::base::pool::{attempt, lock};
 use crate::base::{Fault, Res};
 use crate::*;
-use device::{Aligned, Device, Plain};
 use ntfs::{Ntfs, Used};
+use plain::Plain;
+#[cfg(windows)]
 use shadow::Shadow;
 use table::Layout;
 use vhdx::{BLOCK, Vhdx};
+#[cfg(windows)]
+use volume::{Aligned, Device};
 
 const MB: u64 = 1 << 20;
 
@@ -142,29 +148,43 @@ struct Image {
     head: Vec<u8>,
     /// Those of the disk that have something in them.
     blocks: Vec<u32>,
+    /// Nobody can change it any more.
+    still: bool,
     /// It goes when nobody reads from it any more.
+    #[cfg(windows)]
     _shadow: Option<Shadow>,
 }
 impl Image {
     /// `source`: a drive ("C:"), or a file with the contents of a disk or a volume.
     fn open(source: &Path) -> Res<(Self, ImageInfo)> {
+        #[cfg(windows)]
         if let Some(volume) = volume_of(source) {
             let shadow = Shadow::of(&volume, source)?;
             let (mut image, about) = Self::of_device(shadow.device(), source)?;
             image._shadow = Some(shadow);
             return Ok((image, about));
         }
+        if cfg!(not(windows)) && (volume_of(source).is_some() || source.starts_with("/dev")) {
+            let why = "Images of drives that are in use are only made on Windows. Here they are made of files with the contents of a disk.";
+            return Err(unusable(why, source));
+        }
         if source.is_dir() {
             let why = "An image is made of a drive, or of a file with the contents of a disk. For folders there are snapshots.";
             return Err(Error::new(Errc::InvalidArgument, why, source).into());
         }
-        // nobody writes to it while it is being read
-        let file = File::open_still(source)?;
+        // Nobody writes to it while it is being read, where the system can promise that. Elsewhere it is read once.
+        let (file, still) = match File::open_still(source) {
+            Ok(file) => (file, true),
+            Err(e) if cfg!(windows) => return Err(e.into()),
+            Err(_) => (File::open(source)?, false),
+        };
         let disk: Arc<dyn Disk> =
             if Vhdx::is_one(&file) { Arc::new(Vhdx::open(file)?) } else { Arc::new(Plain::new(file)?) };
-        Self::of(disk, false)
+        let (image, about) = Self::of(disk, false)?;
+        Ok((Self { still, ..image }, about))
     }
     /// `device`: what Windows calls a volume that nobody writes to; `drive`: what people call it.
+    #[cfg(windows)]
     fn of_device(device: &Path, drive: &Path) -> Res<(Self, ImageInfo)> {
         Self::of(Arc::new(Aligned::new(Device::open(device, drive)?)), true)
     }
@@ -231,7 +251,15 @@ impl Image {
         if disk.size() > vhdx::LARGEST {
             return Err(unusable("A virtual disk cannot be as large as that.", disk.path()));
         }
-        let mut image = Self { disk, spaces, head: Vec::new(), blocks: Vec::new(), _shadow: None };
+        let mut image = Self {
+            disk,
+            spaces,
+            head: Vec::new(),
+            blocks: Vec::new(),
+            still: true,
+            #[cfg(windows)]
+            _shadow: None,
+        };
         for block in 0..image.disk.size().div_ceil(BLOCK) {
             if image.has_something(block * BLOCK) {
                 image.blocks.add(block as u32);
@@ -294,6 +322,9 @@ impl Image {
     }
 }
 impl MadeUp for Image {
+    fn is_still(&self) -> bool {
+        self.still
+    }
     fn size(&self) -> u64 {
         self.head.len() as u64 + self.blocks.len() as u64 * BLOCK
     }
@@ -363,7 +394,7 @@ pub fn image(
             let (made, info) = open(source)?;
             // a file has the time when it was changed, so that nobody reads it again as long as nobody does
             let modified = match volume_of(source) {
-                None => size_and_time(source).map_or(0, |x| x.1),
+                None => facts_of(source).map_or(0, |x| x.modified),
                 Some(_) => now(),
             };
             all.add(Found {
@@ -425,6 +456,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     /// All the way of a drive that is in use, but for the shadow copy itself: a file takes its place. The driver of a volume says how large it is,
     /// which a file does not, so that NTFS has to.
     #[test]

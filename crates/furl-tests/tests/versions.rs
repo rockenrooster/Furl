@@ -1,14 +1,14 @@
 //! Archives that keep versions of what is in them: whatever happens, every version comes back as it was.
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
 
 use furl_engine::archive::group::PATIENCE;
-use furl_engine::archive::io::{self, never_map};
+use furl_engine::archive::io::{self, IN_USE, never_map};
 use furl_engine::*;
+use furl_tests::system::{add_peculiar_files, keep_away_from};
 use furl_tests::*;
 
 /// One test at a time: some change how the engine goes about its work.
@@ -306,7 +306,10 @@ fn only_what_has_changed_is_read() {
     }
     let first = desk.settle();
     good(keep(&archive, &desk.folder, &o), "first");
-    let nobody = |p: &Path| fs::OpenOptions::new().read(true).share_mode(0).open(p).unwrap();
+    if keep_away_from(&a).is_none() {
+        return println!("nothing keeps others from a file here");
+    }
+    let nobody = |p: &Path| keep_away_from(p).unwrap();
     {
         let _locked = [nobody(&a), nobody(&b), nobody(&c)];
         let r = good(keep(&archive, &desk.folder, &o), "nothing has changed");
@@ -506,6 +509,28 @@ fn what_does_not_work() {
     assert!(load(&archive) == before);
 }
 
+/// Rights, links and names that Windows does not know.
+#[test]
+fn peculiar_files() {
+    let _alone = alone();
+    let s = Scratch::new("peculiar versions");
+    let (archive, all, folder) = (s.join("a.furl"), s.join("all"), s.join("all/in"));
+    if !add_peculiar_files(&folder, false) {
+        return println!("there is nothing of that kind here");
+    }
+    let keep = |what: &str| {
+        let r = snapshot(&archive, &[folder.clone().into()], &at_level(Level::Balanced), NO_PROGRESS, &never());
+        (good(r, what).version.unwrap().read, look(&all))
+    };
+    let (_, first) = keep("first");
+    assert_eq!(keep("nothing has changed"), (0, first.clone()));
+    add_peculiar_files(&folder, true);
+    let (_, second) = keep("other rights, another link");
+    for (number, tree) in [(1, &first), (2, &first), (3, &second)] {
+        is_as_it_was(&s, &archive, number, "", tree, "peculiar files");
+    }
+}
+
 /// Several that want to add a version at the same time: every one that succeeds is there.
 #[test]
 fn two_at_once() {
@@ -524,7 +549,7 @@ fn two_at_once() {
                 for _ in 0..or_long(10, 60) {
                     match keep(archive, &folder, &at_level(Level::Fast)) {
                         Ok(r) => assert!(made.lock().unwrap().insert(r.version.unwrap().number, t).is_none()),
-                        Err(e) => assert_eq!((e.code, e.os_code), (Errc::AccessDenied, 32), "{e}"),
+                        Err(e) => assert_eq!((e.code, e.os_code), (Errc::AccessDenied, IN_USE[0]), "{e}"),
                     }
                 }
             });
