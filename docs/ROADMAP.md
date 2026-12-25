@@ -31,7 +31,7 @@ What the goals for the other levels leave to do, after the tasks above:
 | | | state |
 |---|---|---|
 | 9 | `-1` always ahead of zstd | done as far as it is up to Furl: smaller on all 34 sets that were measured, by 0.4 to 49 %, and two to five times as quick to pack. Unpacking is quicker, too, twice as quick for folders of thousands of small files. But there the virus scanner of Windows holds up programs that nobody has signed: with it Furl takes as long as tar and zstd, or longer (see `RESEARCH.md` and "For the owner") |
-| 10 | `-3` much smaller than 7-Zip everywhere | against `-mx9`: 11 to 52 % smaller on eleven sets, but no better on source code of Go (-0.3 %, as a tar file +1.2 %) and on `bigfolder2` (-0.3 %). There is a lot of time to spend: `-3` packs six to sixty times as fast. See the research list |
+| 10 | `-3` much smaller than 7-Zip everywhere | against `-mx9`: 11 to 52 % smaller on eleven sets, but no better on source code of Go (-0.3 %, as a tar file +1.2 %) and on `bigfolder2` (-0.3 %). There is a lot of time to spend: `-3` packs six to sixty times as fast. Under way on branch `mixing`, see the research list |
 
 ## Research list
 
@@ -41,6 +41,7 @@ What the goals for the other levels leave to do, after the tasks above:
   - *What it would mean for `-3`.* The twelve files of Silesia one by one: 32.7 MB there, 41.8 with Furl `-3`, so 22 % less. Star catalogue -54 %, database -36, chemical tables -33, source code (samba) -28, programs (mozilla) -21, dictionary -13, English prose -11, a DLL -7.
   - *The price.* Mixing takes as long to unpack as to pack. Furl `-3` unpacks Silesia at 540 MB/s now, 7-Zip at 125.
   - *What to take from it.* Ideas, but no code and no tables: the project has no licence. Its findings (`prototype/FINDINGS.md`) say what each idea was worth and what was tried in vain. Early versions lost data, as the author says.
+  - *A first trial of our own* (25 December): contexts of one to six bytes, word, column and a match model, with today's words replaced and blocks of 4 MB, make text blocks 14 % (py), 15 % (go) and 17 % (samba) smaller than `-3` does now. Without any thought for speed.
   - *First step.* A codec of our own on the models of `cdf.rs`, with a match model, contexts of one to six bytes and words, and two layers of mixing, tried in the lab on the recorded blocks of go, go.tar, py and samba. It is worth going on if source code gets 10 % smaller than with `-3` now, with
     packing at least ten times as fast as 7-Zip and unpacking no slower than 7-Zip. Numbers in columns (star catalogue, database) are the second step.
 
