@@ -221,6 +221,56 @@ the heads of the files.
 - **What slows it down.** 350 ns for a block of 2.5 bytes, one third of it in models that are not in the first cache. Four times the memory for the rows above, or half of it, made no
   difference; to swap 16 KB for every unit made it a third slower.
 
+## Sound
+
+Up to version 1.4 a filter that tunes itself predicted samples of 8 and 16 bits; everything else was no sound. The 17 longer stereo sounds of `media` (10.8 MB, 16 bits), as they are and
+turned into other formats, and the sets with most sound in them:
+
+| MB | 1.4, -2 | now | 1.4, -3 | now | thought possible |
+|---|---:|---:|---:|---:|---:|
+| 16 bits | 3.53 | 2.75 | 3.49 | 2.74 | |
+| 24 bits, the lowest 8 noise | 12.03 | 8.22 | 11.74 | 8.21 | 8.89 |
+| 24 bits, the lowest 8 zero | 6.41 | 2.73 | 5.20 | 2.70 | |
+| floats made of the 16 bits | 5.79 | 2.71 | 5.52 | 2.70 | 3.49 |
+| floats made of the 24 bits | 11.87 | 8.23 | 11.40 | 8.21 | |
+| floats made of the 16 bits, at another volume | 7.52 | 2.71 | 6.75 | 2.70 | |
+| `media` | 31.50 | 30.19 | 24.48 | 23.24 | |
+| `media.tar` | 32.67 | 30.29 | 24.87 | 23.24 | |
+| `wav`, 196 sounds of programs, not used for tuning | 32.79 | 25.44 | 31.09 | 25.65 | |
+
+- **A quicker step.** The filter for pictures learns too slowly for sound: with a step of 0.08 instead of 0.04 the 16 bits took 1.4 to 1.6 % less, `media` 0.26 %. The next point has replaced that.
+- **Least squares.** Sounds of programs are full of clean tones, which a filter that tunes itself follows badly: neighbouring samples are so alike that most of what tells them apart gets hardly any weight. To
+  solve for the best 24 weights again and again, from the products of all inputs, made the 16 bits 14 % (-2) and 18 % (-3) smaller at once. Good constants made 3.7 % more of the sounds in `media`: what is older has to be
+  forgotten much sooner than simulations had said (0.6 instead of 0.88 for every 64 samples), 100 on the diagonal instead of 0.5, and a step of 0.05 for the small filter behind it, which gets what the
+  first one leaves.
+- **How often to solve.** After every 128 samples instead of every 64 archives are 0.04 % (`media`) and 0.11 % (`wav`) larger, and packed 6 to 9 % and unpacked 7 to 10 % quicker.
+- **What that costs.** A sample took 104 cycles to pack and 84 to unpack before; with a solution every 64 samples it was 145 and 129. Most of the sums need not be added up: the products of two inputs are nearly those of
+  their predecessors, but for the first and the last. That is only quick when the sums lie along the diagonals, so that nothing has to be read again right after it was written. To solve for both
+  lanes at the same time, row by row in turns, brought nothing; to move the equations around instead of building them where they are used took 1.6 times as long.
+- **Did not pay:** more on the diagonal for sounds with larger errors (-0.03 % on noise, +0.05 % on others). In a simulation 48 inputs instead of 24 gave 0.1 %, and a second filter with 256 inputs 1.1 % for
+  about 70 more cycles per sample. Contexts relative to the usual size of errors: 0.04 to 0.1 % for sound, but `mr` 0.2 to 0.3 % larger, so pictures do without.
+- **24 bits and floats.** Of larger samples the upper 24 bits are predicted. Floats become whole numbers when they are doubled often enough; where they are not, all of them are often multiples of one number, because somebody
+  has changed the volume or divided by 32,767. The smallest distance between two of 8,192 sorted samples gives a first idea of it, and every sample narrows it down. What does not fit goes into a list: without that, the
+  44 bytes in front of a sound were enough to spoil it (227 KB instead of 87 for one of 425).
+- **Heads instead of guesses.** What a WAV or AIFF file says about its samples is right, and where they end nobody could guess. That made `wav` 11 % (-2) and 7 % (-3) smaller, `media.tar` 4.9 % at -3, where several sounds
+  had shared a piece. At `-2` known sounds are packed as such without a trial: to ask for every piece took time and gave 0.8 % more. At `-3` LZ has to
+  need less than a quarter of what the numbers do in the sample, which a pure sine wave in `py` does; before, `wav` was 0.8 % larger at `-3` than at `-2`.
+- **Guesses are dangerous.** `bigfolder2`, a toolchain with its object files, became 0.33 % larger at `-2` and 0.24 % at `-3`: tables and debug information look like samples of three bytes, 40 KB from the middle of a megabyte even prove it, and
+  the rest of the megabyte is something else. A guess at larger samples now has to beat LZ on a sample made of eight stretches of 8 KB from all over the piece. It loses none of 52 sounds without heads
+  (60.1 MB before all of this, 37.5 now), and hardly anything is left of the growth. Three stretches of 16 KB were not enough, neither for the one nor for the other.
+- **A cheap look first.** To try 22 layouts on every piece took 0.5 ms each time. The highest byte of a sample differs much less from the one before than a lower byte does. That rules out nearly everything in two microseconds.
+
+### Borders and ties
+
+Found on the way, while asking why some sets grew:
+
+- **Files inside of TAR files** have borders as well. Pieces end there now if they are 256 KB or larger, as they do at files in folders: `silesia.tar` 0.16 % smaller at `-3`.
+- **No trial across files.** One trial decides about 4 MB of neighbours. When it was half of `osdb` and some crumbs of `samba`, both went the wrong way. At `-2` no trial goes beyond the border of a file of 1 MB or more: `silesia.tar`
+  -1.1 %, `e-dll` -2.4 %, `packages2` +0.06 %, `bigfolder2` +0.04 %. With 2 MB as the limit `bigfolder` was 0.1 % larger, with 8 MB `silesia.tar` 0.4 %. At `-3` it does harm (`packages` +0.16 %), because LZ sees everything there
+  and loses what goes elsewhere.
+- **A sample says little about data that repeats itself.** Import libraries shrink to 3 % in 128 KB, sorted a little better than with LZ, but LZ has all of them in its window at `-3`. If less than a tenth is left, sorting has to be ahead by 20 % there instead of
+  3: `packages2` -0.55 %, `packages` -0.09 %, `wav` -0.30 %, `bigfolder2` -0.07 %, `py.tar` +0.03 %. With 40 % `py` lost 0.2 %.
+
 ## The program in front of self-extracting archives
 
 `Furl.sfx` is Furl's own small window with the decoders. Every such archive has it inside, so its size counts: 7-Zip's has 214 KB, WinRAR's 481 KB.

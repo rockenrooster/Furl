@@ -452,11 +452,13 @@ impl Trial {
         self.sorted.min(self.matched).min(self.predicted)
     }
     /// LZ gains more from the full window than sorting does from full blocks, so it wins near-ties. Next to machine code it
-    /// always does: programs are full of tables that repeat each other in ways a sample does not show.
-    pub fn verdict(&self, next_to_code: bool) -> Lane {
+    /// always does: programs are full of tables that repeat each other in ways a sample does not show. `sees_all`: that window is all there
+    /// is. Then a sample says still less about data that repeats itself so much that hardly anything of it is left.
+    pub fn verdict(&self, next_to_code: bool, sees_all: bool) -> Lane {
+        let lead = if sees_all && self.matched * 10 < self.raw { 20 } else { 3 };
         if self.predicted * 100 < self.sorted.min(self.matched) * 98 {
             Lane::Samples
-        } else if !next_to_code && self.sorted * 100 < self.matched * 97 {
+        } else if !next_to_code && self.sorted * 100 < self.matched * (100 - lead) {
             Lane::Table
         } else {
             Lane::Code
@@ -529,13 +531,22 @@ pub fn try_sorting(data: &[u8], ws: &mut TrialSpace) -> u64 {
 }
 /// As numbers.
 pub fn try_numbers(data: &[u8], shape: &samples::Shape, ws: &mut TrialSpace) -> u64 {
-    // rows of pictures need some rows to learn from
+    // rows of pictures need some rows to learn from, and larger samples are fewer
     let frame = usize::from(shape.width) * usize::from(shape.channels);
-    let most = data.len().min((12 * shape.row as usize * frame).clamp(SHAPE_TRIAL, 4 * SHAPE_TRIAL));
+    let least = SHAPE_TRIAL * usize::from(shape.width.max(2)) / 2;
+    let most = data.len().min((12 * shape.row as usize * frame).clamp(least, 4 * SHAPE_TRIAL));
     let from = (data.len() - most) / 2 / frame * frame;
-    ws.out.resize(samples::bound(most) + SLACK);
-    let coded = unsafe { samples::encode(data.as_ptr().add(from), most, shape, ws.out.mut_ptr(), &mut ws.samples) };
-    if coded != 0 { coded as u64 * data.len() as u64 / most as u64 } else { data.len() as u64 }
+    code_numbers(&data[from..][..most], shape, ws) * data.len() as u64 / most as u64
+}
+/// How many bytes all of these take as numbers.
+fn code_numbers(data: &[u8], shape: &samples::Shape, ws: &mut TrialSpace) -> u64 {
+    let (n, mut shape) = (data.len(), *shape);
+    if !shape.settle(data) {
+        return n as u64;
+    }
+    ws.out.resize(samples::bound(n) + SLACK);
+    let coded = unsafe { samples::encode(data.as_ptr(), n, &shape, ws.out.mut_ptr(), &mut ws.samples) };
+    if coded != 0 { coded as u64 } else { n as u64 }
 }
 /// With the quick search for matches; for data that is `packed` already the quick codec shows whether anything can be
 /// gained.
@@ -554,9 +565,24 @@ pub fn try_matches(data: &[u8], packed: bool, ws: &mut TrialSpace) -> u64 {
     or(coded, n) as u64
 }
 
+/// Whether samples that were only guessed at stand a trial against LZ. Debug information and many tables look like samples of three or four bytes at first,
+/// and a piece that has a shape goes its own way from there on. `sample`: from many places, because there may only be a table in the
+/// middle of something else. `sees_all`: with all other data in one window LZ makes far more of what repeats itself than can be seen here,
+/// so where it finds a good deal already, numbers have to be clearly better.
+pub fn stand_a_trial(sample: &[u8], shape: &samples::Shape, sees_all: bool, ws: &mut TrialSpace) -> bool {
+    let (matched, predicted) = (try_matches(sample, false, ws), code_numbers(sample, shape, ws));
+    let most = if sees_all && matched * 2 < sample.len() as u64 { 80 } else { 97 };
+    predicted * 100 < matched * most
+}
+
 /// The trial searches the fast way, which leaves some percent behind.
 const fn as_with(effort: lz::Effort, coded: u64) -> u64 {
     coded * if matches!(effort, lz::Effort::Normal) { 90 } else { 88 } / 100
+}
+/// Of numbers that hardly shrink this way even the best search cannot make much more.
+fn numbers_as_with(effort: lz::Effort, coded: u64, size: u64) -> u64 {
+    let most = as_with(effort, coded);
+    most + (coded - most) * (2 * coded).saturating_sub(size) / size.max(1)
 }
 /// Tries text sorted and with LZ: `size` bytes of it, from as many places as there are `parts`, because a piece can hold files that
 /// have little in common. Returns what is left of a byte in both ways.
@@ -578,7 +604,8 @@ pub fn try_middle(
     let mut t = Trial { raw: n, sorted: try_sorting(middle, ws), matched: n, predicted: n, hopeless: false };
     let coded = ws.find_matches(size);
     if coded != 0 {
-        t.matched = as_with(effort, coded).min(n);
+        t.matched =
+            if shape.is_some() { numbers_as_with(effort, coded.min(n), n) } else { as_with(effort, coded).min(n) };
     }
     if let Some(shape) = shape {
         t.predicted = try_numbers(data, shape, ws) * n / data.len() as u64;

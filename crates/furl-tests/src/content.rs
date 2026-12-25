@@ -1,4 +1,6 @@
 //! Made-up contents of all kinds.
+use furl_engine::codec::samples::{self, Shape};
+
 use crate::{Packer, Rng, Wrap, photo};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,8 +119,12 @@ impl Content {
                     }
                 }
             }
-            // two channels of 16 bits
+            // two channels, mostly of 16 bits; every other one has a head that says so
             Kind::Sound => {
+                let of = self.rng.below(8);
+                if self.rng.one_in(2) {
+                    b = head_of_sound(of, n as u32);
+                }
                 for i in 0u32.. {
                     if b.len() >= n {
                         break;
@@ -127,7 +133,17 @@ impl Content {
                         let at = i.wrapping_mul(pitch) % 32768;
                         let wave = if at < 16384 { at } else { 32768 - at };
                         let v = (wave / 2) as i32 - 4096 + self.rng.below(32) as i32;
-                        b.extend_from_slice(&(v as i16).to_le_bytes());
+                        let more = v << 8 | self.rng.below(256) as i32;
+                        match of {
+                            // 24 bits: all of them, or some that are always zero
+                            0 => b.extend_from_slice(&more.to_le_bytes()[..3]),
+                            1 => b.extend_from_slice(&(v << 6).to_be_bytes()[1..]),
+                            2 => b.extend_from_slice(&(more << 8).to_le_bytes()),
+                            // floats: as they come out of a file of 16 bits, and louder
+                            3 => b.extend_from_slice(&(v as f32 / 32768.0).to_le_bytes()),
+                            4 => b.extend_from_slice(&(v as f32 * 5.3e-5).to_le_bytes()),
+                            _ => b.extend_from_slice(&(v as i16).to_le_bytes()),
+                        }
                     }
                 }
             }
@@ -296,4 +312,34 @@ pub fn hard_content(n: usize, rng: &mut Rng) -> Vec<u8> {
         }
     }
     b
+}
+
+/// Some way to take data as samples: all of them have to work with whatever comes, but `settle()` may say no to floats.
+pub fn any_shape(rng: &mut Rng) -> Shape {
+    let (width, float) =
+        *rng.pick(&[(1, false), (2, false), (1, false), (2, false), (3, false), (4, false), (4, true)]);
+    let rows = if rng.one_in(8) { samples::MAX_ROW - samples::MIN_ROW } else { 700 } as usize;
+    Shape {
+        width,
+        float,
+        big: rng.one_in(2),
+        negative: float || rng.one_in(2),
+        channels: 1 + rng.below(samples::MAX_CHANNELS) as u8,
+        row: if width > 2 || rng.one_in(2) { 0 } else { samples::MIN_ROW + rng.below(rows) as u32 },
+        skip: rng.below(64) as u32,
+        ..Default::default()
+    }
+}
+
+/// What stands before so many bytes of `Kind::Sound`: as in a WAV file, or in AIFF if the high bytes come first.
+fn head_of_sound(of: usize, size: u32) -> Vec<u8> {
+    if of == 1 {
+        let comm = [&[0, 0, 0, 18, 0, 2][..], &(size / 6).to_be_bytes(), &[0, 24], &[0; 10]].concat();
+        let ssnd = [&(size + 8).to_be_bytes()[..], &[0; 8]].concat();
+        return [b"FORM", &(size + 46).to_be_bytes()[..], b"AIFFCOMM", &comm, b"SSND", &ssnd].concat();
+    }
+    let (tag, bytes): (u16, u16) = [(1, 3), (0, 0), (1, 4), (3, 4), (3, 4)].get(of).copied().unwrap_or((1, 2));
+    let format = [tag, 2, 0xac44, 0, 0, 0, 2 * bytes, 8 * bytes].map(u16::to_le_bytes).concat();
+    let fmt = [&b"WAVEfmt "[..], &16u32.to_le_bytes(), &format].concat();
+    [b"RIFF", &(size + 36).to_le_bytes()[..], &fmt, b"data", &size.to_le_bytes()].concat()
 }

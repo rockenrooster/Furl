@@ -2,12 +2,12 @@
 use furl_engine::base::pool::Pool;
 use furl_engine::base::{Res, SLACK};
 use furl_engine::codec::deflate::{BitSource, Inflater, Portions};
-use furl_engine::codec::runs;
 use furl_engine::codec::samples::{self, Shape};
 use furl_engine::codec::text::lzp;
 use furl_engine::codec::text::wide::{narrow, narrow_bound, widen};
 use furl_engine::codec::text::words::{self, Dictionary, WordCounter};
-use furl_tests::{Content, Guarded, Kind, Rng, hard_content, or_long};
+use furl_engine::codec::{Vintage, runs};
+use furl_tests::{Content, Guarded, Kind, Rng, any_shape, hard_content, or_long};
 
 /// Calls f(content, random numbers) with all small sizes and many others.
 fn with_contents(name: &str, rounds: usize, f: &mut dyn FnMut(&[u8], &mut Rng)) {
@@ -147,17 +147,13 @@ fn numbers() {
         if n == 0 {
             return;
         }
-        let rows = if rng.one_in(8) { samples::MAX_ROW - samples::MIN_ROW } else { 700 } as usize;
-        let mut shape = Shape {
-            width: 1 + rng.below(2) as u8,
-            big: rng.one_in(2),
-            negative: rng.one_in(2),
-            channels: 1 + rng.below(samples::MAX_CHANNELS) as u8,
-            row: if rng.one_in(2) { 0 } else { samples::MIN_ROW + rng.below(rows) as u32 },
-            skip: rng.below(64) as u32,
-        };
-        if let Some(s) = samples::guess(data).filter(|_| rng.one_in(3)) {
+        let mut shape = any_shape(rng);
+        if let Some(s) = samples::guess(data).all().next().filter(|_| rng.one_in(3)) {
             shape = s;
+        }
+        if !shape.settle(data) {
+            // no floats
+            (shape.float, shape.width, shape.scale, shape.rest) = (false, 1 + rng.below(2) as u8, 0, false);
         }
         assert!(shape.valid());
         let mut out = Guarded::new(samples::bound(n), 0);
@@ -165,13 +161,74 @@ fn numbers() {
         assert_ne!(size, 0);
         let coded = out.intact("encoder")[..size].to_vec();
         let (from, mut back) = (Guarded::of(&coded, SLACK), Guarded::new(n, 0));
-        assert!(samples::decode(from.ptr(), size, back.mut_ptr(), n, &shape, &mut space), "{n} bytes, {shape:?}");
+        let good = samples::decode(from.ptr(), size, back.mut_ptr(), n, &shape, Vintage::Latest, &mut space);
+        assert!(good, "{n} bytes, {shape:?}");
         assert!(back.intact("decoder") == data, "{n} bytes, {shape:?}");
         let (bad, n) = (damaged(&coded, rng), wrong_size(n, rng).max(1));
         let (from, mut back) = (Guarded::of(&bad, SLACK), Guarded::new(n, 0));
-        samples::decode(from.ptr(), bad.len(), back.mut_ptr(), n, &shape, &mut space);
+        samples::decode(from.ptr(), bad.len(), back.mut_ptr(), n, &shape, *rng.pick(&Vintage::ALL), &mut space);
         back.intact("damaged input");
     });
+}
+
+/// Archives have such blocks in them: they can be read for ever. As long as no released version has made any, `FURL_FREEZE=1` writes the file anew.
+/// Those of versions up to 1.4 are in `released/`.
+#[test]
+fn frozen_samples() {
+    // two waves with a little noise, by whole numbers alone; the second channel is a little like the first
+    let mut rng = Rng::from(11);
+    let mut waves: Vec<i32> = Vec::new();
+    for i in 0..9000 {
+        let wave = |pitch: i32| ((i * pitch % 4096 - 2048).abs() - 1024) * 9;
+        let noise = rng.below(24) as i32;
+        waves.extend([wave(37) + noise, wave(37) / 2 + wave(53) + noise / 2]);
+    }
+    // both lanes only have something to do if there are 8,192 samples in a channel; one kind is enough for that
+    let all = |f: &dyn Fn(i32) -> Vec<u8>| -> Vec<u8> { waves.iter().flat_map(|v| f(*v)).collect() };
+    let of = |f: &dyn Fn(i32) -> Vec<u8>| -> Vec<u8> { waves[..2000].iter().flat_map(|v| f(*v)).collect() };
+    let picture = (0..9000).map(|i| (i / 3 % 100 + i / 300 * 2 + i % 3 * 30 + rng.below(4)) as u8).collect();
+    let sound = Shape { negative: true, channels: 2, ..Default::default() };
+    let float = Shape { float: true, width: 4, ..sound };
+    let kinds: [(Shape, Vec<u8>); 7] = [
+        (sound, all(&|v| (v as i16).to_le_bytes().to_vec())),
+        (Shape { width: 3, channels: 1, big: true, ..sound }, of(&|v| (v * 77).to_be_bytes()[1..].to_vec())),
+        (Shape { width: 4, skip: 3, ..sound }, [vec![1, 2, 3], of(&|v| (v * 9001).to_le_bytes().to_vec())].concat()),
+        (float, of(&|v| (v as f32 / 32768.0).to_le_bytes().to_vec())),
+        (float, of(&|v| (v as f32 / 32767.0).to_le_bytes().to_vec())),
+        (float, of(&|v| (v as f32 / 32768.0 * (1.0 + v as f32 / 90_000.0)).to_le_bytes().to_vec())),
+        (Shape { width: 1, channels: 3, row: 100, ..Default::default() }, picture),
+    ];
+    let mut space = samples::Workspace::default();
+    let file = "tests/codecs/frozen-samples.bin";
+    if std::env::var("FURL_FREEZE").is_ok() {
+        let mut all = Vec::new();
+        for (shape, data) in &kinds {
+            let mut shape = *shape;
+            assert!(shape.settle(data));
+            let mut out = Guarded::new(samples::bound(data.len()), 0);
+            let from = Guarded::of(data, 0);
+            let size = unsafe { samples::encode(from.ptr(), data.len(), &shape, out.mut_ptr(), &mut space) };
+            assert!(size != 0 && size < data.len() * 3 / 4, "{shape:?}: {size} of {}", data.len());
+            all.extend((size as u32).to_le_bytes());
+            all.extend(&out.intact("encoder")[..size]);
+        }
+        std::fs::write(file, all).unwrap();
+    }
+    let all = std::fs::read(file).unwrap();
+    let mut rest = &all[..];
+    for (shape, data) in &kinds {
+        let mut shape = *shape;
+        shape.settle(data);
+        let (size, more) = rest.split_at(4);
+        let (coded, more) = more.split_at(u32::from_le_bytes(size.try_into().unwrap()) as usize);
+        rest = more;
+        let (from, mut back) = (Guarded::of(coded, SLACK), Guarded::new(data.len(), 0));
+        let latest = Vintage::Latest;
+        let good =
+            unsafe { samples::decode(from.ptr(), coded.len(), back.mut_ptr(), data.len(), &shape, latest, &mut space) };
+        assert!(good && back.intact("decoder") == data, "{shape:?}");
+    }
+    assert!(rest.is_empty());
 }
 
 /// UTF-16 as programs write it, with other things in between and letters of all kinds.

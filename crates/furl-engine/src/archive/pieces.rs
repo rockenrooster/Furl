@@ -6,12 +6,13 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::classify::{
-    CELL, Look, Recurring, SHAPE_TRIAL, Survey, TRIAL, Trial, TrialSpace, count_words, try_matches, try_middle,
-    try_numbers, try_sorting,
+    CELL, Look, Recurring, SHAPE_TRIAL, Survey, TRIAL, Trial, TrialSpace, count_words, stand_a_trial, try_matches,
+    try_middle, try_numbers, try_sorting,
 };
 use super::group::{BlockSink, FilePart, Job, Owner, RawBytes, pack_small};
 use super::index::{Block, Codec, Lane, LiveMap, Piece, Repeat};
 use super::photos::Photo;
+use super::sounds::Sound;
 use crate::base::bytes::ByteWriter;
 use crate::base::capture;
 use crate::base::hash::hash_leaf;
@@ -66,6 +67,8 @@ pub struct Work {
     pub leaf: Option<usize>,
     /// When it could be a picture or sound.
     pub shape: Option<samples::Shape>,
+    /// It is one: whoever has made it says so.
+    pub is_sound: bool,
 }
 impl Default for Work {
     fn default() -> Self {
@@ -82,6 +85,7 @@ impl Default for Work {
             regions: Vec::new(),
             leaf: None,
             shape: None,
+            is_sound: false,
         }
     }
 }
@@ -252,6 +256,17 @@ pub struct Pieces<'a> {
     pub left: &'a [Repeat],
     /// They have a lane of their own. All of them are live.
     pub photos: &'a [Photo],
+    /// What is known to be sound. Every one is an extent by itself.
+    pub sounds: &'a [Sound],
+    /// Where big files begin and end in the group, also those that lie in others. In order.
+    pub borders: &'a [Border],
+}
+/// Neighbours in different files are hardly ever alike.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Border {
+    pub at: u64,
+    /// The file is so large that nothing outside of it may have a say in how it is packed.
+    pub is_large: bool,
 }
 
 /// What becomes of neighbouring pieces of binary data. Programs go to LZ without questions, for the others a sample is
@@ -328,7 +343,32 @@ impl<'a> Pieces<'a> {
                 }
             }
         }
+        if self.sounds.is_empty() { out } else { self.set_sounds_apart(out) }
+    }
+    fn set_sounds_apart(&self, extents: Vec<Extent>) -> Vec<Extent> {
+        let mut out = Vec::new();
+        let mut sounds = self.sounds.iter().peekable();
+        for e in extents {
+            let (mut at, end) = (e.offset, e.offset + e.size);
+            while at < end {
+                while sounds.next_if(|x| x.end() <= at).is_some() {}
+                let next = sounds.peek().map_or((end, end), |x| (x.offset.clamp(at, end), x.end().min(end)));
+                if next.0 > at {
+                    let size = next.0 - at;
+                    out.add(Extent { offset: at, size, look: e.look, prose: e.prose.min(size) });
+                }
+                at = next.1.max(next.0);
+            }
+        }
+        let sound = |x: &Sound| Extent { offset: x.offset, size: x.size, look: Look::Binary, prose: 0 };
+        out.add_each(self.sounds.iter().map(sound));
+        out.sort_unstable_by_key(|e| e.offset);
         out
+    }
+    /// How the samples of a piece lie, if it is known to be sound.
+    pub fn shape_of(&self, p: &Piece) -> Option<samples::Shape> {
+        let i = self.sounds.partition_point(|x| x.end() <= p.offset);
+        self.sounds.get(i).filter(|x| x.offset <= p.offset).map(|x| x.shape_at(p.offset))
     }
 
     /// Tells what kind of text every piece is, and which binary ones are dense: neighbours of all kinds have been joined.
@@ -389,10 +429,7 @@ impl<'a> Pieces<'a> {
 
     /// Cuts binary data where big files begin and end: neighbours rarely have the same alignment.
     pub fn end_at_files(&self, extents: &[Extent]) -> Vec<Extent> {
-        const BIG: u64 = 256 << 10;
-        let mut borders = (self.files.iter().filter(|f| f.size >= BIG))
-            .flat_map(|f| [self.live.live_at(f.offset), self.live.live_at(f.offset + f.size)])
-            .peekable();
+        let mut borders = self.borders.iter().map(|b| self.live.live_at(b.at)).peekable();
         let mut out = Vec::new();
         for e in extents {
             let (mut at, end) = (e.offset, e.offset + e.size);
@@ -404,6 +441,35 @@ impl<'a> Pieces<'a> {
             }
         }
         out
+    }
+
+    /// What samples a piece could consist of. `bytes`: what is there from `at` on. `copy(from, to)` gets some more of it from any other place.
+    pub fn guess_shape(
+        size: usize, at: usize, bytes: &[u8], copy: &dyn Fn(usize, &mut [u8]), arenas: &Stock<Arena>, sees_all: bool,
+    ) -> Option<samples::Shape> {
+        const PLACES: usize = 8;
+        const SOME: usize = 8 << 10;
+        let stands = |shape: samples::Shape| {
+            // what pictures gain from the row above does not show in so little
+            if shape.row != 0 || size < 2 * PLACES * SOME {
+                return true;
+            }
+            let _span = trace::span("trial");
+            let arena = arenas.take();
+            let _use = unsafe { arena.enter() };
+            // whole samples from all over the piece, joined as if they followed each other
+            let frame = usize::from(shape.width) * usize::from(shape.channels);
+            let n = SOME / frame * frame;
+            let mut sample = Buffer::<u8>::with_size(PLACES * n);
+            for (i, to) in sample.chunks_exact_mut(n).enumerate() {
+                let place = (size - n - 64) * i / (PLACES - 1);
+                copy(place + shape.from(at, place).skip as usize, to);
+            }
+            sample.clear_slack();
+            stand_a_trial(&sample, &samples::Shape { skip: 0, ..shape }, sees_all, &mut TrialSpace::default())
+        };
+        let found = samples::guess(bytes);
+        found.bold.filter(|x| stands(*x)).or(found.plain)
     }
 
     /// Where neighbouring pieces begin and end in the group.
@@ -453,6 +519,11 @@ impl<'a> Pieces<'a> {
     ) -> Res<Vec<Party>> {
         let mut parties: Vec<Party> = Vec::new();
         let mut asked: Vec<usize> = Vec::new();
+        // the thorough LZ sees all that goes there, and it does it no good to lose some of that
+        let counts = |b: &&Border| b.is_large && effort == lz::Effort::Quick;
+        let large: Vec<u64> = heap::gather(self.borders.iter().filter(counts).map(|b| self.live.live_at(b.at)));
+        // pieces between the same two have the same number
+        let region = |w: &Work| large.partition_point(|b| *b <= w.piece.offset);
         let mut i = 0;
         while i < works.len() {
             let (look, shaped, dense) = (works[i].look, works[i].shape.is_some(), works[i].dense);
@@ -460,10 +531,13 @@ impl<'a> Pieces<'a> {
             let mut p =
                 Party { first: i, last: i, fate: Fate::Matched, percent: 40, code: false, asked: false, small: false };
             let (mut size, mut code, mut checked) = (0, 0, 0);
+            let here = region(&works[i]);
             while let Some(w) = works.get(i) {
                 let n = u64::from(w.piece.size);
                 let alike = w.look == look && w.shape.is_some() == shaped && w.dense == dense;
-                if !alike || (size != 0 && size + n > most) {
+                // no two sounds are alike, and hardly two parts of one
+                let alone = w.is_sound || works[p.first].is_sound;
+                if !alike || (size != 0 && (alone || size + n > most || region(w) != here)) {
                     break;
                 }
                 size += n;
@@ -478,6 +552,8 @@ impl<'a> Pieces<'a> {
             }
             if look == Look::Random && size < 4 * CELL {
                 p.fate = Fate::Dense; // crumbs of what is packed already
+            } else if works[p.first].is_sound && effort == lz::Effort::Quick {
+                p.fate = Fate::Samples;
             } else if look == Look::Random || shaped || (code * 8 <= checked && size >= least) {
                 p.asked = true;
             } else if effort == lz::Effort::Quick && least != NEVER && code * 8 <= checked {
@@ -578,9 +654,14 @@ impl<'a> Pieces<'a> {
         }
         for (t, &i) in trials.iter().zip(&asked) {
             let next_to_code = parties[i.saturating_sub(1)..parties.len().min(i + 2)].iter().any(|p| p.code);
-            let lane = t.verdict(next_to_code);
             let p = &mut parties[i];
             let own = &works[p.first..p.last];
+            // a short sample says little about a sound, unless that is so simple that LZ hardly leaves anything of it
+            let lane = if own[0].is_sound && t.predicted <= t.sorted.min(t.matched) * 4 {
+                Lane::Samples
+            } else {
+                t.verdict(next_to_code, effort != lz::Effort::Quick)
+            };
             p.fate = match lane {
                 Lane::Samples => Fate::Samples,
                 Lane::Table if least != NEVER => Fate::Table,
@@ -589,6 +670,9 @@ impl<'a> Pieces<'a> {
             // a sample does not show what repeats at a distance
             let left = t.best() * 100 / t.raw.max(1);
             let comes_again = if left < 50 || least == NEVER { 0 } else { recurring.percent(self.place_of(own)) };
+            if p.fate == Fate::Samples && comes_again >= 60 {
+                p.fate = Fate::Matched;
+            }
             if p.fate != Fate::Samples && comes_again >= if t.hopeless { 5 } else { 25 } {
                 p.fate = Fate::Scattered;
             } else if t.hopeless && !self.repeats_much(own) {
@@ -610,8 +694,11 @@ impl<'a> Pieces<'a> {
 
 /// Rows of a picture are found piece by piece, which goes wrong now and then: the majority is right.
 fn agree_on_row(works: &mut [Work]) {
+    // rows are counted in samples, so only pieces with the same ones have a say
+    let Some(first) = works[0].shape else { return };
+    let is_one = |s: &samples::Shape| s.is_like(&first);
     let mut votes: BTreeMap<u32, usize> = BTreeMap::new();
-    for row in works.iter().filter_map(|w| w.shape).map(|s| s.row).filter(|&row| row != 0) {
+    for row in works.iter().filter_map(|w| w.shape).filter(is_one).map(|s| s.row).filter(|&row| row != 0) {
         *votes.entry(row).or_default() += 1;
     }
     // the first of those that have the most
@@ -619,13 +706,23 @@ fn agree_on_row(works: &mut [Work]) {
     if count * 2 < works.len() || count < 2 {
         return;
     }
-    let kind = |s: &samples::Shape| (s.width, s.channels, s.big);
-    let first = works[0].shape.as_ref().map(kind);
-    for s in works.iter_mut().filter_map(|w| w.shape.as_mut()) {
-        if Some(kind(s)) == first {
-            s.row = row;
-        }
+    for s in works.iter_mut().filter_map(|w| w.shape.as_mut()).filter(|s| is_one(s)) {
+        s.row = row;
     }
+}
+#[test]
+fn rows_of_the_same_samples() {
+    let shape = |width, row| samples::Shape { width, row, ..Default::default() };
+    let after = |all: &[samples::Shape]| {
+        let mut works: Vec<Work> = all.iter().map(|s| Work { shape: Some(*s), ..Default::default() }).collect();
+        agree_on_row(&mut works);
+        assert!(works.iter().all(|w| w.shape.unwrap().valid()));
+        works.iter().map(|w| w.shape.unwrap().row).collect::<Vec<_>>()
+    };
+    assert_eq!(after(&[shape(2, 100), shape(2, 0), shape(2, 100), shape(2, 200)]), [100; 4]);
+    assert_eq!(after(&[shape(2, 100), shape(1, 300), shape(2, 100)]), [100, 300, 100]);
+    // samples of four bytes never have any
+    assert_eq!(after(&[shape(4, 0), shape(2, 199), shape(2, 199), shape(2, 199)]), [0, 199, 199, 199]);
 }
 
 // ---- payloads
@@ -686,14 +783,25 @@ pub fn samples_payload(
     bytes: &[u8], s: &samples::Shape, room: &mut Buffer<u8>, space: &mut samples::Workspace,
 ) -> Res<Buffer<u8>> {
     room.resize(samples::bound(bytes.len()));
-    let size = unsafe { samples::encode(bytes.as_ptr(), bytes.len(), s, room.mut_ptr(), space) };
+    let mut s = *s;
+    // only a sample of it may have been seen; single bytes are always possible
+    if !s.settle(bytes) || !s.valid() {
+        s = samples::Shape { width: 1, channels: (s.channels * s.width).min(4), skip: s.skip, ..Default::default() };
+    }
+    let size = unsafe { samples::encode(bytes.as_ptr(), bytes.len(), &s, room.mut_ptr(), space) };
     if size == 0 {
         return Err(Error::new(Errc::Io, "samples", "").into()); // bound() holds for any input
     }
     let mut head = ByteWriter::new();
-    head.byte(
-        u32::from(s.width - 1) | u32::from(s.big) << 1 | u32::from(s.negative) << 2 | u32::from(s.channels - 1) << 3,
-    );
+    let flags = u32::from(s.big) | u32::from(s.negative) << 1;
+    head.byte(u32::from(s.width - 1) | flags << 2 | u32::from(s.channels - 1) << 4);
+    if s.width > 2 {
+        head.byte(u32::from(s.float) | u32::from(s.rest) << 1 | u32::from(s.gain != 0) << 2);
+        head.byte(u32::from(s.scale as u8));
+        if s.gain != 0 {
+            head.bytes(&s.gain.to_le_bytes());
+        }
+    }
     head.number(s.row.into());
     head.number(s.skip.into());
     Ok(joined(&[head.data(), &room[..size]]))
@@ -723,7 +831,8 @@ pub fn record_sorting(lane: Lane, plain: &[u8], symbols: &[u8], coded: &[&[u8]])
 }
 /// Numbers in all the shapes that were tried, and the size of the smallest payload.
 pub fn record_samples(bytes: &[u8], shapes: &[samples::Shape], size: usize) {
-    let of = |s: &samples::Shape| [s.width.into(), s.big.into(), s.negative.into(), s.channels.into(), s.row, s.skip];
+    let width = |s: &samples::Shape| u32::from(s.width) | u32::from(s.float) << 8;
+    let of = |s: &samples::Shape| [width(s), s.big.into(), s.negative.into(), s.channels.into(), s.row, s.skip];
     let numbers: Vec<u32> = [size as u32].into_iter().chain(shapes.iter().flat_map(of)).collect();
     capture::put("samples.any", &numbers, bytes);
 }

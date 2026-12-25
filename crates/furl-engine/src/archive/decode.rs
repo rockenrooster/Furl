@@ -383,15 +383,24 @@ impl Decoder<'_> {
     fn restore_samples(&self, index: usize) -> Res {
         let data = self.checked(index)?;
         let mut r = ByteReader::new(&data);
+        let vintage = self.group.vintage;
         let kind = r.byte();
-        let s = samples::Shape {
-            width: 1 + (kind & 1),
-            big: kind & 2 != 0,
-            negative: kind & 4 != 0,
-            channels: 1 + (kind >> 3),
-            row: r.number_up_to(samples::MAX_ROW.into()) as u32,
-            skip: r.number_up_to(63) as u32,
-        };
+        let mut s = samples::Shape::default();
+        if vintage == Vintage::First {
+            (s.width, s.big, s.negative, s.channels) = (1 + (kind & 1), kind & 2 != 0, kind & 4 != 0, 1 + (kind >> 3));
+        } else {
+            (s.width, s.big, s.negative) = (1 + (kind & 3), kind & 4 != 0, kind & 8 != 0);
+            s.channels = 1 + (kind >> 4);
+            if s.width > 2 {
+                let more = r.byte();
+                (s.float, s.rest, s.scale) = (more & 1 != 0, more & 2 != 0, r.byte() as i8);
+                if more & 4 != 0 {
+                    s.gain = r.bytes(8).try_into().map_or(0, u64::from_le_bytes);
+                }
+            }
+        }
+        s.row = r.number_up_to(samples::MAX_ROW.into()) as u32;
+        s.skip = r.number_up_to(63) as u32;
         good(r.ok() && s.valid())?;
         let body = r.rest();
         let _span = trace::span("samples");
@@ -399,7 +408,7 @@ impl Decoder<'_> {
         PerThread::with(&SPACE, |own| {
             self.restore(&self.group.blocks[index].pieces[0], &mut own.room.aside, |to| {
                 let (from, n) = (body.as_ptr(), body.len());
-                good(unsafe { samples::decode(from, n, to.as_mut_ptr(), to.len(), &s, &mut space) })
+                good(unsafe { samples::decode(from, n, to.as_mut_ptr(), to.len(), &s, vintage, &mut space) })
             })
         })
     }

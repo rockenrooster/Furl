@@ -40,16 +40,20 @@ pub fn size_of_parts(photos: u64) -> u64 {
     (photos / 32).clamp(LEAST_PART, MOST_PART)
 }
 
-/// Where pictures may begin in a part of a file.
-fn candidates(file: &[u8], part: core::ops::Range<usize>, out: &mut Vec<usize>) {
-    let is_one = |i: usize| file[i..].starts_with(&[0xff, 0xd8, 0xff]);
+/// Where something may begin in a part of a file: every place that has one of these marks, of two bytes or more.
+pub fn candidates<const N: usize>(file: &[u8], part: core::ops::Range<usize>, marks: [&[u8]; N], out: &mut Vec<usize>) {
+    let is_one = |i: usize| marks.iter().any(|m| file[i..].starts_with(m));
     let mut at = part.start;
     unsafe {
         let same = |x: __m256i, c: u8| _mm256_cmpeq_epi8(x, _mm256_set1_epi8(c as i8));
         while at + 33 <= part.end {
             let p = file.as_ptr().add(at);
-            let both = _mm256_and_si256(same(load(p), 0xff), same(load(p.add(1)), 0xd8));
-            let mut m = _mm256_movemask_epi8(both) as u32;
+            let (first, second) = (load(p), load(p.add(1)));
+            let mut any = _mm256_setzero_si256();
+            for m in &marks {
+                any = _mm256_or_si256(any, _mm256_and_si256(same(first, m[0]), same(second, m[1])));
+            }
+            let mut m = _mm256_movemask_epi8(any) as u32;
             while m != 0 {
                 let i = at + m.trailing_zeros() as usize;
                 if is_one(i) {
@@ -94,7 +98,7 @@ pub fn find(raw: RawBytes, files: &[FilePart], job: &Job) -> Res<Vec<Photo>> {
         let mut found = Vec::new();
         for (i, part) in &slices[t] {
             found.clear();
-            candidates(file(*i), part.clone(), &mut found);
+            candidates(file(*i), part.clone(), [&[0xff, 0xd8, 0xff]], &mut found);
             places.add_each(found.iter().map(|at| (*i, *at)));
         }
         Ok(())
@@ -245,7 +249,7 @@ mod tests {
         for step in [200, 64, 33, 7, 1] {
             let mut found = Vec::new();
             for at in (0..file.len()).step_by(step) {
-                candidates(&file, at..file.len().min(at + step), &mut found);
+                candidates(&file, at..file.len().min(at + step), [&[0xff, 0xd8, 0xff]], &mut found);
             }
             assert_eq!(found, [0, 31, 63, 100, 197], "in steps of {step}");
         }

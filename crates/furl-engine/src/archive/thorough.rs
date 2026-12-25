@@ -671,9 +671,13 @@ impl<'a> Coder<'a> {
     /// Finds the right lane for each piece.
     fn sort_out_binary(&self, mut works: Vec<Work>, survey: &Survey) -> Res<Binaries> {
         let p = self.p;
+        let arenas = Stock::new();
+        arenas.expect(works.len());
         p.job.pool.each_of(&mut works, Priority::Urgent, |_, w| {
             self.open(w);
-            if w.look == Look::Random {
+            w.shape = p.shape_of(&w.piece);
+            w.is_sound = w.shape.is_some();
+            if w.look == Look::Random || w.is_sound {
                 return Ok(());
             }
             p.job.check()?;
@@ -682,12 +686,12 @@ impl<'a> Coder<'a> {
             Pieces::find_code(w.data(), p.place_in_file(&w.piece), &mut regions);
             w.regions = regions;
             if w.regions.is_empty() {
-                w.shape = samples::guess(w.data());
+                let data = w.data();
+                let copy = |from: usize, to: &mut [u8]| to.copy_from_slice(&data[from..][..to.len()]);
+                w.shape = Pieces::guess_shape(data.len(), 0, data, &copy, &arenas, true);
             }
             Ok(())
         })?;
-        let arenas = Stock::new();
-        arenas.expect(works.len());
         let whole = usize::MAX;
         let parties = p.decide(survey, &mut works, |w, _| w.data(), whole, 2 * CELL, self.t.effort, &arenas, None)?;
         let mut out = Binaries::default();
