@@ -415,6 +415,16 @@ fn groups_that_others_need() {
     save(folder.join("5.dat"), load(folder.join("0.dat")));
     good(pack(&archive, &folder, &Balanced.options()), "create");
     assert!((4 << 20..4_300_000).contains(&size()), "a file that comes twice");
+    // It is made right in a mapping of the file, which has to stay as long as somebody copies from it, also when the file is complete.
+    // Then once more with a file that has several parts.
+    let usual = part_size();
+    for part in [usual, 256 << 10] {
+        set_part_size(part);
+        let out = s.join(&format!("out {part}"));
+        good(good(open_with(&archive, ""), "open").extract_all(&out), "extract");
+        same_files(&files_in(&out), &files_in(&folder), &format!("extracted in parts of {part}"));
+    }
+    set_part_size(usual);
     // the group of the first one has to stay as long as the other one is there
     remove(&["0.dat"]);
     assert!(size() > 4 << 20, "without the first one");
