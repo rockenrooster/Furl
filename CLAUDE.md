@@ -76,7 +76,7 @@ out and goes on in one of two ways:
   `Pool::each` loops driven by a thread that only waits.
 
 `-2` goes the thorough way, too, with smaller settings (`STANDARD`), where that hardly shows in the time: everything if files have 48 KB or
-less on average, because to open them takes longer than all else; in haste (`MUCH`) what takes several groups if files have 2 MB or less on average; and else
+less on average, because to open them takes longer than all else; in haste (`MUCH`) what takes several groups if files have 2 MB or less on average, but for groups that are full of packed data; and else
 the text if there is no more than 64 MB of it (`encode_little_text`). Tests change these limits to see all ways at work (`group::PATIENCE`).
 
 Random values that come again far away, as in lists of keys, show in no sample. The survey marks some places in all that is not text, and `Recurring` counts how many

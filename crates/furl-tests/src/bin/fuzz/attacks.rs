@@ -963,6 +963,7 @@ fn choose_way(number: usize) {
     PATIENCE.file.store(if number % 4 != 0 { 0 } else { 48 << 10 }, Relaxed);
     PATIENCE.text.store(if number % 4 == 2 { 0 } else { 64 << 20 }, Relaxed);
     PATIENCE.folder.store([2 << 20, 0, 0, u64::MAX][number % 4], Relaxed);
+    PATIENCE.random.store(if number % 4 == 3 { 101 } else { 15 }, Relaxed);
     PATIENCE.share.store(if number % 2 == 0 { 1 } else { 4 }, Relaxed);
 }
 fn hard_to_pack(desk: &Desk, rng: &mut Rng) {

@@ -169,9 +169,21 @@ leaves behind for a Rust project, 5.9 GB in 10,061 files) and, to check it, the 
   (py.tar 15.90 to 15.09, go.tar 15.93 to 14.67 MB, only the symbols) for 24 to 25 ns a byte instead of 18 to 21, which beats sorting in blocks of 2 MB for Go (15.06) but not for Python (14.86). bigfolder2 came to 622 MB in 6.3 s with it, bigfolder to
   882 MB in 11.5. As the full search was quick enough in the end, that was left out again. It is in commit d7d4a4e (`Weaver` in `codec/lz/parse.rs`). A full search only for blocks that keep more than 15 % of their size: 564 MB, no time saved.
 
+- **Folders full of packed files** lose by it: both sets of packages as one folder of 400 MB took 1.55 instead of 0.60 s for 321.0 instead of 325.7 MB, and tar with zstd needs 0.87. What hardly shrinks takes the full search three times as
+  long. So a group of which 15 % or more look random goes the direct way in such a folder, too: 325.3 MB in 0.78 s. In both build folders it is 4 % at most, in the packages 31 % at least.
+- **Folders of a single group** lose as well, because there no group overlaps with another one: packages 0.77 instead of 0.50 s and no smaller, packages2 twice the time for 1.6 % less.
+
 **What is still open is `py.tar`**, a single file of 80 MB full of source code: 22.1 MB, 7-Zip 20.1, and there zstd needs only 0.14 to 0.19 s. Furl takes 0.16 to 0.18 s with 32 threads, 5 s of processor time or 60 ns a byte, and to sort and code a byte of
 text takes 33 to 58 of them. What makes it smaller costs more: what is packed in it opened 20.3 MB in 0.40 s, the text the thorough way as well 19.1 MB in 0.57. The normal search with far matches makes 13.57 MB of the text instead of 14.86, for 76 to 89 ns. To reach the
-goal there, something has to find what files share over 80 MB and spend less than 60 ns a byte for everything.
+goal there, something has to find what files share over 100 MB and spend less than 40 ns a byte for everything. Tried since:
+
+- *The order of the members.* The folder itself packed the direct way makes 21.34 MB, but not because its files are in order of type: with the pieces of text sorted by the type of the member that they lie in, the TAR file gets 0.2 % larger.
+- *Repeats.* What makes the difference is 1 MB (py) and 7 MB (go) of repeats from 1 KB on, which samples do not show. The fingerprints that archives of several groups use find them in a single file as well: py.tar -1.4 %, go.tar -2.7 %,
+  silesia.tar -0.3 %, x64.tar -0.05 %, media.tar -0.5 %. But nothing else can begin before they are there, and that takes 15 ms for 100 MB: 9 % of the time for py.tar, 11 % for silesia.tar, 5 % for x64.tar.
+- *What is packed in there*, only streams with up to 4 (6) times as much content: 20.56 (20.27) MB. On top of 160 ms come 10 to search the file, 18 to copy it, 50 for the notes and 25 to look at everything once more. The names in the TAR file could spare the
+  search, and mapped memory with room behind it the copy. Then 25 to 40 ms would be left. With fingerprints that would be about 20.2 MB in 0.2 s: the size of 7-Zip, but slower than zstd. So one side would be reached and the other one lost.
+- *One round of blocks.* 91 MB of text are 51 blocks for 32 threads, and the second round looks half empty. But 32 blocks of 2.8 MB take as long (0.159 instead of 0.153 s), as do 64 smaller ones: with fewer blocks at a time each one is quicker, because
+  threads do not share cores and cache any more. 0.1 % smaller, go.tar 0.5 %.
 
 ## Repeats across groups
 

@@ -60,6 +60,7 @@ impl Way {
         };
         PATIENCE.file.store(file, Relaxed);
         PATIENCE.folder.store(folder, Relaxed);
+        PATIENCE.random.store(if self == Folder { 101 } else { 15 }, Relaxed);
         PATIENCE.text.store(if self == Much { 0 } else { 64 << 20 }, Relaxed);
         PATIENCE.packed.store(if self == Much { 0 } else { 64 << 20 }, Relaxed);
         // as usual, or as if it took no time to open what is packed

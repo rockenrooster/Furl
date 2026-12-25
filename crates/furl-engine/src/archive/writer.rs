@@ -1810,6 +1810,8 @@ impl Works<'_> {
     fn encode(&self, f: &Flight, loaded: Loaded, sources: &[Source], thorough: bool, much: bool) -> Res<Group> {
         let Loaded { size, opened, remakes, holes, memory, parts, survey, repeats, far, words, unread, .. } = loaded;
         let scratch = matches!(memory, Memory::Own(_));
+        let hard = much && survey.random() * 100 >= (size + opened) * PATIENCE.random.load(Ordering::Relaxed);
+        let (thorough, much) = (thorough && !hard, much && !hard);
         let (bytes, owner, mut view) = match memory {
             Memory::Own(raw) => (RawBytes::new(raw.ptr(), raw.len()), f.owner(raw, true), None),
             Memory::There(there, still) => {
