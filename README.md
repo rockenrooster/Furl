@@ -37,6 +37,10 @@ and screen reader support.
 name and kind first. Archives of all kinds also have "Unfurl here" and "Unfurl to...". A job from there has a small window, which closes by itself a second after all
 went well. Windows 11 shows the entry under "Show more options".
 
+**Versions of a folder.** An archive can keep every state of a folder that you give it, like a backup does. Only what has changed since the last time is read and stored, so another version of
+a folder with 4,500 files takes half a second, and as much room as the changes. Any version can be looked at, tested and extracted, and forgotten again, which frees its space. If the PC goes
+off in the middle of it, all earlier versions are still there.
+
 **Self-extracting archives.** Choose `.furl.exe` for a new one: it unpacks itself on any PC with Windows 10 or 11, for people who do not have Furl. They
 choose where it goes in a small window, and you can suggest a file that is opened afterwards, a `setup.exe` for example. Windows usually hides `.exe`, so
 they see "photos.furl" with Furl's icon. Furl opens and changes them like any other archive, and opens those of 7-Zip and WinRAR.
@@ -62,6 +66,10 @@ furl l photos.furl                    list
 furl t photos.furl                    test every checksum
 furl d photos.furl "old/*"            delete from the archive
 furl i photos.furl                    details
+
+furl s work.furl D:\Work              keep another version of a folder: only what has changed is read and stored
+furl v work.furl                      list the versions; -v 3 picks one for l, x, t and i
+furl f work.furl 1-9                  forget versions and free their space
 ```
 
 `-1`, `-2` (default) and `-3` choose between fast, balanced and maximum, `-p` sets a password, `furl` alone lists the rest.
@@ -95,7 +103,7 @@ checksums for the contents of files, so nobody can tell if those are damaged. Fu
 
 - **It opens what is packed already.** ZIP files, app packages, documents, PNG pictures, GZIP, and programs with such data in them hardly shrink with other archivers.
   Furl takes the packed data apart, compresses the contents in its own way, and makes the very same bytes of them again when you unpack. If the contents lie beside such a file
-  as well, it takes next to nothing. JPEG pictures, sound, video, RAR and 7z stay as they are.
+  as well, it takes next to nothing. Maximum does the same with photographs (JPEG), which get a fifth smaller. Compressed sound, video, RAR and 7z stay as they are.
 - **Many kinds of data, many methods.** Text goes through a dictionary of its words and a block sort. Programs have the
   operands of their instructions taken out into streams of their own. Tables are sorted backwards. Pictures and sound without
   compression are predicted from their neighbours. The rest gets a dictionary coder of its own. Samples decide, not file names.
@@ -117,7 +125,7 @@ quarter of the free memory in addition, 4 GB at most; with less it only takes lo
 
 ## Limits
 
-- Archives in which packed files have been opened need Furl 1.4 or later. Those that store repeats once across more than 256 MB need 1.3. Older versions say so, and `-1` leaves packed files as they are.
+- New archives need Furl 1.5 or later; older versions say so. Furl opens all archives that older versions have made.
 - One archive is one file; Furl opens archives in several parts but does not make them.
 - What makes an archive self-extracting takes 1.6 MB. It needs the same processor as Furl does. Windows warns about programs from the internet that nobody
   has signed; whoever has a certificate can sign them like any other program.
