@@ -11,6 +11,7 @@ use std::sync::{Mutex, OnceLock};
 use super::earlier::{Knife, Piece};
 use super::group::{FilePart, RawBytes};
 use super::index::{BETWEEN, MOST_CONTENT, Remake, Repeat};
+use super::older::NewPrint;
 use crate::base::heap::{self, Roomy};
 use crate::base::pool::{Pool, Priority, lock};
 use crate::base::{Apart, Buffer, Res, load, trace};
@@ -140,8 +141,14 @@ pub struct Batch {
     units: Vec<(Remake, Vec<u8>)>,
     /// Content that nobody needs, because its bytes stay as they are.
     unused: Vec<Range<u64>>,
+    /// What an archive that keeps versions has to remember of the contents. Places are those in `contents`.
+    pub prints: Vec<NewPrint>,
 }
 impl Batch {
+    /// Valid for as long as this is.
+    pub fn contents(&self) -> RawBytes {
+        self.contents
+    }
     pub fn is_empty(&self) -> bool {
         self.units.is_empty()
     }

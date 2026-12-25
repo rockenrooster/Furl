@@ -160,7 +160,7 @@ to that page while it is being written. If the newer page is right but what it t
 - *Groups:* like the first half of an index, without what stands there in front of the groups. The first group of a sheet counts its place in memory from 0.
 - *Fingerprints:* how many, the gaps between them, their sizes, and of each the first 24 bytes of SHA-256. A fingerprint stands for a piece of a group, 64 KB on average, that is the
   group's own from the first byte to the last, so that a later group can copy it. Pieces are cut at places that depend on the content alone, and at every multiple of
-  4 MB in a file (`cut_by()` in `earlier.rs`). Files below 64 KB have none.
+  4 MB in a file (`cut_by()` in `earlier.rs`). Files below 64 KB have none. The contents of packed files count as files here.
 
 Whoever adds something writes it on a sheet of its own, together with what stands on the last sheets of that shelf if they have at most twice as much on them. So there are never many.
 
@@ -172,6 +172,9 @@ say from which byte of its payload on, as it is stored, it goes on at which posi
 hole. Far copies from there that nobody needs any more become holes as well. What lies at the end of the file then moves to where others have gone.
 
 Encryption seals payloads as always, sheets with their number and pages with their count as authenticated context.
+
+**Images of drives** are nothing special for the format: files called "C.vhdx", which happen to be virtual disks as Windows has them (`image/vhdx.rs`). Blocks of 1 MB in which there is nothing are not in them, and what else is free on
+the drive is zeros.
 
 ## Blocks
 

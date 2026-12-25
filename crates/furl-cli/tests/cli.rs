@@ -208,6 +208,33 @@ fn snapshots() {
     assert!(run(&["l", "plain.furl", "-v", "1"]).1.contains("in/three.txt"));
 }
 
+/// Images of disks that lie in files. Real drives are for people.
+#[test]
+fn images() {
+    let s = Scratch::new("cli-images");
+    let run = |args: &[&str]| furl(s.path(), args);
+    let volumes = concat!(env!("CARGO_MANIFEST_DIR"), "/../furl-tests/tests/images/volumes.furl");
+    assert_eq!(run(&["x", volumes]).0, 0);
+    let (code, out, _) = run(&["m", "backup", "small clusters.img", "large sectors.img"]);
+    assert!(code == 0 && out.contains("small clusters.vhdx: 6.29 MB, of which 2."), "{out}");
+    assert!(out.contains("pagefile.sys (358.4 KB)") && out.contains("backup.furl: version 1: 2 files"), "{out}");
+    let (code, out, _) = run(&["image", "backup.furl", "large sectors.img"]);
+    assert!(code == 0 && out.contains("backup.furl: version 2: 1 files"), "{out}");
+    assert_eq!((run(&["t", "backup.furl"]).0, run(&["x", "backup.furl", "-v", "1", "-o", "first"]).0), (0, 0));
+    let names: Vec<String> = files_in(&s.join("first")).into_keys().collect();
+    assert_eq!(names, ["large sectors.vhdx", "small clusters.vhdx"]);
+    std::fs::create_dir_all(s.join("folder")).unwrap();
+    for (args, code) in [
+        (&["m", "backup.furl"][..], 2),
+        (&["m", "backup.furl", "folder"], 1),
+        (&["m", "backup.furl", "missing.vhdx"], 1),
+        (&["m", "backup.zip", "large sectors.img"], 1),
+    ] {
+        assert_eq!(run(args).0, code, "{args:?}");
+    }
+    assert_eq!(run(&["v", "backup.furl"]).1.lines().count(), 3, "what did not work is no version");
+}
+
 /// Somebody ends the program at any moment. All versions that were there before are still there and complete, and it can go on.
 #[test]
 fn killed_at_any_moment() {

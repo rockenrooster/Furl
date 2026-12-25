@@ -10,7 +10,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 use libc::*;
@@ -21,9 +21,10 @@ pub use names::{
     pattern_for, shown_path, without_case,
 };
 
-use super::error_of;
 use super::scan::Facts;
+use super::{MadeUp, error_of};
 use crate::archive::attributes::{self, READ_ONLY, from_mode, mode_of};
+use crate::base::heap::Roomy;
 use crate::{Errc, Error, Result};
 
 pub const WRITE_FAULT: u32 = EIO as u32;
@@ -92,7 +93,8 @@ pub fn now() -> u64 {
 const MOST: usize = 1 << 30;
 
 pub struct File {
-    file: OwnedFd,
+    /// Or what it is made of, if it is made up.
+    file: core::result::Result<OwnedFd, Arc<dyn MadeUp>>,
     path: PathBuf,
     /// Opened to be changed, by nobody else.
     ours: bool,
@@ -105,7 +107,7 @@ impl File {
     /// What is there already. Something that is no file, like a pipe, is not waited for.
     fn open_there(path: &Path, access: c_int) -> Result<Self> {
         let file = Self::open_with(&name_for(path), access | O_NONBLOCK).map_err(|e| error_of(e, path))?;
-        let file = Self { file, path: path.to_path_buf(), ours: false };
+        let file = Self { file: Ok(file), path: path.to_path_buf(), ours: false };
         if file.facts()?.st_mode & S_IFMT == S_IFREG { Ok(file) } else { Err(no_file(path)) }
     }
     pub fn open(path: &Path) -> Result<Self> {
@@ -119,7 +121,7 @@ impl File {
         if file < 0 {
             return Err(last_error(path));
         }
-        let file = Self { file: unsafe { OwnedFd::from_raw_fd(file) }, path: path.to_path_buf(), ours: false };
+        let file = Self { file: Ok(unsafe { OwnedFd::from_raw_fd(file) }), path: path.to_path_buf(), ours: false };
         file.write_at(0, target.as_os_str().as_bytes())?;
         Ok(file)
     }
@@ -162,26 +164,55 @@ impl File {
             file = make();
         }
         match file {
-            Ok(file) => Ok(Self { file, path, ours: false }),
+            Ok(file) => Ok(Self { file: Ok(file), path, ours: false }),
             Err(e) => Err(error_of(e, &path)),
         }
     }
     pub fn path(&self) -> &Path {
         &self.path
     }
+    /// `path`: what messages call it.
+    pub fn made_up(made: Arc<dyn MadeUp>, path: &Path) -> Self {
+        Self { file: Err(made), path: path.to_path_buf(), ours: false }
+    }
+    /// -1 if it is made up: then nothing works that Linux would have to do.
     fn raw(&self) -> c_int {
-        self.file.as_raw_fd()
+        self.file.as_ref().map_or(-1, |f| f.as_raw_fd())
     }
     fn facts(&self) -> Result<stat64> {
         let mut s = unsafe { core::mem::zeroed() };
         if unsafe { fstat64(self.raw(), &mut s) } != 0 { Err(last_error(&self.path)) } else { Ok(s) }
     }
     pub fn size(&self) -> Result<u64> {
+        if let Err(made) = &self.file {
+            return Ok(made.size());
+        }
         self.facts().map(|s| s.st_size as u64)
+    }
+    /// The stretches for which something is stored, all others are zeros: offsets and sizes. None if nobody can tell.
+    pub fn stored(&self) -> Option<Vec<(u64, u64)>> {
+        let (size, mut at, mut all) = (self.size().ok()? as i64, 0, Vec::new());
+        while at < size {
+            let begin = unsafe { lseek64(self.raw(), at, SEEK_DATA) };
+            if begin < 0 {
+                // there is nothing more, or the disk does not know
+                return (last_code() == ENXIO as u32).then_some(all);
+            }
+            let end = unsafe { lseek64(self.raw(), begin, SEEK_HOLE) };
+            if end <= begin {
+                return None;
+            }
+            all.add((begin as u64, (end - begin) as u64));
+            at = end;
+        }
+        Some(all)
     }
 
     /// Can be called by several threads at once, like all that follows. Returns fewer bytes only at the end of the file.
     pub fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
+        if let Err(made) = &self.file {
+            return made.read_at(offset, to);
+        }
         let mut done = 0;
         while done < to.len() {
             let (rest, at) = (&mut to[done..], (offset + done as u64) as i64);

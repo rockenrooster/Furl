@@ -257,6 +257,46 @@ program of 56 MB with the same files in it once more, and another program, packe
 - **How long to search.** Most streams take less than five places for every byte of content then, some pictures and packages 30. More than 48 is refused, or a small archive could keep a reader busy for minutes.
 - **Lines of pictures.** PNG subtracts neighbours from each other before it packs. To undo that as well would save another 9 % of pictures (7.50 to 6.83 MB in a trial with 10.7 MB). Not done yet: it takes another field in the format.
 
+## Versions of a folder
+
+The folder of a Python installation, 4,498 files, 101 MB, at `-2`. The first version takes what an ordinary archive takes, 18.1 MB, and 40 KB more: 12 KB for the header and the two pages, the rest mostly for fingerprints.
+
+| | adds | takes |
+|---|---:|---:|
+| nothing has changed | 4 bytes | 0.05 s |
+| 50 files with one line more or less, 1 MB in all | 3.4 KB | 0.76 s |
+| all files are read again, none has changed | 3.1 KB | 1.1 s |
+| the whole folder has another name | 86 KB | |
+
+Without versions a second archive takes another 18.1 MB, and one that has both folders in it from the start is 341 KB larger than with one of them. The 86 KB are the list of files alone, 19 bytes for each.
+
+- **Changed files.** Large pieces, cut where the content says so and 64 KB on average, are known by their fingerprints. With nothing but these the 50 files took 32 KB, because most files are smaller than a piece. To unpack the older self of a
+  file and compare byte by byte: 6 KB. To count words for the dictionary only in what is left then, and to see that a changed file is the same as another old one: 3.2 KB.
+- **Parts of an old file in a new one** begin and end in the middle of large pieces. Followed beyond the last piece that is known, up to 1 MB: from 1.26 MB to less than 60 KB for a file put together from parts of an old one.
+- **Fingerprints** are the first 24 bytes of SHA-256. Nobody compares the contents behind them, because they would have to be unpacked for that, so two different ones must never look the same, not even if somebody wants them to. Files below 64 KB
+  have none: they are found by their size and the checksum in the list, and then unpacked and compared.
+- **What an earlier version has** is left out of the group, but its bytes were still in memory while that was packed. A copy that was made one byte longer at its front began in there, and a file came out wrong, without a word: in 3 of 96 runs of
+  the test that ends the program at any moment, which found it by its many rounds alone. The same could happen to a file that stays when versions are deleted. Now nobody copies from there, what is new is read back before it counts, and the fuzzer has a disk that puts down
+  something else than it was given.
+- **Bytes between the slices of a picture** made whole groups useless for comparing: to restore these 12 bytes somebody tried to make the whole packed stream again, for which contents of other groups were needed. Such a failure is silent, it only takes room. So it is
+  worth a look why something is stored that should be known.
+- **Packed files** are opened if they are the best of all that a group has. When a snapshot looked at 64 MB at a time instead of the whole group, it was 3 % larger.
+- **What is in packed files** has fingerprints as well, from 64 KB on, and is looked up like a file of its own. 60 packages of .NET (110.0 MB) in one version, and in the next one beside them all that is packed in there, as 313.5 MB in files: with `-3` that adds
+  1.46 instead of 53.4 MB, and 3.55 instead of 52.4 MB if the files come first. `-2` leaves most of these packages closed, so there it is 56.1 instead of 64.5 and 87.2 instead of 95.3 MB. The first version of a folder with nothing but packages takes
+  2.49 instead of 2.38 s with `-3`, 0.65 instead of 0.59 s with `-2`.
+
+## Images of drives
+
+A volume of 8.59 GB with NTFS, made by Linux, with 5,715 files (1.12 GB) and a page file of 333 MB. 7.07 GB are free. As an archive the files take 360 MB.
+
+- **The image** is a virtual disk of 1.62 GB, without free blocks and the contents of the page file, and takes 473.8 MB. The files lie on the disk as they came, and not sorted by what is in them. It takes 1.9 s.
+- **The next one**, for which all of it is read again: 89 KB, in 4.5 s. In a smaller volume with some 25 changes (files with a line more, a new folder, a copy) it was 12 KB.
+- **Opening what is packed** makes the first image smaller, 434.1 MB, but the next one adds 22.6 MB: what is made again cannot be copied, and whether a stream is opened depends on what else is in the group. So images stay as they are. To
+  open them like files would take a way to copy from what is made again.
+- **Free space.** Blocks of a virtual disk have 1 MB at least. What is free within one is zeros, which take no room, whatever was there before: noise in all free clusters makes the archive at most 100 bytes larger (`volumes_come_back`).
+- **Who says that it is right.** 7-Zip finds 612 of 612 files and folders in the virtual disk as they were, with clusters of 512, 4,096 and 65,536 bytes. With sectors of 4,096 bytes, which it cannot read in the original either, ntfs-3g does. Windows opens the disk, says the
+  same about its size and its sectors, and copies it into another one with the same contents.
+
 ## Photographs
 
 Measured on the 36 photographs of `media` (29.08 MB, 28 baseline with a mark after every row of units and 1 bit per dot, 8 progressive; two of them twice) and,

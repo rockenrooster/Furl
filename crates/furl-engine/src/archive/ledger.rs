@@ -17,21 +17,23 @@
 //! What the index is in other archives stands on sheets, which are never changed either: the groups, the versions, for every version a
 //! list of its files, mostly as the difference to an earlier version, and fingerprints of what is in the groups. A sheet with little on it is
 //! written once more together with what is new, so there are never many of them.
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::container::{Container, Header, corrupt, stored_size};
+use super::container::{Container, Header, Versions, corrupt, stored_size};
 use super::crypto::Cipher;
 use super::decode::unpack_parts;
 use super::group::pack_in_parts;
 use super::index::{Group, Index, Item, LATEST_VERSION, MOST_RAW, SoFar};
 use super::io::File;
+use super::read::read_back;
 use crate::base::bytes::{ByteReader, ByteWriter};
 use crate::base::hash::hash_leaf;
 use crate::base::heap::{self, Roomy};
 use crate::base::pool::Pool;
 use crate::base::{Buffer, Fault, Res};
-use crate::{Errc, Error, Level, Version};
+use crate::{Errc, Error, Level, StopToken, Version};
 
 /// Of a page, which is not to share anything that a disk writes at once with something else.
 pub const PAGE: usize = 4096;
@@ -198,9 +200,22 @@ impl Drop for Undo {
         }
     }
 }
-/// Makes a page the one that counts. Everything that it knows of has been written by then: somebody looks whether it can be read, because
-/// after that there is no way back.
-pub fn turn_page(file: &Arc<File>, ledger: &Ledger, cipher: &Option<Arc<Cipher>>) -> Res {
+/// What to say if the new state is not as it should be.
+pub fn mistake(path: &Path) -> Fault {
+    let what = "Furl or the disk has made a mistake: what was written cannot be read. It does not count, and does no harm to the archive.";
+    Error::new(Errc::Io, what, path).into()
+}
+/// What nobody has read so far in a state that is going to count.
+pub struct Fresh<'a> {
+    /// Sheets that begin there or behind.
+    pub from: u64,
+    pub files: &'a [Item],
+    pub pool: &'a Pool,
+    pub stop: &'a StopToken,
+}
+/// Makes a page the one that counts. Everything that it knows of has been written by then: somebody reads what is fresh, because after that
+/// there is no way back.
+pub fn turn_page(file: &Arc<File>, ledger: &Ledger, cipher: &Option<Arc<Cipher>>, fresh: Fresh) -> Res {
     let page = ledger.page(cipher.as_deref())?;
     let look = || {
         let mut index = Index::default();
@@ -208,19 +223,23 @@ pub fn turn_page(file: &Arc<File>, ledger: &Ledger, cipher: &Option<Arc<Cipher>>
         let book = Book::open(ledger.clone(), file, 0, file_size, cipher.as_deref(), &mut index)?;
         let last = book.versions.len().checked_sub(1);
         let (file, cipher, book) = (file.clone(), cipher.clone(), Some(Box::new(book)));
-        let c = Container { file, start: 0, header, file_size, cipher, index, book };
-        last.map_or(Ok(()), |k| c.items_of(k).map(|_| ()))
-    };
-    look().map_err(|e| match e {
-        Fault::Damaged => {
-            let what = "Furl has made a mistake: what it has written cannot be read. The archive stays as it was.";
-            Error::new(Errc::Io, what, file.path()).into()
+        let c = Container { file, start: 0, header, file_size, cipher, index, book, versions: Some(&VERSIONS) };
+        if let Some(k) = last {
+            c.items_of(k)?;
         }
-        e => e,
-    })?;
+        // the other shelves have been read to come so far
+        let sheets = c.book.as_ref().unwrap().versions.iter().map(|v| &v.items).chain(&ledger.prints);
+        for s in sheets.filter(|s| s.at >= fresh.from) {
+            c.read_sheet(s)?;
+        }
+        if fresh.files.is_empty() { Ok(()) } else { read_back(&c, fresh.files, fresh.pool, fresh.stop) }
+    };
+    look().map_err(|e| if matches!(e, Fault::Damaged) { mistake(file.path()) } else { e })?;
     file.flush()?;
     file.write_at(ledger.place(), &page)?;
-    Ok(file.flush()?)
+    file.flush()?;
+    let mut there = [0; PAGE];
+    if file.read_at(ledger.place(), &mut there)? == PAGE && there == page { Ok(()) } else { Err(mistake(file.path())) }
 }
 
 /// A version as it stands on a sheet.
@@ -423,6 +442,7 @@ pub fn pieces_of(g: &Group, encrypted: bool) -> impl Iterator<Item = PayloadPiec
     begins.zip(ends).map(|((from, at), end)| PayloadPiece { from, at, size: end.saturating_sub(from) })
 }
 
+pub static VERSIONS: Versions = Versions { open: Container::open_book, all_files: Container::all_files };
 impl Container {
     /// What comes behind the header of an archive that keeps versions: its groups, and the files of one version. `which`: its number,
     /// `None` for the latest one.
@@ -457,6 +477,23 @@ impl Container {
         self.index.comment = v.about.comment.clone();
         self.index.items = self.items_of(k).map_err(damaged)?;
         Ok(())
+    }
+    /// The files of all versions, each once.
+    fn all_files(&self) -> Res<Vec<Item>> {
+        let book = self.book.as_ref().unwrap();
+        if book.lost_the_newest {
+            return Err(Error::new(Errc::Corrupt, "The newest version is damaged.", self.file.path()).into());
+        }
+        let mut files: BTreeMap<u64, Item> = BTreeMap::new();
+        for k in 0..book.versions.len() {
+            for x in self.items_of(k)?.into_iter().filter(|x| !x.folder && x.size != 0) {
+                let there = files.entry(x.start).or_insert_with(|| x.clone());
+                refuse((there.size, there.checksum) == (x.size, x.checksum))?;
+            }
+        }
+        let all: Vec<Item> = heap::gather(files.into_values());
+        refuse(all.windows(2).all(|x| x[0].start + x[0].size <= x[1].start))?;
+        Ok(all)
     }
     /// The files of number k in the list of versions.
     pub fn items_of(&self, k: usize) -> Res<Vec<Item>> {
@@ -635,9 +672,10 @@ impl Book {
         self.ledger.versions.clear();
         self.of_versions.clear();
         self.close(&mut scribe)?;
-        turn_page(file, &self.ledger, cipher)?;
+        let stop = &StopToken::new();
+        turn_page(file, &self.ledger, cipher, Fresh { from: 0, files: &[], pool, stop })?;
         self.ledger.count += 1;
-        turn_page(file, &self.ledger, cipher)
+        turn_page(file, &self.ledger, cipher, Fresh { from: u64::MAX, files: &[], pool, stop })
     }
 }
 fn write_groups(groups: &[Group]) -> Vec<u8> {

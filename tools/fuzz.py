@@ -1,6 +1,7 @@
-"""The fuzzer with all of its stages side by side, each in a folder of its own: hostile archives, codecs, whole archives, versions, other formats.
+"""The fuzzer with all of its stages side by side, each in a folder of its own: hostile archives, codecs, whole archives, versions, images of drives, other
+formats.
 
-    python tools/fuzz.py [--seconds N] [--seed N] [--only attacks,codecs,archives,versions,formats]
+    python tools/fuzz.py [--seconds N] [--seed N] [--only attacks,codecs,archives,versions,images,formats]
 
 Every stage but `attacks`, which takes as long as it takes, runs for so many seconds (40). It holds the lock of tools/benchlock.py meanwhile. For long
 runs, and to repeat a single case, there is `cargo fuzz`; a failure prints the command for that.
@@ -35,7 +36,7 @@ def main():
                     print("\n".join(l[:1500] for l in lines if "FAILED" in l or l.startswith("    fuzz") or "panicked" in l)[:6000] or text[-3000:])
         shutil.rmtree(temp, ignore_errors=True)
         sys.exit(bad != 0)
-    names, seconds, seed, rest = "attacks,codecs,archives,versions,formats", "40", "1", sys.argv[1:]
+    names, seconds, seed, rest = "attacks,codecs,archives,versions,images,formats", "40", "1", sys.argv[1:]
     while rest:
         word = rest.pop(0)
         if word not in ("--seconds", "--seed", "--only") or not rest:

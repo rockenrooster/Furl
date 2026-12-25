@@ -185,6 +185,8 @@ Buttons: `Open` (Enter, double-click) shows what was in it, `Unfurl to...` extra
 "One version has to stay", so `Delete` is off when all are selected. An archive that keeps no versions explains what they are and has `New version...` as its main button: what is in
 it then becomes the first one.
 
+Images of drives are for the command line only so far (`furl m`). In the app such an archive has a single file per version, "C.vhdx". Extracted, Explorer opens it like a drive.
+
 ### Job
 Centre: the roll at work, with the percentage. Under it a small throughput graph (area, last 30 s), then four facts:
 speed, elapsed, left, "212 MB to 43 MB". The current file name on one line, shortened in the middle. `Cancel`.

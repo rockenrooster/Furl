@@ -16,7 +16,7 @@ use super::index::{Group, Index, Item, LATEST_VERSION, MOST_RAW, Remake, Repeat}
 use super::io::{self, File, Found, FrontToBack, Mapping, NewFile, View};
 use super::ledger::FIRST_DATA;
 use super::older::{Compared, Hands as Comparing, NewPart, NewPrint, Older, Print, SHORTEST};
-use super::opened::{self, Hands, Opened, Placed, Thrift, Unfinished};
+use super::opened::{self, Batch, Hands, Opened, Placed, Thrift, Unfinished};
 use super::other::content_of_zip;
 use super::progress::Status;
 use super::repeats::{Pair, RepeatFinder, Window, keep_in_step};
@@ -903,7 +903,7 @@ impl Reading<'_> {
         if s.failed() || s.read.load(Ordering::Relaxed) != at {
             return None;
         }
-        let file = File::open_still(&s.found.source).ok()?;
+        let file = s.found.open_still().ok()?;
         let now = file.size().ok()?;
         if self.check_sizes && now != s.found.size {
             return None;
@@ -1188,10 +1188,12 @@ impl Reading<'_> {
         })?;
         Ok(survey)
     }
-    /// The usual level only looks into a big file if that takes no time, or if its name says that something is packed in there.
+    /// The usual level only looks into a big file if that takes no time, or if its name says that something is packed in there. Images of drives
+    /// stay as they are: what is made again cannot be copied, so the next image would have to bring much of it once more.
     fn is_worth_opening(&self, source: usize) -> bool {
         let found = &self.sources[source].found;
         opens_files(self.works.options.level)
+            && found.made.is_none()
             && (self.thorough
                 || found.size <= PATIENCE.packed.load(Ordering::Relaxed)
                 || Packed::by_name(&found.name).is_some())
@@ -1274,6 +1276,7 @@ impl Reading<'_> {
                     let again = earlier.find(&pieces, &streams, works.pool, self.priority)?;
                     far.add_each(again.far);
                     near.add_each(again.near);
+                    prints.add_each(batch.prints.iter().map(|p| NewPrint { at: p.at + from, ..*p }));
                 }
             }
             let placed = if let (true, Memory::Own(all)) = (opened.is_in_place(), &mut memory) {
@@ -1341,6 +1344,17 @@ impl Reading<'_> {
             }
         }
     }
+    /// How much of what is packed in files has been there before, in this archive or in an earlier version.
+    fn see_contents(&self, batch: &mut Batch, earlier: &mut Earlier) -> Res<u64> {
+        let (pool, priority) = (self.works.pool, self.priority);
+        let pieces = batch.cut(&earlier.knife, 0, pool, priority)?;
+        if let Some(older) = self.works.older {
+            let found = older.compare_contents(batch.contents(), &batch.streams, &pieces, self.comparing())?;
+            earlier.learn(&found.known, pool, priority)?;
+            batch.prints = found.new;
+        }
+        earlier.count_known(&pieces, pool, priority)
+    }
     /// The next group for the thorough way, if there are several: as much again as earlier groups have already comes on top. What is
     /// packed in files is opened as they come.
     fn fill_up(&self, cutter: &mut Cutter, earlier: &mut Earlier) -> Res<Loaded> {
@@ -1370,7 +1384,10 @@ impl Reading<'_> {
             let coded = |fill: u64, opened: &Opened| fill + opened.size() - opened.left_out() - copied - known;
             let before = *cutter;
             let goal = (fill + most.saturating_sub(coded(fill, &opened))).min(largest.saturating_sub(opened.size()));
-            let parts = cutter.take(fill, goal.min(shorter), most / 3);
+            // What has been packed is only worth its time if it is the best of all. An ordinary archive looks at everything at once if it fits into
+            // a group, and so does a snapshot, which always comes here.
+            let step = if works.older.is_some() && fill == 0 { most } else { most / 3 };
+            let parts = cutter.take(fill, goal.min(shorter), step);
             if parts.is_empty() {
                 break;
             }
@@ -1412,8 +1429,7 @@ impl Reading<'_> {
             let mut all = coded(end, &opened) + found.content - found.packed() - gone;
             if found.enough && all > most_coded {
                 // unless much of it is known
-                let contents = found.contents(raw, &good, &hands)?.cut(&earlier.knife, 0, pool, priority)?;
-                all -= earlier.count_known(&contents, pool, priority)?;
+                all -= self.see_contents(&mut found.contents(raw, &good, &hands)?, earlier)?;
             }
             // too much for this group: then it goes to the next one, or a smaller part of it comes here
             if !found.enough || all > most_coded {
@@ -1437,11 +1453,10 @@ impl Reading<'_> {
                 }
             }
             unfinished = self.goes_on(&parts, found.unfinished.clone());
-            let batch = found.open(raw, &good, None, &hands)?;
+            let mut batch = found.open(raw, &good, None, &hands)?;
             let mut more = 0;
             if !batch.is_empty() {
-                let contents = batch.cut(&earlier.knife, 0, pool, priority)?;
-                more = earlier.count_known(&contents, pool, priority)?;
+                more = self.see_contents(&mut batch, earlier)?;
                 batch.sort_out(&mut pieces);
                 batch.sort_out_copies(&mut copies);
             }
@@ -1484,7 +1499,7 @@ impl Reading<'_> {
         self.finish(draft, cutter.is_done(), Some(earlier))
     }
     /// Files that an earlier version has as they are do not go into the group: they become holes in it that nobody asks for. Returns how
-    /// many bytes they have.
+    /// many bytes they have. These stay in memory, but `encode_group()` lets nobody copy from there.
     fn leave_out_known(
         &self, raw: RawBytes, parts: &[PartRef], files: [&mut Vec<FilePart>; 2], pieces: &mut [Vec<Piece>],
     ) -> Res<u64> {

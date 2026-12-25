@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
 
 use furl_engine::archive::group::PATIENCE;
@@ -206,7 +206,7 @@ fn live_with_it(name: &str, options: impl Fn(usize) -> CreateOptions, rounds: us
     good(keep(&fresh, &desk.folder, &o), "fresh");
     let [size, best] = [&archive, &fresh].map(|p| fs::metadata(p).unwrap().len());
     // Many small groups cannot do as well as a few large ones, a little waste stays, and what is in packed files of earlier versions can be there
-    // once more.
+    // once more, if that is less than 64 KB or somebody has left it closed.
     let one_level = (1..=rounds).all(|round| options(round).level == o.level);
     assert!(!one_level || size < 2 * best + 5000, "{name}: {size} bytes are left of it, and {best} would do{story}");
 }
@@ -563,6 +563,95 @@ fn two_at_once() {
     }
 }
 
+/// What is left out of a group is empty for whoever reads it, so nothing in there may be copied from, even if its bytes are at hand while
+/// the group is packed.
+#[test]
+fn nothing_is_copied_from_holes() {
+    let _alone = alone();
+    let s = Scratch::new("holes");
+    let mut c = Content::new("holes");
+    let mut noise = |n: usize| (0..n).map(|_| c.rng.number() as u8).collect::<Vec<u8>>();
+    let (block, end) = (noise(20_000), noise(100));
+    let whole = |archive: &Path, what: &str| good(good(open_with(archive, ""), what).check(), what);
+    for level in [Level::Fast, Level::Balanced, Level::Maximum] {
+        let (o, archive) = (at_level(level), s.join(format!("{level:?}.furl")));
+        // A file has moved, so an earlier version has all of it. The one behind it has a block twice, and in front of the second one stands
+        // what the first file ends with: the copy goes back as far as it can.
+        let folder = s.join(format!("moved at {level:?}"));
+        save(folder.join("a.dat"), [&noise(30_000)[..], &end].concat());
+        good(keep(&archive, &folder, &o), "first");
+        fs::rename(folder.join("a.dat"), folder.join("b1.dat")).unwrap();
+        save(folder.join("b2.dat"), [&block[..], &end, &block].concat());
+        good(keep(&archive, &folder, &o), "moved");
+        whole(&archive, &format!("{level:?}: a file has moved"));
+
+        // One file is a copy of another, which goes, together with one that is large enough for the group to be packed again.
+        let archive = s.join(format!("{level:?}, forgotten.furl"));
+        let folder = s.join(format!("forgotten at {level:?}"));
+        save(folder.join("a.dat"), &block);
+        save(folder.join("b.dat"), [&noise(50)[..], &block, &noise(50)].concat());
+        save(folder.join("c.dat"), noise(200_000));
+        good(keep(&archive, &folder, &o), "both");
+        fs::remove_file(folder.join("a.dat")).unwrap();
+        fs::remove_file(folder.join("c.dat")).unwrap();
+        good(keep(&archive, &folder, &o), "one");
+        whole(&archive, &format!("{level:?}: before"));
+        let size = good(drop_versions(&archive, &[1], &o), "forget").bytes_packed;
+        assert!(size < 60_000, "{level:?}: {size} bytes are left, so nothing was packed again");
+        whole(&archive, &format!("{level:?}: a file is gone from which another one was copied"));
+    }
+}
+
+/// What is packed inside of a file is remembered like a file, and looked up like one: whether it comes packed first or plain, and whoever has packed it.
+#[test]
+fn contents_of_packed_files_are_known() {
+    let _alone = alone();
+    let s = Scratch::new("contents");
+    let mut c = Content::new("contents");
+    let digits: Vec<u8> = (0..400_000).map(|_| b"0123456789abcdef"[c.rng.below(16)]).collect();
+    let mut packed =
+        |manner: usize, wrap: Wrap| wrap.around(&Packer::usual(manner).pack(&digits, &mut c.rng), &digits, &mut c.rng);
+    let (one, other) = (packed(0, Wrap::Gzip), packed(1, Wrap::Zip));
+    let all = [("plain.txt", &digits), ("one.gz", &one), ("other.zip", &other)];
+    let ways = [(1, 0), (0, 1), (1, 2), (2, 1)];
+    for (level, (first, second)) in [Level::Balanced, Level::Maximum].into_iter().flat_map(|l| ways.map(|w| (l, w))) {
+        let what = format!("{level:?}, {} and then {}", all[first].0, all[second].0);
+        let (folder, archive) = (s.fresh(), s.fresh().join("a.furl"));
+        let o = at_level(level);
+        save(folder.join(all[first].0), all[first].1);
+        let v = good(keep(&archive, &folder, &o), &what).version.unwrap();
+        assert!(v.added > 200_000, "{what}: {} bytes for half a byte from each of 400,000", v.added);
+        save(folder.join(all[second].0), all[second].1);
+        let v = good(keep(&archive, &folder, &o), &what).version.unwrap();
+        assert!(v.added < 20_000, "{what}: the second one adds {} bytes", v.added);
+        // under another name
+        fs::rename(folder.join(all[second].0), folder.join("renamed")).unwrap();
+        let v = good(keep(&archive, &folder, &o), &what).version.unwrap();
+        assert!(v.added < 1_000, "{what}: {} bytes for another name", v.added);
+        // nothing is left of the first one but what the second one needs
+        fs::remove_file(folder.join(all[first].0)).unwrap();
+        good(keep(&archive, &folder, &o), &what);
+        let left = good(drop_versions(&archive, &[1, 2, 3], &o), &what).bytes_packed;
+        assert!(left < 260_000, "{what}: {left} bytes are left");
+        good(good(open_with(&archive, ""), &what).check(), &what);
+        save(folder.join(all[first].0), all[first].1);
+        let v = good(keep(&archive, &folder, &o), &what).version.unwrap();
+        assert!(v.added < 20_000, "{what}: {} bytes after versions have gone", v.added);
+        good(good(open_with(&archive, ""), &what).check(), &what);
+    }
+}
+
+/// Cases that have nothing to do with each other: most of their time they wait for the disk.
+fn side_by_side<T: Sync>(cases: &[T], look: impl Fn(&T) + Sync) {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let Some(case) = cases.get(next.fetch_add(1, Relaxed)) {
+            look(case);
+        }
+    };
+    std::thread::scope(|s| (0..8).for_each(|_| _ = s.spawn(work)));
+}
+
 /// The power fails while a version is written. What has reached the disk by then is any part of it, but the page that makes it count comes
 /// last. Or that page itself is torn.
 #[test]
@@ -591,6 +680,7 @@ fn torn_writes() {
                 before[..page * 4096] == after[..page * 4096]
                     && before[(page + 1) * 4096..] == after[(page + 1) * 4096..old]
             );
+            let mut cases = Vec::new();
             for i in 0..or_long(8, 40) {
                 let what = format!("password {password:?}, round {round}, case {i}");
                 let torn = i % 2 == 0;
@@ -626,20 +716,24 @@ fn torn_writes() {
                         continue;
                     }
                 }
-                let bad = s.join("torn.furl");
+                let n = 1 + desk.c.rng.below(number as usize - 1) as u32;
+                cases.push((what, bytes, n));
+            }
+            side_by_side(&cases, |(what, bytes, n)| {
+                let bad = s.fresh().join("torn.furl");
                 save(&bad, bytes);
-                let a = good(open_with(&bad, password), &what);
+                let a = good(open_with(&bad, password), what);
                 assert_eq!(a.info().versions.len() as u32, number - 1, "{what}");
                 assert!(!a.info().damaged, "{what}: it is not damage");
                 drop(a);
-                let n = 1 + desk.c.rng.below(number as usize - 1) as u32;
-                is_as_it_was(&s, &bad, n, password, &trees[n as usize - 1], &what);
+                is_as_it_was(&s, &bad, *n, password, &trees[*n as usize - 1], what);
                 // and life goes on
-                let r = good(keep(&bad, &desk.folder, &o), &what);
+                let r = good(keep(&bad, &desk.folder, &o), what);
                 assert_eq!(r.version.unwrap().number, number, "{what}");
                 assert!(r.skipped.is_empty() && fs::metadata(&bad).unwrap().len() == r.bytes_packed, "{what}");
-                is_as_it_was(&s, &bad, number, password, &trees[number as usize - 1], &what);
-            }
+                is_as_it_was(&s, &bad, number, password, &trees[number as usize - 1], what);
+                remove_all(bad.parent().unwrap()).unwrap();
+            });
         }
         fs::remove_file(&archive).unwrap();
     }
@@ -663,13 +757,15 @@ fn damage_is_found() {
         good(keep(&archive, &desk.folder, &o), "make");
     }
     let bytes = load(&archive);
-    let bad = s.join("bad.furl");
-    for i in 0..or_long(60, 1000) {
+    let mut place = |i: usize| if i % 3 == 0 { desk.c.rng.below(3 * 4096) } else { desk.c.rng.below(bytes.len()) };
+    let places: Vec<usize> = (0..or_long(60, 1000)).map(&mut place).collect();
+    let cases: Vec<(usize, u32)> = places.into_iter().map(|at| (at, desk.c.rng.below(8) as u32)).collect();
+    side_by_side(&cases, |&(at, bit)| {
         let mut b = bytes.clone();
-        let at = if i % 3 == 0 { desk.c.rng.below(3 * 4096) } else { desk.c.rng.below(b.len()) };
-        b[at] ^= 1 << desk.c.rng.below(8);
+        b[at] ^= 1 << bit;
+        let bad = s.fresh().join("bad.furl");
         save(&bad, &b);
-        let Ok(a) = open_with(&bad, "") else { continue };
+        let Ok(a) = open_with(&bad, "") else { return };
         let all_good = a.check().is_ok();
         assert!(!a.info().damaged || !all_good, "damage at {at} is passed over");
         let there: Vec<u32> = a.info().versions.iter().map(|v| v.number).collect();
@@ -684,5 +780,6 @@ fn damage_is_found() {
             }
             remove_all(&to).unwrap();
         }
-    }
+        remove_all(bad.parent().unwrap()).unwrap();
+    });
 }

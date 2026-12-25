@@ -31,6 +31,20 @@ pub fn error_of(os_code: u32, path: &Path) -> Error {
     Error { code: classify(os_code), path: path.to_path_buf(), os_code, ..Default::default() }
 }
 
+/// Something that is read like a file, although nobody has written one.
+pub trait MadeUp: Send + Sync {
+    fn size(&self) -> u64;
+    /// Returns fewer bytes only at the end. Whoever asks twice has to get the same, if it `is_still`.
+    fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize>;
+    /// Nobody can change what it is made of.
+    fn is_still(&self) -> bool;
+}
+impl core::fmt::Debug for dyn MadeUp {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        write!(f, "{} bytes that are made up", self.size())
+    }
+}
+
 static NEVER_MAP: AtomicBool = AtomicBool::new(false);
 /// Files are only mapped into memory on disks whose file system is known to do that well. This treats all disks as if they had another one, for
 /// tests.
