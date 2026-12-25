@@ -13,7 +13,8 @@ Alpine.
     libarchive.so.13    Debian, Ubuntu: libarchive13 or libarchive13t64; Fedora: libarchive; Arch: libarchive
     7z.so               version 23 or newer of the package 7zip; opens a few more kinds, and makes .7z archives readable with a password
 
-Archives are the same as those of Furl for Windows, and can be opened there. Symbolic links and the rights of files are kept. Owners, extended attributes and
-hard links are not: a file with several names comes out as several files.
+Archives are the same as those of Furl for Windows, and can be opened there. The rights of files and symbolic links in folders are kept (Windows leaves
+links out and says so). If you name a link yourself, what it leads to goes into the archive. Owners, extended attributes and hard links are not kept: a file
+with several names comes out as several files. Devices, pipes and sockets are skipped.
 
 Furl is free software under the MIT License: https://github.com/rockenrooster/Furl
