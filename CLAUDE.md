@@ -139,7 +139,7 @@ changes them. `ParallelPacker` (`pack.rs`) lets the library's single-threaded co
 **Versions** (`ledger.rs`, `versions.rs`, `older.rs`, `forget.rs`). An archive that keeps versions grows in place: `ledger.rs` has the two pages that take turns, the sheets, and `Book`, all that is known of
 versions. `versions.rs` makes another one, for `snapshot()` as well as for `update()`: `sort_out` finds what has not changed by size and date, the rest goes through the `Writer`, always by way of
 `fill_up`. There `Older` says what earlier versions have of these files: whole files under any name (`find_whole` unpacks the old one and compares), large pieces by fingerprints, and what lies in between by
-comparing it with the older self of the file byte by byte (`OldFile`). `forget.rs` takes versions out: `what_is_needed` goes through the groups from the last one on, `renew` packs one once more
+comparing it with the older self of the file byte by byte (`OldFile`). What is packed in files is looked up by its large pieces (`see_contents`). `forget.rs` takes versions out: `what_is_needed` goes through the groups from the last one on, `renew` packs one once more
 in place, `close_gaps` moves payloads. Whatever such an archive is changed by, `turn_page` is the only thing that makes it count, and before that it reads back what is `Fresh`: new sheets, and the files of a new version if they
 have 2 GB or less. `renew` compares checksums before and after, because the only other copy is about to go. Whoever opens an archive says how versions are read (`container::Versions`): `open_own` does without, so `Furl.sfx` does not have
 any of that inside.

@@ -183,7 +183,8 @@ impl Work<'_> {
         let files = self.rewrite_lists(&c, book, &stay, &mut new, &mut scribe)?;
         let live = what_is_needed(&c.index.groups, &files);
         let mut groups = heap::list(live.len());
-        let mut renewed = heap::filled(false, live.len());
+        // what those that are packed again have as their own then
+        let mut renewed: Vec<Option<Ranges>> = heap::filled(None, live.len());
         let dead: Vec<u64> =
             heap::gather(c.index.groups.iter().zip(&live).map(|(g, l)| l.as_ref().map_or(0, |l| waste_in(g, l))));
         let is_waste = |i: usize| dead[i] * WASTE >= c.index.groups[i].size.max(1);
@@ -197,11 +198,11 @@ impl Work<'_> {
                 groups.add(without_dead_copies(g, l));
                 continue;
             }
-            let new = self.renew(&c, i, l, &files, scribe.at, &pool)?;
+            let (new, own) = self.renew(&c, i, l, &files, scribe.at, &pool)?;
             let size = |g: &Group| stored_size(g, c.cipher.is_some());
             if size(&new) < size(g) {
                 scribe.at += size(&new);
-                renewed[i] = true;
+                renewed[i] = Some(own);
                 groups.add(new);
             } else {
                 groups.add(without_dead_copies(g, l));
@@ -213,11 +214,10 @@ impl Work<'_> {
         prints.retain(|p| {
             let Some(i) = group_at(&c.index.groups, p.at) else { return false };
             let from = p.at - c.index.groups[i].held;
+            let Some(own) = &renewed[i] else { return live[i].is_some() };
             let mut there = 0;
-            live[i].as_ref().is_some_and(|l| {
-                l.wanted.each(from, p.size.into(), |_, n| there += n);
-                !renewed[i] || there == u64::from(p.size)
-            })
+            own.each(from, p.size.into(), |_, n| there += n);
+            there == u64::from(p.size)
         });
         if prints.len() != before {
             new.ledger.prints.clear();
@@ -278,7 +278,7 @@ impl Work<'_> {
     /// Packs what is needed of a group once more.
     fn renew(
         &self, c: &Container, i: usize, live: &Live, files: &BTreeMap<u64, u64>, position: u64, pool: &Pool,
-    ) -> Res<Group> {
+    ) -> Res<(Group, Ranges)> {
         let _span = trace::span("(renew)");
         let groups = &c.index.groups;
         let old = &groups[i];
@@ -451,7 +451,7 @@ impl Work<'_> {
             sums(pool, all, |at, n| &k.data[at..at + n])
         });
         match after {
-            Ok(after) if after == before => Ok(new),
+            Ok(after) if after == before => Ok((new, own)),
             Ok(_) | Err(Fault::Damaged) => Err(mistake(c.file.path())),
             Err(e) => Err(e),
         }

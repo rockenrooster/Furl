@@ -271,6 +271,9 @@ Without versions a second archive takes another 18.1 MB, and one that has both f
 - **Bytes between the slices of a picture** made whole groups useless for comparing: to restore these 12 bytes somebody tried to make the whole packed stream again, for which contents of other groups were needed. Such a failure is silent, it only takes room. So it is
   worth a look why something is stored that should be known.
 - **Packed files** are opened if they are the best of all that a group has. When a snapshot looked at 64 MB at a time instead of the whole group, it was 3 % larger.
+- **What is in packed files** has fingerprints as well, from 64 KB on, and is looked up like a file of its own. 60 packages of .NET (110.0 MB) in one version, and in the next one beside them all that is packed in there, as 313.5 MB in files: with `-3` that adds
+  1.46 instead of 53.4 MB, and 3.55 instead of 52.4 MB if the files come first. `-2` leaves most of these packages closed, so there it is 56.1 instead of 64.5 and 87.2 instead of 95.3 MB. The first version of a folder with nothing but packages takes
+  2.49 instead of 2.38 s with `-3`, 0.65 instead of 0.59 s with `-2`.
 
 ## Images of drives
 

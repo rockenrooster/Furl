@@ -602,6 +602,45 @@ fn nothing_is_copied_from_holes() {
     }
 }
 
+/// What is packed inside of a file is remembered like a file, and looked up like one: whether it comes packed first or plain, and whoever has packed it.
+#[test]
+fn contents_of_packed_files_are_known() {
+    let _alone = alone();
+    let s = Scratch::new("contents");
+    let mut c = Content::new("contents");
+    let digits: Vec<u8> = (0..400_000).map(|_| b"0123456789abcdef"[c.rng.below(16)]).collect();
+    let mut packed =
+        |manner: usize, wrap: Wrap| wrap.around(&Packer::usual(manner).pack(&digits, &mut c.rng), &digits, &mut c.rng);
+    let (one, other) = (packed(0, Wrap::Gzip), packed(1, Wrap::Zip));
+    let all = [("plain.txt", &digits), ("one.gz", &one), ("other.zip", &other)];
+    let ways = [(1, 0), (0, 1), (1, 2), (2, 1)];
+    for (level, (first, second)) in [Level::Balanced, Level::Maximum].into_iter().flat_map(|l| ways.map(|w| (l, w))) {
+        let what = format!("{level:?}, {} and then {}", all[first].0, all[second].0);
+        let (folder, archive) = (s.fresh(), s.fresh().join("a.furl"));
+        let o = at_level(level);
+        save(folder.join(all[first].0), all[first].1);
+        let v = good(keep(&archive, &folder, &o), &what).version.unwrap();
+        assert!(v.added > 200_000, "{what}: {} bytes for half a byte from each of 400,000", v.added);
+        save(folder.join(all[second].0), all[second].1);
+        let v = good(keep(&archive, &folder, &o), &what).version.unwrap();
+        assert!(v.added < 20_000, "{what}: the second one adds {} bytes", v.added);
+        // under another name
+        fs::rename(folder.join(all[second].0), folder.join("renamed")).unwrap();
+        let v = good(keep(&archive, &folder, &o), &what).version.unwrap();
+        assert!(v.added < 1_000, "{what}: {} bytes for another name", v.added);
+        // nothing is left of the first one but what the second one needs
+        fs::remove_file(folder.join(all[first].0)).unwrap();
+        good(keep(&archive, &folder, &o), &what);
+        let left = good(drop_versions(&archive, &[1, 2, 3], &o), &what).bytes_packed;
+        assert!(left < 260_000, "{what}: {left} bytes are left");
+        good(good(open_with(&archive, ""), &what).check(), &what);
+        save(folder.join(all[first].0), all[first].1);
+        let v = good(keep(&archive, &folder, &o), &what).version.unwrap();
+        assert!(v.added < 20_000, "{what}: {} bytes after versions have gone", v.added);
+        good(good(open_with(&archive, ""), &what).check(), &what);
+    }
+}
+
 /// Cases that have nothing to do with each other: most of their time they wait for the disk.
 fn side_by_side<T: Sync>(cases: &[T], look: impl Fn(&T) + Sync) {
     let next = AtomicUsize::new(0);

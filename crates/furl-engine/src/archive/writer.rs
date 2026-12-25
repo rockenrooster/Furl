@@ -16,7 +16,7 @@ use super::index::{Group, Index, Item, LATEST_VERSION, MOST_RAW, Remake, Repeat}
 use super::io::{self, File, Found, FrontToBack, Mapping, NewFile, View};
 use super::ledger::FIRST_DATA;
 use super::older::{Compared, Hands as Comparing, NewPart, NewPrint, Older, Print, SHORTEST};
-use super::opened::{self, Hands, Opened, Placed, Thrift, Unfinished};
+use super::opened::{self, Batch, Hands, Opened, Placed, Thrift, Unfinished};
 use super::other::content_of_zip;
 use super::progress::Status;
 use super::repeats::{Pair, RepeatFinder, Window, keep_in_step};
@@ -1276,6 +1276,7 @@ impl Reading<'_> {
                     let again = earlier.find(&pieces, &streams, works.pool, self.priority)?;
                     far.add_each(again.far);
                     near.add_each(again.near);
+                    prints.add_each(batch.prints.iter().map(|p| NewPrint { at: p.at + from, ..*p }));
                 }
             }
             let placed = if let (true, Memory::Own(all)) = (opened.is_in_place(), &mut memory) {
@@ -1342,6 +1343,17 @@ impl Reading<'_> {
                 self.works.status.files_done.fetch_sub(1, Ordering::Relaxed);
             }
         }
+    }
+    /// How much of what is packed in files has been there before, in this archive or in an earlier version.
+    fn see_contents(&self, batch: &mut Batch, earlier: &mut Earlier) -> Res<u64> {
+        let (pool, priority) = (self.works.pool, self.priority);
+        let pieces = batch.cut(&earlier.knife, 0, pool, priority)?;
+        if let Some(older) = self.works.older {
+            let found = older.compare_contents(batch.contents(), &batch.streams, &pieces, self.comparing())?;
+            earlier.learn(&found.known, pool, priority)?;
+            batch.prints = found.new;
+        }
+        earlier.count_known(&pieces, pool, priority)
     }
     /// The next group for the thorough way, if there are several: as much again as earlier groups have already comes on top. What is
     /// packed in files is opened as they come.
@@ -1417,8 +1429,7 @@ impl Reading<'_> {
             let mut all = coded(end, &opened) + found.content - found.packed() - gone;
             if found.enough && all > most_coded {
                 // unless much of it is known
-                let contents = found.contents(raw, &good, &hands)?.cut(&earlier.knife, 0, pool, priority)?;
-                all -= earlier.count_known(&contents, pool, priority)?;
+                all -= self.see_contents(&mut found.contents(raw, &good, &hands)?, earlier)?;
             }
             // too much for this group: then it goes to the next one, or a smaller part of it comes here
             if !found.enough || all > most_coded {
@@ -1442,11 +1453,10 @@ impl Reading<'_> {
                 }
             }
             unfinished = self.goes_on(&parts, found.unfinished.clone());
-            let batch = found.open(raw, &good, None, &hands)?;
+            let mut batch = found.open(raw, &good, None, &hands)?;
             let mut more = 0;
             if !batch.is_empty() {
-                let contents = batch.cut(&earlier.knife, 0, pool, priority)?;
-                more = earlier.count_known(&contents, pool, priority)?;
+                more = self.see_contents(&mut batch, earlier)?;
                 batch.sort_out(&mut pieces);
                 batch.sort_out_copies(&mut copies);
             }
