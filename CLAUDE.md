@@ -19,14 +19,14 @@ Visual Studio.
 ./build-linux.sh                 the tool for Linux, in dist\: furl-<version>-linux-x64.tar.gz; in Git Bash or on any Linux, with nothing but Rust.
                                  build.ps1 calls it, so .\build.ps1 makes it as well
 .\release.ps1 [-Publish]         the whole release, see below
-cargo build --profile quick -p furl-cli       nearly the same in target\quick, without that wait
-python tools/suite.py            all tests side by side, 70 seconds after the build; --only NAME,... for some. TEMP has to lie on an ordinary disk
-cargo test --profile quick       the same one after the other, a few minutes; in the dev profile the codecs are too slow for them
-cargo test --profile quick -p furl-tests --test formats rar        a single one
-cargo clippy --workspace --all-targets        and again with --features furl-app/mock,furl-tests/fuzz, and with -p furl-app --features
-                                 extractor; then cargo fmt --all
-python tools/fuzz.py             the stages of the fuzzer side by side, 40 seconds each; --guard: behind every block of memory is a page that nobody may touch,
-                                 and what was given back is gone (`base/guard.rs`): finds who reads or writes in the wrong place
+python tools/check.py            THE USUAL ROUND BEFORE A COMMIT: format, all lints and all tests at the same time, a minute and a half after a change in the
+                                 engine; --fuzz [SECONDS] and --sizes OLD.exe for more. Shows only what is wrong
+python tools/suite.py            all tests side by side, a minute; --only NAME,... for some. TEMP has to lie on an ordinary disk
+cargo sizes -p furl-cli          target\sizes\furl.exe, 8 seconds after a change: for everything but timing. Tests and fuzzer are built like that, too
+cargo build --profile quick -p furl-cli       target\quick\furl.exe, for timing: nearly what people get, in a minute instead of six
+cargo test --profile sizes -p furl-tests --test formats rar        a single test (or tools/suite.py --only rar); in the dev profile the codecs are too slow
+cargo clippy --workspace --all-targets --features furl-app/mock,furl-tests/fuzz, and with -p furl-app --features extractor        the lints of check.py
+python tools/fuzz.py             the stages of the fuzzer side by side, 40 seconds each; with --guard every block of memory ends at a page that nobody may touch
 cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|versions|images|formats] [--guard]
                                  hostile archives with valid checksums, and a system that fails: memory, system calls, single
                                  pages of mapped files; a failure prints the command that repeats it

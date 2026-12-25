@@ -32,6 +32,7 @@ What the goals for the other levels leave to do, after the tasks above:
 |---|---|---|
 | 9 | `-1` always ahead of zstd | done as far as it is up to Furl: smaller on all 34 sets that were measured, by 0.4 to 49 %, and two to five times as quick to pack. Unpacking is quicker, too, twice as quick for folders of thousands of small files. But there the virus scanner of Windows holds up programs that nobody has signed: with it Furl takes as long as tar and zstd, or longer (see `RESEARCH.md` and "For the owner") |
 | 10 | `-3` much smaller than 7-Zip everywhere | against `-mx9`: 11 to 52 % smaller on eleven sets, but no better on source code of Go (-0.3 %, as a tar file +1.2 %) and on `bigfolder2` (-0.3 %). There is a lot of time to spend: `-3` packs six to sixty times as fast. Under way on branch `mixing`, see the research list |
+| 11 | A quicker way to work on Furl (added by the owner on 25 December: within reason) | done: the usual round of format, lints and tests takes a minute and a half instead of five, with one command (`tools/check.py`). Tests and fuzzer are built incrementally and without optimisation across crates (8 seconds instead of 112 after a change in the engine), and the longest tests come first, each in a process of its own (55 seconds instead of 100) |
 
 ## Research list
 

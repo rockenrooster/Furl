@@ -1,12 +1,12 @@
-"""All tests, side by side: builds them once, then runs every test program at the same time as the others, each with a folder of its own for
-temporary files. Tests within `archives` and `formats` take turns, so several copies of these programs share them.
+"""All tests, side by side: builds them once, then runs them at the same time, those that take long each in a process of its own, the longest first. How long
+they take is known from the last time (target/suite.json). Every process has a folder of its own for temporary files.
 
-    python tools/suite.py [--only NAME,...] [--limit SECONDS] [words of cargo...]     NAME: unit, codecs, formats, inside, archives, cli, app
-                                                                                      or a part of the name of a test
+    python tools/suite.py [--only NAME,...] [--limit SECONDS] [words of cargo...]     NAME: unit, codecs, formats, inside, archives, versions, images, cli,
+                                                                                      app, or a part of the name of a test
 
-It holds the lock of tools/benchlock.py while the tests run, not while they are built. What fails is run once more by itself in the
-end, because a busy PC can make a test fail that only waited for too long. Temporary files go to TEMP, which should lie on an ordinary
-disk, not in a pool.
+Builds with the profile `sizes`, which is there 8 seconds after a change in the engine; `quick`, with optimisation across crates, takes two minutes. It holds the
+lock of tools/benchlock.py while the tests run, not while they are built. What fails is run once more by itself in the end, because a busy PC can make a test
+fail that only waited for too long. Temporary files go to TEMP, which should lie on an ordinary disk, not in a pool.
 """
 import concurrent.futures, json, os, re, shutil, subprocess, sys, tempfile, time
 
@@ -14,16 +14,24 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import benchlock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SHARES = {"archives": 5, "formats": 3, "versions": 5}
+TIMES = os.path.join(ROOT, "target", "suite.json")
+ONE_BY_ONE = ("archives", "formats", "versions", "images", "codecs", "cli")  # programs whose tests get a process each
+AT_ONCE = 16
 NAMES = {"furl_engine": "unit", "FurlApp": "app", "furl-app": "app"}
+# with LLVM's linker, as `cargo sizes`
+FAST = ["--profile", "sizes", *(["--config", "target.x86_64-pc-windows-msvc.linker='rust-lld'"] if os.name == "nt" else [])]
 
 
 def build(extra):
     """The test programs by name, and the folder each has to run in."""
-    p = subprocess.run(["cargo", "test", "--no-run", "--profile", "quick", "--message-format", "json-render-diagnostics", *extra],
+    p = subprocess.run(["cargo", "test", "--no-run", *FAST, "--message-format", "json-render-diagnostics", *extra],
                        cwd=ROOT, stdout=subprocess.PIPE, text=True, encoding="utf-8")
     if p.returncode:
         sys.exit(p.returncode)
+    # what self-extracting archives begin with takes long to build and hardly ever changes; the test says so if it is not there
+    sfx = os.path.join(ROOT, "target", "{}", "Furl.sfx")
+    if os.path.exists(sfx.format("quick")) and not os.path.exists(sfx.format("sizes")):
+        shutil.copyfile(sfx.format("quick"), sfx.format("sizes"))
     found = {}
     for line in p.stdout.splitlines():
         m = json.loads(line)
@@ -47,6 +55,10 @@ def run_one(job):
 
 def run_all(programs, only):
     temp = tempfile.mkdtemp(prefix="furl-suite-")
+    known = {}
+    if os.path.exists(TIMES):
+        with open(TIMES, encoding="utf-8") as f:
+            known = json.load(f)
     jobs = []
     for name, (exe, folder) in programs.items():
         listed = subprocess.run([exe, "--list"], cwd=folder, capture_output=True, text=True).stdout
@@ -54,17 +66,26 @@ def run_all(programs, only):
         whole = not only or name in only
         if not whole:
             tests = [t for t in tests if any(o in t for o in only)]
-        shares = min(SHARES.get(name, 1), len(tests))
-        for k in range(shares):
-            mine = tests[k::shares] if shares > 1 or not whole else None
-            jobs.append((f"{name} {k + 1}" if shares > 1 else name, exe, folder, mine, os.path.join(temp, f"{name}{k}")))
-    start, bad, count = time.perf_counter(), [], 0
-    with concurrent.futures.ThreadPoolExecutor(max(1, len(jobs))) as pool:
-        for name, exe, folder, took, code, passed, failed, text in pool.map(run_one, jobs):
-            count += passed
-            print(f"{name:12}{took:7.1f} s {passed:4} passed" + (f", FAILED: {', '.join(failed) or code}" if code else ""), flush=True)
+        if tests:
+            jobs += [(name, exe, folder, [t]) for t in tests] if name in ONE_BY_ONE else [(name, exe, folder, None if whole else tests)]
+    key = lambda name, tests: name if tests is None or len(tests) > 1 else f"{name}: {tests[0]}"
+    jobs.sort(key=lambda j: -known.get(key(j[0], j[3]), 10.0))
+    jobs = [(*j, os.path.join(temp, str(i))) for i, j in enumerate(jobs)]
+    start, bad, all_of = time.perf_counter(), [], {}
+    with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
+        for job, (name, exe, folder, took, code, passed, failed, text) in zip(jobs, pool.map(run_one, jobs)):
+            all_of.setdefault(name, []).append((took, passed, key(name, job[3])))
             if code:
                 bad.append((name, exe, folder, failed, text))
+                print(f"FAILED: {', '.join(failed) or key(name, job[3])}", flush=True)
+            else:
+                known[key(name, job[3])] = round(took, 1)
+    count = sum(x[1] for list_ in all_of.values() for x in list_)
+    for name, list_ in all_of.items():
+        longest = max(list_)
+        print(f"{name:10}{sum(x[1] for x in list_):4} passed" + (f", longest {longest[0]:5.1f} s: {longest[2]}" if len(list_) > 1 else f", {longest[0]:13.1f} s"))
+    with open(TIMES, "w", encoding="utf-8") as f:
+        json.dump(known, f, indent=1)
     really = 0
     for name, exe, folder, failed, text in bad:
         again = [run_one((name, exe, folder, [t], os.path.join(temp, "again"))) for t in failed]

@@ -57,7 +57,7 @@ lto = "thin"
 codegen-units = 8
 strip = false
 
-# For exact sizes only: there 7 seconds after a change, but up to 6 % off in speed. `cargo sizes` adds LLVM's linker, tools/lab.py uses it.
+# For everything but timing, tests and exact sizes: there 7 seconds after a change, but up to 6 % off in speed. `cargo sizes` adds LLVM's linker, tools/lab.py uses it.
 [profile.sizes]
 inherits = "release"
 lto = "off"

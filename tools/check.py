@@ -1,0 +1,57 @@
+"""The usual round before a commit, in one go: format, all lints and all tests, at the same time. Shows only what is wrong, and how long it took.
+
+    python tools/check.py [--fuzz [SECONDS]] [--sizes OLD.exe] [--only NAME,...]
+
+--fuzz: also all stages of the fuzzer, 40 seconds each. --sizes: also whether whole archives of all sets have changed against another furl.exe. --only: only some
+tests, as for tools/suite.py. The lints have a folder for themselves (target/lint), so that nobody waits for the lock of cargo.
+"""
+import argparse, os, subprocess, sys, threading, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WINDOWS = os.name == "nt"
+LINTS = [["--workspace", "--features", "furl-app/mock,furl-tests/fuzz"], ["-p", "furl-app", "--features", "extractor"]] if WINDOWS else [
+    ["-p", "furl-engine", "-p", "furl-cli", "-p", "furl-tests", "--features", "furl-tests/fuzz"]]
+
+
+def run(command, **env):
+    return subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=dict(os.environ, **env))
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument("--fuzz", nargs="?", const="40")
+    a.add_argument("--sizes")
+    a.add_argument("--only")
+    o = a.parse_args()
+    bad, start = [], time.perf_counter()
+
+    def step(name, *commands, **env):
+        begin = time.perf_counter()
+        for command in commands:
+            p = run(command, **env)
+            if p.returncode:
+                bad.append(name)
+                print(f"---- {name}: {' '.join(command)}\n{p.stdout[-6000:]}", flush=True)
+                break
+        else:
+            last = p.stdout.strip().splitlines()[-1] if p.stdout.strip() else "good"
+            print(f"{name:8}{time.perf_counter() - begin:6.0f} s   {last}", flush=True)
+
+    python = lambda tool, *more: [sys.executable, os.path.join(ROOT, "tools", tool), *more]
+    step("format", ["cargo", "fmt", "--all", "--", "--check"])
+    lints = [["cargo", "clippy", "-q", "-j", "8", *x, "--all-targets", "--message-format", "short", "--", "-D", "warnings"] for x in LINTS]
+    aside = threading.Thread(target=step, args=("lints", *lints), kwargs={"CARGO_TARGET_DIR": os.path.join(ROOT, "target", "lint")})
+    aside.start()
+    step("tests", python("suite.py", *(["--only", o.only] if o.only else [])))
+    aside.join()
+    if o.fuzz:
+        step("fuzzer", python("fuzz.py", "--seconds", o.fuzz))
+    if o.sizes:
+        import suite
+        new = os.path.join(ROOT, "target", "sizes", "furl.exe" if WINDOWS else "furl")
+        step("sizes", ["cargo", "build", "-q", *suite.FAST, "-p", "furl-cli"], python("benchlock.py", "--limit", "300", "--", sys.executable, "tools/sizes.py", new, o.sizes, "--levels", "1,2,3"))
+    print(("WRONG: " + ", ".join(bad) if bad else "all good") + f", {time.perf_counter() - start:.0f} s")
+    sys.exit(bool(bad))
+
+
+main()

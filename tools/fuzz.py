@@ -10,7 +10,7 @@ nobody may touch and is gone when it is given back. That finds whoever reads or 
 import concurrent.futures, json, os, shutil, subprocess, sys, tempfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import benchlock
+import benchlock, suite
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -19,7 +19,7 @@ def stage(name, seconds, seed, more, temp):
     start = time.perf_counter()
     folder = os.path.join(temp, name)
     os.makedirs(folder)
-    command = [os.path.join(ROOT, "target", "quick", "fuzz.exe"), "--quick", "--seconds", seconds, "--seed", seed, "--only", name, *more]
+    command = [os.path.join(ROOT, "target", "sizes", "fuzz.exe" if os.name == "nt" else "fuzz"), "--quick", "--seconds", seconds, "--seed", seed, "--only", name, *more]
     p = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", env=dict(os.environ, TMP=folder, TEMP=folder))
     return name, p.returncode, p.stdout + p.stderr, time.perf_counter() - start
 
@@ -52,7 +52,7 @@ def main():
             seed = value
         else:
             names = value
-    p = subprocess.run(["cargo", "build", "-q", "-p", "furl-tests", "--features", "fuzz", "--profile", "quick", "--bin", "fuzz", "--message-format", "short"], cwd=ROOT)
+    p = subprocess.run(["cargo", "build", "-q", "-p", "furl-tests", "--features", "fuzz", *suite.FAST, "--bin", "fuzz", "--message-format", "short"], cwd=ROOT)
     if p.returncode:
         sys.exit(p.returncode)
     plan = json.dumps([names.split(","), seconds, seed, more])
