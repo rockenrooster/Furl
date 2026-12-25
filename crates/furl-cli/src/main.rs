@@ -28,9 +28,9 @@ const HELP: &str = "Furl {version} - rolls files up tight
                                            changed is read and stored
   furl v <archive>                         list its versions
   furl f <archive> <numbers>...            forget versions and free their space, for example 3 or 1-9
-  furl m <archive> <drives>...             experimental: make an image of whole drives (C:), or of files with the contents
-                                           of a disk (.vhdx, .img), and keep it as another version. It is extracted as a
-                                           virtual disk (.vhdx), which Windows opens like a drive. Free space takes no room
+  furl m <archive> <drives>...             experimental: make an image of whole drives (C:), or of files with the
+                                           contents of a disk (.vhdx, .img), and keep it as another version. It is
+                                           extracted as a virtual disk (.vhdx), which Windows opens like a drive
 
 The name of a new archive decides on its kind: .furl (small and quick), .furl.exe (unpacks itself, for people without
 Furl), .zip, .7z, .tar, .tar.gz, .tar.bz2, .tar.xz, .tar.zst. RAR, ISO, CAB, LZH and many others can be opened, but
