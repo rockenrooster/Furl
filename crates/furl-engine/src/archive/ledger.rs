@@ -20,7 +20,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use super::container::{Container, Header, corrupt, stored_size};
+use super::container::{Container, Header, Versions, corrupt, stored_size};
 use super::crypto::Cipher;
 use super::decode::unpack_parts;
 use super::group::pack_in_parts;
@@ -208,7 +208,7 @@ pub fn turn_page(file: &Arc<File>, ledger: &Ledger, cipher: &Option<Arc<Cipher>>
         let book = Book::open(ledger.clone(), file, 0, file_size, cipher.as_deref(), &mut index)?;
         let last = book.versions.len().checked_sub(1);
         let (file, cipher, book) = (file.clone(), cipher.clone(), Some(Box::new(book)));
-        let c = Container { file, start: 0, header, file_size, cipher, index, book };
+        let c = Container { file, start: 0, header, file_size, cipher, index, book, versions: Some(&VERSIONS) };
         last.map_or(Ok(()), |k| c.items_of(k).map(|_| ()))
     };
     look().map_err(|e| match e {
@@ -423,6 +423,7 @@ pub fn pieces_of(g: &Group, encrypted: bool) -> impl Iterator<Item = PayloadPiec
     begins.zip(ends).map(|((from, at), end)| PayloadPiece { from, at, size: end.saturating_sub(from) })
 }
 
+pub static VERSIONS: Versions = Versions { open: Container::open_book, files: Container::items_of };
 impl Container {
     /// What comes behind the header of an archive that keeps versions: its groups, and the files of one version. `which`: its number,
     /// `None` for the latest one.

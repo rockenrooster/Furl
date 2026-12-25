@@ -18,7 +18,7 @@ use super::encode::encode_group;
 use super::group::{FilePart, Job, Owner, PATIENCE, RawBytes, RawGroup};
 use super::index::{Group, Item, LiveMap, Remake, Repeat, group_at};
 use super::io::{File, FrontToBack};
-use super::ledger::{Book, Edition, FIRST_DATA, Ledger, PayloadPiece, Scribe, Undo, pieces_of};
+use super::ledger::{Book, Edition, FIRST_DATA, Ledger, PayloadPiece, Scribe, Undo, VERSIONS, pieces_of};
 use super::older::{Prints, note, write_prints};
 use super::progress::{Status, reporting};
 use super::read::{Kept, restore};
@@ -121,7 +121,13 @@ impl Work<'_> {
 
     fn run(&self, target: &Path, numbers: &[u32]) -> Res<Stats> {
         // nobody may be reading: what is there is going to move
-        let c = Container::of(File::open_to_change(target, true)?, &self.options.password, None, self.stop)?;
+        let c = Container::of(
+            File::open_to_change(target, true)?,
+            &self.options.password,
+            None,
+            Some(&VERSIONS),
+            self.stop,
+        )?;
         let Some(book) = c.book.as_deref() else {
             return Err(refused("This archive does not keep versions.", target));
         };

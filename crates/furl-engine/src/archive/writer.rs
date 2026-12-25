@@ -866,7 +866,7 @@ impl Reading<'_> {
         if s.failed() || s.read.load(Ordering::Relaxed) != at {
             return None;
         }
-        let file = File::open_still(&s.found.source).ok()?;
+        let file = s.found.open_still().ok()?;
         let now = file.size().ok()?;
         if self.check_sizes && now != s.found.size {
             return None;
@@ -1131,13 +1131,15 @@ impl Reading<'_> {
         })?;
         Ok(survey)
     }
-    /// The usual level only looks into a big file if that takes no time, or if its name says that something is packed in there.
+    /// The usual level only looks into a big file if that takes no time, or if its name says that something is packed in there. In images of
+    /// drives there are all kinds of files.
     fn is_worth_opening(&self, source: usize) -> bool {
         let found = &self.sources[source].found;
         opens_files(self.works.options.level)
             && (self.thorough
                 || found.size <= PATIENCE.packed.load(Ordering::Relaxed)
-                || Packed::by_name(&found.name).is_some())
+                || Packed::by_name(&found.name).is_some()
+                || found.made.is_some())
     }
     fn hands<'x>(&'x self, check: &'x (dyn Fn() -> Res + Sync)) -> Hands<'x> {
         Hands { pool: self.works.pool, priority: self.priority, check }
@@ -1232,7 +1234,7 @@ impl Reading<'_> {
         // what could not be read is not there
         there.first().filter(|f| f.offset == p.offset && f.size == p.size)?;
         let mut lead = heap::filled(0u8, (p.file_offset - x.at) as usize);
-        let file = File::open(&self.source(p).found.source).ok()?;
+        let file = self.source(p).found.open().ok()?;
         file.read_at(x.at, &mut lead).is_ok_and(|n| n == lead.len()).then(|| (x.clone(), lead))
     }
     /// If the last part ends in the middle of a stream: that, for the group with the next one.
@@ -1529,7 +1531,7 @@ impl Reading<'_> {
             }
         };
         // The file of a part, unless it has to be left out.
-        let open = |p: &PartRef| match File::open(&self.source(p).found.source) {
+        let open = |p: &PartRef| match self.source(p).found.open() {
             Ok(f) => (!grown(&f, p)).then_some(f),
             Err(e) => {
                 works.fail(self.source(p), p.source, e);
@@ -1687,7 +1689,7 @@ impl Works<'_> {
             let size = s.found.size;
             let mut content = size.saturating_mul(4);
             if size > 1 << 20
-                && let Ok(file) = File::open(&s.found.source)
+                && let Ok(file) = s.found.open()
             {
                 let mut end = [0; 4];
                 match kind {

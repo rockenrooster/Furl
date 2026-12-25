@@ -14,12 +14,12 @@ use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTim
 use windows_sys::Win32::System::SystemServices::{IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK};
 
 use super::names::{native, wildcard_match};
-use super::{error_of, last_error, ticks};
+use super::{File, MadeUp, error_of, last_error, ticks};
 use crate::base::agenda::Agenda;
 use crate::base::heap::Roomy;
 use crate::base::pool::{Pool, lock};
 use crate::base::{Fault, Res};
-use crate::{Input, Skipped};
+use crate::{Input, Result, Skipped};
 
 #[derive(Clone, Default, Debug)]
 pub struct Found {
@@ -32,6 +32,19 @@ pub struct Found {
     pub folder: bool,
     /// What an earlier version of the archive has of it: where that begins in the stream, and its size.
     pub older: Option<(u64, u64)>,
+    /// There is no such file: this is what is read instead.
+    pub made: Option<Arc<dyn MadeUp>>,
+}
+impl Found {
+    pub fn open(&self) -> Result<File> {
+        self.made
+            .as_ref()
+            .map_or_else(|| File::open(&self.source), |made| Ok(File::made_up(made.clone(), &self.source)))
+    }
+    /// Nobody else can change it while it is open.
+    pub fn open_still(&self) -> Result<File> {
+        if self.made.is_some() { self.open() } else { File::open_still(&self.source) }
+    }
 }
 
 /// The time as archives want it.
@@ -51,7 +64,9 @@ const fn joined(high: u32, low: u32) -> u64 {
 }
 /// Asks for the size of the file itself instead of what its folder says about it.
 pub fn refresh_size(file: &mut Found) {
-    if let Some(d) = attributes_of(&file.source) {
+    if file.made.is_none()
+        && let Some(d) = attributes_of(&file.source)
+    {
         file.size = joined(d.nFileSizeHigh, d.nFileSizeLow);
     }
 }
@@ -125,6 +140,7 @@ impl Scan<'_> {
                     attributes: d.dwFileAttributes,
                     folder: is_folder,
                     older: None,
+                    made: None,
                 };
                 // links to folders are recorded as empty folders, not followed
                 let link = d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -208,6 +224,7 @@ pub fn scan(
             attributes: d.dwFileAttributes,
             folder: is_folder,
             older: None,
+            made: None,
         };
         if !name.is_empty() {
             scan.note(&f);

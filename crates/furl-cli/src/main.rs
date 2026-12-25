@@ -28,6 +28,9 @@ const HELP: &str = "Furl {version} - rolls files up tight
                                            changed is read and stored
   furl v <archive>                         list its versions
   furl f <archive> <numbers>...            forget versions and free their space, for example 3 or 1-9
+  furl m <archive> <drives>...             make an image of whole drives (C:), or of files with the contents of a disk
+                                           (.vhdx, .img), and keep it as another version. It is extracted as a virtual
+                                           disk (.vhdx), which Windows opens like a drive. Free space takes no room
 
 The name of a new archive decides on its kind: .furl (small and quick), .furl.exe (unpacks itself, for people without
 Furl), .zip, .7z, .tar, .tar.gz, .tar.bz2, .tar.xz, .tar.zst. RAR, ISO, CAB, LZH and many others can be opened, but
@@ -41,7 +44,7 @@ Options
   -x <pattern>    leave out matching names, e.g. -x *.tmp
   -c <text>       comment
   -v <number>     another version than the latest one, for x, l, t and i
-  --keep <n>      forget all but the last n versions, for s and f
+  --keep <n>      forget all but the last n versions, for s, m and f
   --read-all      read all files for a snapshot, also those whose size and date are as before
   -sfx            make an archive that unpacks itself, whatever its name
   --open <name>   a file in there that is to be opened when it has unpacked itself, for example setup.exe
@@ -313,9 +316,30 @@ fn tell_version(archive: &Path, r: &Stats) {
         r.seconds
     );
 }
-fn snapshots(o: &Options) -> Code {
+/// What an image was made of.
+fn tell_image(i: &ImageInfo) {
+    let mut text = format!("{}: {}", plain(&i.name), bytes(i.size));
+    if i.free != 0 {
+        text += &format!(", of which {} are free", bytes(i.free));
+    }
+    let left_out: Vec<String> = i.left_out.iter().map(|(name, size)| format!("{name} ({})", bytes(*size))).collect();
+    if !left_out.is_empty() {
+        text += &format!(". Empty in the image: {}", left_out.join(", "));
+    }
+    match i.unknown {
+        0 => {}
+        1 => text += ". Furl does not know the file system of 1 partition, so all of it is in the image",
+        n => {
+            text += &format!(". Furl does not know the file systems of {n} partitions, so all of them is in the image")
+        }
+    }
+    say!("{text}");
+}
+/// Files and folders, or whole drives.
+fn snapshots(o: &Options, of_drives: bool) -> Code {
     if o.names.len() < 2 {
-        complain!("furl: name the archive and at least one file or folder to keep versions of");
+        let what = if of_drives { "drive to make an image of" } else { "file or folder to keep versions of" };
+        complain!("furl: name the archive and at least one {what}");
         return 2;
     }
     let mut archive = o.names[0].clone();
@@ -323,12 +347,22 @@ fn snapshots(o: &Options) -> Code {
         archive.push(EXTENSION);
     }
     let archive = Path::new(&archive);
-    let inputs: Vec<Input> = o.names[1..].iter().map(|n| PathBuf::from(n).into()).collect();
-    let r = match o.watch(|progress| snapshot(archive, &inputs, &o.create, progress, stop())) {
+    let paths: Vec<PathBuf> = o.names[1..].iter().map(PathBuf::from).collect();
+    let r = o.watch(|progress| match of_drives {
+        true => image(archive, &paths, &o.create, progress, stop()),
+        false => {
+            let inputs: Vec<Input> = paths.iter().map(|p| p.clone().into()).collect();
+            snapshot(archive, &inputs, &o.create, progress, stop()).map(|r| (r, Vec::new()))
+        }
+    });
+    let (r, images) = match r {
         Ok(r) => r,
         Err(e) => return fail(e),
     };
     report_skipped(&r.skipped);
+    if !o.quiet {
+        images.iter().for_each(tell_image);
+    }
     if !o.quiet {
         tell_version(archive, &r);
     }
@@ -690,7 +724,8 @@ fn main() {
         "t" | "test" => test(&o),
         "d" | "delete" => delete(&o),
         "i" | "info" => info(&o),
-        "s" | "snapshot" => snapshots(&o),
+        "s" | "snapshot" => snapshots(&o, false),
+        "m" | "image" => snapshots(&o, true),
         "v" | "versions" => versions(&o),
         "f" | "forget" => forget_versions(&o),
         c => {

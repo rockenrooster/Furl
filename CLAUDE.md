@@ -23,7 +23,7 @@ cargo test --profile quick       the same one after the other, a few minutes; in
 cargo test --profile quick -p furl-tests --test formats rar        a single one
 cargo clippy --workspace --all-targets        and again with --features furl-app/mock,furl-tests/fuzz, and with -p furl-app --features
                                  extractor; then cargo fmt --all
-cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|versions|formats]
+cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|versions|images|formats]
                                  hostile archives with valid checksums, and a system that fails: memory, system calls, single
                                  pages of mapped files; a failure prints the command that repeats it
 cargo run --profile quick -p furl-app --features mock [-- --selftest [--only NAME] | -- --shot SCENE|all OUT]
@@ -36,7 +36,7 @@ cargo test -p furl-app -- --ignored --nocapture online       the updater asks th
 ```
 
 Unit tests stand beside what they test. `crates/furl-tests/tests` looks at the engine from outside: `archives` (whole archives through
-the public interface), `versions` (archives that keep them), `codecs` (each by itself), `formats` (archives of other kinds: made here, by hand, old, hostile and
+the public interface), `versions` (archives that keep them), `images` (of drives; Windows and Linux as witnesses), `codecs` (each by itself), `formats` (archives of other kinds: made here, by hand, old, hostile and
 damaged) and `inside` (pool, memory, mapped files). `FURL_TESTS=long` makes them thorough, `FURL_SEED=5` gives them other
 contents, `FURL_WITHOUT_7ZIP=1` leaves everything to the library of Windows.
 
@@ -106,6 +106,11 @@ versions. `versions.rs` makes another one, for `snapshot()` as well as for `upda
 comparing it with the older self of the file byte by byte (`OldFile`). `forget.rs` takes versions out: `what_is_needed` goes through the groups from the last one on, `renew` packs one once more
 in place, `close_gaps` moves payloads. Whatever such an archive is changed by, `turn_page` is the only thing that makes it count.
 
+**Images of drives** (`crates/furl-engine/src/image`). An image is one large file in an archive that keeps versions: a virtual disk (VHDX), which nobody ever writes to a disk before it is extracted. `Image` makes it up while the
+`Writer` reads it (`io::MadeUp`, `Found::made`), so versions share what they have in common like those of any large file. `table.rs` finds the partitions of a disk, or makes a table around a single volume; `ntfs.rs`
+says which clusters are in use, and takes out `pagefile.sys` and the like; `vhdx.rs` has what stands in front of the blocks, and reads virtual disks of others. `device.rs` and `shadow.rs` are for drives that are in use: that takes
+administrator rights, and nobody has tried it so far.
+
 **Self-extracting archives** are a program with an archive behind it (`archive/program.rs`); `Container::start` says where that begins, and all
 positions in the index count from there. The program is `Furl.sfx`, which lies beside Furl's own: furl-app built with the feature `extractor` and the
 profile `small`. There `EXTRACTOR` is true, a constant, and cuts off every way to the rest of the app where it branches, so that the compiler leaves it out;
@@ -147,6 +152,8 @@ works for everybody who uses the PC. All it wants to have done in Explorer or to
 - In an archive that keeps versions nobody writes to a place that one of the two pages knows of, or whose page may still be the one that counts. First everything new, then `flush()`, then the page, then
   `flush()`: that is `turn_page()`. Before something is overwritten that the current state no longer needs, both pages have to know the new state (`Book::rewrite`). The end of the file is only cut by `Undo`, which looks at
   the pages itself, because the code may be unwinding, or behind what the current page knows of. `torn_writes`, `killed_at_any_moment` and `cargo fuzz --only attacks` (from "the power fails" on) try all of that.
+- A file that is made up (`MadeUp`) has to be the same whenever and in whatever order somebody reads it: the `Writer` reads some parts several times. What is random in it is made once, in `Image::of`.
+- No test and no fuzzer opens a real drive or partition. Volumes for tests are files; `crates/furl-tests/tests/images/make.py` makes them on Linux, and says itself which clusters are in use.
 - Fingerprints that are kept for later versions (`older.rs`) are of pieces that are their group's own from the first byte to the last. How `cut_by()` cuts must not change: old ones would find nothing any more.
 - Fingerprints stand for contents that nobody can compare any more. Pieces are only remembered if their bytes really go into the archive. Whatever
   has been read for them and cannot be read again later ends the job (`Works::lost`), because other groups may rely on it.

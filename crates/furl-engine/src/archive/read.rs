@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-use super::container::Container;
+use super::container::{Container, Versions};
 use super::contents::{Contents, Kind, Listing, Request, Target, not_good};
 use super::decode::{Ends, Ranges, Stretch, decode_group, needed_from_earlier};
 use super::group::Job;
@@ -26,9 +26,11 @@ pub struct Own {
     whole: bool,
 }
 
-/// `version`: if it keeps several, and not the latest one is wanted.
-pub fn open(path: &Path, password: &str, version: Option<u32>, stop: &StopToken) -> Res<Contents<Own>> {
-    let mut c = Container::of(io::File::open(path)?, password, version, stop)?;
+/// `version`: if it keeps several, and not the latest one is wanted. `versions`: how to read such an archive; without that it is refused.
+pub fn open(
+    path: &Path, password: &str, version: Option<u32>, versions: Option<&'static Versions>, stop: &StopToken,
+) -> Res<Contents<Own>> {
+    let mut c = Container::of(io::File::open(path)?, password, version, versions, stop)?;
     let items = core::mem::take(&mut c.index.items);
     let mut info = ArchiveInfo {
         bytes_packed: c.file_size,
@@ -368,16 +370,17 @@ impl Kind for Own {
         if book.lost_the_newest {
             return Err(Error::new(Errc::Corrupt, "The newest version is damaged.", self.c.file.path()).into());
         }
-        let mut files: BTreeMap<u64, Item> = BTreeMap::new();
+        let files = self.c.versions.unwrap().files; // or there would be no book
+        let mut all: BTreeMap<u64, Item> = BTreeMap::new();
         for k in 0..book.versions.len() {
-            for x in self.c.items_of(k)?.into_iter().filter(|x| !x.folder && x.size != 0) {
-                let there = files.entry(x.start).or_insert_with(|| x.clone());
+            for x in files(&self.c, k)?.into_iter().filter(|x| !x.folder && x.size != 0) {
+                let there = all.entry(x.start).or_insert_with(|| x.clone());
                 if (there.size, there.checksum) != (x.size, x.checksum) {
                     return Err(Fault::Damaged);
                 }
             }
         }
-        let all: Vec<Item> = heap::gather(files.into_values());
+        let all: Vec<Item> = heap::gather(all.into_values());
         if all.windows(2).any(|x| x[0].start + x[0].size > x[1].start) {
             return Err(Fault::Damaged);
         }

@@ -15,7 +15,11 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
-use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0};
+use windows_sys::Win32::System::IO::{DeviceIoControl, GetOverlappedResult, OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0};
+use windows_sys::Win32::System::Ioctl::{
+    DISK_GEOMETRY, FILE_ALLOCATED_RANGE_BUFFER, FSCTL_ALLOW_EXTENDED_DASD_IO, FSCTL_QUERY_ALLOCATED_RANGES,
+    GET_LENGTH_INFORMATION, IOCTL_DISK_GET_DRIVE_GEOMETRY, IOCTL_DISK_GET_LENGTH_INFO,
+};
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcessId, Sleep};
 
@@ -65,8 +69,21 @@ fn at(offset: u64, event: HANDLE) -> OVERLAPPED {
 /// Most bytes for one call.
 const MOST: usize = 1 << 30;
 
+/// Something that is read like a file, although nobody has written one.
+pub trait MadeUp: Send + Sync {
+    fn size(&self) -> u64;
+    /// Returns fewer bytes only at the end. Whoever asks twice has to get the same.
+    fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize>;
+}
+impl core::fmt::Debug for dyn MadeUp {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        write!(f, "{} bytes that are made up", self.size())
+    }
+}
+
 pub struct File {
-    handle: OwnedHandle,
+    /// None if it is made up.
+    handle: core::result::Result<OwnedHandle, Arc<dyn MadeUp>>,
     path: PathBuf,
     /// A second handle through which several threads can read at the same time, opened when the first one asks.
     together: OnceLock<Option<OwnedHandle>>,
@@ -92,12 +109,16 @@ impl File {
     pub fn open_to_change(path: &Path, alone: bool) -> Result<Self> {
         let (access, share) = (GENERIC_READ | GENERIC_WRITE, if alone { 0 } else { FILE_SHARE_READ });
         let h = Self::open_handle(&native(path), access, share, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
-        let handle = h.ok_or_else(|| last_error(path))?;
+        let handle = Ok(h.ok_or_else(|| last_error(path))?);
         Ok(Self { handle, path: path.to_path_buf(), together: OnceLock::new() })
+    }
+    /// `path`: what messages call it.
+    pub fn made_up(made: Arc<dyn MadeUp>, path: &Path) -> Self {
+        Self { handle: Err(made), path: path.to_path_buf(), together: OnceLock::new() }
     }
     fn open_shared(path: &Path, share: u32) -> Result<Self> {
         let h = Self::open_handle(&native(path), GENERIC_READ, share, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN);
-        let handle = h.ok_or_else(|| last_error(path))?;
+        let handle = Ok(h.ok_or_else(|| last_error(path))?);
         Ok(Self { handle, path: path.to_path_buf(), together: OnceLock::new() })
     }
     /// Fails with `Errc::AlreadyExists` unless `replace`.
@@ -124,17 +145,21 @@ impl File {
             handle = make();
         }
         match handle {
-            Some(handle) => Ok(Self { handle, path, together }),
+            Some(handle) => Ok(Self { handle: Ok(handle), path, together }),
             None => Err(last_error(&path)),
         }
     }
     pub fn path(&self) -> &Path {
         &self.path
     }
+    /// Null if it is made up: then nothing works that Windows would have to do.
     fn raw(&self) -> HANDLE {
-        self.handle.as_raw_handle()
+        self.handle.as_ref().map_or(null_mut(), |h| h.as_raw_handle())
     }
     pub fn size(&self) -> Result<u64> {
+        if let Err(made) = &self.handle {
+            return Ok(made.size());
+        }
         let mut n = 0;
         if unsafe { GetFileSizeEx(self.raw(), &mut n) } == 0 {
             return Err(last_error(&self.path));
@@ -144,6 +169,9 @@ impl File {
 
     /// Can be called by several threads at once, like all that follows. Returns fewer bytes only at the end of the file.
     pub fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
+        if let Err(made) = &self.handle {
+            return made.read_at(offset, to);
+        }
         let mut done = 0;
         while done < to.len() {
             let (rest, mut got) = (&mut to[done..], 0);
@@ -196,6 +224,7 @@ impl File {
     }
     fn parallel(&self) -> Option<&OwnedHandle> {
         let open = || {
+            self.handle.as_ref().ok()?;
             // By its name, like any other program would. Some drivers get rarer ways wrong.
             let flags = FILE_FLAG_OVERLAPPED | FILE_FLAG_SEQUENTIAL_SCAN;
             let other = Self::open_handle(&native(&self.path), GENERIC_READ, Self::ALL, OPEN_EXISTING, flags)?;
@@ -235,6 +264,46 @@ impl File {
     /// Marks the file for deletion when it is closed.
     pub fn discard(&self) {
         let _ = self.set(FileDispositionInfo, &FILE_DISPOSITION_INFO { DeleteFile: 1 });
+    }
+    /// Asks the file system or the driver of a volume.
+    fn control<T, R: Default + Clone>(&self, code: u32, ask: &T, answer: &mut [R]) -> Option<usize> {
+        let (mut got, size) = (0, size_of_val(answer) as u32);
+        let (ask, n) = (from_ref(ask).cast::<c_void>(), size_of::<T>() as u32);
+        let good = unsafe {
+            DeviceIoControl(self.raw(), code, ask, n, answer.as_mut_ptr().cast(), size, &mut got, null_mut()) != 0
+                || GetLastError() == ERROR_MORE_DATA
+        };
+        good.then(|| got as usize / size_of::<R>().max(1))
+    }
+    /// The stretches for which something is stored, all others are zeros: offsets and sizes. None if nobody can tell.
+    pub fn stored(&self) -> Option<Vec<(u64, u64)>> {
+        let (size, mut at, mut all) = (self.size().ok()? as i64, 0, Vec::new());
+        while at < size {
+            let ask = FILE_ALLOCATED_RANGE_BUFFER { FileOffset: at, Length: size - at };
+            let mut some = [FILE_ALLOCATED_RANGE_BUFFER::default(); 512];
+            let n = self.control(FSCTL_QUERY_ALLOCATED_RANGES, &ask, &mut some)?;
+            for x in &some[..n] {
+                heap::Roomy::add(&mut all, (x.FileOffset as u64, x.Length as u64));
+            }
+            let Some(last) = some[..n].last().filter(|_| n == some.len()) else { break };
+            at = last.FileOffset + last.Length;
+        }
+        Some(all)
+    }
+    /// Lets somebody read a volume to its very end. It does no harm if that does not work.
+    pub fn allow_all_of_volume(&self) {
+        let _ = self.control::<_, u8>(FSCTL_ALLOW_EXTENDED_DASD_IO, &0u8, &mut []);
+    }
+    /// Of a volume: all its bytes, and those of a sector.
+    pub fn size_of_volume(&self) -> Result<(u64, u32)> {
+        let mut size = [GET_LENGTH_INFORMATION::default()];
+        let mut shape = [DISK_GEOMETRY::default()];
+        if self.control(IOCTL_DISK_GET_LENGTH_INFO, &0u8, &mut size) != Some(1)
+            || self.control(IOCTL_DISK_GET_DRIVE_GEOMETRY, &0u8, &mut shape) != Some(1)
+        {
+            return Err(last_error(&self.path));
+        }
+        Ok((size[0].Length as u64, shape[0].BytesPerSector))
     }
     pub fn set_modified(&self, t: u64) -> Result {
         if unsafe { SetFileTime(self.raw(), null(), null(), &filetime(t)) } == 0 {

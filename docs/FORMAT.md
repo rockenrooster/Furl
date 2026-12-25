@@ -160,6 +160,9 @@ hole. Far copies from there that nobody needs any more become holes as well. Wha
 
 Encryption seals payloads as always, sheets with their number and pages with their count as authenticated context.
 
+**Images of drives** are nothing special for the format: files called "C.vhdx", which happen to be virtual disks as Windows has them (`image/vhdx.rs`). Blocks of 1 MB in which there is nothing are not in them, and what else is free on
+the drive is zeros.
+
 ## Blocks
 
 `archive/pieces.rs`, `archive/direct.rs` and `archive/thorough.rs` write them, `archive/decode.rs` reads them.

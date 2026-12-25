@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
 
 use furl_engine::archive::group::PATIENCE;
@@ -505,6 +505,17 @@ fn two_at_once() {
     }
 }
 
+/// Cases that have nothing to do with each other: most of their time they wait for the disk.
+fn side_by_side<T: Sync>(cases: &[T], look: impl Fn(&T) + Sync) {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let Some(case) = cases.get(next.fetch_add(1, Relaxed)) {
+            look(case);
+        }
+    };
+    std::thread::scope(|s| (0..8).for_each(|_| _ = s.spawn(work)));
+}
+
 /// The power fails while a version is written. What has reached the disk by then is any part of it, but the page that makes it count comes
 /// last. Or that page itself is torn.
 #[test]
@@ -533,6 +544,7 @@ fn torn_writes() {
                 before[..page * 4096] == after[..page * 4096]
                     && before[(page + 1) * 4096..] == after[(page + 1) * 4096..old]
             );
+            let mut cases = Vec::new();
             for i in 0..or_long(8, 40) {
                 let what = format!("password {password:?}, round {round}, case {i}");
                 let torn = i % 2 == 0;
@@ -568,20 +580,24 @@ fn torn_writes() {
                         continue;
                     }
                 }
-                let bad = s.join("torn.furl");
+                let n = 1 + desk.c.rng.below(number as usize - 1) as u32;
+                cases.push((what, bytes, n));
+            }
+            side_by_side(&cases, |(what, bytes, n)| {
+                let bad = s.fresh().join("torn.furl");
                 save(&bad, bytes);
-                let a = good(open_with(&bad, password), &what);
+                let a = good(open_with(&bad, password), what);
                 assert_eq!(a.info().versions.len() as u32, number - 1, "{what}");
                 assert!(!a.info().damaged, "{what}: it is not damage");
                 drop(a);
-                let n = 1 + desk.c.rng.below(number as usize - 1) as u32;
-                is_as_it_was(&s, &bad, n, password, &trees[n as usize - 1], &what);
+                is_as_it_was(&s, &bad, *n, password, &trees[*n as usize - 1], what);
                 // and life goes on
-                let r = good(keep(&bad, &desk.folder, &o), &what);
+                let r = good(keep(&bad, &desk.folder, &o), what);
                 assert_eq!(r.version.unwrap().number, number, "{what}");
                 assert!(r.skipped.is_empty() && fs::metadata(&bad).unwrap().len() == r.bytes_packed, "{what}");
-                is_as_it_was(&s, &bad, number, password, &trees[number as usize - 1], &what);
-            }
+                is_as_it_was(&s, &bad, number, password, &trees[number as usize - 1], what);
+                remove_all(bad.parent().unwrap()).unwrap();
+            });
         }
         fs::remove_file(&archive).unwrap();
     }
@@ -605,13 +621,15 @@ fn damage_is_found() {
         good(keep(&archive, &desk.folder, &o), "make");
     }
     let bytes = load(&archive);
-    let bad = s.join("bad.furl");
-    for i in 0..or_long(60, 1000) {
+    let mut place = |i: usize| if i % 3 == 0 { desk.c.rng.below(3 * 4096) } else { desk.c.rng.below(bytes.len()) };
+    let places: Vec<usize> = (0..or_long(60, 1000)).map(&mut place).collect();
+    let cases: Vec<(usize, u32)> = places.into_iter().map(|at| (at, desk.c.rng.below(8) as u32)).collect();
+    side_by_side(&cases, |&(at, bit)| {
         let mut b = bytes.clone();
-        let at = if i % 3 == 0 { desk.c.rng.below(3 * 4096) } else { desk.c.rng.below(b.len()) };
-        b[at] ^= 1 << desk.c.rng.below(8);
+        b[at] ^= 1 << bit;
+        let bad = s.fresh().join("bad.furl");
         save(&bad, &b);
-        let Ok(a) = open_with(&bad, "") else { continue };
+        let Ok(a) = open_with(&bad, "") else { return };
         let all_good = a.check().is_ok();
         assert!(!a.info().damaged || !all_good, "damage at {at} is passed over");
         let there: Vec<u32> = a.info().versions.iter().map(|v| v.number).collect();
@@ -626,5 +644,6 @@ fn damage_is_found() {
             }
             remove_all(&to).unwrap();
         }
-    }
+        remove_all(bad.parent().unwrap()).unwrap();
+    });
 }
