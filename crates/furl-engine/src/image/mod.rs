@@ -446,9 +446,11 @@ mod tests {
             ("C:", Some("C:\\"), "C.vhdx"),
             ("d:\\", Some("D:\\"), "D.vhdx"),
             ("e:/", Some("E:\\"), "E.vhdx"),
+            #[cfg(windows)]
             ("C:\\disk.img", None, "disk.vhdx"),
+            #[cfg(windows)]
             ("C:disk", None, "disk.vhdx"),
-            ("old disk.vhdx", None, "old disk.vhdx"),
+            ("disks/old disk.vhdx", None, "old disk.vhdx"),
             ("\\\\?\\Volume{1-2}\\", Some("\\\\?\\Volume{1-2}\\"), "Volume.vhdx"),
         ] {
             let path = Path::new(source);

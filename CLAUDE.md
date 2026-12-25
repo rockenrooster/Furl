@@ -47,7 +47,7 @@ contents, `FURL_WITHOUT_7ZIP=1` leaves everything to the library of Windows.
 `cargo fuzz --quick`, and clippy with the same three packages. That needs `gcc`, and for the archives of others `libarchive13t64` and `7zip` (so they are
 called in Ubuntu 24.04). In WSL copy the sources to its own disk first (`rsync -a --delete --exclude /target /mnt/... ~/furl/`): the disks of Windows are slow
 there and never mapped, and `target\` of Windows stays as it is. On Windows
-`cargo check -p furl-engine -p furl-cli -p furl-tests --features furl-tests/fuzz --tests --target x86_64-unknown-linux-gnu` tells within seconds whether it still
+`cargo check -p furl-engine -p furl-cli -p furl-tests --features furl-tests/fuzz --all-targets --target x86_64-unknown-linux-gnu` tells within seconds whether it still
 compiles. WSL shares the processors with Windows, so `tools/benchlock.py` is for `wsl.exe` as well.
 
 Performance: wrap every timing run and every program that keeps all processors busy in `python tools/benchlock.py [--limit S]
