@@ -123,8 +123,12 @@ impl Job {
         };
         let (tell, count) = (done.sender(host), Running::new());
         let run = move || {
-            let result = runner.run();
-            drop(runner); // with the archive that it may hold
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let result = runner.run();
+                drop(runner); // with the archive that it may hold
+                result
+            }));
+            let result = outcome.unwrap_or_else(|_| Err(Errc::Io.into()));
             tell.send(result);
             drop(count);
         };

@@ -293,8 +293,12 @@ impl JobView {
         if !self.running() {
             return;
         }
-        let share = if p.bytes_total != 0 { p.bytes_done as f64 / p.bytes_total as f64 } else { 0.0 };
-        self.glide(&self.roll, |roll| roll.to(share.clamp(0.0, 1.0)));
+        let share = if p.bytes_total != 0 {
+            (p.bytes_done as f64 / p.bytes_total as f64).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.glide(&self.roll, |roll| roll.to(share));
         self.seconds.set(p.seconds);
         let headline = format!("{}%", (share * 100.0) as u32);
         if self.texts.borrow().headline != headline {

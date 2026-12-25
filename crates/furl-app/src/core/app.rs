@@ -153,7 +153,6 @@ pub struct App {
     pub ui: Rc<Ui>,
     pub settings: RefCell<Settings>,
     settings_file: Option<PathBuf>,
-    save_order: Cell<u32>,
     theme: RefCell<Rc<Theme>>,
     /// What Windows uses: dark, high contrast.
     system: Cell<(bool, bool)>,
@@ -219,7 +218,6 @@ impl App {
             ui: Ui::new(host, text),
             settings: RefCell::new(settings),
             settings_file,
-            save_order: Cell::default(),
             theme: RefCell::new(Rc::new(DARK.clone())),
             system: Cell::new((true, false)),
             title_bar: TitleBar::new(me),
@@ -291,10 +289,11 @@ impl App {
             write_settings(&self.settings.borrow(), file, self.next_order());
         }
     }
-    fn next_order(&self) -> u32 {
-        // tests have several apps, which must not outrun each other
-        self.save_order.set(self.save_order.get() + 1);
-        self.save_order.get()
+    fn next_order(&self) -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // Process-global so concurrent apps/tests cannot overwrite newer settings with older ones.
+        static SAVE_ORDER: AtomicU64 = AtomicU64::new(0);
+        SAVE_ORDER.fetch_add(1, Ordering::Relaxed) + 1
     }
     pub fn theme(&self) -> Rc<Theme> {
         self.theme.borrow().clone()
@@ -807,7 +806,7 @@ impl App {
         let Some(wishes) = self.wishes.borrow().clone() else { return };
         let folder = wishes.folder.unwrap_or_else(|| suggested_folder(&archive, &model));
         let opens = self.opened_afterwards(&archive, &model).map_or(String::new(), |e| e.path.clone());
-        let view = UnfurlView::new(&me, &archive, model, &folder, &opens, !wishes.leave_closed);
+        let view = UnfurlView::new(&me, &archive, model, &folder, &opens, !wishes.leave_closed && !wishes.at_once);
         self.put_view(view.clone());
         self.ui.on_structure.call(); // the window may need another size
         if wishes.at_once {
@@ -972,18 +971,29 @@ impl App {
         let count = self.temporary_count.get();
         if count == 0 {
             // Left over from earlier runs: whatever is older than a day is not being looked at any more.
-            const DAY: Duration = Duration::from_secs(24 * 3600);
-            for old in std::fs::read_dir(&base).into_iter().flatten().flatten() {
-                let modified = old.metadata().and_then(|m| m.modified()).ok();
-                if modified.and_then(|m| m.elapsed().ok()).is_some_and(|age| age > DAY) {
-                    _ = std::fs::remove_dir_all(old.path());
+            let old_base = base.clone();
+            _ = std::thread::Builder::new().name("furl temp cleanup".into()).spawn(move || {
+                const DAY: Duration = Duration::from_secs(24 * 3600);
+                for old in std::fs::read_dir(&old_base).into_iter().flatten().flatten() {
+                    let modified = old.metadata().and_then(|m| m.modified()).ok();
+                    if modified.and_then(|m| m.elapsed().ok()).is_some_and(|age| age > DAY) {
+                        _ = std::fs::remove_dir_all(old.path());
+                    }
                 }
-            }
+            });
         }
         self.temporary_count.set(count + 1);
-        let random = RandomState::new().build_hasher().finish() as u32;
-        let folder = base.join(format!("{random:08x}{count:04x}"));
-        std::fs::create_dir_all(&folder).ok().map(|()| folder)
+        _ = std::fs::create_dir_all(&base);
+        for attempt in 0..8u32 {
+            let random = RandomState::new().build_hasher().finish() as u32;
+            let folder = base.join(format!("{random:08x}{count:04x}{attempt}"));
+            match std::fs::create_dir(&folder) {
+                Ok(()) => return Some(folder),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return None,
+            }
+        }
+        None
     }
     /// Extracts one file to a private temporary folder and opens it with whatever Windows uses for it.
     pub fn open_entry(&self, id: NodeId) {
@@ -1419,8 +1429,8 @@ impl App {
 }
 
 /// Saves run in other threads except the last one. An older state must never land on top of a newer one.
-fn write_settings(settings: &Settings, file: &Path, order: u32) {
-    static NEWEST: Mutex<Vec<(PathBuf, u32)>> = Mutex::new(Vec::new());
+fn write_settings(settings: &Settings, file: &Path, order: u64) {
+    static NEWEST: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
     let mut newest = NEWEST.lock().unwrap_or_else(|e| e.into_inner());
     let i = newest.iter().position(|n| n.0 == file).unwrap_or_else(|| {
         newest.push((file.into(), 0));

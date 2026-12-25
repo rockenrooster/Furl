@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use furl_engine::StopToken;
 
@@ -12,15 +13,14 @@ use crate::ui::host::{Host, Post};
 type Receiver = Rc<dyn Fn(Box<dyn Any>)>;
 thread_local! {
     static WAITING: RefCell<HashMap<u64, Receiver>> = RefCell::default();
-    static LAST: Cell<u64> = const { Cell::new(0) };
 }
+static LAST: AtomicU64 = AtomicU64::new(1);
 
 /// Whoever waits for values from other threads. When this goes, nothing arrives any more.
-pub struct Inbox<T>(u64, PhantomData<fn(T)>);
+pub struct Inbox<T>(u64, PhantomData<(*const (), fn(T))>);
 impl<T: Send + 'static> Inbox<T> {
     pub fn new(take: impl Fn(T) + 'static) -> Self {
-        LAST.set(LAST.get() + 1);
-        let id = LAST.get();
+        let id = LAST.fetch_add(1, Ordering::Relaxed);
         let take = Rc::new(move |value: Box<dyn Any>| {
             if let Ok(value) = value.downcast() {
                 take(*value);
@@ -90,7 +90,10 @@ impl LatestWorker {
         let sender = inbox.sender(host);
         *self.inbox.borrow_mut() = Some(Box::new(inbox));
         self.busy.set(true);
-        let run = move || sender.send(work(&stop));
+        let run = move || {
+            let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&stop))).unwrap_or(None);
+            sender.send(value);
+        };
         if std::thread::Builder::new().name("furl worker".into()).spawn(run).is_err() {
             self.busy.set(false);
         }

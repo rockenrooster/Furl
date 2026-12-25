@@ -224,17 +224,33 @@ pub struct Image {
 }
 /// Draws with `paint` into an offscreen bitmap.
 pub fn draw_offscreen(gfx: &Gfx, width: u32, height: u32, dpi: f32, paint: impl FnOnce()) -> Result<ID2D1Bitmap1> {
+    if width == 0 || height == 0 {
+        return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG));
+    }
     let device = gfx.ensure()?;
     let dc = &device.dc;
+    struct DrawGuard<'a>(&'a ID2D1DeviceContext, bool);
+    impl Drop for DrawGuard<'_> {
+        fn drop(&mut self) {
+            unsafe {
+                if self.1 {
+                    _ = self.0.EndDraw(None, None);
+                }
+                self.0.SetTarget(None);
+            }
+        }
+    }
     unsafe {
         let size = D2D_SIZE_U { width, height };
         let target = dc.CreateBitmap(size, None, 0, &bitmap_properties(D2D1_BITMAP_OPTIONS_TARGET))?;
         dc.SetTarget(&target);
         dc.BeginDraw();
+        let mut guard = DrawGuard(dc, true);
         dc.SetDpi(dpi, dpi);
         paint();
+        guard.1 = false;
         let drawn = dc.EndDraw(None, None);
-        dc.SetTarget(None);
+        drop(guard);
         drawn.map(|()| target)
     }
 }
@@ -246,7 +262,12 @@ pub fn render_offscreen(gfx: &Gfx, width: u32, height: u32, dpi: f32, paint: imp
         let copy = gfx.ensure()?.dc.CreateBitmap(D2D_SIZE_U { width, height }, None, 0, &readable)?;
         copy.CopyFromBitmap(None, &drawn, None)?;
         let mapped = copy.Map(D2D1_MAP_OPTIONS_READ)?;
-        let row = |y| core::slice::from_raw_parts(mapped.bits.add((y * mapped.pitch) as usize).cast(), width as usize);
+        if mapped.bits.is_null() {
+            _ = copy.Unmap();
+            return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_OUTOFMEMORY));
+        }
+        let pitch = mapped.pitch as usize;
+        let row = |y: u32| core::slice::from_raw_parts(mapped.bits.add((y as usize) * pitch).cast(), width as usize);
         let pixels = (0..height).flat_map(row).copied().collect();
         copy.Unmap()?;
         Ok(Image { width, height, pixels })

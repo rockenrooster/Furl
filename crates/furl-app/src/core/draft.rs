@@ -73,8 +73,15 @@ impl Draft {
         let inside = inside.trim().replace('\\', "/");
         let (first, below) = inside.split_once('/').unwrap_or((&inside, ""));
         let item = self.items.iter().find(|item| name_of(&item.path).to_lowercase() == first.to_lowercase())?;
-        let file = below.split('/').filter(|part| !part.is_empty()).fold(item.path.clone(), |at, part| at.join(part));
-        (file.is_file() && !below.split('/').any(|part| part == "..")).then_some(file)
+        let parts: Vec<&str> = below.split('/').filter(|part| !part.is_empty()).collect();
+        if !parts.iter().all(|part| {
+            let mut comps = Path::new(part).components();
+            matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None))
+        }) {
+            return None;
+        }
+        let file = parts.into_iter().fold(item.path.clone(), |at, part| at.join(part));
+        file.is_file().then_some(file)
     }
     pub fn encrypted(&self) -> bool {
         self.protect && self.kind().passwords
@@ -82,7 +89,9 @@ impl Draft {
     pub fn choose(&mut self, format: Format) {
         self.format = format;
         // An extension that says something else would win.
-        while self.kind().format != format {
+        let mut prev = usize::MAX;
+        while self.kind().format != format && self.name.len() < prev {
+            prev = self.name.len();
             self.name = bare_name(&self.name).into();
         }
     }

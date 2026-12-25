@@ -35,14 +35,24 @@ pub fn encode_png(image: &Image) -> Result<Vec<u8>> {
         frame.SetSize(image.width, image.height)?;
         let mut format = GUID_WICPixelFormat32bppBGRA;
         frame.SetPixelFormat(&mut format)?;
-        frame.WritePixels(image.height, image.width * 4, &straight(image))?;
+        if format != GUID_WICPixelFormat32bppBGRA {
+            return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL));
+        }
+        let stride = image
+            .width
+            .checked_mul(4)
+            .ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG))?;
+        let pixels = straight(image);
+        frame.WritePixels(image.height, stride, &pixels)?;
         frame.Commit()?;
         encoder.Commit()?;
         let mut facts = STATSTG::default();
         stream.Stat(&mut facts, STATFLAG_NONAME)?;
-        let mut out = vec![0; facts.cbSize as usize];
+        let size = u32::try_from(facts.cbSize)
+            .map_err(|_| windows::core::Error::from_hresult(windows::Win32::Foundation::E_OUTOFMEMORY))?;
+        let mut out = vec![0; size as usize];
         stream.Seek(0, STREAM_SEEK_SET, None)?;
-        stream.Read(out.as_mut_ptr().cast(), out.len() as u32, None).ok()?;
+        stream.Read(out.as_mut_ptr().cast(), size, None).ok()?;
         Ok(out)
     }
 }

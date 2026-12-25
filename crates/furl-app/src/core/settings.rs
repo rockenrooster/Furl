@@ -272,18 +272,39 @@ impl Settings {
             std::thread::sleep(Duration::from_millis(25));
             json = fs::read(file);
         }
-        let unreadable = json.as_ref().is_err_and(|e| e.kind() != ErrorKind::NotFound);
-        Self { unreadable, ..Self::from_json(&String::from_utf8_lossy(&json.unwrap_or_default())) }
+        let mut unreadable = json.as_ref().is_err_and(|e| e.kind() != ErrorKind::NotFound);
+        let text = match json {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(s) => s,
+                Err(_) => {
+                    unreadable = true;
+                    String::new()
+                }
+            },
+            Err(_) => String::new(),
+        };
+        let trimmed = text.trim_start_matches('\u{feff}');
+        if !trimmed.trim().is_empty() && serde_json::from_str::<Value>(trimmed).is_err() {
+            unreadable = true;
+        }
+        Self { unreadable, ..Self::from_json(&text) }
     }
     pub fn save(&self, file: &Path) -> bool {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
         if self.unreadable {
             return false; // what is in there must not get lost
         }
         // Written beside the old file and swapped in, so a crash or a full disk cannot leave half a file.
+        let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
         let mut new = file.as_os_str().to_owned();
-        new.push(".new");
+        new.push(format!(".{}.{seq}.new", std::process::id()));
         _ = file.parent().map(fs::create_dir_all);
-        fs::write(&new, self.to_json()).and_then(|()| fs::rename(&new, file)).is_ok()
+        let ok = fs::write(&new, self.to_json()).and_then(|()| fs::rename(&new, file)).is_ok();
+        if !ok {
+            _ = fs::remove_file(&new);
+        }
+        ok
     }
 }
 

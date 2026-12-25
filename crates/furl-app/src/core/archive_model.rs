@@ -207,6 +207,10 @@ impl ArchiveModel {
                 let (mut at, mut from) = (ROOT, 0);
                 for part in folder.split('/').take_while(|_| !folder.is_empty()) {
                     let end = from + part.len();
+                    if part.is_empty() {
+                        from = end + 1;
+                        continue;
+                    }
                     at = *folders.entry((at, part)).or_insert_with(|| {
                         nodes.push(Node {
                             from: i,
@@ -367,7 +371,9 @@ impl ArchiveModel {
             let others: Vec<_> = parts.map(|part| s.spawn(move || scan(part))).collect();
             let mine = scan(0);
             others.into_iter().fold(mine, |mut all, part| {
-                all.extend(part.join().unwrap());
+                if let Ok(found) = part.join() {
+                    all.extend(found);
+                }
                 all
             })
         });

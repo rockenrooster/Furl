@@ -159,7 +159,7 @@ impl Options {
     fn archive(&self) -> &Path {
         Path::new(&self.names[0])
     }
-    fn open(&self) -> Result<Box<dyn Archive>> {
+    fn open(&mut self) -> Result<Box<dyn Archive>> {
         let a = open(self.archive(), &self.create.password, stop());
         match a {
             Err(e)
@@ -168,9 +168,11 @@ impl Options {
                     && self.create.password.is_empty() =>
             {
                 show!("Password: ");
-                let password = answer(true);
+                let password = answer(true).ok_or(Errc::Cancelled)?;
                 say!("");
-                open(self.archive(), &password.ok_or(Errc::Cancelled)?, stop())
+                let opened = open(self.archive(), &password, stop())?;
+                self.create.password = password;
+                Ok(opened)
             }
             a => a,
         }
@@ -186,8 +188,8 @@ fn answer(secret: bool) -> Option<String> {
             // a file, or another program
             _ = stdin().read_line(&mut line);
         } else {
-            if secret {
-                SetConsoleMode(keyboard, mode & !ENABLE_ECHO_INPUT);
+            if secret && SetConsoleMode(keyboard, mode & !ENABLE_ECHO_INPUT) == 0 {
+                return None;
             }
             let (mut all, mut part) = (Vec::new(), [0u16; 256]);
             let good = loop {
@@ -284,7 +286,7 @@ fn add(o: &Options) -> Code {
     Code::from(!r.skipped.is_empty())
 }
 
-fn extract(o: &Options) -> Code {
+fn extract(o: &mut Options) -> Code {
     let a = match o.open() {
         Ok(a) => a,
         Err(e) => return fail(e),
@@ -294,8 +296,9 @@ fn extract(o: &Options) -> Code {
         return 1;
     }
     let ask = o.terminal && !o.replace && !o.skip && !o.quiet;
+    let default_skip = o.skip || (!o.replace && !ask);
     // what has been said about all of them
-    let all = Mutex::new(o.skip.then_some(Conflict::Skip));
+    let all = Mutex::new(default_skip.then_some(Conflict::Skip));
     let on_conflict = |c: &ConflictInfo| {
         let mut all = all.lock().unwrap();
         if let Some(all) = *all {
@@ -316,7 +319,7 @@ fn extract(o: &Options) -> Code {
     };
     let options = ExtractOptions {
         threads: o.create.threads,
-        on_conflict: if o.skip || ask { Some(&on_conflict) } else { None },
+        on_conflict: if default_skip || ask { Some(&on_conflict) } else { None },
         ..Default::default()
     };
     let to = if o.folder.as_os_str().is_empty() { Path::new(".") } else { &o.folder };
@@ -331,7 +334,7 @@ fn extract(o: &Options) -> Code {
     Code::from(!r.skipped.is_empty() || missing)
 }
 
-fn list(o: &Options) -> Code {
+fn list(o: &mut Options) -> Code {
     let a = match o.open() {
         Ok(a) => a,
         Err(e) => return fail(e),
@@ -354,7 +357,7 @@ fn list(o: &Options) -> Code {
     0
 }
 
-fn test(o: &Options) -> Code {
+fn test(o: &mut Options) -> Code {
     let a = match o.open() {
         Ok(a) => a,
         Err(e) => return fail(e),
@@ -374,7 +377,7 @@ fn test(o: &Options) -> Code {
     0
 }
 
-fn info(o: &Options) -> Code {
+fn info(o: &mut Options) -> Code {
     let a = match o.open() {
         Ok(a) => a,
         Err(e) => return fail(e),
@@ -427,7 +430,7 @@ fn info(o: &Options) -> Code {
     0
 }
 
-fn delete(o: &Options) -> Code {
+fn delete(o: &mut Options) -> Code {
     if o.names.len() < 2 {
         complain!("furl: name what to delete");
         return 2;
@@ -488,7 +491,16 @@ fn parse(o: &mut Options, mut arguments: impl Iterator<Item = OsString>) -> Opti
                 match &a[..] {
                     "-p" => o.create.password = text(v),
                     "-o" => o.folder = v.into(),
-                    "-t" => o.create.threads = text(v).trim().parse().unwrap_or(0),
+                    "-t" => {
+                        let s = text(v);
+                        match s.trim().parse::<u32>() {
+                            Ok(n) => o.create.threads = n,
+                            Err(_) => {
+                                complain!("furl: invalid thread count {}", plain(&s));
+                                return Some(2);
+                            }
+                        }
+                    }
                     "-x" => o.create.exclude.push(text(v)),
                     "--open" => o.create.open_after = text(v),
                     _ => {
@@ -511,6 +523,10 @@ fn parse(o: &mut Options, mut arguments: impl Iterator<Item = OsString>) -> Opti
             }
         }
     }
+    if o.replace && o.skip {
+        complain!("furl: -y and -s cannot be used together");
+        return Some(2);
+    }
     if o.names.is_empty() || matches!(&o.command[..], "" | "help") {
         show!("{}", HELP.replace("{version}", VERSION));
         return Some(if matches!(&o.command[..], "" | "help") { 0 } else { 2 });
@@ -528,11 +544,11 @@ fn main() {
     }
     let code = parse(&mut o, std::env::args_os().skip(1)).unwrap_or_else(|| match &o.command[..] {
         "a" | "add" | "create" => add(&o),
-        "x" | "extract" | "unfurl" => extract(&o),
-        "l" | "list" => list(&o),
-        "t" | "test" => test(&o),
-        "d" | "delete" => delete(&o),
-        "i" | "info" => info(&o),
+        "x" | "extract" | "unfurl" => extract(&mut o),
+        "l" | "list" => list(&mut o),
+        "t" | "test" => test(&mut o),
+        "d" | "delete" => delete(&mut o),
+        "i" | "info" => info(&mut o),
         c => {
             complain!("furl: unknown command {}", plain(c));
             2

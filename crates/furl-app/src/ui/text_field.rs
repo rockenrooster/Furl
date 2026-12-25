@@ -126,6 +126,11 @@ impl TextField {
     /// Dots, with an eye to show them.
     pub fn set_password(&self) {
         self.password.set(true);
+        for history in [&self.undo, &self.redo] {
+            for mut state in history.borrow_mut().drain(..) {
+                state.text.fill(0);
+            }
+        }
     }
     /// A cross while there is text.
     pub fn set_clearable(&self) {
@@ -148,8 +153,8 @@ impl TextField {
     /// In UTF-16 units.
     pub fn select(&self, from: usize, to: usize) {
         self.edit(|s| {
-            s.anchor = from.min(s.text.len());
-            s.caret = to.min(s.text.len());
+            s.anchor = snap_boundary(&s.text, from);
+            s.caret = snap_boundary(&s.text, to);
         });
         self.touch();
     }
@@ -163,9 +168,26 @@ impl TextField {
     fn hidden_text(&self) -> bool {
         self.password.get() && !self.revealed.get()
     }
+    fn utf16_to_shown(&self, index: usize) -> usize {
+        if !self.hidden_text() {
+            return index;
+        }
+        utf16_to_shown_index(&self.now.borrow().text, index)
+    }
+    fn shown_to_utf16(&self, shown: usize) -> usize {
+        let s = self.now.borrow();
+        if !self.hidden_text() {
+            return snap_boundary(&s.text, shown);
+        }
+        shown_to_utf16_index(&s.text, shown)
+    }
     /// What is drawn: the text or dots.
     fn shown(&self) -> String {
-        if self.hidden_text() { DOT.repeat(self.now.borrow().text.len()) } else { self.text() }
+        if self.hidden_text() {
+            DOT.repeat(self.text().chars().count())
+        } else {
+            self.text()
+        }
     }
     fn shaped(&self) -> Rc<Shaped> {
         self.ui().text().shape(&self.shown(), Type::Row.clipped(), UNLIMITED)
@@ -189,7 +211,7 @@ impl TextField {
     fn x_of(&self, index: usize) -> f32 {
         let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
         if let Some(layout) = &self.shaped().layout {
-            _ = unsafe { layout.HitTestTextPosition(index as u32, false, &mut x, &mut y, &mut m) };
+            _ = unsafe { layout.HitTestTextPosition(self.utf16_to_shown(index) as u32, false, &mut x, &mut y, &mut m) };
         }
         x
     }
@@ -200,14 +222,30 @@ impl TextField {
         let x = p.x - self.text_rect().x + self.scroll.get();
         _ = unsafe { layout.HitTestPoint(x, shaped.height / 2.0, &mut trailing, &mut inside, &mut m) };
         let at = m.textPosition + if trailing.as_bool() { m.length } else { 0 };
-        (at as usize).min(self.now.borrow().text.len())
+        self.shown_to_utf16(at as usize)
     }
     /// One visible character on.
     fn step(&self, from: usize, forward: bool) -> usize {
-        let end = self.now.borrow().text.len();
+        let s = self.now.borrow();
+        let end = s.text.len();
         if from == if forward { end } else { 0 } {
             return from;
         }
+        if self.hidden_text() {
+            // Never split a UTF-16 surrogate pair when masking characters.
+            let mut at = if forward { from + 1 } else { from - 1 };
+            if forward {
+                while at < end && (0xDC00..=0xDFFF).contains(&s.text[at]) {
+                    at += 1;
+                }
+            } else {
+                while at > 0 && (0xDC00..=0xDFFF).contains(&s.text[at]) {
+                    at -= 1;
+                }
+            }
+            return at;
+        }
+        drop(s);
         let shaped = self.shaped();
         let mut clusters = vec![DWRITE_CLUSTER_METRICS::default(); end];
         let mut count = 0;
@@ -215,7 +253,7 @@ impl TextField {
             .layout
             .as_ref()
             .is_some_and(|layout| unsafe { layout.GetClusterMetrics(Some(&mut clusters), &mut count) }.is_ok());
-        if !known {
+        if !known || count == 0 {
             return if forward { from + 1 } else { from - 1 };
         }
         let mut at = 0;
@@ -251,6 +289,9 @@ impl TextField {
     // ---- editing
 
     fn remember(&self) {
+        if self.password.get() {
+            return;
+        }
         let mut undo = self.undo.borrow_mut();
         undo.push(self.state());
         if undo.len() > 200 {
@@ -338,6 +379,9 @@ impl TextField {
         self.changed_text();
     }
     fn shortcut(&self, vk: u16, shift: bool) -> bool {
+        if !self.enabled() {
+            return false;
+        }
         const A: u16 = key::of('A');
         const C: u16 = key::of('C');
         const X: u16 = key::of('X');
@@ -409,6 +453,9 @@ impl Widget for TextField {
         true
     }
     fn key_down(&self, e: &KeyEvent) -> bool {
+        if !self.enabled() {
+            return false;
+        }
         let on_key = self.on_key.borrow().clone();
         if on_key.is_some_and(|f| f(e)) {
             return true;
@@ -600,5 +647,69 @@ impl Widget for TextField {
     fn set_value(&self, value: &str) {
         self.select_all();
         self.replace_selection(value);
+    }
+}
+
+/// Clamps `index` to `text.len()` and backs up off a trailing UTF-16 low surrogate.
+fn snap_boundary(text: &[u16], index: usize) -> usize {
+    let i = index.min(text.len());
+    if i > 0
+        && i < text.len()
+        && (0xDC00..=0xDFFF).contains(&text[i])
+        && (0xD800..=0xDBFF).contains(&text[i - 1])
+    {
+        i - 1
+    } else {
+        i
+    }
+}
+
+/// Maps a UTF-16 index into a masked-dot character index (one dot per Unicode scalar value).
+fn utf16_to_shown_index(text: &[u16], index: usize) -> usize {
+    let end = snap_boundary(text, index);
+    text[..end].iter().filter(|&&u| !(0xDC00..=0xDFFF).contains(&u)).count()
+}
+
+/// Maps a masked-dot character index back to a valid UTF-16 boundary in `text`.
+fn shown_to_utf16_index(text: &[u16], shown: usize) -> usize {
+    let mut i = 0;
+    let mut dots = 0;
+    while i < text.len() && dots < shown {
+        let step = if (0xD800..=0xDBFF).contains(&text[i])
+            && i + 1 < text.len()
+            && (0xDC00..=0xDFFF).contains(&text[i + 1])
+        {
+            2
+        } else {
+            1
+        };
+        i += step;
+        dots += 1;
+    }
+    i
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{shown_to_utf16_index, snap_boundary, utf16_to_shown_index};
+
+    #[test]
+    fn masked_indices_preserve_surrogate_pairs() {
+        let text: Vec<u16> = "a🔒b".encode_utf16().collect();
+        assert_eq!(text.len(), 4);
+        assert_eq!(snap_boundary(&text, 0), 0);
+        assert_eq!(snap_boundary(&text, 1), 1);
+        assert_eq!(snap_boundary(&text, 2), 1); // middle of 🔒 snaps before pair
+        assert_eq!(snap_boundary(&text, 3), 3);
+        assert_eq!(snap_boundary(&text, 4), 4);
+        assert_eq!(utf16_to_shown_index(&text, 0), 0);
+        assert_eq!(utf16_to_shown_index(&text, 1), 1);
+        assert_eq!(utf16_to_shown_index(&text, 2), 1);
+        assert_eq!(utf16_to_shown_index(&text, 3), 2);
+        assert_eq!(utf16_to_shown_index(&text, 4), 3);
+        assert_eq!(shown_to_utf16_index(&text, 0), 0);
+        assert_eq!(shown_to_utf16_index(&text, 1), 1);
+        assert_eq!(shown_to_utf16_index(&text, 2), 3);
+        assert_eq!(shown_to_utf16_index(&text, 3), 4);
     }
 }

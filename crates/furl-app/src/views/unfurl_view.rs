@@ -88,7 +88,7 @@ impl UnfurlView {
         let files = format::plural(info.files.into(), "file", "files");
         let facts = format!("{files}, {}", format::size_round(info.bytes_unpacked));
         let comment = info.comment.lines().map(visible_name).collect::<Vec<_>>().join("\n").trim().to_string();
-        let opened = visible_name(opens.rsplit('/').next().unwrap_or(""));
+        let opened = visible_name(opens.trim_start_matches('/'));
         let view = Rc::new_cyclic(|me: &Weak<Self>| Self {
             me: me.clone(),
             base: Base::new(me),
@@ -157,9 +157,18 @@ impl UnfurlView {
         let height = |text: &str| ui.text().measure_in(text, look, width).h;
         let mut text = self.comment.clone();
         while height(&text) > COMMENT {
-            let end = text.trim_end_matches("...").len() * 9 / 10;
+            let trimmed = text.trim_end_matches("...");
+            let end = trimmed.len() * 9 / 10;
+            if end == 0 {
+                text = "...".into();
+                break;
+            }
             text.truncate(text.floor_char_boundary(end));
             text.truncate(text.trim_end().len());
+            if text.is_empty() {
+                text = "...".into();
+                break;
+            }
             text += "...";
         }
         let h = height(&text).ceil();
