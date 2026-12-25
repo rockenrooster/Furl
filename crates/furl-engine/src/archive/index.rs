@@ -9,7 +9,7 @@ use super::group::RawBytes;
 use crate::Level;
 use crate::base::Buffer;
 use crate::base::bytes::{ByteReader, ByteWriter};
-use crate::base::heap::{self, Roomy};
+use crate::base::heap::{self, Roomy, RoomyTable};
 use crate::codec::{bwt, lz, quick, replay, samples};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -539,7 +539,7 @@ impl Index {
 
         // Counts are checked against the bytes that so many things take at least, before there is memory for them.
         let group_count = r.number_up_to(data.len() as u64 / 6);
-        let (mut stream_end, mut held_end, mut payloads) = (0, 0, 0);
+        let (mut stream_end, mut held_end, mut payloads) = (0, 0, super::container::HEADER_SIZE as u64);
         // of every group what comes from elsewhere or is not there: nobody may refer to that from another group
         let mut barred: Vec<Vec<(u64, u64)>> = Vec::new();
         for _ in 0..group_count {
@@ -668,6 +668,7 @@ impl Index {
                 c.to = done + gap;
                 check((0..=(g.held + c.to) as i64).contains(&distance))?;
                 c.from = c.to as i64 - distance;
+                check(version >= WITH_FAR_COPIES || !c.is_far())?;
                 check(c.size != 0 && c.size <= whole - c.to)?;
                 done = c.end();
                 if c.is_far() || c.is_hole() {
@@ -721,6 +722,7 @@ impl Index {
         let mut text = r.sized();
         check(r.ok())?;
         let mut path: Vec<u8> = Vec::new();
+        let mut seen_paths = std::collections::HashSet::new();
         let mut letters = 0;
         for (f, (same, more)) in self.items.iter_mut().zip(spans) {
             check(same <= path.len())?;
@@ -733,6 +735,8 @@ impl Index {
             // version 1.1 kept halves of characters, which some programs leave in names
             f.path = String::from_utf8_lossy(&path).into_owned();
             check(path_is_plain(&f.path))?;
+            seen_paths.make_room();
+            check(seen_paths.insert(f.path.clone()))?;
         }
         check(text.is_empty())?;
         for f in &mut self.items {

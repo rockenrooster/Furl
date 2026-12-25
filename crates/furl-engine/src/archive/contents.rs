@@ -196,8 +196,11 @@ impl<K: Kind> Contents<K> {
         let mut folders = BTreeSet::from([destination.to_path_buf()]);
         let mut folder_items: Vec<(PathBuf, u32)> = Vec::new();
         let mut files: Vec<u32> = Vec::new();
+        let mut entry_of: HashMap<u32, u32> = HashMap::new();
         for e in self.choose(which)? {
             let i = list.order[e as usize];
+            entry_of.make_room();
+            entry_of.insert(i, e);
             let item = list.item(i);
             let Some(name) = item.path.strip_prefix(&prefix) else { continue };
             let p = local_path(destination, name);
@@ -228,7 +231,7 @@ impl<K: Kind> Contents<K> {
             if stop.stopped() {
                 return Err(Fault::Cancelled);
             }
-            if let Err(e) = make_folder(p) {
+            if let Err(e) = make_folder(p, p == destination) {
                 if p == destination || e.code == Errc::DiskFull {
                     return Err(e.into());
                 }
@@ -245,7 +248,7 @@ impl<K: Kind> Contents<K> {
                 && let Some((size, modified)) = io::size_and_time(path)
             {
                 let item = list.item(i);
-                let entry = list.entries.binary_search_by(|x| x.path.cmp(&item.path)).unwrap();
+                let entry = entry_of[&i] as usize;
                 match ask(&ConflictInfo {
                     destination: path,
                     existing_size: size,
@@ -349,19 +352,40 @@ impl<K: Kind> Contents<K> {
     }
 }
 
-fn make_folder(p: &Path) -> Result {
+fn make_folder(p: &Path, is_root: bool) -> Result {
     let name = io::native(p);
-    let make =
-        || unsafe { CreateDirectoryW(name.as_ptr(), core::ptr::null()) != 0 || GetLastError() == ERROR_ALREADY_EXISTS };
-    if make() {
+    let check_existing = || {
+        let attrs = unsafe { GetFileAttributesW(name.as_ptr()) };
+        if attrs == INVALID_FILE_ATTRIBUTES {
+            return Err(io::last_error(p));
+        }
+        if attrs & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            return Err(Error::new(Errc::InvalidArgument, "A file lies where a folder should be.", p));
+        }
+        if !is_root && attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(Error::new(Errc::InvalidArgument, "Will not follow a link or junction.", p));
+        }
+        Ok(())
+    };
+    let created = unsafe { CreateDirectoryW(name.as_ptr(), core::ptr::null()) != 0 };
+    if created {
         return Ok(());
+    }
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return check_existing();
     }
     // perhaps those above it are missing
     let e = io::last_error(p);
     match p.parent() {
         Some(above) if e.code == Errc::NotFound && !above.as_os_str().is_empty() && above != p => {
-            make_folder(above).map_err(|above| Error { path: p.to_path_buf(), ..above })?;
-            if make() { Ok(()) } else { Err(io::last_error(p)) }
+            make_folder(above, is_root).map_err(|above| Error { path: p.to_path_buf(), ..above })?;
+            if unsafe { CreateDirectoryW(name.as_ptr(), core::ptr::null()) != 0 } {
+                Ok(())
+            } else if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+                check_existing()
+            } else {
+                Err(io::last_error(p))
+            }
         }
         _ => Err(e),
     }

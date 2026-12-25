@@ -128,7 +128,7 @@ impl Mapping {
         if (size < MAP_FROM && !small_too) || size == 0 || !can_map(file.raw()) {
             return Ok(None);
         }
-        let end = offset + size;
+        let Some(end) = offset.checked_add(size) else { return Ok(None) };
         let Some(section) = Self::section_of(file, end)? else { return Ok(None) };
         let base = offset / granularity() * granularity();
         let handle = section.as_raw_handle();
@@ -258,7 +258,9 @@ impl View {
         // the rest of the last page is there to be read as well
         let end = file.size().ok()?;
         let readable = end.next_multiple_of(PAGE);
-        if size == 0 || offset + size > end || offset + size + SLACK as u64 > readable || !can_map(file.raw()) {
+        let Some(data_end) = offset.checked_add(size) else { return None };
+        let Some(slack_end) = data_end.checked_add(SLACK as u64) else { return None };
+        if size == 0 || data_end > end || slack_end > readable || !can_map(file.raw()) {
             return None;
         }
         let _span = trace::span("(map)");
@@ -268,7 +270,7 @@ impl View {
         }
         let section = unsafe { OwnedHandle::from_raw_handle(section) };
         let base = offset / granularity() * granularity();
-        let n = ((offset + size + SLACK as u64).min(end) - base) as usize;
+        let n = (slack_end.min(end) - base) as usize;
         let handle = section.as_raw_handle();
         let view = unsafe { MapViewOfFile(handle, FILE_MAP_READ, (base >> 32) as u32, base as u32, n).Value };
         if view.is_null() {

@@ -166,7 +166,21 @@ impl Container {
             let (groups, items) = rest.split_at_checked(u32::from_le_bytes(*first) as usize)?;
             let packed_items = items.len() as u64;
             let unpack = if header.version == FIRST_VERSION { unpack_small } else { unpack_parts };
-            Index::parse(&unpack(groups)?, &unpack(items)?, at, packed_items, header.version)
+            let index = Index::parse(&unpack(groups)?, &unpack(items)?, at, packed_items, header.version)?;
+            let encrypted = cipher.is_some();
+            let mut end = HEADER_SIZE as u64;
+            for g in &index.groups {
+                if g.at < end {
+                    return None;
+                }
+                let size = g.size.checked_add(overhead(g.blocks.len(), encrypted))?;
+                let next = g.at.checked_add(size)?;
+                if next > at {
+                    return None;
+                }
+                end = next;
+            }
+            Some(index)
         };
         let Some(index) = parse() else { return Err(corrupt(path)) };
         Ok(Self { file, start, header, file_size, cipher, index })

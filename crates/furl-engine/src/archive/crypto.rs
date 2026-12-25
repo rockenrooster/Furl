@@ -5,9 +5,22 @@ use windows_sys::Win32::Security::Cryptography::*;
 
 use crate::base::{Fault, Res};
 
-/// Nothing here says what went wrong, and there is nothing that could: only when the system has no memory left.
+/// Map CNG NTSTATUS failures to Fault variants, distinguishing out-of-memory from other errors.
 fn check(status: i32) -> Res {
-    if status >= 0 { Ok(()) } else { Err(Fault::NoMemory) }
+    if status >= 0 {
+        Ok(())
+    } else if matches!(status, -1073741801 | -1073741670) {
+        // STATUS_NO_MEMORY (0xC000_0017), STATUS_INSUFFICIENT_RESOURCES (0xC000_009A)
+        Err(Fault::NoMemory)
+    } else {
+        Err(Fault::from(crate::Errc::Io))
+    }
+}
+struct Wiped(Vec<u8>);
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
 }
 /// Overwrites a secret before its memory goes to somebody else.
 fn wipe(secret: &mut [u8]) {
@@ -16,7 +29,8 @@ fn wipe(secret: &mut [u8]) {
     }
 }
 pub fn random(out: &mut [u8]) -> Res {
-    check(unsafe { BCryptGenRandom(null_mut(), out.as_mut_ptr(), out.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) })
+    let n = u32::try_from(out.len()).map_err(|_| Fault::NoMemory)?;
+    check(unsafe { BCryptGenRandom(null_mut(), out.as_mut_ptr(), n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) })
 }
 
 struct Algorithm(BCRYPT_ALG_HANDLE);
@@ -86,7 +100,7 @@ impl Cipher {
     pub fn new(password: &str, salt: &[u8; Self::SALT], rounds: u32) -> Res<Self> {
         let hmac = Algorithm::open(BCRYPT_SHA512_ALGORITHM, BCRYPT_ALG_HANDLE_HMAC_FLAG)?;
         let mut raw = [0; 32];
-        let (secret, size) = (password.as_ptr(), password.len() as u32);
+        let (secret, size) = (password.as_ptr(), u32::try_from(password.len()).map_err(|_| Fault::NoMemory)?);
         let salt_size = salt.len() as u32;
         let status = unsafe {
             BCryptDeriveKeyPBKDF2(
@@ -125,7 +139,8 @@ impl Cipher {
         let (coded, tag) = rest.split_at_mut(data.len());
         random(nonce)?;
         let info = Self::info(nonce.as_ptr(), tag.as_mut_ptr(), &context);
-        let (n, mut done) = (data.len() as u32, 0);
+        let n = u32::try_from(data.len()).map_err(|_| Fault::NoMemory)?;
+        let mut done = 0;
         check(unsafe {
             BCryptEncrypt(
                 self.0.key,
@@ -139,7 +154,11 @@ impl Cipher {
                 &mut done,
                 0,
             )
-        })
+        })?;
+        if done != n {
+            return Err(Fault::from(crate::Errc::Io));
+        }
+        Ok(())
     }
     /// `out` takes `OVERHEAD` bytes less than `data`. False when the data was changed or the password is wrong.
     #[must_use]
@@ -151,7 +170,10 @@ impl Cipher {
         let (nonce, rest) = data.split_at(Self::NONCE);
         let (coded, tag) = rest.split_at(out.len());
         let info = Self::info(nonce.as_ptr(), tag.as_ptr(), &context);
-        let (n, mut done) = (out.len() as u32, 0);
+        let Ok(n) = u32::try_from(out.len()) else {
+            return false;
+        };
+        let mut done = 0;
         let status = unsafe {
             BCryptDecrypt(
                 self.0.key,
@@ -166,7 +188,7 @@ impl Cipher {
                 0,
             )
         };
-        status >= 0
+        status >= 0 && done == n
     }
 }
 
@@ -181,12 +203,16 @@ impl SevenZipCipher {
 
     pub fn new(password: &str) -> Res<Self> {
         // the password in UTF-16 and a counter of eight bytes, again and again
-        let mut one: Vec<u8> = password.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let letters = one.len();
-        one.resize(letters + 8, 0);
-        let step = one.len();
-        let mut text = one.repeat(4096 / step + 1);
-        wipe(&mut one);
+        let letters = password.encode_utf16().count() * 2;
+        let step = letters + 8;
+        let mut one = Vec::with_capacity(step);
+        for u in password.encode_utf16() {
+            one.extend_from_slice(&u.to_le_bytes());
+        }
+        one.resize(step, 0);
+        let one = Wiped(one);
+        let mut text = Wiped(one.0.repeat(4096 / step + 1));
+        drop(one);
         let mut raw = [0; 32];
         let mut digest = || {
             let sha = Algorithm::open(BCRYPT_SHA256_ALGORITHM, 0)?;
@@ -195,7 +221,7 @@ impl SevenZipCipher {
             let mut round = 0u64;
             while round < 1 << Self::ROUNDS {
                 let mut n = 0;
-                for part in text.chunks_exact_mut(step) {
+                for part in text.0.chunks_exact_mut(step) {
                     if round == 1 << Self::ROUNDS {
                         break;
                     }
@@ -203,12 +229,12 @@ impl SevenZipCipher {
                     round += 1;
                     n += step;
                 }
-                check(unsafe { BCryptHashData(hash.0, text.as_ptr(), n as u32, 0) })?;
+                check(unsafe { BCryptHashData(hash.0, text.0.as_ptr(), n as u32, 0) })?;
             }
             check(unsafe { BCryptFinishHash(hash.0, raw.as_mut_ptr(), raw.len() as u32, 0) })
         };
         let done = digest();
-        wipe(&mut text);
+        drop(text);
         let key = done.and_then(|()| Key::new(&raw, false));
         wipe(&mut raw);
         Ok(Self { key: key?, vector: [0; 16] })

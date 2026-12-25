@@ -96,7 +96,10 @@ impl Scan<'_> {
         let mut d = WIN32_FIND_DATAW::default();
         let mut pattern = native(&folder.path);
         pattern.pop();
-        pattern.extend("\\*\0".encode_utf16());
+        if pattern.last() != Some(&(b'\\' as u16)) {
+            pattern.push(b'\\' as u16);
+        }
+        pattern.extend("*\0".encode_utf16());
         let (how, flags) = (FindExSearchNameMatch, FIND_FIRST_EX_LARGE_FETCH);
         let problem = |e| Some(Skipped { path: folder.path.clone(), reason: error_of(e, &folder.path) });
         let search =

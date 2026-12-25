@@ -503,6 +503,9 @@ impl Decoder<'_> {
         let mut rounds: Vec<Vec<usize>> = Vec::new();
         let mut round = heap::filled(0, copies.len());
         for (i, c) in copies.iter().enumerate() {
+            if i & 1023 == 0 {
+                self.job.check()?;
+            }
             let made = &copies[..i];
             let from = c.from as u64;
             let first = made.partition_point(|x| x.end() <= from);
@@ -525,7 +528,7 @@ impl Decoder<'_> {
                     bytes = 0;
                 }
             }
-            self.job.pool.each(borders.len() - 1, Priority::Normal, |t| {
+            let run_task = |t: usize| -> Res {
                 self.job.check()?;
                 let _span = trace::span("copies");
                 let raw = (self.ends.raw)()?;
@@ -538,7 +541,12 @@ impl Decoder<'_> {
                     (self.ends.ready)(c.to, c.size)?;
                 }
                 Ok(())
-            })?;
+            };
+            if borders.len() == 2 {
+                run_task(0)?;
+            } else {
+                self.job.pool.each(borders.len() - 1, Priority::Normal, run_task)?;
+            }
         }
         Ok(())
     }
@@ -1017,14 +1025,17 @@ pub fn unpack_parts(packed: &[u8]) -> Option<Vec<u8>> {
     }
     let mut r = ByteReader::new(&packed[1..]);
     let size = r.number_up_to(most_in_parts(packed.len()) as u64);
-    let mut out: Vec<u8> = heap::list(size as usize);
+    if !r.ok() {
+        return None;
+    }
+    let mut out: Vec<u8> = heap::list((size as usize).min(64 << 20));
     while !r.at_end() {
         let part = unpack_small(r.sized())?;
         let whole = part.len() == METADATA_PART || r.at_end() && part.len() <= METADATA_PART;
         if !r.ok() || !whole || part.is_empty() || part.len() > size as usize - out.len() {
             return None;
         }
-        out.extend_from_slice(&part);
+        out.add_all(&part);
     }
     (r.ok() && out.len() as u64 == size).then_some(out)
 }
@@ -1033,6 +1044,9 @@ pub fn unpack_small(packed: &[u8]) -> Option<Vec<u8>> {
     let (&method, rest) = packed.split_first()?;
     if method == 0 {
         return Some(heap::copy_of(rest));
+    }
+    if method > 2 {
+        return None;
     }
     let mut r = ByteReader::new(rest);
     let n = r.number_up_to(if method == 1 { bwt::MAX_BLOCK } else { lz::MAX_BLOCK } as u64) as usize;

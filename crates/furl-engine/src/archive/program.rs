@@ -161,7 +161,13 @@ pub fn new_front(settings: &Settings) -> Res<Vec<u8>> {
 /// What an archive that is changed has in front of it, which stays. A signature of the whole file does not: it would be wrong.
 pub fn old_front(file: &File, start: u64) -> Res<Vec<u8>> {
     let mut front = heap::filled(0u8, start as usize);
-    let header = sections(file)?.map_or(0, |(header, _)| header as usize);
+    let Some((header, _)) = sections(file)? else {
+        if file.read_at(0, &mut front)? != front.len() {
+            return Err(Fault::Damaged);
+        }
+        return Ok(front);
+    };
+    let header = header as usize;
     if file.read_at(0, &mut front)? != front.len() {
         return Err(Fault::Damaged);
     }
@@ -169,9 +175,13 @@ pub fn old_front(file: &File, start: u64) -> Res<Vec<u8>> {
     if front.len() >= optional + 2 {
         let directories = if u16_at(&front, optional) == 0x20b { 112 } else { 96 };
         let (checksum, signature) = (optional + 64, optional + directories + 4 * 8);
-        if front.len() >= signature + 8 && u64::from(u32_at(&front, signature)) >= start {
-            front[signature..signature + 8].fill(0);
-            front[checksum..checksum + 4].fill(0);
+        if front.len() >= signature + 8 {
+            let sig_off = u64::from(u32_at(&front, signature));
+            let sig_size = u64::from(u32_at(&front, signature + 4));
+            if sig_off != 0 && sig_off.saturating_add(sig_size) > start {
+                front[signature..signature + 8].fill(0);
+                front[checksum..checksum + 4].fill(0);
+            }
         }
     }
     Ok(front)
