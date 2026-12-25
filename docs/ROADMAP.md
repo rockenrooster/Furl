@@ -18,8 +18,9 @@ What is on `towards-the-goal` is finished and tested: 286 tests, all lints, the 
 
 1. **Merge `png-lines`** (d1f50b5, a finished step). At `-3` pictures get 8.1 % (the half to choose with) and 6.2 % (the half to check) smaller, `py` 0.9 % and `py.tar` 1.5 %; no set gets larger, and `-1` and `-2` make the same archives to the byte. Still to be written: its line in
    `CHANGELOG.md`.
-2. **Check and merge `tuning`** (1dd740a, on top of `png-lines`): additions to the coder of LZ (a warm start for its models, and places in records), described in `FORMAT.md` there. Both branches together against `towards-the-goal`: at `-3` 28 of 36 sets get smaller (`silesia.tar` 0.6 %, `py` 1.7,
-   `py.tar` 2.1, `go` 0.6, `sil-sao` 5.6) and none larger; at `-2` 26 get smaller and 2 larger. Every archive has been tested. Missing: times in both directions, above all at `-2`, which is only level with zstd for `packages` and `media.tar`. What makes it slower there stays out.
+2. **Check and merge `tuning`** (8a514ad, on top of `png-lines`): additions to the coder of LZ (a warm start for its models, and places in records), described in `FORMAT.md` there. 294 tests and all lints pass. Both branches together against `towards-the-goal`, every archive tested: at `-3` 24 of 36 sets
+   get smaller (`silesia.tar` 0.6 %, `py` 1.7, `py.tar` 2.1, `go` 0.6, `sil-sao` 5.6) and none larger; at `-2` 24 get smaller and 2 larger (`photos2` 0.06 %, `e-js` 0.08); at `-1` 11 smaller and none larger. Missing: times in both directions, above all at `-2`, which is only level with zstd for `packages`
+   and `media.tar`: what makes it slower there stays out. An experiment is out again (it is in 1dd740a: the fraction of a prediction as a context for samples). It is worth 0.1 to 0.2 % for sound, but only the new format of sound may use it: as it was, archives of released versions could not be read.
 3. **Finish `mixing`** (e5f3b48): a codec that foretells text by many contexts, for text at `-3` alone. It works in whole archives, each of them tested: `py` 12.8 % smaller, `py.tar` 11.7, `go` 11.4, `go.tar` 11.0, `silesia.tar` 2.3, `x64` 0.1. 291 tests pass. (The message of commit 1265d0d says less than there
    is.) What is missing:
    - clippy has one complaint, in `direct.rs`, line 713;
