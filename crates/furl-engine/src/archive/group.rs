@@ -97,6 +97,14 @@ impl RawBytes {
     pub unsafe fn all<'a>(self) -> &'a [u8] {
         self.part(0, self.size)
     }
+    /// Ends the job if a repeat does not have the bytes that it is supposed to repeat: better no archive than one that has lost a file.
+    ///
+    /// # Safety
+    /// As for `part()`.
+    pub unsafe fn check(self, c: &Repeat) {
+        let [from, to] = [c.from as usize, c.to as usize].map(|at| self.part(at, c.size as usize));
+        assert!(from == to, "what stands at {} is no copy of {} bytes at {}", c.to, c.size, c.from);
+    }
 }
 
 /// Copies bytes of a group, from a position on.

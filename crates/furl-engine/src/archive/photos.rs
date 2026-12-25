@@ -160,7 +160,7 @@ pub fn find(raw: RawBytes, files: &[FilePart], job: &Job) -> Res<Vec<Photo>> {
 
 /// Leaves the photos to copies that have much in common with something before them, like another version of the same picture: copies save more there
 /// than models do. Also those copies are taken that were left to other lanes, because what they come from may be a photo, which no lane sees.
-pub fn leave_to_copies(photos: &mut Vec<Photo>, found: &mut Repeats, files: &[FilePart]) {
+pub fn leave_to_copies(raw: RawBytes, photos: &mut Vec<Photo>, found: &mut Repeats, files: &[FilePart]) {
     let mut more: Vec<Repeat> = Vec::new();
     let Repeats { taken, left } = &*found;
     photos.retain(|x| {
@@ -199,6 +199,8 @@ pub fn leave_to_copies(photos: &mut Vec<Photo>, found: &mut Repeats, files: &[Fi
         stays
     });
     if !more.is_empty() {
+        // Elsewhere they are only counted. Better no archive than one with a copy of something else.
+        more.iter().for_each(|c| unsafe { raw.check(c) });
         found.taken.add_all(&more);
         found.taken.sort_unstable_by_key(|c| c.to);
         keep_in_step(&mut found.taken, files);
@@ -258,12 +260,14 @@ mod tests {
     fn copies_or_models() {
         let photo = |at, size| Photo { at, size, head: Default::default(), part: Default::default(), scans: None };
         let copy = |(to, size): (u64, u64)| Repeat { to, from: to as i64 - 50_000, size };
+        let bytes: Vec<u8> = (0..100_000u32).map(|i| ((i % 50_000).wrapping_mul(0x9E37_79B1) >> 24) as u8).collect();
+        let raw = RawBytes::new(bytes.as_ptr(), bytes.len());
         // which photos stay, and all copies afterwards
         let after = |taken: &[(u64, u64)], left: &[(u64, u64)]| {
             let mut photos = vec![photo(60_000, 10_000), photo(70_000, 10_000)];
             let list = |x: &[(u64, u64)]| x.iter().copied().map(copy).collect::<Vec<_>>();
             let mut found = Repeats { taken: list(taken), left: list(left) };
-            leave_to_copies(&mut photos, &mut found, &[]);
+            leave_to_copies(raw, &mut photos, &mut found, &[]);
             assert!(found.taken.iter().all(|c| c.from == c.to as i64 - 50_000));
             let copies: Vec<_> = found.taken.iter().map(|c| (c.to, c.size)).collect();
             (photos.iter().map(|x| x.at).collect::<Vec<_>>(), copies)
@@ -282,6 +286,15 @@ mod tests {
         assert_eq!(after(&[(59_000, 11_500)], &[]), (vec![60_000, 70_000], vec![(59_000, 11_500)]));
         // what follows stays in step
         assert_eq!(after(&[], &[(61_001, 6003)]), (vec![70_000], vec![(61_001, 6000)]));
+    }
+    #[test]
+    #[should_panic(expected = "is no copy")]
+    fn no_copies_of_something_else() {
+        let bytes: Vec<u8> = (0..20_000u32).map(|i| (i.wrapping_mul(0x9E37_79B1) >> 24) as u8).collect();
+        let mut photos =
+            vec![Photo { at: 10_000, size: 5000, head: Default::default(), part: Default::default(), scans: None }];
+        let mut found = Repeats { taken: Vec::new(), left: vec![Repeat { to: 10_000, from: 1000, size: 5000 }] };
+        leave_to_copies(RawBytes::new(bytes.as_ptr(), bytes.len()), &mut photos, &mut found, &[]);
     }
     #[test]
     fn photos_stay_whole() {

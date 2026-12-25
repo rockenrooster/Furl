@@ -392,8 +392,8 @@ impl RepeatFinder {
                     }
                     let before = found.left.last().map_or(begin, Repeat::end);
                     if to + n > before {
-                        let to2 = to.max(before);
-                        found.left.add(Repeat { to: to2, from: from as i64, size: to + n - to2 });
+                        let cut = before.saturating_sub(to);
+                        found.left.add(Repeat { to: to + cut, from: (from + cut) as i64, size: n - cut });
                     }
                     continue;
                 }
@@ -431,6 +431,9 @@ impl RepeatFinder {
         keep_in_step(out, files);
         for f in &found {
             result.left.add_all(&f.left);
+        }
+        if cfg!(any(test, feature = "testing")) {
+            result.taken.iter().chain(&result.left).for_each(|c| raw.check(c));
         }
         Ok(result)
     }

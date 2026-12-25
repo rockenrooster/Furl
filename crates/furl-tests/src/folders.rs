@@ -19,6 +19,8 @@ impl Scratch {
     pub fn new(name: &str) -> Self {
         start();
         let path = std::env::temp_dir().join(format!("furl-test-{}-{name}", std::process::id()));
+        // a program that had this number before may have crashed and left its files here
+        _ = remove_all(&path);
         fs::create_dir_all(&path).unwrap();
         Self { path, count: AtomicU32::new(0) }
     }

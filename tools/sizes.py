@@ -1,4 +1,5 @@
-"""Sizes of whole archives, of one build or of two that are compared, for all sets. Three archives at a time, so times mean nothing here.
+"""Sizes of whole archives, of one build or of two that are compared, for all sets, and whether they are good. Three archives at a time, so times
+mean nothing here.
 
     python tools/sizes.py NEW.exe [OLD.exe] [--sets NAME,...] [--levels 2,3] [--least PERCENT]
 
@@ -23,13 +24,15 @@ def main():
     names = data.chosen(o.sets, sets, lambda s: True)
     if not o.sets:
         names = [n for n in names if not n.startswith("bigfolder")]
-    builds = [x for x in (o.old, o.new) if x]
+    builds, damaged = [x for x in (o.old, o.new) if x], []
 
     def one(job):
         name, level, exe = job
         with tempfile.TemporaryDirectory(prefix="furl-sizes-") as work:
             archive = os.path.join(work, "a.furl")
             subprocess.run([os.path.abspath(exe), "a", f"-{level}", "-q", archive, data.path_of(name, sets)], check=True)
+            if subprocess.run([os.path.abspath(exe), "t", "-q", archive]).returncode:
+                damaged.append(f"{name} at -{level} by {exe}")
             return os.path.getsize(archive)
 
     jobs = [(n, level, exe) for level in o.levels.split(",") for n in names for exe in builds]
@@ -46,6 +49,8 @@ def main():
                 print(f"-{level} {n:14}{sets[n]['role']:6}{new:>13,}" + (f"{new - old:>+12,}{change:>+9.3f} %" if o.old else ""))
         if o.old:
             print(f"-{level}: {better} smaller, {worse} larger, {len(names) - better - worse} the same (within {o.least} %)")
+    if damaged:
+        sys.exit("DAMAGED: " + ", ".join(damaged))
 
 
 main()
