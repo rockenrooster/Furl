@@ -68,10 +68,11 @@ END
     println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
     println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
     println!("cargo:rustc-link-arg-bins=/MANIFESTUAC:NO"); // it says so itself
+    // Prevent DLL search-order hijacking from the working or download directory for all binaries.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     if is_extractor {
-        // It is started where downloads lie, beside whatever else has come there. Windows is to take libraries from its own folder
-        // only. Some of those look beside the program for others in turn, so they have to wait until `main()` has forbidden that.
-        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+        // It is started where downloads lie, beside whatever else has come there. Some system libraries look beside the
+        // program for others in turn, so they have to wait until `main()` has forbidden that.
         for library in ["comctl32", "d2d1", "d3d11", "dcomp", "dwmapi", "dwrite", "uiautomationcore"] {
             println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}.dll");
         }

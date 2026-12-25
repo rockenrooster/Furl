@@ -42,7 +42,12 @@ fn failure<T>(code: HRESULT) -> Result<T> {
 fn memory_with(bytes: &[u8]) -> Result<STGMEDIUM> {
     unsafe {
         let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
-        GlobalLock(memory).cast::<u8>().copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+        let ptr = GlobalLock(memory).cast::<u8>();
+        if ptr.is_null() {
+            _ = GlobalFree(Some(memory));
+            return failure(E_OUTOFMEMORY);
+        }
+        ptr.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
         _ = GlobalUnlock(memory);
         Ok(in_memory(memory))
     }
@@ -63,12 +68,14 @@ pub fn dropped_files(data: Option<&IDataObject>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Some(Ok(mut medium)) = data.map(|data| unsafe { data.GetData(&FILES) }) else { return out };
     unsafe {
-        let drop = HDROP(medium.u.hGlobal.0);
-        for i in 0..DragQueryFileW(drop, u32::MAX, None) {
-            let mut name = vec![0u16; DragQueryFileW(drop, i, None) as usize + 1];
-            let length = DragQueryFileW(drop, i, Some(&mut name)) as usize;
-            if length != 0 {
-                out.push(OsString::from_wide(&name[..length]).into());
+        if medium.tymed == HGLOBAL_KIND && !medium.u.hGlobal.0.is_null() {
+            let drop = HDROP(medium.u.hGlobal.0);
+            for i in 0..DragQueryFileW(drop, u32::MAX, None) {
+                let mut name = vec![0u16; DragQueryFileW(drop, i, None) as usize + 1];
+                let length = DragQueryFileW(drop, i, Some(&mut name)) as usize;
+                if length != 0 {
+                    out.push(OsString::from_wide(&name[..length]).into());
+                }
             }
         }
         ReleaseStgMedium(&mut medium);
@@ -101,7 +108,9 @@ impl Target {
     /// What the pointer shows.
     fn effect(&self, out: *mut DROPEFFECT) -> DROPEFFECT {
         let effect = if self.wanted.get() { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
-        unsafe { out.write(effect) };
+        if !out.is_null() {
+            unsafe { out.write(effect) };
+        }
         effect
     }
 }
@@ -242,6 +251,9 @@ impl Dragged {
 impl IDataObject_Impl for DragData_Impl {
     fn GetData(&self, format: *const FORMATETC) -> Result<STGMEDIUM> {
         guarded(|| {
+            if format.is_null() {
+                return failure(E_INVALIDARG);
+            }
             let format = unsafe { &*format };
             if format.tymed & HGLOBAL_KIND != 0 {
                 if format.cfFormat == FILES.cfFormat {
@@ -258,18 +270,33 @@ impl IDataObject_Impl for DragData_Impl {
         failure(DV_E_FORMATETC)
     }
     fn QueryGetData(&self, format: *const FORMATETC) -> HRESULT {
-        let format = unsafe { &*format };
-        let own = format.cfFormat == FILES.cfFormat || format.cfFormat == preferred_effect();
-        let same = |e: &Extra| e.format.cfFormat == format.cfFormat && e.format.tymed & format.tymed != 0;
-        let known = own && format.tymed & HGLOBAL_KIND != 0 || self.0.extras.borrow().iter().any(same);
-        if known { S_OK } else { DV_E_FORMATETC }
+        guarded(|| {
+            if format.is_null() {
+                return Ok(E_INVALIDARG);
+            }
+            let format = unsafe { &*format };
+            let own = format.cfFormat == FILES.cfFormat || format.cfFormat == preferred_effect();
+            let same = |e: &Extra| e.format.cfFormat == format.cfFormat && e.format.tymed & format.tymed != 0;
+            let known = own && format.tymed & HGLOBAL_KIND != 0 || self.0.extras.borrow().iter().any(same);
+            Ok(if known { S_OK } else { DV_E_FORMATETC })
+        })
+        .unwrap_or_else(|e| e.code())
     }
     fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, out: *mut FORMATETC) -> HRESULT {
-        unsafe { (*out).ptd = std::ptr::null_mut() };
-        E_NOTIMPL
+        guarded(|| {
+            if out.is_null() {
+                return Ok(E_INVALIDARG);
+            }
+            unsafe { (*out).ptd = std::ptr::null_mut() };
+            Ok(E_NOTIMPL)
+        })
+        .unwrap_or_else(|e| e.code())
     }
     fn SetData(&self, format: *const FORMATETC, medium: *const STGMEDIUM, release: BOOL) -> Result<()> {
         guarded(|| {
+            if format.is_null() || medium.is_null() {
+                return failure(E_INVALIDARG);
+            }
             if !release.as_bool() {
                 return failure(E_NOTIMPL); // the shell always hands its media over
             }
@@ -284,10 +311,12 @@ impl IDataObject_Impl for DragData_Impl {
         })
     }
     fn EnumFormatEtc(&self, direction: u32) -> Result<IEnumFORMATETC> {
-        if direction != DATADIR_GET.0 as u32 {
-            return failure(E_NOTIMPL);
-        }
-        unsafe { SHCreateStdEnumFmtEtc(&[FILES, FORMATETC { cfFormat: preferred_effect(), ..FILES }]) }
+        guarded(|| {
+            if direction != DATADIR_GET.0 as u32 {
+                return failure(E_NOTIMPL);
+            }
+            unsafe { SHCreateStdEnumFmtEtc(&[FILES, FORMATETC { cfFormat: preferred_effect(), ..FILES }]) }
+        })
     }
     fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<IAdviseSink>) -> Result<u32> {
         failure(OLE_E_ADVISENOTSUPPORTED)
@@ -301,18 +330,22 @@ impl IDataObject_Impl for DragData_Impl {
 }
 impl IDataObjectAsyncCapability_Impl for DragData_Impl {
     fn SetAsyncMode(&self, on: BOOL) -> Result<()> {
-        self.0.in_background.set(on.as_bool());
-        Ok(())
+        guarded(|| {
+            self.0.in_background.set(on.as_bool());
+            Ok(())
+        })
     }
     fn GetAsyncMode(&self) -> Result<BOOL> {
-        Ok(self.0.in_background.get().into())
+        guarded(|| Ok(self.0.in_background.get().into()))
     }
     fn StartOperation(&self, _: Ref<IBindCtx>) -> Result<()> {
-        self.0.busy.set(true);
-        Ok(())
+        guarded(|| {
+            self.0.busy.set(true);
+            Ok(())
+        })
     }
     fn InOperation(&self) -> Result<BOOL> {
-        Ok(self.0.busy.get().into())
+        guarded(|| Ok(self.0.busy.get().into()))
     }
     fn EndOperation(&self, _: HRESULT, _: Ref<IBindCtx>, _: u32) -> Result<()> {
         guarded(|| {
@@ -333,14 +366,17 @@ impl IDataObjectAsyncCapability_Impl for DragData_Impl {
 struct DropSource(Here<Rc<Cell<bool>>>);
 impl IDropSource_Impl for DropSource_Impl {
     fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
-        if escape.as_bool() || keys.contains(MK_RBUTTON) {
-            return DRAGDROP_S_CANCEL;
-        }
-        if keys.contains(MK_LBUTTON) {
-            return S_OK;
-        }
-        self.0.set(true);
-        DRAGDROP_S_DROP
+        guarded(|| {
+            if escape.as_bool() || keys.contains(MK_RBUTTON) {
+                return Ok(DRAGDROP_S_CANCEL);
+            }
+            if keys.contains(MK_LBUTTON) {
+                return Ok(S_OK);
+            }
+            self.0.set(true);
+            Ok(DRAGDROP_S_DROP)
+        })
+        .unwrap_or_else(|e| e.code())
     }
     fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
         DRAGDROP_S_USEDEFAULTCURSORS
@@ -349,6 +385,12 @@ impl IDropSource_Impl for DropSource_Impl {
 
 /// Hangs a picture on the pointer. `hot_spot`: where it is held.
 fn attach_picture(data: &IDataObject, picture: &Image, hot_spot: POINT) -> Result<()> {
+    let Some(pixel_count) = (picture.width as usize).checked_mul(picture.height as usize) else {
+        return failure(E_INVALIDARG);
+    };
+    if picture.width == 0 || picture.height == 0 || picture.pixels.len() < pixel_count {
+        return failure(E_INVALIDARG);
+    }
     let (width, height) = (picture.width as i32, picture.height as i32);
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -366,7 +408,11 @@ fn attach_picture(data: &IDataObject, picture: &Image, hot_spot: POINT) -> Resul
         let helper: IDragSourceHelper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)?;
         let mut bits = std::ptr::null_mut();
         let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
-        bits.cast::<u32>().copy_from_nonoverlapping(picture.pixels.as_ptr(), picture.pixels.len());
+        if bits.is_null() {
+            _ = DeleteObject(bitmap.into());
+            return failure(E_OUTOFMEMORY);
+        }
+        bits.cast::<u32>().copy_from_nonoverlapping(picture.pixels.as_ptr(), pixel_count);
         let image = SHDRAGIMAGE {
             sizeDragImage: SIZE { cx: width, cy: height },
             ptOffset: hot_spot,

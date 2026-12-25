@@ -212,8 +212,10 @@ fn for_everybody(verb: &str, more: &[OsString], settings: Option<&Path>, below: 
         }
         "--state" => old_copy::as_number(explorer::state_of_any_version(&store, &own_path())),
         "--leave-old-copy" => {
-            // the test has a copy of another name
+            #[cfg(feature = "dev")]
             let (entry, name) = if let [entry, name] = more[..] { (entry, name) } else { (ENTRY, "Furl") };
+            #[cfg(not(feature = "dev"))]
+            let (entry, name) = (ENTRY, "Furl");
             let environment = below.map_or("Environment".into(), |key| format!("{key}\\Environment"));
             old_copy::leave_for_installer(entry, name, &Settings::load(settings), &environment)
         }
@@ -246,7 +248,10 @@ fn run() -> i32 {
     // for trying things out without touching the real ones
     let settings = take(&mut arguments, "--settings").map(PathBuf::from).or_else(Settings::default_file);
     let warp = arguments.iter().position(|a| a == "--warp").map(|i| arguments.remove(i));
+    #[cfg(feature = "dev")]
     let below = take(&mut arguments, "--below").as_ref().map(text);
+    #[cfg(not(feature = "dev"))]
+    let below: Option<String> = None;
     let verb = arguments.first().map(text).unwrap_or_default();
     let more = arguments.get(1..).unwrap_or_default();
     if let Some(code) = for_everybody(&verb, more, settings.as_deref(), below.as_deref()) {
@@ -291,7 +296,9 @@ fn run() -> i32 {
 fn main() {
     if EXTRACTOR {
         // the same for libraries that are only loaded later, see resources.rs
-        _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_err() {
+            std::process::exit(1);
+        }
     }
     if let Err(e) = unsafe { OleInitialize(None) } {
         let text = HSTRING::from(format!("Furl cannot start: {}", e.message()));

@@ -5,7 +5,7 @@ use std::rc::{Rc, Weak};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::SAFEARRAY;
-use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
+use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayDestroy, SafeArrayPutElement};
 use windows::Win32::System::Variant::{VARENUM, VARIANT, VT_I4, VT_UNKNOWN};
 use windows::Win32::UI::Accessibility::*;
 use windows::core::*;
@@ -81,7 +81,10 @@ fn array(kind: VARENUM, items: &[*const std::ffi::c_void]) -> Result<*mut SAFEAR
             return Err(Error::from_hresult(windows::Win32::Foundation::E_OUTOFMEMORY));
         }
         for (i, &item) in (0..).zip(items) {
-            SafeArrayPutElement(all, &i, item)?;
+            if let Err(e) = SafeArrayPutElement(all, &i, item) {
+                _ = SafeArrayDestroy(all);
+                return Err(e);
+            }
         }
         Ok(all)
     }
@@ -321,9 +324,12 @@ impl Node {
         let ((owner, ui), key) = (self.parts()?, self.key);
         let from = Rc::downgrade(&ui);
         ui.after(0.0, owner.later, move || {
-            if let Some(w) = from.upgrade().and_then(|ui| ui.by_id(key.widget)) {
+            if let Some(w) = from.upgrade().and_then(|ui| ui.by_id(key.widget))
+                && w.enabled()
+            {
                 match key.item {
-                    Some(i) => w.invoke_item(i),
+                    Some(i) if w.item(i).enabled => w.invoke_item(i),
+                    Some(_) => {}
                     None => w.invoke(),
                 }
             }
@@ -380,14 +386,14 @@ macro_rules! both {
             fn Navigate(&self, direction: NavigateDirection) -> Result<IRawElementProviderFragment> { guarded(|| {
                 self.0.navigate(direction)
             }) }
-            fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
+            fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> { guarded(|| {
                 let Key { widget, item } = self.0.key;
                 if widget == 0 {
                     return nothing(); // the window supplies its own
                 }
                 let id = [UiaAppendRuntimeId as i32, widget as i32, item.map_or(i32::MAX, |i| i as i32)];
                 array(VT_I4, &id.each_ref().map(|part| (part as *const i32).cast()))
-            }
+            }) }
             fn BoundingRectangle(&self) -> Result<UiaRect> { guarded(|| {
                 let (owner, ui) = self.0.alive()?;
                 Ok(owner.screen_rect(&ui, self.0.key))
@@ -448,7 +454,10 @@ impl IToggleProvider_Impl for Element_Impl {
 impl IValueProvider_Impl for Element_Impl {
     fn SetValue(&self, value: &PCWSTR) -> Result<()> {
         guarded(|| {
-            let w = self.0.widget()?;
+            let (w, _, _, enabled) = self.0.facts()?;
+            if !enabled {
+                return failure(UIA_E_ELEMENTNOTENABLED);
+            }
             if w.role() != Role::Edit {
                 return failure(UIA_E_INVALIDOPERATION);
             }
@@ -468,7 +477,10 @@ impl IValueProvider_Impl for Element_Impl {
 impl IRangeValueProvider_Impl for Element_Impl {
     fn SetValue(&self, value: f64) -> Result<()> {
         guarded(|| {
-            let w = self.0.widget()?;
+            let (w, _, _, enabled) = self.0.facts()?;
+            if !enabled {
+                return failure(UIA_E_ELEMENTNOTENABLED);
+            }
             let Some(slider) = w.as_a::<Slider>() else { return failure(UIA_E_INVALIDOPERATION) };
             slider.change(value.round() as i32);
             Ok(())
@@ -513,8 +525,12 @@ impl ISelectionProvider_Impl for Element_Impl {
 impl ISelectionItemProvider_Impl for Element_Impl {
     fn Select(&self) -> Result<()> {
         guarded(|| {
+            let (w, _, _, enabled) = self.0.facts()?;
+            if !enabled {
+                return failure(UIA_E_ELEMENTNOTENABLED);
+            }
             if let Some(i) = self.0.key.item {
-                self.0.widget()?.select_item(i);
+                w.select_item(i);
             }
             Ok(())
         })

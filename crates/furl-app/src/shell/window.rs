@@ -741,11 +741,29 @@ impl Window {
             }
             WM_COPYDATA => {
                 // Another instance, started by Explorer for the next file of the same selection.
-                let data = unsafe { &*(l.0 as *const COPYDATASTRUCT) };
-                if EXTRACTOR || data.dwData != 1 || data.lpData.is_null() || data.cbData > 1 << 20 {
+                if EXTRACTOR || l.0 == 0 {
                     return DONE;
                 }
-                let text = unsafe { std::slice::from_raw_parts(data.lpData.cast::<u16>(), data.cbData as usize / 2) };
+                let collecting = unsafe {
+                    !GetPropW(hwnd, w!("FurlCollecting")).is_invalid()
+                        || !GetPropW(hwnd, w!("FurlCollectingHere")).is_invalid()
+                };
+                if !collecting {
+                    return DONE;
+                }
+                let data = unsafe { (l.0 as *const COPYDATASTRUCT).read_unaligned() };
+                if data.dwData != 1
+                    || data.lpData.is_null()
+                    || data.cbData > 1 << 20
+                    || data.cbData % 2 != 0
+                {
+                    return DONE;
+                }
+                let count = data.cbData as usize / 2;
+                let mut text = vec![0u16; count];
+                unsafe {
+                    std::ptr::copy_nonoverlapping(data.lpData.cast::<u8>(), text.as_mut_ptr().cast::<u8>(), data.cbData as usize);
+                }
                 let paths = text.split(|&c| c == u16::from(b'\n')).filter(|path| !path.is_empty());
                 if !app?.add_paths_late(paths.map(|path| OsString::from_wide(path).into()).collect()) {
                     return DONE; // whoever has brought them opens a window of their own
@@ -1352,8 +1370,12 @@ impl Host for Window {
             return false;
         }
         if self.explorer_is_shared() {
-            let below = self.options.below.as_ref().map_or(String::new(), |key| format!(" --below \"{key}\""));
-            return platform::run_as_administrator(self.hwnd.get(), &format!("--register \"{}\"{below}", wish.text()));
+            let mut args = format!("--register {}", quote_arg(&wish.text()));
+            if let Some(key) = &self.options.below {
+                args.push_str(" --below ");
+                args.push_str(&quote_arg(key));
+            }
+            return platform::run_as_administrator(self.hwnd.get(), &args);
         }
         let done = explorer::apply(&mut self.software(false), wish, &platform::own_path());
         explorer::notify();
@@ -1361,5 +1383,52 @@ impl Host for Window {
     }
     fn explorer_is_shared(&self) -> bool {
         !self.options.test && is_installed_copy()
+    }
+}
+
+/// Escapes a single argument according to Windows `CommandLineToArgvW` rules.
+fn quote_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.chars().any(|c| matches!(c, ' ' | '\t' | '\n' | '\u{0b}' | '"')) {
+        return arg.to_owned();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..backslashes * 2 + 1 {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    for _ in 0..backslashes * 2 {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod quote_arg_tests {
+    use super::quote_arg;
+
+    #[test]
+    fn escapes_spaces_quotes_and_trailing_backslashes() {
+        assert_eq!(quote_arg("plain"), "plain");
+        assert_eq!(quote_arg(""), "\"\"");
+        assert_eq!(quote_arg("a b"), "\"a b\"");
+        assert_eq!(quote_arg(r#"a\"b\"#), r#""a\\\"b\\""#);
     }
 }

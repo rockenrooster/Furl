@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_REPARSE_POINT, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::UI::Shell::*;
@@ -53,7 +56,7 @@ impl OldCopy {
     fn state(&self, settings: &Settings, environment: &str) -> i32 {
         let path = registry_text(HKEY_CURRENT_USER, &HSTRING::from(environment), "Path").unwrap_or_default();
         let on_path = path.split(';').any(|part| same_place(Path::new(part), &self.folder));
-        let on_desktop = known_folder(&FOLDERID_Desktop).is_some_and(|d| !links_to(&self.program(), &d).is_empty());
+        let on_desktop = known_folder(&FOLDERID_Desktop).is_some_and(|d| !links_to(&self.program(), &d, false).is_empty());
         OLD_COPY
             | as_number(state_of_old(&settings.old_records))
             | if on_path { ON_PATH } else { 0 }
@@ -70,6 +73,13 @@ impl OldCopy {
         if !ended || !running(&self.folder.join("furl.exe")).is_empty() {
             return false;
         }
+        let attrs = unsafe { GetFileAttributesW(&HSTRING::from(self.uninstaller.as_path())) };
+        if attrs == INVALID_FILE_ATTRIBUTES
+            || attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+            || !self.uninstaller.parent().is_some_and(|p| same_place(p, &self.folder))
+        {
+            return false;
+        }
         let quietly = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"];
         let Ok(mut uninstaller) = Command::new(&self.uninstaller).args(quietly).spawn() else { return false };
         // It hands its work to a copy of itself, which goes on for a while after it has ended.
@@ -80,7 +90,7 @@ impl OldCopy {
         }
         // Pinned to the taskbar it would lead to nowhere.
         if let Some(pins) = known_folder(&FOLDERID_UserPinned) {
-            for (link, file) in links_to(&program, &pins.join("TaskBar")) {
+            for (link, file) in links_to(&program, &pins.join("TaskBar"), true) {
                 _ = lead_here(&link, &file);
             }
         }
@@ -125,13 +135,14 @@ fn known_folder(which: &GUID) -> Option<PathBuf> {
     }
 }
 /// The shortcuts in a folder that start a program.
-fn links_to(program: &Path, folder: &Path) -> Vec<(IShellLinkW, IPersistFile)> {
+fn links_to(program: &Path, folder: &Path, write: bool) -> Vec<(IShellLinkW, IPersistFile)> {
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
     let links = files.filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")));
+    let mode = if write { STGM_READWRITE } else { STGM_READ };
     let load = |path: PathBuf| unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         let file: IPersistFile = link.cast().ok()?;
-        file.Load(&HSTRING::from(path.as_path()), STGM_READWRITE).ok()?;
+        file.Load(&HSTRING::from(path.as_path()), mode).ok()?;
         let mut target = [0; 1024];
         link.GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).ok()?;
         same_place(&text_of(&target), program).then_some((link, file))
@@ -178,12 +189,12 @@ mod tests {
                 file.Save(&HSTRING::from(folder.join(name).as_path()), true).unwrap();
             }
         }
-        let found = links_to(&old, &folder);
+        let found = links_to(&old, &folder, true);
         assert_eq!(found.len(), 1);
         std::fs::remove_file(&old).unwrap();
         lead_here(&found[0].0, &found[0].1).unwrap();
         drop(found);
-        assert_eq!((links_to(&old, &folder).len(), links_to(&own_path(), &folder).len()), (0, 1));
+        assert_eq!((links_to(&old, &folder, false).len(), links_to(&own_path(), &folder, false).len()), (0, 1));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

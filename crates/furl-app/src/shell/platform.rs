@@ -176,10 +176,13 @@ pub fn set_clipboard_text(owner: HWND, text: &str) {
         _ = EmptyClipboard();
         if let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, text.len() * 2) {
             let to = GlobalLock(memory).cast::<u16>();
-            if !to.is_null() {
-                to.copy_from_nonoverlapping(text.as_ptr(), text.len());
-                _ = GlobalUnlock(memory);
+            if to.is_null() {
+                _ = GlobalFree(Some(memory));
+                _ = CloseClipboard();
+                return;
             }
+            to.copy_from_nonoverlapping(text.as_ptr(), text.len());
+            _ = GlobalUnlock(memory);
             // from here on it belongs to the clipboard
             if SetClipboardData(CF_UNICODETEXT.0.into(), Some(HANDLE(memory.0))).is_err() {
                 _ = GlobalFree(Some(memory));
