@@ -65,6 +65,7 @@ two builds make the same archives, `python tools/sizes.py NEW.exe OLD.exe` by ho
 `python tools/corpora.py check` tells whether it is what it was, `restore` brings it back.
 `cargo run --release -p furl-tests --bin bench -- files...` times every codec by itself. With a furl.exe built with `--features trace`,
 `FURL_TRACE=log.txt furl.exe a x.furl input`, then `python tools/trace.py log.txt`, shows what every thread did when.
+`python bench/when_quiet.py UNTIL FURL.exe` makes the final numbers on a PC that others use, too: every set waits until the rest of the PC is quiet.
 `python bench/compare.py input...` compares size, time and memory with 7-Zip and zstd, and says for every set whether `-2` reaches the goal; with `--quick` it takes
 the results of the others from `bench/others.json`. For small steps
 `python bench/ab.py a 9 silesia.tar "old\furl.exe -2" "new\furl.exe -2"` lets builds take turns, the only way to see a few percent on a busy PC.

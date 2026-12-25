@@ -12,6 +12,30 @@ reached everywhere and may not be for a long time: it is the direction for every
 written down with its numbers and left out. New versions open every archive that a released version has made; older versions of Furl do not have to open
 new ones. Pushing and releasing is left to the owner.
 
+## Where to go on (25 December 2026)
+
+What is on `towards-the-goal` is finished and tested: 286 tests, all lints, the fuzzer; `build.ps1` makes the installer, the ZIP file and the package for Linux. Nothing has been pushed or released. What is left, in this order:
+
+1. **Merge `png-lines`** (d1f50b5, a finished step). At `-3` pictures get 8.1 % (the half to choose with) and 6.2 % (the half to check) smaller, `py` 0.9 % and `py.tar` 1.5 %; no set gets larger, and `-1` and `-2` make the same archives to the byte. Still to be written: its line in
+   `CHANGELOG.md`.
+2. **Check and merge `tuning`** (1dd740a, on top of `png-lines`): additions to the coder of LZ (a warm start for its models, and places in records), described in `FORMAT.md` there. Both branches together against `towards-the-goal`: at `-3` 28 of 36 sets get smaller (`silesia.tar` 0.6 %, `py` 1.7,
+   `py.tar` 2.1, `go` 0.6, `sil-sao` 5.6) and none larger; at `-2` 26 get smaller and 2 larger. Every archive has been tested. Missing: times in both directions, above all at `-2`, which is only level with zstd for `packages` and `media.tar`. What makes it slower there stays out.
+3. **Finish `mixing`** (e5f3b48): a codec that foretells text by many contexts, for text at `-3` alone. It works in whole archives, each of them tested: `py` 12.8 % smaller, `py.tar` 11.7, `go` 11.4, `go.tar` 11.0, `silesia.tar` 2.3, `x64` 0.1. 291 tests pass. (The message of commit 1265d0d says less than there
+   is.) What is missing:
+   - clippy has one complaint, in `direct.rs`, line 713;
+   - sizes of all other sets: none may get larger by more than 0.05 %. Text goes there only if that saves 5 % or more;
+   - times: `furl x` of `py`, `py.tar`, `go` and `go.tar` must not take longer than with 7-Zip on 16 cores (`py.tar` 0.66 s). If other lanes get in the way, the mixed blocks go first in the `Agenda`. Memory in both directions;
+   - hostile input: the fuzzer (codecs and archives) does not know the codec yet, only `damaged_input` in `tests/codecs/mix.rs` tries it. Sizes, states and positions have to be checked, no table may be read beyond its end, and cancelling has to work;
+   - the same bytes on every processor: tables are constants or made with integers alone, and so is everything that decides about a bit. The number of blocks must not depend on the number of threads. To be checked; then a frozen example as for the other codecs;
+   - `FORMAT.md`, `CHANGELOG.md`, `CLAUDE.md`, `tools/trace.py`, `bench`, the size of `Furl.sfx`, Linux.
+
+   It changes the same files as `tuning` (`classify.rs`, `direct.rs`, `group.rs`, `thorough.rs`), so merge `tuning` into it first. What each part of the model is worth stands in `RESEARCH.md` of that branch, "Mixing contexts for text"; `experiments/mix` is the scratch program it comes from (kernel: `src/lean.rs`) and
+   goes in the end. If it takes too long, 1.5.0 can go without it.
+4. **Last checks:** `.\build.ps1`, then `.\installer\test.ps1` with administrator rights (it opens windows for three minutes). Not run yet for 1.5.0.
+5. **Final numbers:** `python bench/when_quiet.py 18:30 target\release\furl.exe`, then `python bench/chart.py`, then the text of `docs/BENCHMARKS.md` ("In short", "Conditions", the large folder) and of the README (chart, the three levels). Until then both show the numbers of 1.4.0. `bigfolder` is another folder than in
+   1.4: 5.9 GB in 10,061 files. Say whether the virus scanner was on: `compare.py` tells. Reference results of 7-Zip and zstd for the new sets belong into `bench/others.json` (`compare.py --reuse go go.tar packages2 photos2 bigfolder2`).
+6. **For the owner:** merge into `main`, `.\release.ps1 -Publish`. `fix-1.4.2` is ready on its own and can go first; `towards-the-goal` contains it. `snapshots` and `new-kinds` are merged.
+
 ## Tasks
 
 | | | state |
@@ -20,7 +44,7 @@ new ones. Pushing and releasing is left to the owner.
 | 1 | A faster and more accurate test loop | done, but for the reference results of 7-Zip and zstd on the new sets (need a quiet PC) |
 | 2 | Gaps in the packer at `-3`: lists of GUIDs and hashes, shorter trials | done |
 | 3 | `-2` towards the goal: py, packages, py.tar, media.tar, bigfolder | done but for `py.tar`, see below. With the virus scanner off zstd gets quicker as well: `packages` and `media.tar` are level with it then, all others ahead |
-| 4 | New kinds of data: JPEG, sound with 24 bits and floats, lines of PNG, then tuning of the models | JPEG and sound done and merged: photos 19 to 27 % smaller than with 7-Zip at `-3`, sound with 24 bits and floats smaller than the research file thought possible. Lines of PNG pictures are parked on branch `png-lines`: 5 to 8 % for pictures at `-3`, see `RESEARCH.md` |
+| 4 | New kinds of data: JPEG, sound with 24 bits and floats, lines of PNG, then tuning of the models | JPEG and sound done and merged: photos 19 to 27 % smaller than with 7-Zip at `-3`, sound with 24 bits and floats smaller than the research file thought possible. Lines of PNG finished on branch `png-lines`, tuning works on branch `tuning`: both to be merged, see above |
 | 5 | Snapshots: many versions of a folder in one archive | done and merged |
 | 6 | Drive images | done and merged, experimental for now (the owner on 25 December): no more work or tests go into it before somebody uses it. Tried with administrator rights on a virtual disk of 3 GB that was in use, with a locked file: 4,604 of 4,604 files are the same in both versions, Windows mounts the VHDX and finds no errors (`tools/image-test.ps1`) |
 | 7 | Vulkan as an experiment | done and merged: unpacking 1 GB of text 1.3 to 1.5 times as fast, 3 GB 1.7 to 1.8 times, so it stays |
@@ -31,7 +55,7 @@ What the goals for the other levels leave to do, after the tasks above:
 | | | state |
 |---|---|---|
 | 9 | `-1` always ahead of zstd | done as far as it is up to Furl: smaller on all 34 sets that were measured, by 0.4 to 49 %, and two to five times as quick to pack. Unpacking is quicker, too, twice as quick for folders of thousands of small files. But there the virus scanner of Windows holds up programs that nobody has signed: with it Furl takes as long as tar and zstd, or longer (see `RESEARCH.md` and "For the owner") |
-| 10 | `-3` much smaller than 7-Zip everywhere | under way on branch `mixing`: a codec that mixes contexts, for text at `-3`. The scratch program says 10 to 12 % less for whole archives of go, go.tar, py and py.tar, 11 to 22 % less than 7-Zip, packing in a second or two. Being built into the engine |
+| 10 | `-3` much smaller than 7-Zip everywhere | works on branch `mixing`, not finished, see above: a codec that mixes contexts, for text at `-3`. go, go.tar, py and py.tar get 11 to 13 % smaller, which is 10 to 24 % smaller than with 7-Zip |
 | 11 | A quicker way to work on Furl (added by the owner on 25 December: within reason) | done: the usual round of format, lints and tests takes a minute and a half instead of five, with one command (`tools/check.py`). Tests and fuzzer are built incrementally and without optimisation across crates (8 seconds instead of 112 after a change in the engine), and the longest tests come first, each in a process of its own (55 seconds instead of 100) |
 
 ## Research list
