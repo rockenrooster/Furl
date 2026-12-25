@@ -257,6 +257,32 @@ program of 56 MB with the same files in it once more, and another program, packe
 - **How long to search.** Most streams take less than five places for every byte of content then, some pictures and packages 30. More than 48 is refused, or a small archive could keep a reader busy for minutes.
 - **Lines of pictures.** PNG subtracts neighbours from each other before it packs. To undo that as well would save another 9 % of pictures (7.50 to 6.83 MB in a trial with 10.7 MB). Not done yet: it takes another field in the format.
 
+### Line filters of PNG pictures
+
+Not in yet, but on the branch `png-lines`. PNG takes from every byte what its neighbours suggest, with one of five filters for each line. That helps DEFLATE and hides from
+Furl's models what the picture looks like. There the filters are undone when a stream has been opened (all filters first, then the dots), and applied again before it is packed. Two halves of the pictures that programs
+bring along, 840 to try things out and 1,413 to check them, and sets that have pictures in them, all in MB at `-3`:
+
+| | to try | to check | `go` | `py` |
+|---|---:|---:|---:|---:|
+| as now | 30.75 | 33.72 | 19.864 | 17.544 |
+| undone | 28.61 | 32.46 | | |
+| and pictures from 64 KB on are samples of a known shape, without a guess | 28.15 | 31.74 | | |
+| and lines that all have the filter "sub" stay as they are | 28.11 | 31.73 | | |
+| and known from 8 KB on | 28.09 | 31.66 | 19.919 | 17.390 |
+| and LZ blocks of their own from 128 KB on | 28.08 | 31.65 | 19.902 | 17.390 |
+| the same, only pictures with 64 KB and more | 28.12 | 31.71 | 19.901 | 17.396 |
+| ... with 200 KB and more | 28.22 | 31.98 | 19.873 | 17.400 |
+| ... with 300 KB and more | 28.48 | 32.53 | 19.864 | 17.484 |
+
+- **What is in the way** is `go`: its test pictures are the same few again and again, saved in different ways, and LZ finds more in them with their filters than without. No limit leaves all of the gain and nothing of the loss. 200 KB is
+  the best compromise: 8.2 and 5.2 % less for pictures, 0.8 % for `py`, 0.04 % more for `go`.
+- **At `-2`** it gives 0.4 and 0.3 %, for the time that it takes to undo and redo all of it. Not worth it there.
+- **Did not pay:** to try each picture both ways with a quick LZ (16 KB to 1 MB of it, with samples and without) chose no better than to undo all of them; a perfect choice would give 0.7 % more. To leave pictures alone that
+  come in several variants, told by the words of their contents, lost most of the gain (28.59 and 32.35). Undoing lines that all have "sub" costs 5.2 and 2.0 %.
+- **Next:** bring the branch up to date, undo from 200 KB on and only at `-3`, finish the attacks of the fuzzer for the new fields (`a_picture`, 11 of them, not compiled yet), and measure the time in both directions, which nobody has done yet. The test
+  `drawings` passes, 40 times out of 40.
+
 ## Photographs
 
 Measured on the 36 photographs of `media` (29.08 MB, 28 baseline with a mark after every row of units and 1 bit per dot, 8 progressive; two of them twice) and,
@@ -304,7 +330,7 @@ turned into other formats, and the sets with most sound in them:
 | floats made of the 16 bits, at another volume | 7.52 | 2.71 | 6.75 | 2.70 | |
 | `media` | 31.50 | 30.19 | 24.48 | 23.24 | |
 | `media.tar` | 32.67 | 30.29 | 24.87 | 23.24 | |
-| `wav`, 196 sounds of programs, not used for tuning | 32.79 | 25.44 | 31.09 | 25.65 | |
+| `wav`, 196 sounds of programs, not used for tuning | 32.79 | 25.44 | 31.09 | 25.29 | |
 
 - **A quicker step.** The filter for pictures learns too slowly for sound: with a step of 0.08 instead of 0.04 the 16 bits took 1.4 to 1.6 % less, `media` 0.26 %. The next point has replaced that.
 - **Least squares.** Sounds of programs are full of clean tones, which a filter that tunes itself follows badly: neighbouring samples are so alike that most of what tells them apart gets hardly any weight. To
@@ -338,6 +364,16 @@ Found on the way, while asking why some sets grew:
   and loses what goes elsewhere.
 - **A sample says little about data that repeats itself.** Import libraries shrink to 3 % in 128 KB, sorted a little better than with LZ, but LZ has all of them in its window at `-3`. If less than a tenth is left, sorting has to be ahead by 20 % there instead of
   3: `packages2` -0.55 %, `packages` -0.09 %, `wav` -0.30 %, `bigfolder2` -0.07 %, `py.tar` +0.03 %. With 40 % `py` lost 0.2 %.
+
+## Looking for mistakes
+
+- **Sizes say nothing about archives.** Copies of previews in photographs came from the wrong place for a day, in every archive of the 36 photos of `media`. Tests, fuzzer and all comparisons of sizes passed: test photos
+  had no previews, and `tools/sizes.py` never tested what it had made. It does now.
+- **Pages that nobody may touch** behind every block of memory (`tools/fuzz.py --guard`) take 1.5 to 4 times as long. Not with an allocation of its own for every block: 130,000 of them kept Windows busy for minutes after the program had ended. All
+  blocks lie in one reserved range of a terabyte instead, and no place is used twice.
+- **`cdb` makes up crashes.** With the debugger of the Windows SDK (10.0.22621.755) on Windows 10.0.26300, one run in 64 to one in 8 died while it packed a single picture, whatever the build, the released 1.4.1 as well, always with contents in memory that belong to another thread. A program
+  of 60 lines without any of Furl, in which every thread fills memory of its own and looks at it, is right 160 times out of 160 by itself, and never in 160 runs with `cdb`: the upper halves of AVX registers of new threads get mixed up. With a
+  debugger of 60 lines in Python that only passes events on, 1,072 of 1,072 runs were good. What only dies there is no mistake of Furl.
 
 ## The program in front of self-extracting archives
 
