@@ -119,7 +119,7 @@ checksums for the contents of files, so nobody can tell if those are damaged. Fu
 
 Windows 10 or 11 on an x86-64 processor with AVX2 and BMI2 (Intel since 2013, AMD since 2015).
 
-Memory for several gigabytes, with 32 threads: up to 1.9 GB to compress at `-1`, 2.8 GB at `-2` and 4 GB at `-3`, and up to 1.9 GB to extract. With
+Memory for several gigabytes, with 32 threads: up to 1.9 GB to compress at `-1`, 2.8 GB at `-2` and 4.3 GB at `-3`, and up to 2.2 GB to extract. With
 four threads (`-t 4`) compressing takes 1.3, 1.9 and 2.8 GB. Smaller inputs need less. If files far apart have much in common, extracting takes up to a
 quarter of the free memory in addition, 4 GB at most; with less it only takes longer.
 
