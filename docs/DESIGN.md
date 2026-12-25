@@ -134,6 +134,13 @@ The name is suggested from what goes in, the folder is where that lies. A missin
 existing archive to be kept, replaced or left alone; the number for a second one goes before all of the extension
 ("a (2).tar.gz").
 
+**Keep versions**, a switch above the password, is only for Furl archives ("Later ones only take what has changed"); for all other kinds it is off and says so. It is
+never on by itself. When there is an archive with that name already, the question has `Add version` as its first answer if that one keeps versions, or
+if this one is to: then "Replace" is not offered, because all versions would go with it.
+
+**New version** is the same page, reached from an open archive. What goes in is what went in the last time, if this copy of Furl has made that version, or else what lies beside
+the archive under the same names. Name, folder and kind are those of the archive and cannot be changed, and it does not ask for the password again.
+
 For `Self-extracting` (`.furl.exe`) there is one line more below the levels: **Open afterwards**, a file among those that go in, typed or found with
 Browse. It is empty at first ("Nothing"). A file that does not go into the archive is not taken, and the reason is told.
 
@@ -142,7 +149,7 @@ Header: roll, name, one line of facts ("4,498 files, 105.6 MB, packed to 14.2 MB
 composition bar with a legend on hover. For archives of other kinds the facts begin with the kind ("RAR 5: 4,498
 files, ..."); for Furl's own it goes without saying. Toolbar: `Unfurl` (accent, with a menu: Unfurl to..., Unfurl
 here, Unfurl to "name\"; with a selection "Unfurl selected to...", "Unfurl 3 selected to..."), `Add`, `Delete`, `Test`,
-`Info`, then a search field (Ctrl+F) on the right. The folder in the last entry of that menu is the name without all of
+`Info`, for Furl's own archives `Versions`, then a search field (Ctrl+F) on the right. The folder in the last entry of that menu is the name without all of
 its extension: "a.tar.gz" goes to "a\".
 Under it an up arrow and a breadcrumb that starts with an icon (the name is right above), then the list: Name (with
 icon), Size, Packed, Saved (thin bar plus number), Modified, Type. A narrow window drops Type, then Modified, Packed.
@@ -163,14 +170,26 @@ Some archives can only be read. `Add` and `Delete` are off then, in the toolbar 
 why: "RAR 5 archives can only be read", or "This TAR.GZ archive can only be read" when it is only this one. A short message
 says the same when the Delete key is pressed or files are held over the window, which does not accept them.
 
+An archive that keeps versions shows the latest one, "4,498 files, 101 MB, 14 versions packed to 17.9 MB". An older one is on the same page, "Version 3 from 12/12/2025 9:41 AM: 4,412 files,
+99 MB". It can be browsed, searched and extracted, but "Only the latest version can be changed". Escape goes back to the latest one. Adding and deleting files makes another version, so
+the question before deleting ends with "Earlier versions keep what they have."
+
 Info shows the kind of archive and what is known about it. Level, creation date and duplicates are lines that only
 Furl's own archives have; "How it was packed" needs more than one method to be worth showing.
+
+### Versions (sheet)
+"Versions of Harbour.furl", "14 versions take 119 MB together." and a list with the latest one at the top: number, date, files and size, on the right what it has added to the archive and how much of the
+contents had changed. The one on screen says so. A comment and the number of files that could not be read stand behind the size. Several can be selected.
+
+Buttons: `Open` (Enter, double-click) shows what was in it, `Unfurl to...` extracts it, `Delete` (Del) asks first and gives back the space that no other version needs, and on the left `New version...`.
+"One version has to stay", so `Delete` is off when all are selected. An archive that keeps no versions explains what they are and has `New version...` as its main button: what is in
+it then becomes the first one.
 
 ### Job
 Centre: the roll at work, with the percentage. Under it a small throughput graph (area, last 30 s), then four facts:
 speed, elapsed, left, "212 MB to 43 MB". The current file name on one line, shortened in the middle. `Cancel`.
 Finished, same place: **Furled in 0.31 s** and "212 MB became 43 MB, 80% smaller", or **Unfurled in 0.31 s** and
-"1,284 files, 212 MB, extracted to Harbour", then `Open archive`, `Show in folder`, `Done`. Skipped files and errors
+"1,284 files, 212 MB, extracted to Harbour", then `Open archive`, `Show in folder`, `Done`. For another version the line says "Version 15. 882 KB were new or had changed and take up 3.1 KB". Skipped files and errors
 list below when there are any. Taskbar shows progress; the window flashes if it finished in the background after more
 than 5 s, and its title carries the percentage. Cancel says "Cancelling..." and is done a moment later: it brings back the view
 before, filled in as it was, with the message "Cancelled. No archive was left behind." Escape asks first once a job has run for

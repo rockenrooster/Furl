@@ -203,7 +203,13 @@ impl InfoBody {
         );
         facts.push(("Contents", format!("{files}, {folders}")));
         let (before, after) = (format::size(info.bytes_unpacked), format::size(info.bytes_packed));
-        facts.push(("Size", format!("{before}, packed to {after}")));
+        let all = if info.versions.is_empty() { "" } else { "all versions " };
+        facts.push(("Size", format!("{before}, {all}packed to {after}")));
+        if let [first, ..] = &info.versions[..] {
+            let count = format::count(info.versions.len() as u64);
+            let shown = info.version;
+            facts.push(("Versions", format!("{count}, since {}. This is number {shown}", format::date(first.created))));
+        }
         if info.bytes_deduplicated != 0 {
             facts.push(("Duplicates", format!("{} stored only once", format::size(info.bytes_deduplicated))));
         }

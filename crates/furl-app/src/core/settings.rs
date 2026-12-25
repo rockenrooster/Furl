@@ -68,6 +68,8 @@ pub struct Settings {
     pub sort_descending: bool,
     /// Newest first.
     pub recent: Vec<Recent>,
+    /// Archives that keep versions, and what goes into the next one. The latest first.
+    pub sources: Vec<(PathBuf, Vec<PathBuf>)>,
     /// Seconds that the small window of a job from Explorer shows its result. None = until somebody closes it.
     pub close_after: Option<u32>,
     /// When Furl starts, once a day.
@@ -92,6 +94,7 @@ impl Default for Settings {
             sort_column: 0,
             sort_descending: false,
             recent: Vec::new(),
+            sources: Vec::new(),
             close_after: Some(1),
             look_for_updates: true,
             updates_checked: 0,
@@ -147,8 +150,8 @@ fn record(v: &Value) -> OldRecord {
 
 impl Settings {
     const MOST_RECENT: usize = 8;
+    const MOST_SOURCES: usize = 32;
 
-    /// Moves it to the front.
     /// The kind that the next new archive has as well, also those that "Furl here" makes without asking. One that
     /// unpacks itself is only wanted for the archive it was chosen for: what was remembered before stays.
     pub fn remember_format(&mut self, format: Format) {
@@ -156,6 +159,7 @@ impl Settings {
             self.format = format;
         }
     }
+    /// Moves it to the front.
     pub fn remember(&mut self, item: Recent) {
         self.forget(&item.path);
         self.recent.insert(0, item);
@@ -163,6 +167,15 @@ impl Settings {
     }
     pub fn forget(&mut self, path: &Path) {
         self.recent.retain(|r| !same_path(&r.path, path));
+    }
+    pub fn remember_sources(&mut self, archive: &Path, from: Vec<PathBuf>) {
+        self.sources.retain(|s| !same_path(&s.0, archive));
+        self.sources.insert(0, (archive.into(), from));
+        self.sources.truncate(Self::MOST_SOURCES);
+    }
+    /// Where the files of the last version came from, if that was made here.
+    pub fn sources_of(&self, archive: &Path) -> Option<&[PathBuf]> {
+        self.sources.iter().find(|s| same_path(&s.0, archive)).map(|s| &s.1[..])
     }
     /// Whether it is time to look for a new version again.
     pub fn updates_due(&self, now: u64) -> bool {
@@ -182,6 +195,10 @@ impl Settings {
                 "roll": r.stripes.iter().map(|s| json!([s.kind as u32, share(s.share)])).collect::<Vec<_>>(),
             })
         };
+        let sources = |(archive, from): &(PathBuf, Vec<PathBuf>)| {
+            let from: Vec<_> = from.iter().map(|p| p.to_string_lossy()).collect();
+            json!({"archive": archive.to_string_lossy(), "from": from})
+        };
         let mut out = json!({
             "theme": THEMES[self.theme as usize],
             "level": LEVELS[self.level as usize],
@@ -193,6 +210,7 @@ impl Settings {
             "sortColumn": self.sort_column,
             "sortDescending": self.sort_descending,
             "recent": self.recent.iter().map(recent).collect::<Vec<_>>(),
+            "sources": self.sources.iter().map(sources).collect::<Vec<_>>(),
             "closeAfter": self.close_after.map_or(json!(false), |s| json!(s)),
             "lookForUpdates": self.look_for_updates,
             "updatesChecked": self.updates_checked.to_string(),
@@ -224,6 +242,10 @@ impl Settings {
             opened: time(&r["opened"]),
             stripes: stripes(&r["roll"]),
         });
+        let sources = items(&v["sources"]).iter().map(|s| {
+            let from = items(&s["from"]).iter().map(|p| PathBuf::from(text(p)));
+            (PathBuf::from(text(&s["archive"])), from.filter(|p| !p.as_os_str().is_empty()).collect::<Vec<_>>())
+        });
         let columns = items(&v["columns"]).iter().map(|w| w.as_f64().unwrap_or(100.0).clamp(40.0, 4000.0) as f32);
         Self {
             theme: pick(&THEMES, &v["theme"]).map_or(d.theme, |i| themes[i]),
@@ -246,6 +268,10 @@ impl Settings {
             sort_column: number(&v["sortColumn"]) as usize,
             sort_descending: v["sortDescending"].as_bool().unwrap_or(false),
             recent: recent.filter(|r| !r.path.as_os_str().is_empty()).take(Self::MOST_RECENT).collect(),
+            sources: sources
+                .filter(|(archive, from)| !archive.as_os_str().is_empty() && !from.is_empty())
+                .take(Self::MOST_SOURCES)
+                .collect(),
             close_after: match &v["closeAfter"] {
                 Value::Bool(false) => None,
                 Value::Number(n) => n.as_u64().map(|n| n.min(60) as u32).or(d.close_after),
@@ -314,6 +340,7 @@ mod tests {
             sort_column: 3,
             sort_descending: true,
             recent: (0..3).map(recent).collect(),
+            sources: vec![("D:\\a.furl".into(), vec!["C:\\Größe".into(), "C:\\b".into()])],
             close_after: None,
             look_for_updates: false,
             updates_checked: u64::MAX,

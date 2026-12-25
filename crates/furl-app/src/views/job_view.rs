@@ -199,11 +199,11 @@ impl JobView {
     pub fn new(app: &Weak<App>, plan: &JobPlan, small: bool) -> Rc<Self> {
         let w = &plan.work;
         let (verb, spoken) = match w.kind {
-            JobKind::Create => ("Furling", "Creating"),
+            JobKind::Create | JobKind::Snapshot => ("Furling", "Creating"),
             JobKind::Extract => ("Unfurling", "Extracting"),
             JobKind::Test => ("Testing", "Testing"),
             JobKind::Add => ("Adding to", "Adding to"),
-            JobKind::Remove => ("Deleting from", "Deleting from"),
+            JobKind::Remove | JobKind::Forget => ("Deleting from", "Deleting from"),
         };
         let view = Rc::new_cyclic(|me: &Weak<Self>| Self {
             me: me.clone(),
@@ -277,16 +277,24 @@ impl JobView {
     fn leave(&self) {
         let app = self.app();
         app.host().taskbar(TaskbarState::None, 0.0);
-        if !self.small && self.kind == JobKind::Create && self.state.get() == State::Failed {
+        if !self.small && self.kind.creates() && self.state.get() == State::Failed {
             app.show_create(Vec::new()); // everything typed is still there
         } else if app.one_task.get() {
             app.host().close_window();
-        } else if self.kind != JobKind::Create && app.session.borrow().is_some() {
+        } else if !self.kind.creates() && app.session.borrow().is_some() {
             app.show_archive();
+        } else if self.is_of_session() {
+            app.draft.take();
+            app.show_version(None);
         } else {
             app.draft.take();
             app.show_home();
         }
+    }
+
+    /// It has made another version of the archive that is open.
+    fn is_of_session(&self) -> bool {
+        self.kind == JobKind::Snapshot && self.app().is_open(&self.archive.borrow())
     }
 
     pub fn news(&self, p: &Progress) {
@@ -404,6 +412,7 @@ impl JobView {
     fn fail(&self, e: &furl_engine::Error) {
         let headline = match self.kind {
             JobKind::Create => "The archive was not created",
+            JobKind::Snapshot if !self.archive.borrow().exists() => "The archive was not created",
             JobKind::Extract => "Not everything was extracted",
             JobKind::Test if e.code == Errc::Corrupt => "This archive is damaged",
             JobKind::Test => "This archive could not be tested",
@@ -412,7 +421,7 @@ impl JobView {
         let mut summary = e.to_string();
         let back = match self.kind {
             _ if self.small => "Close",
-            JobKind::Create => "Change and try again",
+            JobKind::Create | JobKind::Snapshot => "Change and try again",
             _ => "Back",
         };
         if self.kind == JobKind::Extract && e.code == Errc::Corrupt {
@@ -461,11 +470,22 @@ impl JobView {
             }
             _ => {
                 headline = format!("Furled in {time}");
-                spoken = format!("Archive created in {time}");
+                let next = s.version.as_ref().filter(|v| v.number > 1);
+                spoken = match next {
+                    Some(v) => format!("Version {} created in {time}", v.number),
+                    None => format!("Archive created in {time}"),
+                };
                 let (before, after) = (format::size_round(s.bytes_in), format::size_round(s.bytes_packed));
                 let saved = format::saved_text(s.bytes_in, s.bytes_packed);
                 let saved = if saved.is_empty() { saved } else { format!(", {saved}") };
-                let mut text = format!("{before} became {after}{saved}");
+                let mut text = match next {
+                    Some(v) if v.read == 0 => format!("Version {}. Nothing in the files has changed", v.number),
+                    Some(v) => {
+                        let (new, added) = (format::size_round(v.read), format::size_round(v.added));
+                        format!("Version {}. {new} were new or had changed and take up {added}", v.number)
+                    }
+                    None => format!("{before} became {after}{saved}"),
+                };
                 let name = name_of(&s.archive);
                 if !name.is_empty() && name != name_of(&self.archive.replace(s.archive.clone())) {
                     text += &format!(".\nSomething with that name came first, so it is called {name}");
@@ -476,6 +496,9 @@ impl JobView {
                         let app = view.app();
                         app.draft.take();
                         app.one_task.set(false);
+                        if view.is_of_session() {
+                            return app.show_version(None); // no need to ask for the password again
+                        }
                         app.open_archive(&view.archive.borrow().clone());
                     });
                 }

@@ -73,7 +73,7 @@ const TEXTS: [&str; 18] = [
     "港",
     "章 朝",
 ];
-const ARCHIVES: [&str; 16] = [
+const ARCHIVES: [&str; 17] = [
     "Harbour.furl",
     "Harbour.zip",
     "Harbour.tar.gz",
@@ -90,6 +90,7 @@ const ARCHIVES: [&str; 16] = [
     "strange.rar",
     "links.tar.gz",
     "quick clean secret.zip",
+    "quick clean versions.furl",
 ];
 const FOLDERS: [&str; 11] = [
     "",

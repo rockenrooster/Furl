@@ -95,6 +95,12 @@ fn open(s: &Stage, path: &str) {
 }
 const HARBOUR: &str = "D:\\Backups\\Harbour.furl";
 const RAR: &str = "D:\\Backups\\Harbour.rar";
+const VERSIONS: &str = "D:\\Backups\\Harbour, all versions.furl";
+fn versions(s: &Stage) {
+    open(s, VERSIONS);
+    s.click("versions");
+    s.advance(0.6);
+}
 fn harbour(s: &Stage) {
     open(s, HARBOUR);
 }
@@ -645,6 +651,62 @@ const SCENES: &[(&str, Scene)] = &[
         s.advance(0.6);
     }),
     ("archive-rar-empty", |s| open(s, "D:\\Backups\\empty.rar")),
+    ("versions-archive", |s| open(s, VERSIONS)),
+    ("versions", versions),
+    ("versions-selected", |s| {
+        versions(s);
+        s.key(key::DOWN);
+        s.key_with(key::DOWN, Mods::SHIFT);
+        s.key_with(key::DOWN, Mods::SHIFT);
+        s.advance(0.3);
+    }),
+    ("versions-menu", |s| {
+        versions(s);
+        let r = s.rect_of("version-list");
+        s.right_click_at(point(r.x + 200.0, r.y + 120.0));
+        s.advance(0.3);
+        s.key(key::DOWN);
+        s.advance(0.2);
+    }),
+    ("versions-delete", |s| {
+        versions(s);
+        s.key(key::DOWN);
+        s.key(key::DELETE);
+        s.advance(0.6);
+    }),
+    ("versions-old", |s| {
+        versions(s);
+        (0..4).for_each(|_| _ = s.key(key::DOWN));
+        s.key(key::ENTER);
+        s.wait_for(|| s.app.model().is_some_and(|m| m.info().version == 10));
+        s.advance(1.0);
+        s.hover("add");
+        s.advance(1.2);
+    }),
+    ("versions-none", |s| {
+        harbour(s);
+        s.click("versions");
+        s.advance(0.6);
+    }),
+    ("versions-info", |s| {
+        open(s, VERSIONS);
+        s.click("info");
+        s.advance(0.6);
+    }),
+    ("versions-new", |s| {
+        open(s, VERSIONS);
+        s.app.new_version();
+        let view = s.app.view_as::<CreateView>().expect("the form");
+        let of = totals(212, 1284, 96, &[(Kind::Picture, 0.6), (Kind::Code, 0.3), (Kind::Media, 0.1)]);
+        view.add_ready("D:\\Projects\\Harbour", true, of);
+        s.advance(0.8);
+    }),
+    ("versions-new-done", |s| {
+        let version = furl_engine::Version { number: 15, read: 903_646, added: 3_153, ..Default::default() };
+        let done = stats(0.21, false).map(|s| Stats { version: Some(version), ..s });
+        play(s, JobKind::Snapshot, 1.0).done(&done);
+        s.advance(1.0);
+    }),
     ("job-0", |s| _ = play(s, JobKind::Create, 0.004)),
     ("job-35", |s| _ = play(s, JobKind::Create, 0.35)),
     ("job-80", |s| _ = play(s, JobKind::Create, 0.80)),

@@ -145,3 +145,144 @@ fn archives_of_old_programs() {
     assert_eq!(furl(s.path(), &["t", "locked.zip", "-p", password]).0, 0, "a password with a letter beyond ASCII");
     assert_eq!(furl(s.path(), &["t", "locked.zip", "-p", "Strasse"]).0, 1, "a wrong password");
 }
+
+/// Snapshots from the command line, from the first one to the last one that is left.
+#[test]
+fn snapshots() {
+    let s = Scratch::new("cli-snapshots");
+    let run = |args: &[&str]| furl(s.path(), args);
+    save(s.join("in/one.txt"), "one");
+    save(s.join("in/deep/zwei Käfer 🐞.txt"), "two");
+    let (code, out, _) = run(&["s", "diary", "in", "-c", "the beginning"]);
+    assert!(code == 0 && out.contains("diary.furl: version 1: 2 files"), "{out}");
+    save(s.join("in/one.txt"), "one, but longer");
+    std::fs::remove_dir_all(s.join("in/deep")).unwrap();
+    assert_eq!(run(&["s", "diary.furl", "in", "-q"]), (0, String::new(), String::new()));
+    save(s.join("in/three.txt"), "three");
+    assert_eq!(run(&["s", "diary.furl", "in", "--read-all"]).0, 0);
+    let (code, list, _) = run(&["v", "diary.furl"]);
+    assert!(code == 0 && list.lines().count() == 4 && list.contains("the beginning"), "{list}");
+    let about = run(&["i", "diary.furl"]).1;
+    assert!(about.contains("Versions   3, this is number 3") && about.contains("2 files"), "{about}");
+
+    let names = |folder: &str| files_in(&s.join(folder)).into_keys().collect::<Vec<_>>();
+    assert_eq!(run(&["x", "diary.furl", "-o", "latest"]).0, 0);
+    assert_eq!(names("latest"), ["in/one.txt", "in/three.txt"]);
+    assert_eq!(run(&["x", "diary.furl", "-v", "1", "-o", "first"]).0, 0);
+    assert_eq!(names("first"), ["in/deep/zwei Käfer 🐞.txt", "in/one.txt"]);
+    assert!(run(&["l", "diary.furl", "-v", "2"]).1.contains("1 files"));
+    assert_eq!((run(&["t", "diary.furl"]).0, run(&["t", "diary.furl", "-v", "2"]).0), (0, 0));
+    let (code, _, complaint) = run(&["l", "diary.furl", "-v", "9"]);
+    assert!(code == 1 && complaint.contains("There is no version 9"), "{complaint}");
+
+    // what is added or deleted in the usual way makes a version as well
+    save(s.join("more.txt"), "more");
+    assert_eq!(run(&["a", "diary.furl", "more.txt"]).0 + run(&["d", "diary.furl", "in/one.txt"]).0, 0);
+    assert_eq!(run(&["x", "diary.furl", "-o", "changed"]).0, 0);
+    assert_eq!(names("changed"), ["in/three.txt", "more.txt"]);
+
+    let (code, out, _) = run(&["f", "diary.furl", "2-3"]);
+    assert!(code == 0 && out.contains("3 versions left"), "{out}");
+    for (args, code) in [
+        (&["f", "diary.furl", "2"][..], 1), // it has gone already
+        (&["f", "diary.furl", "x"], 2),
+        (&["f", "diary.furl"], 2),
+        (&["f", "diary.furl", "1-9"], 1), // one has to stay
+        (&["s", "diary.furl"], 2),
+        (&["s", "diary.furl", "in", "-v", "0"], 2),
+        (&["s", "diary.furl", "missing"], 1),
+        (&["s", "diary.zip", "in"], 1),
+        (&["v", "missing.furl"], 1),
+    ] {
+        assert_eq!(run(args).0, code, "{args:?}");
+    }
+    let (code, out, _) = run(&["s", "diary.furl", "in", "--keep", "1"]);
+    assert!(code == 0 && out.contains("1 versions left"), "{out}");
+    assert_eq!(run(&["t", "diary.furl"]).0, 0);
+    // an ordinary archive has no versions, but it can begin
+    assert_eq!((run(&["a", "plain.furl", "in"]).0, run(&["v", "plain.furl"]).0), (0, 1));
+    assert_eq!((run(&["s", "plain.furl", "more.txt"]).0, run(&["v", "plain.furl"]).0), (0, 0));
+    assert!(run(&["l", "plain.furl", "-v", "1"]).1.contains("in/three.txt"));
+}
+
+/// Somebody ends the program at any moment. All versions that were there before are still there and complete, and it can go on.
+#[test]
+fn killed_at_any_moment() {
+    use furl_engine::{Archive, open, open_version};
+    let s = Scratch::new("cli-killed");
+    let mut c = furl_tests::Content::new("cli-killed");
+    let never = furl_engine::StopToken::new();
+    let archive = s.join("a.furl");
+    for i in 0..60 {
+        let size = c.rng.size(150_000);
+        save(s.join(format!("in/{}/{i}.dat", i % 7)), c.any(size));
+    }
+    let list = |a: &dyn Archive| a.entries().iter().map(|e| (e.path.clone(), e.checksum)).collect::<Vec<_>>();
+    let start = std::time::Instant::now();
+    assert_eq!(furl(s.path(), &["s", "a.furl", "in"]).0, 0);
+    let mut usual = start.elapsed().as_micros() as usize;
+    let mut known = std::collections::BTreeMap::from([(1, list(&*open(&archive, "", &never).unwrap()))]);
+    let (mut killed, mut done) = (0, 0);
+    for round in 0..furl_tests::or_long(40, 600) {
+        let before = std::fs::read(&archive).unwrap();
+        for _ in 0..3 {
+            let path = s.join(format!("in/{}/{}.dat", c.rng.below(7), c.rng.below(70)));
+            let size = c.rng.size(100_000);
+            save(path, c.any(size));
+        }
+        let some = known.keys().copied().filter(|_| c.rng.one_in(2)).collect::<Vec<u32>>();
+        let forgets = known.len() > 4 && some.len() < known.len() && !some.is_empty() && c.rng.one_in(2);
+        let mut args = vec![if forgets { "f" } else { "s" }.to_string(), "a.furl".into(), "-q".into()];
+        if forgets {
+            args.extend(some.iter().map(u32::to_string))
+        } else {
+            args.push("in".into())
+        }
+        let mut program = Command::new(env!("CARGO_BIN_EXE_furl")).args(&args).current_dir(s.path()).spawn().unwrap();
+        let start = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_micros(c.rng.below(usual + usual / 3) as u64));
+        let ended = program.try_wait().unwrap();
+        _ = program.kill();
+        assert!(ended.is_none_or(|e| e.success()), "round {round}: {args:?}");
+        let code = program.wait().unwrap();
+        if ended.is_some() {
+            (done, usual) = (done + 1, (usual + start.elapsed().as_micros() as usize) / 2);
+        } else {
+            killed += usize::from(!code.success());
+        }
+        let what = format!("round {round}, {args:?}, {code:?}");
+        let a = open(&archive, "", &never).unwrap_or_else(|e| panic!("{what}: {e}"));
+        a.test(furl_engine::NO_PROGRESS, &never).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let there: Vec<u32> = a.info().versions.iter().map(|v| v.number).collect();
+        drop(a);
+        let all: Vec<u32> = known.keys().copied().collect();
+        if forgets {
+            let rest: Vec<u32> = all.iter().copied().filter(|n| !some.contains(n)).collect();
+            assert!(there == all || there == rest, "{what}: {there:?} of {all:?}");
+            known.retain(|n, _| there.contains(n));
+        } else {
+            assert!(
+                there.starts_with(&all) && there.len() <= all.len() + 1,
+                "{what}: {there:?}, and there were {all:?}"
+            );
+        }
+        for n in there {
+            let now = list(&*open_version(&archive, "", n, &never).unwrap());
+            assert_eq!(*known.entry(n).or_insert_with(|| now.clone()), now, "{what}: version {n}");
+        }
+        if code.success() && !forgets {
+            assert!(
+                known.len() == all.len() + 1 && std::fs::read(&archive).unwrap() != before,
+                "{what}: nothing has come of it"
+            );
+        }
+    }
+    println!("killed {killed} times, came to an end {done} times");
+    assert!(killed > 5, "it was never killed, so this says nothing");
+    assert_eq!(furl(s.path(), &["s", "a.furl", "in"]).0, 0);
+    assert_eq!(furl(s.path(), &["f", "a.furl", "--keep", "1"]).0, 0);
+    let size = std::fs::metadata(&archive).unwrap().len();
+    assert_eq!(furl(s.path(), &["s", "fresh.furl", "in"]).0, 0);
+    let best = std::fs::metadata(s.join("fresh.furl")).unwrap().len();
+    assert!(size < best + best / 2 + 5000, "{size} bytes are left, and {best} would do");
+}

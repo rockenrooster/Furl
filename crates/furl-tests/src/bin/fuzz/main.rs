@@ -3,7 +3,7 @@
 //! or report success when something is missing or wrong.
 //!
 //! ```text
-//! cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|formats] [--case N] [--from N]
+//! cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|versions|formats] [--case N] [--from N]
 //!            [--threads N] [--processors N] [--patience SECONDS] [--memory MB] [--folder PATH] [--keep] [--stay]
 //!
 //! --processors  stay on so many       --patience, --memory  what a case may take      --folder  where to work
@@ -12,6 +12,7 @@
 //! attacks   archives made by hand, one for every trick that came to mind, and a system that fails
 //! codecs    spoiled input for each decoder on its own, between pages that nobody may touch
 //! archives  random damage to the blocks, index, header and names of whole archives
+//! versions  the same for archives that keep versions, and the power fails while one is added or taken out
 //! formats   ZIP, TAR, GZIP and 7z files put together from random parts; FURL_WITHOUT_7ZIP=1 as for the tests
 //! ```
 //!
@@ -24,6 +25,7 @@ mod faults;
 mod formats;
 mod model;
 mod vandal;
+mod versions;
 mod watch;
 
 use std::process::exit;
@@ -291,9 +293,10 @@ fn main() {
         }
     };
     stage("attacks", 0.0, &|_| attacks::run());
-    stage("codecs", 0.25, &codecs::run);
-    stage("archives", 0.5, &archives);
-    stage("formats", 0.25, &formats::run);
+    stage("codecs", 0.2, &codecs::run);
+    stage("archives", 0.4, &archives);
+    stage("versions", 0.2, &versions::run);
+    stage("formats", 0.2, &formats::run);
     let (failed, checks, seconds) = (watch::failures(), watch::checks(), start.elapsed().as_secs_f64());
     if failed != 0 {
         println!("{failed} of {checks} checks FAILED, {seconds:.1} s");

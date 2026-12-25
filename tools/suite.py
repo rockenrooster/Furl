@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import benchlock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SHARES = {"archives": 5, "formats": 3}
+SHARES = {"archives": 5, "formats": 3, "versions": 5}
 NAMES = {"furl_engine": "unit", "FurlApp": "app", "furl-app": "app"}
 
 

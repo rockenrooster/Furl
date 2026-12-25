@@ -113,6 +113,11 @@ pub trait Kind: Send + Sync {
     }
     /// Whether files are sure to become as large as their items say. If not, no space is set aside for them.
     fn sizes_are_certain(&self) -> bool;
+    /// The files that a test looks at, if there are others than those in the list. An error if it is clear without looking that something
+    /// is missing.
+    fn all_there_is(&self) -> Res<Option<Vec<Item>>> {
+        Ok(None)
+    }
 }
 
 /// An open archive.
@@ -303,17 +308,29 @@ impl<K: Kind> Contents<K> {
                 true
             }
         }
-        let (list, info) = (&self.list, &self.list.info);
-        status.bytes_total.store(info.bytes_unpacked, Ordering::Relaxed);
-        status.files_total.store(info.files, Ordering::Relaxed);
+        let info = &self.list.info;
+        let more = self.kind.all_there_is()?.map(|items| Listing {
+            path: self.list.path.clone(),
+            items,
+            order: Vec::new(),
+            entries: Vec::new(),
+            info: info.clone(),
+        });
+        let list = more.as_ref().unwrap_or(&self.list);
+        let (files, bytes) = match &more {
+            Some(x) => (x.items.len() as u32, x.items.iter().map(|x| x.size).sum()),
+            None => (info.files, info.bytes_unpacked),
+        };
+        status.bytes_total.store(bytes, Ordering::Relaxed);
+        status.files_total.store(files, Ordering::Relaxed);
         let pool = Pool::new(thread_count(0))?;
         let items = heap::gather(0..list.items.len() as u32);
         let job = Job { pool: &pool, stop, bytes_done: &status.bytes_done };
         self.kind.decode(list, Request { items, target: &Nowhere, job, status, limit: None })?;
         Ok(Stats {
-            files: info.files,
+            files,
             folders: info.folders,
-            bytes_in: info.bytes_unpacked,
+            bytes_in: bytes,
             bytes_packed: info.bytes_packed,
             seconds: status.seconds(),
             ..Default::default()

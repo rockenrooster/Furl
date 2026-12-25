@@ -16,6 +16,7 @@ use crate::core::app::App;
 use crate::core::draft::{Draft, DraftItem, free_name, password_strength};
 use crate::core::scan::{ScanTotals, name_of, scan};
 use crate::core::worker::Inbox;
+use crate::engine;
 use crate::gfx::canvas::Canvas;
 use crate::gfx::icons::Icon;
 use crate::gfx::text::Type;
@@ -426,6 +427,7 @@ pub struct CreateForm {
     /// What an archive that unpacks itself opens then. Only there for one.
     open: Rc<TextField>,
     find: Rc<Button>,
+    versions: Rc<Switch>,
     protect: Rc<Switch>,
     password: Rc<TextField>,
     repeated: Rc<TextField>,
@@ -442,6 +444,7 @@ fn formats_with_passwords() -> String {
     let (last, first) = names.split_last().unwrap();
     format!("{} and {last}", first.join(", "))
 }
+const KEEP_VERSIONS: &str = "Later ones only take what has changed";
 const NOT_INSIDE: &str = "Only a file that goes into the archive can be opened afterwards.";
 impl CreateForm {
     fn new(app: &Weak<App>, draft: &SharedDraft) -> Rc<Self> {
@@ -457,6 +460,7 @@ impl CreateForm {
             levels: LevelCards::new(),
             open: TextField::new("Open afterwards", "Nothing"),
             find: Button::plain("Browse"),
+            versions: Switch::new("Keep versions", ""),
             protect: Switch::new("Protect with a password", ""),
             password: TextField::new("Password", "Password"),
             repeated: TextField::new("Repeat password", "Repeat password"),
@@ -515,6 +519,10 @@ impl CreateForm {
         self.add(self.find.clone()).set_tag("find");
         self.find.set_label("Browse for the file to open afterwards");
         self.find.on_click(when(me, Self::find_opened));
+        self.add(self.versions.clone()).set_tag("keep-versions");
+        self.versions.on_change.set_with(when_told(me, |form: &Self, &on: &bool| {
+            form.draft.borrow_mut().versions = on;
+        }));
         self.add(self.protect.clone()).set_tag("protect");
         self.protect.on_change.set_with(when_told(me, |form: &Self, &on: &bool| {
             form.draft.borrow_mut().protect = on;
@@ -563,6 +571,11 @@ impl CreateForm {
         self.password.set_text(&d.password);
         self.repeated.set_text(&d.repeated);
         self.open.set_text(&d.open_after);
+        let new = d.next_of.is_none();
+        self.name.enable(new);
+        self.format.enable(new);
+        self.folder.enable(new);
+        self.browse.enable(new);
         self.format_changed(false);
     }
     fn open_formats(&self) {
@@ -599,6 +612,15 @@ impl CreateForm {
         self.levels.set_format(kind.format);
         self.levels.enable(packs);
         self.levels.set_tooltip(if packs { "" } else { "TAR does not compress" });
+        let own = kind.format == Format::Furl;
+        self.versions.enable(own);
+        let why = || format!("Not with {}, only with Furl", kind.name);
+        self.versions.set_note(if own { KEEP_VERSIONS.into() } else { why() });
+        if !animate {
+            self.versions.set_on(d.keeps_versions());
+        } else if self.versions.on() != d.keeps_versions() {
+            self.versions.slide_to(d.keeps_versions());
+        }
         self.protect.enable(kind.passwords);
         let note = format!("Not with {}, only with {}", kind.name, formats_with_passwords());
         self.protect.set_note(if kind.passwords { String::new() } else { note });
@@ -652,6 +674,9 @@ impl CreateForm {
         if d.unpacks_itself() && !d.open_after.trim().is_empty() && d.file_of(&d.open_after).is_none() {
             return point_at(&self.open, NOT_INSIDE);
         }
+        if d.next_of.is_some() {
+            return true; // nobody can have typed anything
+        }
         if d.encrypted() && d.password.is_empty() {
             return point_at(&self.password, "Type a password, or turn protection off.");
         }
@@ -668,7 +693,11 @@ impl Widget for CreateForm {
     }
     fn measure(&self, max_width: f32) -> Size {
         let fixed = 2.0 * (LABEL + 32.0 + 14.0) + LABEL + 2.0 + 10.0;
-        let mut h = fixed + self.levels.measure(max_width).h + self.protect.measure(max_width).h;
+        let mut h = fixed + self.levels.measure(max_width).h;
+        if self.draft.borrow().next_of.is_some() {
+            return size(max_width, h);
+        }
+        h += self.versions.measure(max_width).h + 6.0 + self.protect.measure(max_width).h;
         if self.draft.borrow().unpacks_itself() {
             h += LABEL + 32.0 + 10.0;
         }
@@ -700,9 +729,16 @@ impl Widget for CreateForm {
             self.find.place(row.cut_right(self.find.measure(0.0).w, 8.0));
             self.open.place(row);
         }
-        self.protect.place(r.cut_top(self.protect.measure(r.w).h, 6.0));
         self.labels.set(labels);
-        let on = self.draft.borrow().encrypted();
+        // the versions of an archive all have what it was made with
+        let new = self.draft.borrow().next_of.is_none();
+        self.versions.show(new);
+        self.protect.show(new);
+        if new {
+            self.versions.place(r.cut_top(self.versions.measure(r.w).h, 6.0));
+            self.protect.place(r.cut_top(self.protect.measure(r.w).h, 6.0));
+        }
+        let on = new && self.draft.borrow().encrypted();
         self.password.show(on);
         self.repeated.show(on);
         self.strength.show(on);
@@ -805,7 +841,8 @@ impl CreateView {
         view.add(view.scroll.clone()).set_bleed(18.0); // the bar lives in the page margin
         view.scroll.set_content(view.form.clone());
         view.add(view.create.clone()).set_tag("create");
-        view.create.set_tooltip("Create the archive");
+        let next = view.adds_version();
+        view.create.set_tooltip(if next { "Add the version to the archive" } else { "Create the archive" });
         view.create.on_click(when(me, Self::create));
         view
     }
@@ -814,6 +851,10 @@ impl CreateView {
     }
     pub fn form(&self) -> &CreateForm {
         &self.form
+    }
+    /// To the archive that is open.
+    fn adds_version(&self) -> bool {
+        self.draft.borrow().next_of.is_some()
     }
 
     pub fn add_paths(&self, paths: Vec<PathBuf>) {
@@ -885,12 +926,16 @@ impl CreateView {
 
     fn begin(&self, archive: &std::path::Path) {
         let app = self.app();
-        let plan = {
+        let mut plan = {
             let (d, mut s) = (self.draft.borrow(), app.settings.borrow_mut());
-            s.remember_format(d.kind().format);
+            if d.next_of.is_none() {
+                s.remember_format(d.kind().format);
+            }
             d.plan(archive, s.threads)
         };
         app.save_settings();
+        // it may be the one that is open
+        plan.work.wait_for = app.let_go(archive);
         app.start(plan);
     }
     /// Asks what is unclear, then starts.
@@ -899,6 +944,9 @@ impl CreateView {
             return;
         }
         let (ui, target) = (self.ui(), self.form.target());
+        if self.adds_version() {
+            return self.begin(&target);
+        }
         let folder = target.parent().map(PathBuf::from).unwrap_or_default();
         let any: Rc<dyn std::any::Any> = self.this();
         let Ok(me) = any.downcast::<Self>().map(|me| Rc::downgrade(&me)) else { return };
@@ -918,19 +966,45 @@ impl CreateView {
         if !target.exists() {
             return self.begin(&target);
         }
+        let wants_versions = self.draft.borrow().keeps_versions();
+        let can_add = engine::keeps_versions(&target).is_some_and(|keeps| keeps || wants_versions);
         let title = format!("{} already exists", name_of(&target));
-        let dialog = Dialog::new(title, "Replace it, or give the new archive another name?", Dialog::WIDTH);
+        let note = match (can_add, wants_versions) {
+            (true, true) => "Add this to it as its next version, or give the new archive another name?",
+            (true, false) => {
+                "It keeps versions. Add this as the next one, give the new archive another name, or replace \
+                              the old one with all its versions?"
+            }
+            (false, true) => {
+                "It is no Furl archive, so this cannot become a version of it. Give the new one another name?"
+            }
+            (false, false) => "Replace it, or give the new archive another name?",
+        };
+        let dialog = Dialog::new(title, note, if can_add && !wants_versions { 500.0 } else { Dialog::WIDTH });
         dialog.set_icon(Icon::Warning, Tok::Warn);
-        let other = target.clone();
-        dialog.add_button("Keep both", Look::Accent, when(&me, move |view: &Self| view.begin(&free_name(&other))));
-        dialog.add_button("Replace", Look::Plain, when(&me, move |view: &Self| view.begin(&target)));
+        if can_add {
+            let archive = target.clone();
+            let add = when(&me, move |view: &Self| {
+                view.draft.borrow_mut().versions = true;
+                view.begin(&archive);
+            });
+            dialog.add_button("Add version", Look::Accent, add).set_tag("add-version");
+        }
+        let (other, look) = (target.clone(), if can_add { Look::Plain } else { Look::Accent });
+        dialog.add_button("Keep both", look, when(&me, move |view: &Self| view.begin(&free_name(&other))));
+        if !wants_versions {
+            dialog.add_button("Replace", Look::Plain, when(&me, move |view: &Self| view.begin(&target)));
+        }
         dialog.add_button("Cancel", Look::Plain, || {});
         ui.open(dialog);
     }
 }
 impl View for CreateView {
+    fn title(&self) -> String {
+        self.draft.borrow().next_of.as_deref().map_or("Furl".into(), name_of)
+    }
     fn window_title(&self) -> String {
-        "New archive".into()
+        self.label()
     }
     fn shown(&self) {
         self.form.load();
@@ -945,7 +1019,11 @@ impl View for CreateView {
         let app = self.app();
         app.draft.take();
         // Ctrl+N may have been pressed in an archive
-        if app.model().is_some() { app.show_archive() } else { app.show_home() }
+        let Some(model) = app.model() else { return app.show_home() };
+        app.show_archive();
+        if model.archive().is_none() {
+            app.reload_archive("");
+        }
     }
     fn shortcut(&self, e: &KeyEvent) -> bool {
         let wanted = e.vk == key::ENTER && (e.mods.ctrl || (!e.mods.alt && self.create.enabled()));
@@ -995,7 +1073,7 @@ impl Widget for CreateView {
     }
     fn paint(&self, c: &Canvas) {
         let (p, drag) = (self.places.get(), c.follow(&self.dragged));
-        c.text(p.heading, "New archive", Type::Title, c[Tok::Text1]);
+        c.text(p.heading, &self.label(), Type::Title, c[Tok::Text1]);
         c.fill(p.card, c[Tok::Surface1], 10.0);
         c.stroke(p.card, c[Tok::Line], 10.0);
         let empty = self.list.count() == 0;
@@ -1030,6 +1108,6 @@ impl Widget for CreateView {
         Role::Group
     }
     fn label(&self) -> String {
-        "New archive".into()
+        if self.adds_version() { "New version" } else { "New archive" }.into()
     }
 }

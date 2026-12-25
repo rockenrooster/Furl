@@ -21,7 +21,7 @@ use crate::*;
 /// Names are unique without regard to case, as on disk. What has been given twice goes in once. Other files of the same
 /// name get a number, with which they do not replace anything either: `old` are the paths, in lower case, that are in use
 /// in the archive they come to.
-fn make_unique(found: &mut Vec<Found>, old: &HashSet<String>) {
+pub fn make_unique(found: &mut Vec<Found>, old: &HashSet<String>) {
     // folders keep their names, for the sake of what is in them
     let mut owner: HashMap<String, usize> = HashMap::new();
     for folders in [true, false] {
@@ -129,7 +129,7 @@ pub struct Going {
 impl Going {
     /// `names`: all there are in an archive of another kind, where they may differ in case or from the paths. Then a new file
     /// replaces the one with exactly its name, or else the one whose path is the same for Windows.
-    fn new(request: &UpdateRequest, found: &[Found], names: &HashSet<String>) -> Self {
+    pub fn new(request: &UpdateRequest, found: &[Found], names: &HashSet<String>) -> Self {
         let mut gone: HashMap<String, bool> = request.remove.iter().map(|p| (io::lower(p), true)).collect();
         let lengths = gone.keys().map(String::len).collect();
         let mut same = HashSet::new();
@@ -159,7 +159,7 @@ impl Going {
 }
 
 /// Leaves out what has a name that the archive cannot hold.
-fn leave_out_names(found: &mut Vec<Found>, skipped: &mut Vec<Skipped>) {
+pub fn leave_out_names(found: &mut Vec<Found>, skipped: &mut Vec<Skipped>) {
     found.retain(|f| {
         let fits = path_is_plain(&f.name);
         if !fits {
@@ -179,7 +179,7 @@ fn is_own(path: &Path) -> Res<bool> {
 }
 
 /// What a new archive becomes; `Format::Other` if its name promises something that nobody here can make.
-fn kind_of_new(target: &Path, options: &CreateOptions) -> Format {
+pub fn kind_of_new(target: &Path, options: &CreateOptions) -> Format {
     options.format.or_else(|| format_of(target)).unwrap_or_else(|| {
         let name = target.file_name().unwrap_or_default().to_string_lossy();
         if is_archive_name(&name) { Format::Other } else { Format::Furl }
@@ -382,6 +382,7 @@ impl Work<'_> {
             seconds: status.seconds(),
             skipped: w.skipped,
             archive: w.archive,
+            version: None,
         })
     }
 }
@@ -406,11 +407,14 @@ pub fn create(
 }
 
 /// Changes an archive: see `UpdateRequest`. Of `options` the password must be the archive's own, the format does not
-/// matter.
+/// matter. If the archive keeps versions, this makes another one, and nothing is lost.
 pub fn update(
     archive: &Path, request: &UpdateRequest, options: &CreateOptions, progress: Option<ProgressFn<'_>>,
     stop: &StopToken,
 ) -> Result<Stats> {
+    if super::versions::keeps_versions(archive) == Some(true) {
+        return super::versions::change(archive, request, options, progress, stop);
+    }
     write_archive(archive, &request.add, options, progress, stop, Some(request))
 }
 

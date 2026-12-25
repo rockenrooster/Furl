@@ -24,6 +24,11 @@ const HELP: &str = "Furl {version} - rolls files up tight
   furl d <archive> <names>...              delete from the archive
   furl i <archive>                         show details
 
+  furl s <archive> <files or folders>...   make a snapshot: an archive that keeps every version of them. Only what has
+                                           changed is read and stored
+  furl v <archive>                         list its versions
+  furl f <archive> <numbers>...            forget versions and free their space, for example 3 or 1-9
+
 The name of a new archive decides on its kind: .furl (small and quick), .furl.exe (unpacks itself, for people without
 Furl), .zip, .7z, .tar, .tar.gz, .tar.bz2, .tar.xz, .tar.zst. RAR, ISO, CAB, LZH and many others can be opened, but
 not made.
@@ -35,6 +40,9 @@ Options
   -t <threads>    how many threads to use (default: all)
   -x <pattern>    leave out matching names, e.g. -x *.tmp
   -c <text>       comment
+  -v <number>     another version than the latest one, for x, l, t and i
+  --keep <n>      forget all but the last n versions, for s and f
+  --read-all      read all files for a snapshot, also those whose size and date are as before
   -sfx            make an archive that unpacks itself, whatever its name
   --open <name>   a file in there that is to be opened when it has unpacked itself, for example setup.exe
   -y              replace existing files without asking
@@ -113,6 +121,8 @@ struct Options {
     unpacks_itself: bool,
     no_card: bool,
     terminal: bool,
+    version: Option<u32>,
+    keep: Option<u32>,
 }
 
 /// Whoever has it writes to the last line.
@@ -162,7 +172,14 @@ impl Options {
         Path::new(&self.names[0])
     }
     fn open(&self) -> Result<Box<dyn Archive>> {
-        let a = open(self.archive(), &self.create.password, stop());
+        self.open_at(self.archive())
+    }
+    fn open_at(&self, archive: &Path) -> Result<Box<dyn Archive>> {
+        let open = |path: &Path, password: &str, stop: &StopToken| match self.version {
+            Some(n) => open_version(path, password, n, stop),
+            None => open(path, password, stop),
+        };
+        let a = open(archive, &self.create.password, stop());
         match a {
             Err(e)
                 if matches!(e.code, Errc::PasswordRequired | Errc::WrongPassword)
@@ -172,7 +189,7 @@ impl Options {
                 show!("Password: ");
                 let password = answer(true);
                 say!("");
-                open(self.archive(), &password.ok_or(Errc::Cancelled)?, stop())
+                open(archive, &password.ok_or(Errc::Cancelled)?, stop())
             }
             a => a,
         }
@@ -286,6 +303,126 @@ fn add(o: &Options) -> Code {
     Code::from(!r.skipped.is_empty())
 }
 
+/// What a snapshot has brought.
+fn tell_version(archive: &Path, r: &Stats) {
+    let Some(v) = &r.version else { return };
+    let name = path_of(Path::new(archive.file_name().unwrap_or_default()));
+    let (all, read, added, size) = (bytes(v.bytes), bytes(v.read), bytes(v.added), bytes(r.bytes_packed));
+    say!(
+        "{name}: version {}: {} files, {all}. New or changed: {read}. Added {added}, {size} now, {:.2} s",
+        v.number,
+        v.files,
+        r.seconds
+    );
+}
+fn snapshots(o: &Options) -> Code {
+    if o.names.len() < 2 {
+        complain!("furl: name the archive and at least one file or folder to keep versions of");
+        return 2;
+    }
+    let mut archive = o.names[0].clone();
+    if Path::new(&archive).extension().is_none() {
+        archive.push(EXTENSION);
+    }
+    let archive = Path::new(&archive);
+    let inputs: Vec<Input> = o.names[1..].iter().map(|n| PathBuf::from(n).into()).collect();
+    let r = match o.watch(|progress| snapshot(archive, &inputs, &o.create, progress, stop())) {
+        Ok(r) => r,
+        Err(e) => return fail(e),
+    };
+    report_skipped(&r.skipped);
+    if !o.quiet {
+        tell_version(archive, &r);
+    }
+    let kept = if o.keep.is_some() { forget_some(o, archive, &[]) } else { 0 };
+    kept.max(Code::from(!r.skipped.is_empty()))
+}
+/// These versions, or all but the last ones.
+fn forget_some(o: &Options, archive: &Path, numbers: &[(u32, u32)]) -> Code {
+    let there = match o.open_at(archive) {
+        Ok(a) => a.info().versions.iter().map(|v| v.number).collect::<Vec<u32>>(),
+        Err(e) => return fail(e),
+    };
+    let mut gone: Vec<u32> = Vec::new();
+    for &(first, last) in numbers {
+        let some = there.iter().copied().filter(|n| (first..=last).contains(n));
+        let before = gone.len();
+        gone.extend(some);
+        if gone.len() == before {
+            complain!("furl: there is no version {first} in this archive");
+            return 1;
+        }
+    }
+    if let Some(keep) = o.keep {
+        gone.extend(&there[..there.len().saturating_sub(keep as usize)]);
+    }
+    if gone.is_empty() {
+        return 0;
+    }
+    let before = std::fs::metadata(archive).map_or(0, |m| m.len());
+    match o.watch(|progress| forget(archive, &gone, &o.create, progress, stop())) {
+        Ok(r) => {
+            if !o.quiet {
+                let left = there.iter().filter(|n| !gone.contains(n)).count();
+                say!(
+                    "{left} versions left, {}, {} freed",
+                    bytes(r.bytes_packed),
+                    bytes(before.saturating_sub(r.bytes_packed))
+                );
+            }
+            0
+        }
+        Err(e) => fail(e),
+    }
+}
+fn forget_versions(o: &Options) -> Code {
+    let mut numbers = Vec::new();
+    for name in &o.names[1..] {
+        let text = name.to_string_lossy();
+        let (first, last) = text.split_once('-').unwrap_or((&text, &text));
+        let (Ok(first), Ok(last)) = (first.parse::<u32>(), last.parse::<u32>()) else {
+            complain!("furl: {} is no number of a version", plain(&text));
+            return 2;
+        };
+        numbers.push((first, last));
+    }
+    if numbers.is_empty() && o.keep.is_none() {
+        complain!("furl: name the versions to forget, or how many to --keep");
+        return 2;
+    }
+    forget_some(o, o.archive(), &numbers)
+}
+fn versions(o: &Options) -> Code {
+    let a = match o.open() {
+        Ok(a) => a,
+        Err(e) => return fail(e),
+    };
+    let i = a.info();
+    if i.versions.is_empty() {
+        complain!("furl: this archive does not keep versions. furl s adds one, and then it does");
+        return 1;
+    }
+    let mut out =
+        format!("{:>7}  {:16}  {:>9}  {:>9}  {:>9}  {:>9}\n", "Version", "Made", "Files", "Size", "Changed", "Added");
+    for v in &i.versions {
+        let (all, read, added) = (bytes(v.bytes), bytes(v.read), bytes(v.added));
+        out += &format!("{:>7}  {}  {:>9}  {all:>9}  {read:>9}  {added:>9}", v.number, date(v.created), v.files);
+        if v.left_out != 0 {
+            out += &format!("  {} could not be read", v.left_out);
+        }
+        if !v.comment.is_empty() {
+            out += &format!("  {}", plain(&v.comment).replace('\n', " "));
+        }
+        out.push('\n');
+    }
+    show!("{out}");
+    if i.damaged {
+        complain!("furl: a newer version than these is damaged");
+        return 1;
+    }
+    0
+}
+
 fn extract(o: &Options) -> Code {
     let a = match o.open() {
         Ok(a) => a,
@@ -363,7 +500,15 @@ fn test(o: &Options) -> Code {
     };
     let r = match o.watch(|progress| a.test(progress, stop())) {
         Ok(r) => r,
-        Err(e) => return fail(e),
+        Err(e) => {
+            if let Some(last) = a.info().versions.last().filter(|_| a.info().damaged) {
+                complain!(
+                    "furl: there is a newer version than number {}, but it is damaged. -v tests one of the others",
+                    last.number
+                );
+            }
+            return fail(e);
+        }
     };
     if !o.quiet {
         let verdict = if a.info().has_checksums {
@@ -389,6 +534,9 @@ fn info(o: &Options) -> Code {
         say!("Format     {}, version {}, {} blocks", i.format_name, i.format_version, i.blocks);
     } else {
         say!("Format     {}", plain(&i.format_name));
+    }
+    if !i.versions.is_empty() {
+        say!("Versions   {}, this is number {}", i.versions.len(), i.version);
     }
     say!("Contents   {} files, {} folders, {before}", i.files, i.folders);
     say!("Packed     {after} ({})", gain(i.bytes_unpacked, i.bytes_packed));
@@ -486,6 +634,15 @@ fn parse(o: &mut Options, mut arguments: impl Iterator<Item = OsString>) -> Opti
             "-q" => o.quiet = true,
             "-sfx" | "--sfx" => o.unpacks_itself = true,
             "--no-card" => o.no_card = true,
+            "--read-all" => o.create.read_all = true,
+            "-v" | "--keep" => {
+                let Some(v) = value() else { return Some(2) };
+                let Some(n) = text(v).trim().parse().ok().filter(|n| *n != 0) else {
+                    complain!("furl: {} needs a number", plain(&a));
+                    return Some(2);
+                };
+                *(if a == "-v" { &mut o.version } else { &mut o.keep }) = Some(n);
+            }
             "-p" | "-o" | "-t" | "-x" | "-c" | "--open" => {
                 let Some(v) = value() else { return Some(2) };
                 match &a[..] {
@@ -540,6 +697,9 @@ fn main() {
         "t" | "test" => test(&o),
         "d" | "delete" => delete(&o),
         "i" | "info" => info(&o),
+        "s" | "snapshot" => snapshots(&o),
+        "v" | "versions" => versions(&o),
+        "f" | "forget" => forget_versions(&o),
         c => {
             complain!("furl: unknown command {}", plain(c));
             2

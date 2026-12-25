@@ -278,6 +278,9 @@ pub struct Group {
     pub held: u64,
     /// Position of its payload in the archive file.
     pub at: u64,
+    /// Where that goes on if it does not lie in one piece: from which byte of it on, as it is stored, and the position of that. Only in
+    /// archives that keep versions, see `ledger.rs`.
+    pub cuts: Vec<(u64, u64)>,
     /// Payload bytes.
     pub size: u64,
     pub blocks: Vec<Block>,
@@ -306,6 +309,24 @@ impl Group {
         self.held.wrapping_add_signed(r.from)
     }
 }
+/// What has to be known of the groups before while one after the other is read.
+#[derive(Default)]
+pub struct SoFar {
+    /// Payloads may lie anywhere and in several pieces.
+    anywhere: bool,
+    stream_end: u64,
+    held_end: u64,
+    payloads: u64,
+    /// Of every group what comes from elsewhere or is not there: nobody may refer to that from another group.
+    barred: Vec<Vec<(u64, u64)>>,
+}
+impl SoFar {
+    /// For archives that keep versions. Whoever reads such groups has to find out whether their payloads overlap.
+    pub fn anywhere() -> Self {
+        Self { anywhere: true, ..Default::default() }
+    }
+}
+
 /// The group that has something at this position, see `Group::held`. There may be gaps between groups.
 pub fn group_at(groups: &[Group], at: u64) -> Option<usize> {
     let i = groups.partition_point(|g| g.held <= at).checked_sub(1)?;
@@ -412,10 +433,12 @@ impl Index {
         out.byte(self.level as u32);
         out.fixed64(self.created);
         out.sized(self.comment.as_bytes());
-
-        out.number(self.groups.len() as u64);
+        Self::write_groups(&self.groups, out, version);
+    }
+    pub fn write_groups(groups: &[Group], out: &mut ByteWriter, version: u8) {
+        out.number(groups.len() as u64);
         let mut held = 0;
-        for g in &self.groups {
+        for g in groups {
             let pieces = || g.blocks.iter().flat_map(|b| &b.pieces);
             out.number(g.start);
             out.number(g.raw_size);
@@ -429,6 +452,13 @@ impl Index {
             }
             out.number(g.at);
             out.number(g.size);
+            if version >= LATEST_VERSION {
+                out.number(g.cuts.len() as u64);
+                for &(from, at) in &g.cuts {
+                    out.number(from);
+                    out.number(at);
+                }
+            }
             out.number(g.blocks.len() as u64);
             for b in &g.blocks {
                 out.byte(b.codec as u32 | (b.lane as u32) << 4);
@@ -513,11 +543,14 @@ impl Index {
     }
 
     pub fn serialize_items(&self, out: &mut ByteWriter) {
-        let files = || self.items.iter().filter(|f| !f.folder);
-        out.number(self.items.len() as u64);
+        Self::write_items(&self.items, out);
+    }
+    pub fn write_items(items: &[Item], out: &mut ByteWriter) {
+        let files = || items.iter().filter(|f| !f.folder);
+        out.number(items.len() as u64);
         // paths: length of the prefix shared with the previous path, then the rest
         let (mut before, mut text): (&[u8], _) = (&[], Vec::new());
-        for f in &self.items {
+        for f in items {
             let p = f.path.as_bytes();
             let same = p.iter().zip(before).take_while(|(a, b)| a == b).count();
             out.number(same as u64);
@@ -526,11 +559,11 @@ impl Index {
             before = p;
         }
         out.sized(&text);
-        for f in &self.items {
+        for f in items {
             out.number(u64::from(f.attributes) << 1 | u64::from(f.folder));
         }
         let mut time = 0;
-        for f in &self.items {
+        for f in items {
             out.number_signed(f.modified.wrapping_sub(time) as i64);
             time = f.modified;
         }
@@ -552,23 +585,26 @@ impl Index {
     pub fn parse(groups: &[u8], items: &[u8], payload_end: u64, packed: u64, version: u8) -> Option<Self> {
         let mut index = Self::default();
         index.parse_groups(groups, payload_end, version)?;
-        index.parse_items(items, packed)?;
+        index.items = Self::read_items(&index.groups, items, packed)?;
         Some(index)
     }
 
     fn parse_groups(&mut self, data: &[u8], payload_end: u64, version: u8) -> Option<()> {
-        let check = |b: bool| b.then_some(());
         let mut r = ByteReader::new(data);
         self.level = *Level::ALL.get(usize::from(r.byte()))?;
         self.created = r.fixed64();
         self.comment = String::from_utf8_lossy(r.sized()).into_owned();
-
+        r.ok().then_some(())?;
+        self.read_groups(r.rest(), payload_end, version, &mut SoFar::default())
+    }
+    /// Adds groups to those that are there already. `so_far`: what there is to know of these.
+    pub fn read_groups(&mut self, data: &[u8], payload_end: u64, version: u8, so_far: &mut SoFar) -> Option<()> {
+        let check = |b: bool| b.then_some(());
+        let mut r = ByteReader::new(data);
         // Counts are checked against the bytes that so many things take at least, before there is memory for them.
         let group_count = r.number_up_to(data.len() as u64 / 6);
-        let (mut stream_end, mut held_end, mut payloads) = (0, 0, 0);
-        // of every group what comes from elsewhere or is not there: nobody may refer to that from another group
-        let mut barred: Vec<Vec<(u64, u64)>> = Vec::new();
-        for _ in 0..group_count {
+        let SoFar { anywhere, stream_end, held_end, payloads, barred } = so_far;
+        for i in 0..group_count {
             check(r.ok())?;
             let mut g = Group {
                 start: r.number_up_to(MOST_RAW),
@@ -578,21 +614,33 @@ impl Index {
             g.held = g.start;
             if version >= WITH_REMAKES {
                 g.opened = r.number_up_to(MOST_WITH_COPIES - g.raw_size);
-                g.held = held_end + r.number_up_to(MOST_RAW);
-                check(g.held <= MOST_RAW)?;
+                // the first one of a list has nothing before it that this could be counted from
+                let before = if i == 0 { 0 } else { *held_end };
+                g.held = before + r.number_up_to(MOST_RAW);
+                check(g.held <= MOST_RAW && g.held >= *held_end)?;
             }
             g.vintage = Vintage::First;
             if version >= LATEST_VERSION {
                 g.vintage = *Vintage::ALL.get(usize::from(r.byte()))?;
             }
-            held_end = g.held_end();
+            *held_end = g.held_end();
             let whole = g.whole();
             g.at = r.number_up_to(payload_end);
-            g.size = r.number_up_to(payload_end - g.at);
+            g.size = r.number_up_to(if *anywhere { payload_end } else { payload_end - g.at });
             // payloads lie one behind the other: shared ones would let a small archive hold any amount of work
-            check(g.start >= stream_end && g.at >= payloads)?;
-            stream_end = g.start + g.raw_size;
-            payloads = g.at + g.size;
+            check(g.start >= *stream_end && (*anywhere || g.at >= *payloads))?;
+            *stream_end = g.start + g.raw_size;
+            *payloads = g.at + g.size;
+            if version >= LATEST_VERSION {
+                let count = r.number_up_to(if *anywhere { r.left() as u64 / 2 } else { 0 });
+                let mut last = 0;
+                for _ in 0..count {
+                    let cut = (r.number(), r.number_up_to(payload_end));
+                    check(cut.0 > last)?;
+                    last = cut.0;
+                    g.cuts.add(cut);
+                }
+            }
             g.blocks.stretch(r.number_up_to(r.left() as u64 / 7) as usize, Block::default());
             for b in &mut g.blocks {
                 let v = usize::from(r.byte());
@@ -739,12 +787,13 @@ impl Index {
         check(r.ok() && r.at_end())
     }
 
-    fn parse_items(&mut self, data: &[u8], packed: u64) -> Option<()> {
+    /// `groups`: all there are. `packed`: what this took in the archive.
+    pub fn read_items(groups: &[Group], data: &[u8], packed: u64) -> Option<Vec<Item>> {
         let check = |b: bool| b.then_some(());
-        let stream_end = self.groups.last().map_or(0, |g| g.start + g.raw_size);
+        let stream_end = groups.last().map_or(0, |g| g.start + g.raw_size);
         let mut r = ByteReader::new(data);
-        self.items.stretch(r.number_up_to(r.left() as u64 / 4) as usize, Item::default());
-        let mut spans = heap::filled((0usize, 0usize), self.items.len());
+        let mut items = heap::filled(Item::default(), r.number_up_to(r.left() as u64 / 4) as usize);
+        let mut spans = heap::filled((0usize, 0usize), items.len());
         for (same, more) in &mut spans {
             *same = r.number_up_to(1 << 20) as usize;
             *more = r.number_up_to(1 << 20) as usize;
@@ -753,7 +802,7 @@ impl Index {
         check(r.ok())?;
         let mut path: Vec<u8> = Vec::new();
         let mut letters = 0;
-        for (f, (same, more)) in self.items.iter_mut().zip(spans) {
+        for (f, (same, more)) in items.iter_mut().zip(spans) {
             check(same <= path.len())?;
             let (rest, after) = text.split_at_checked(more)?;
             text = after;
@@ -766,22 +815,22 @@ impl Index {
             check(path_is_plain(&f.path))?;
         }
         check(text.is_empty())?;
-        for f in &mut self.items {
+        for f in &mut items {
             let v = r.number();
             f.folder = v & 1 != 0;
             f.attributes = (v >> 1) as u32;
         }
         let mut time = 0u64;
-        for f in &mut self.items {
+        for f in &mut items {
             time = time.wrapping_add(r.number_signed() as u64);
             f.modified = time;
         }
-        for f in self.items.iter_mut().filter(|f| !f.folder) {
+        for f in items.iter_mut().filter(|f| !f.folder) {
             f.size = r.number_up_to(MOST_RAW);
         }
         let mut expected = 0;
-        let mut groups = self.groups.iter().peekable();
-        for f in self.items.iter_mut().filter(|f| !f.folder && f.size != 0) {
+        let mut groups = groups.iter().peekable();
+        for f in items.iter_mut().filter(|f| !f.folder && f.size != 0) {
             f.start = expected + r.number_up_to(MOST_RAW);
             check(f.start <= stream_end && f.size <= stream_end - f.start)?;
             expected = f.start + f.size;
@@ -798,10 +847,11 @@ impl Index {
                 groups.next();
             }
         }
-        for f in self.items.iter_mut().filter(|f| !f.folder) {
+        for f in items.iter_mut().filter(|f| !f.folder) {
             f.checksum = r.fixed64();
         }
-        check(r.ok() && r.at_end())
+        check(r.ok() && r.at_end())?;
+        Some(items)
     }
 }
 
