@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use furl_engine::archive::io;
-use furl_engine::archive::program::archive_behind;
+use furl_engine::archive::program::{MARK, archive_behind};
 use furl_engine::base::hash::hash_bytes;
 use furl_engine::*;
 use furl_tests::{Quietly, Rng, change, input, open_with};
@@ -262,7 +262,11 @@ impl Desk {
         if r.is_err() {
             return;
         }
-        check(!good || program() == before, "the program in front of an archive has changed in an update");
+        // that of another version of Furl makes way for ours
+        let is_ours = |b: &[u8]| b.windows(MARK.len()).any(|w| w == MARK.as_bytes());
+        let after = program();
+        let right = if before.is_empty() || is_ours(&before) { after == before } else { is_ours(&after) };
+        check(!good || right, "the program in front of an archive has changed in an update");
         note("open after update");
         let again = open_with(&self.archive, password);
         if !check(again.is_ok(), "an archive cannot be opened after a successful update") || !good {

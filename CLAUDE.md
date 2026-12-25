@@ -5,7 +5,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Furl is an archive format (`.furl`), an engine for it in Rust, a command line tool (`furl.exe`) and a Windows app
 (`FurlApp.exe`). Aims: smaller than 7-Zip -mx9, quicker than zstd in both directions, on many-core x86-64 machines (AVX2 and
 BMI2 are required). It opens and makes archives of other kinds as well. `docs/FORMAT.md` describes the format, `docs/DESIGN.md`
-the look and behaviour of the app, `docs/RESEARCH.md` what was tried and what it gave. Up to version 1.1.1 it was written in C++.
+the look and behaviour of the app, `docs/RESEARCH.md` what was tried and what it gave, `docs/ROADMAP.md` what is being done and what was decided. Up to version 1.1.1 it
+was written in C++.
 
 ## Commands
 
@@ -17,7 +18,8 @@ Visual Studio.
 .\build.ps1                      what people get, in dist\: folder, ZIP file and installer (Inno Setup 6)
 .\release.ps1 [-Publish]         the whole release, see below
 cargo build --profile quick -p furl-cli       nearly the same in target\quick, without that wait
-cargo test --profile quick       all tests, a few minutes; in the dev profile the codecs are too slow for them
+python tools/suite.py            all tests side by side, 70 seconds after the build; --only NAME,... for some. TEMP has to lie on an ordinary disk
+cargo test --profile quick       the same one after the other, a few minutes; in the dev profile the codecs are too slow for them
 cargo test --profile quick -p furl-tests --test formats rar        a single one
 cargo clippy --workspace --all-targets        and again with --features furl-app/mock,furl-tests/fuzz, and with -p furl-app --features
                                  extractor; then cargo fmt --all
@@ -78,14 +80,13 @@ any more: `Knife` cuts all contents into pieces of about 1 KB, at places that de
 128 bits for each and where it came first. Pieces that come again are copied from there; what repeats within the group itself is found in the
 same way, instead of by sampling. For the thorough way `Reading::fill_up` adds files to a group until 192 MB are left besides the copies. Groups
 are loaded one after the other, while the one before is being packed. `read.rs` looks ahead which stretches of a group later ones need (`Lending`),
-sets them aside when it has been restored, and restores them once more if there is no memory for that (`KEEP_AT_MOST`). An archive with far copies
-has version 2 of the format, all others keep version 1. Tests make groups small to have several (`GROUP_SIZES`, `SmallGroups`); then files are also
+sets them aside when it has been restored, and restores them once more if there is no memory for that (`KEEP_AT_MOST`). Tests make groups small to have several (`GROUP_SIZES`, `SmallGroups`); then files are also
 mapped from a smaller size on, or half of the ways would never be seen.
 
 **Packed files** (`opened.rs`, `codec/replay`). `-2` and `-3` open streams of DEFLATE that lie in files (ZIP members, GZIP, PNG, programs with such data). Their contents and *notes* come into the group behind all its files, where they
 are found as copies or packed like anything else; the packed bytes become holes and are made again in the end (`Decoder::make_again`). `foresight.rs` does what the packer would have done (`MANNERS`: zlib, zlib-ng, .NET, ...), and the notes only say where that
 was wrong. `opened::find` follows the streams and decides, `Found::open` takes the notes. A group has two sizes then: `raw_size` is what belongs to files, `whole()` all it has in memory; `start` counts the first, `held` the second, and far copies
-count in `held`. An archive with opened files has version 3 of the format. For files of made-up packers in tests there are `Kind::Packed`, `Packer` and `Wrap`.
+count in `held`. For files of made-up packers in tests there are `Kind::Packed`, `Packer` and `Wrap`.
 
 **Unpacking** (`read.rs`, `decode.rs`): blocks are read when their turn comes. If a group lies inside one big file the
 results go straight into a mapping of it; one thread touches its pages ahead of the others, and finished parts are let go of while
@@ -131,8 +132,10 @@ works for everybody who uses the PC. All it wants to have done in Explorer or to
 
 - What a far copy takes must be its group's own: neither a far copy itself nor a hole, and no copy within a group may begin in a far one. So
   nobody has to follow chains. `Index::parse` refuses everything else, and the packer must never make it: always the first place that has a piece.
-- Notes only make sense together with exactly the guesses of `foresight.rs`: never change what a manner in `MANNERS` does, nor their order. `frozen_notes` finds out. New ones come at the end, with a new version of the
-  format, as older versions of Furl do not know them. Nobody copies from bytes that are made again, not even other groups (`Batch::sort_out`, `Index::parse`), as they come into being last.
+- Every archive that a released version of Furl has made must open for ever; `released_archives` in `tests/archives.rs` tries some of each. Older versions of Furl
+  need not open new ones, so archives always have the latest version of the format. Whoever changes what a codec expects of its data does that for the latest `Vintage`
+  (`index.rs`) alone. Once a released version has made archives with that one, it takes another.
+- Notes only make sense together with exactly the guesses of `foresight.rs`: never change what a manner in `MANNERS` does, nor their order. `frozen_notes` finds out. New ones come at the end. Nobody copies from bytes that are made again, not even other groups (`Batch::sort_out`, `Index::parse`), as they come into being last.
 - A file that has lost a part must never pass for complete. `Source::is_complete` compares what has been read of it with what should have been, at every
   part and in the end, and ends the job if there is no known reason. Whoever brings contents into a group in a new way has to count them there.
 - Fingerprints stand for contents that nobody can compare any more. Pieces are only remembered if their bytes really go into the archive. Whatever

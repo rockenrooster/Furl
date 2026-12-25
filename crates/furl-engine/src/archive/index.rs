@@ -282,6 +282,8 @@ pub struct Group {
     pub repeats: Vec<Repeat>,
     /// Sorted by target, like the contents and the notes.
     pub remakes: Vec<Remake>,
+    /// Of the codecs that made its blocks.
+    pub vintage: Vintage,
 }
 impl Group {
     pub fn end(&self) -> u64 {
@@ -324,7 +326,22 @@ pub struct Item {
 /// Last position in the stream.
 pub const MOST_RAW: u64 = 1 << 60;
 
-// Versions of the format. An archive has the first one that can say all there is to say.
+/// Now and then the codecs learn to expect something else of the data. What was made for older ones has to be read with these for
+/// ever, and an update keeps such groups as they are, next to new ones.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[repr(u8)]
+pub enum Vintage {
+    /// Up to Furl 1.4.
+    First,
+    #[default]
+    Latest,
+}
+impl Vintage {
+    pub const ALL: [Vintage; 2] = [Vintage::First, Vintage::Latest];
+}
+
+// Versions of the format. Furl reads all of them and writes the latest one, whatever is in an archive: older versions of Furl
+// don't have to understand new archives.
 /// What every Furl can read.
 pub const FIRST_VERSION: u8 = 1;
 /// Copies from earlier groups, from Furl 1.3 on. Their groups may be larger, copies are listed in another order, and
@@ -332,9 +349,13 @@ pub const FIRST_VERSION: u8 = 1;
 pub const WITH_FAR_COPIES: u8 = 2;
 /// What was packed in files is opened and made again, from Furl 1.4 on.
 pub const WITH_REMAKES: u8 = 3;
-/// The oldest one in which these groups can be written down.
-pub fn version_for(groups: &[Group]) -> u8 {
-    if groups.iter().any(|g| g.opened != 0 || g.held != g.start) {
+/// From Furl 1.5 on. Groups say of which vintage the codecs were.
+pub const LATEST_VERSION: u8 = 4;
+/// The oldest one in which these groups can be written down, for tests: Furl made such archives up to version 1.4.
+pub fn oldest_version_for(groups: &[Group]) -> u8 {
+    if groups.iter().any(|g| g.vintage != Vintage::First) {
+        LATEST_VERSION
+    } else if groups.iter().any(|g| g.opened != 0 || g.held != g.start) {
         WITH_REMAKES
     } else if groups.iter().any(|g| g.far_copies().next().is_some()) {
         WITH_FAR_COPIES
@@ -400,6 +421,9 @@ impl Index {
                 out.number(g.opened);
                 out.number(g.held.wrapping_sub(held));
                 held = g.held.wrapping_add(g.raw_size).wrapping_add(g.opened);
+            }
+            if version >= LATEST_VERSION {
+                out.byte(g.vintage as u32);
             }
             out.number(g.at);
             out.number(g.size);
@@ -554,6 +578,10 @@ impl Index {
                 g.opened = r.number_up_to(MOST_WITH_COPIES - g.raw_size);
                 g.held = held_end + r.number_up_to(MOST_RAW);
                 check(g.held <= MOST_RAW)?;
+            }
+            g.vintage = Vintage::First;
+            if version >= LATEST_VERSION {
+                g.vintage = *Vintage::ALL.get(usize::from(r.byte()))?;
             }
             held_end = g.held_end();
             let whole = g.whole();
@@ -862,7 +890,7 @@ mod tests {
         assert_eq!(LiveMap::new(&[repeat(0, 0, 7)], 7).size(), 0);
     }
 
-    /// Both versions of the format say the same, and nobody gets around the rules for copies.
+    /// All versions of the format say the same, and nobody gets around the rules for copies.
     #[test]
     fn copies_in_the_index() {
         let block = |size: u32| Block {
@@ -878,6 +906,7 @@ mod tests {
             held: start,
             blocks: vec![block(own)],
             repeats: repeats.iter().map(|&(to, from, size)| Repeat { to, from, size }).collect(),
+            vintage: Vintage::First,
             ..Default::default()
         };
         let read = |groups: &[Group], version: u8| {
@@ -888,10 +917,15 @@ mod tests {
             Index::parse(first.data(), second.data(), 1 << 40, 1000, version).map(|x| x.groups)
         };
         let near = [group(0, 100, 64, &[(20, 0, 10), (50, 50, 5), (60, 10, 30)]), group(200, 100, 164, &[])];
-        for version in [FIRST_VERSION, WITH_FAR_COPIES] {
+        for version in FIRST_VERSION..=LATEST_VERSION {
             let back = read(&near, version).unwrap();
             assert!(back.iter().zip(&near).all(|(a, b)| a.repeats == b.repeats && a.raw_size == b.raw_size));
+            assert!(back.iter().all(|g| g.vintage == Vintage::First));
         }
+        let mut new = near.clone();
+        new[1].vintage = Vintage::Latest;
+        let back = read(&new, LATEST_VERSION).unwrap();
+        assert_eq!([back[0].vintage, back[1].vintage], [Vintage::First, Vintage::Latest]);
         // the group before this one lies at [1000, 1160): its own, 20 from elsewhere, 10 of nothing, 30 from itself
         let first = group(0, 100, 64, &[]);
         let second = group(1000, 100, 164, &[(100, -990, 20), (120, 120, 10), (130, 0, 30)]);

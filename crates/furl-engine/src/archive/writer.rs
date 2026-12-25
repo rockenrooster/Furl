@@ -13,10 +13,8 @@ use super::container::{Container, HEADER_SIZE, Header, INDEX_CONTEXT, cipher_con
 use super::crypto::{Cipher, random};
 use super::earlier::{Earlier, Knife, Piece};
 use super::encode::encode_group;
-use super::group::{FilePart, GROUP_SIZES, Job, Owner, PATIENCE, RawBytes, RawGroup, pack_in_parts, pack_small};
-use super::index::{
-    FIRST_VERSION, Group, Index, Item, MOST_RAW, Remake, Repeat, WITH_FAR_COPIES, WITH_REMAKES, version_for,
-};
+use super::group::{FilePart, GROUP_SIZES, Job, Owner, PATIENCE, RawBytes, RawGroup, pack_in_parts};
+use super::index::{Group, Index, Item, LATEST_VERSION, MOST_RAW, Remake, Repeat};
 use super::io::{self, File, Found, FrontToBack, Mapping, NewFile, View};
 use super::opened::{self, Hands, Opened, Placed, Unfinished};
 use super::other::content_of_zip;
@@ -552,10 +550,10 @@ impl<'a> Writer<'a> {
             plain.into_data()
         };
         std::thread::scope(|scope| -> Res<(Outcome, Option<Vec<u8>>)> {
-            let pack = |scope, plain: Vec<u8>, version: u8| {
+            let pack = |scope, plain: Vec<u8>| {
                 Aside::new(scope, move || {
                     let _span = trace::span("pack items");
-                    pack_metadata(&plain, version, works.pool)
+                    pack_in_parts(&plain, works.pool)
                 })
             };
             type Up<'s> = (Arc<Flight>, Aside<'s, Group>);
@@ -575,7 +573,6 @@ impl<'a> Writer<'a> {
                 }
             };
             let mut late = false;
-            let mut version = version_for(&index.groups);
             let mut outcome = None;
             let mut items = None;
             let mut next = if bytes != 0 { Some(load_group(true)?) } else { None };
@@ -585,16 +582,10 @@ impl<'a> Writer<'a> {
                 *held_end = held + loaded.size + loaded.opened;
                 // some checksums are only made while the group is packed
                 late |= loaded.unread.is_some();
-                if !loaded.far.is_empty() {
-                    version = version.max(WITH_FAR_COPIES);
-                }
-                if loaded.opened != 0 || held != start {
-                    version = WITH_REMAKES;
-                }
                 if last && !late {
                     let all = collect(&mut index.items)?;
                     if all.again.is_empty() {
-                        items = Some(pack(scope, pack_items(index), version)?);
+                        items = Some(pack(scope, pack_items(index))?);
                     }
                     outcome = Some(all);
                 } else if !last {
@@ -640,7 +631,7 @@ impl<'a> Writer<'a> {
                 None => {
                     let all = collect(&mut index.items)?;
                     if all.again.is_empty() {
-                        items = Some(pack(scope, pack_items(index), version)?);
+                        items = Some(pack(scope, pack_items(index))?);
                     }
                     all
                 }
@@ -660,9 +651,9 @@ impl<'a> Writer<'a> {
         {
             let _span = trace::span("(pack index)");
             let mut plain = ByteWriter::new();
-            header.version = version_for(&index.groups);
+            header.version = LATEST_VERSION;
             index.serialize_groups(&mut plain, header.version);
-            let groups = pack_metadata(plain.data(), header.version, pool)?;
+            let groups = pack_in_parts(plain.data(), pool)?;
             packed.add_all(&(groups.len() as u32).to_le_bytes());
             packed.add_all(&groups);
             packed.add_all(&items);
@@ -696,10 +687,6 @@ impl<'a> Writer<'a> {
         pool.trim_memory();
         Ok((total, place))
     }
-}
-
-fn pack_metadata(plain: &[u8], version: u8, pool: &Pool) -> Res<Vec<u8>> {
-    if version == FIRST_VERSION { Ok(pack_small(plain)) } else { pack_in_parts(plain, pool) }
 }
 
 /// A group while it is being filled.

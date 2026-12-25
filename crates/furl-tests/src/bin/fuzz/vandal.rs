@@ -2,7 +2,8 @@
 use furl_engine::archive::container::Header;
 use furl_engine::archive::group::pack_small;
 use furl_engine::archive::index::{
-    Block, CODE, Codec, Group, Index, Item, Lane, NARROW, Piece, REPEATS, REVERSED, Repeat, WORDS,
+    Block, CODE, Codec, Group, Index, Item, LATEST_VERSION, Lane, NARROW, Piece, REPEATS, REVERSED, Repeat, Vintage,
+    WORDS,
 };
 use furl_engine::codec::quick::odd::odd_block;
 use furl_engine::codec::{bwt, lz, quick};
@@ -40,6 +41,20 @@ impl<'a> Vandal<'a> {
     pub fn work(&mut self) -> Bytes {
         // layout, content, index, index as bytes, packed index, header, file
         const UNTIL: [usize; 7] = [22, 58, 80, 92, 96, 98, 100];
+        // an archive of an older version of Furl, or one that has a group from there
+        let groups = &mut self.model.index.groups;
+        match self.rng.below(12) {
+            0..3 => {
+                groups.iter_mut().for_each(|g| g.vintage = Vintage::First);
+                note("an old archive");
+            }
+            3 if !groups.is_empty() => {
+                let gi = self.rng.below(groups.len());
+                groups[gi].vintage = Vintage::First;
+                note(format!("group {gi} is old"));
+            }
+            _ => {}
+        }
         let mut times = [0; 7];
         for _ in 0..1 + self.rng.below(5).min(self.rng.below(5)) {
             let x = self.rng.below(100);
@@ -686,7 +701,7 @@ fn spoil_header(h: &mut Header, rng: &mut Rng) {
     note("header");
     match rng.below(6) {
         5 => {
-            h.version = if rng.one_in(3) { rng.number() as u8 } else { 3 - h.version.min(3) };
+            h.version = if rng.one_in(3) { rng.number() } else { 1 + rng.number() % u64::from(LATEST_VERSION) } as u8;
             note(format!("version {}", h.version));
         }
         0 => odd_u64("index at", &mut h.index_at, rng),

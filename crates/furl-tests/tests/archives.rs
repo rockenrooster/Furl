@@ -276,7 +276,6 @@ fn groups_that_copy_from_others() {
         good(pack(&archive, &folder, &options), &what);
         let a = good(open_with(&archive, password), &what);
         let packed = a.info().bytes_packed;
-        assert!(a.info().format_version >= 2, "{what}: nothing is copied from other groups");
         assert!(packed * 10 < once * 15, "{what}: {packed} bytes, and {once} for the first version alone");
         for keep in [u64::MAX, 0] {
             KEEP_AT_MOST.store(keep, Relaxed);
@@ -318,14 +317,49 @@ fn small_files_with_much_in_them() {
         round_trip(&s, &folder, &way.options(), &format!("{way:?}"));
     }
 }
-/// An archive has the first version of the format that will do, so that others can read it.
+/// Whatever a released version of Furl has made can be opened for ever, changed and unpacked. Checksums tell whether it is all right. See
+/// `released/make.py` for what is in there.
 #[test]
-fn version_of_the_format() {
+fn released_archives() {
+    let _alone = alone();
+    let s = Scratch::new("released");
+    let mut count = 0;
+    for e in fs::read_dir("tests/released").unwrap() {
+        let path = e.unwrap().path();
+        let what = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !what.ends_with(".furl") {
+            continue;
+        }
+        count += 1;
+        let password = if what.contains("secret") { "secret" } else { "" };
+        let a = good(open_with(&path, password), &what);
+        assert!((1..=3).contains(&a.info().format_version), "{what}: version {}", a.info().format_version);
+        good(a.check(), &what);
+        // some of it, which takes other ways
+        for (i, e) in a.entries().iter().enumerate().filter(|(_, e)| !e.is_folder() && e.size < 1 << 20) {
+            assert_eq!(good(a.whole(i), &what).len() as u64, e.size, "{what}");
+        }
+        // old groups and new ones in one archive
+        let changed = s.join("changed.furl");
+        save(&changed, load(&path));
+        let add = vec![input("Cargo.toml", "one more")];
+        let u = UpdateRequest { add, remove: vec![a.entries()[0].path.clone()], ..Default::default() };
+        good(change(&changed, &u, &CreateOptions { password: password.into(), ..Balanced.options() }), &what);
+        let a = good(open_with(&changed, password), &what);
+        assert!(a.info().format_version > 3, "{what}");
+        good(a.check(), &what);
+    }
+    assert_eq!(count, 11);
+}
+
+/// What nobody needs any more goes, and what others copy from stays.
+#[test]
+fn groups_that_others_need() {
     let _alone = alone();
     let _small = SmallGroups::of(1);
     let (s, mut c) = (Scratch::new("format"), Content::new("format"));
     let (folder, archive) = (s.join("in"), s.join("a.furl"));
-    let version = |what: &str| good(open_with(&archive, ""), what).info().format_version;
+    let size = || fs::metadata(&archive).unwrap().len();
     let remove = |names: &[&str]| {
         let u = UpdateRequest { remove: names.iter().map(|n| n.to_string()).collect(), ..Default::default() };
         good(change(&archive, &u, &Balanced.options()), "remove");
@@ -334,29 +368,15 @@ fn version_of_the_format() {
     for i in 0..4 {
         save(folder.join(format!("{i}.dat")), c.make(Kind::Random, 1 << 20)); // each is a group
     }
-    good(pack(&archive, &folder, &Balanced.options()), "create");
-    assert_eq!(version("nothing in common"), 1);
     save(folder.join("5.dat"), load(folder.join("0.dat")));
     good(pack(&archive, &folder, &Balanced.options()), "create");
-    assert_eq!(version("a file that comes twice"), 2);
+    assert!((4 << 20..4_300_000).contains(&size()), "a file that comes twice");
     // the group of the first one has to stay as long as the other one is there
     remove(&["0.dat"]);
-    assert_eq!(version("without the first one"), 2);
+    assert!(size() > 4 << 20, "without the first one");
     assert!(good(good(open_with(&archive, ""), "open").whole(3), "read") == load(folder.join("5.dat")));
     remove(&["5.dat"]);
-    assert_eq!(version("without both"), 1);
-    assert!(fs::metadata(&archive).unwrap().len() < 3_300_000, "what nobody needs any more is still there");
-    // and what is packed in files takes a third one
-    let text = c.make(Kind::Text, 500_000);
-    save(s.join("6.gz"), Wrap::Gzip.around(&Packer::usual(0).pack(&text, &mut c.rng), &text, &mut c.rng));
-    let u = UpdateRequest { add: vec![input(s.join("6.gz"), "6.gz")], ..Default::default() };
-    good(change(&archive, &u, &Fast.options()), "add");
-    assert_eq!(version("the quick level leaves it as it is"), 1);
-    good(change(&archive, &u, &Balanced.options()), "add");
-    assert_eq!(version("something that has been opened"), 3);
-    good(good(open_with(&archive, ""), "open").check(), "test");
-    remove(&["6.gz"]);
-    assert_eq!(version("without it"), 1);
+    assert!(size() < 3_300_000, "what nobody needs any more is still there");
 }
 
 /// What is packed in files is opened: what lies beside it as well is only there once, and the rest is packed better.
@@ -393,8 +413,8 @@ fn files_that_are_packed_already() {
             let most = least / 100 * if megabytes == 0 { 103 } else { 110 } + 9000;
             assert!(megabytes == 1 || packed < most, "{what}: {packed} bytes, and {least} without what is packed");
             let a = good(open_with(&archive, password), &what);
-            assert_eq!(a.info().format_version, 3, "{what}");
             let opened = a.info().bytes_opened;
+            assert_ne!(opened, 0, "{what}");
             assert!(megabytes == 1 || opened > streams / 100 * 95, "{what}: {opened} bytes opened of {streams}");
             good(a.check(), &what);
             for keep in [u64::MAX, 0] {
@@ -902,6 +922,16 @@ fn self_extracting() {
     let request = UpdateRequest { remove: vec!["again".into()], ..Default::default() };
     good(change(&archive, &request, &Fast.options()), "without some");
     assert_eq!(settings_of(&archive).open, "book.txt");
+    // What another version of Furl has put in front could not read what the archive becomes, so it gets the program of this one.
+    let bytes = load(&archive);
+    let old = handmade::program(70_321, "Furl unpacks itself, 0.9.");
+    let made_before = s.join("old.furl.exe");
+    save(&made_before, [&old[..], &bytes[program.len()..]].concat());
+    good(open_with(&made_before, "").and_then(|a| a.check()), "of another version");
+    good(change(&made_before, &request, &Fast.options()), "of another version, without some");
+    assert!(load(&made_before).starts_with(&program), "a new program");
+    assert_eq!(settings_of(&made_before).open, "book.txt");
+    good(open_with(&made_before, "").and_then(|a| a.check()), "of another version, after that");
     // the end of its name decides, unless somebody has chosen a kind
     good(pack(s.join("b.furl"), &folder, &Fast.options()), "a plain one");
     assert!(load(s.join("b.furl")).starts_with(b"FURL"));

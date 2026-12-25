@@ -15,7 +15,7 @@ use std::path::Path;
 
 use super::crypto::Cipher;
 use super::decode::{unpack_parts, unpack_small};
-use super::index::{FIRST_VERSION, Group, Index, WITH_REMAKES};
+use super::index::{FIRST_VERSION, Group, Index, LATEST_VERSION};
 use super::io::File;
 use super::program::archive_behind;
 use crate::base::hash::hash_leaf;
@@ -49,7 +49,7 @@ pub struct Header {
 impl Default for Header {
     fn default() -> Self {
         Self {
-            version: FIRST_VERSION,
+            version: LATEST_VERSION,
             encrypted: false,
             rounds: PASSWORD_ROUNDS,
             index_at: 0,
@@ -80,7 +80,7 @@ impl Header {
             return Err(error(Errc::NotAnArchive, path));
         }
         let Some(h) = h.first_chunk::<HEADER_SIZE>() else { return Err(corrupt(path)) };
-        if !(FIRST_VERSION..=WITH_REMAKES).contains(&h[7]) {
+        if !(FIRST_VERSION..=LATEST_VERSION).contains(&h[7]) {
             return Err(error(Errc::UnsupportedVersion, path));
         }
         let u32_at = |i: usize| u32::from_le_bytes(h[i..i + 4].try_into().unwrap());

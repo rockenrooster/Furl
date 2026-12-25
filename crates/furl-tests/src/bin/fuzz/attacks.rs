@@ -10,7 +10,7 @@ use furl_engine::archive::container::Header;
 use furl_engine::archive::group::PATIENCE;
 use furl_engine::archive::index::{CODE, Codec, Group, Index, Item, Lane, REPEATS, Remake, Repeat, WORDS};
 use furl_engine::archive::io::{self, Mapping};
-use furl_engine::archive::program::settings_of;
+use furl_engine::archive::program::{MARK as MARK_OF_FURL, settings_of};
 use furl_engine::archive::read::KEEP_AT_MOST;
 use furl_engine::base::bytes::ByteWriter;
 use furl_engine::base::hash::{HASH_LEAF, hash_bytes, hash_combine, hash_leaf};
@@ -689,7 +689,7 @@ fn broken_programs(desk: &Desk, rng: &mut Rng) {
     let before = story();
     for i in 0..if options().quick { 60 } else { 600 } {
         begin_story(&format!("{before}; program {i}"));
-        let mut all = program(0x1000 + rng.below(3000), "");
+        let mut all = program(0x1000 + rng.below(3000), if rng.one_in(2) { MARK_OF_FURL } else { "" });
         // header at, machine, sections, size of the optional header, its kind, signature, of the section: size, begin
         const FIELDS: [(usize, usize); 9] =
             [(60, 4), (132, 2), (134, 2), (148, 2), (152, 2), (296, 4), (300, 4), (408, 4), (412, 4)];

@@ -8,7 +8,7 @@ use furl_engine::archive::container::{Container, HEADER_SIZE, Header, INDEX_CONT
 use furl_engine::archive::crypto::Cipher;
 use furl_engine::archive::decode::unpack_small;
 use furl_engine::archive::group::{IN_PARTS, pack_small};
-use furl_engine::archive::index::{Block, Codec, Group, Index, Item, Lane, Piece, version_for};
+use furl_engine::archive::index::{Block, Codec, Group, Index, Item, Lane, Piece, oldest_version_for};
 use furl_engine::archive::pieces::{part_begin, sorted_payload};
 use furl_engine::base::Buffer;
 use furl_engine::base::bytes::{ByteReader, ByteWriter};
@@ -206,7 +206,7 @@ impl Model {
     }
     fn groups_as_bytes(&self) -> Bytes {
         let mut w = ByteWriter::new();
-        self.index.serialize_groups(&mut w, version_for(&self.index.groups));
+        self.index.serialize_groups(&mut w, oldest_version_for(&self.index.groups));
         w.into_data()
     }
 }
@@ -226,7 +226,7 @@ pub fn write(m: &mut Model, lie: &mut dyn FnMut(Part)) -> Bytes {
     m.settle();
     lie(Part::Index(&mut m.index));
     // few rounds are enough for us
-    let version = version_for(&m.index.groups);
+    let version = oldest_version_for(&m.index.groups);
     let mut h = Header { version, encrypted: !m.password.is_empty(), rounds: 3, ..Default::default() };
     let cipher = h.encrypted.then(|| Cipher::new(&m.password, &h.salt, h.rounds).unwrap());
     let mut file = vec![0; HEADER_SIZE];

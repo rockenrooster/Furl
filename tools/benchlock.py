@@ -67,6 +67,18 @@ def run(cmd, limit, memory_gb):
         return 124
 
 
+def run_alone(cmd, limit, memory_gb):
+    if os.path.exists(cmd[0]):
+        cmd[0] = os.path.abspath(cmd[0])  # Windows may be told not to search the current folder
+    mutex = k32.CreateMutexW(None, False, "Local\\FurlBenchLock")
+    k32.WaitForSingleObject(mutex, 0xFFFFFFFF)
+    normal_io_priority()
+    try:
+        return run(cmd, limit, memory_gb)
+    finally:
+        k32.ReleaseMutex(mutex)
+
+
 def main():
     cmd, limit, memory_gb = sys.argv[1:], 90.0, 24.0
     while cmd and cmd[0] != "--" and cmd[0] in ("--limit", "--memory"):
@@ -81,15 +93,7 @@ def main():
         raise SystemExit(__doc__)
     if not os.path.exists(cmd[0]) and any(c in cmd[0] for c in "/\\."):
         raise SystemExit(f"benchlock: {cmd[0]} not found")
-    if os.path.exists(cmd[0]):
-        cmd[0] = os.path.abspath(cmd[0])  # Windows may be told not to search the current folder
-    mutex = k32.CreateMutexW(None, False, "Local\\FurlBenchLock")
-    k32.WaitForSingleObject(mutex, 0xFFFFFFFF)
-    normal_io_priority()
-    try:
-        raise SystemExit(run(cmd, limit, memory_gb))
-    finally:
-        k32.ReleaseMutex(mutex)
+    raise SystemExit(run_alone(cmd, limit, memory_gb))
 
 
 if __name__ == "__main__":

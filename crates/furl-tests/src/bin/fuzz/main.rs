@@ -33,6 +33,7 @@ use std::{env, fs, path::PathBuf};
 
 use furl_engine::Level;
 use furl_engine::archive::io;
+use furl_engine::archive::program::{MARK, PLACE};
 use furl_engine::archive::read::KEEP_AT_MOST;
 use furl_engine::base::memory;
 use furl_tests::handmade::program;
@@ -151,8 +152,9 @@ fn behind_a_program(file: Vec<u8>, rng: &mut Rng) -> Vec<u8> {
     if !rng.one_in(6) {
         return file;
     }
-    let mut all = program(0x400 + rng.below(70_000), "");
-    note(format!("behind a program of {} bytes", all.len()));
+    let by = if rng.one_in(2) { MARK } else { "Furl unpacks itself, 0.9." };
+    let mut all = program(0x400 + rng.below(70_000), by);
+    note(format!("behind a program of {} bytes{}", all.len(), if by == MARK { "" } else { ", an old one" }));
     all.resize(all.len() + if rng.one_in(2) { 0 } else { rng.below(5000) }, 0);
     all.extend_from_slice(&file);
     all
@@ -270,6 +272,10 @@ fn main() {
     watch::limit_memory((o.memory + 5000) << 20);
     watch::start_watching();
     println!("seed {}", o.seed);
+    // archives of older versions that unpack themselves get this one when they are changed
+    let module = o.folder.join("Furl.sfx");
+    fs::write(literal(&module), program(20_000, MARK)).unwrap();
+    *PLACE.lock().unwrap() = Some(module);
     let stage = |name: &str, share: f64, run: &dyn Fn(f64)| {
         if o.only.is_empty() || o.only == name {
             run(if o.only.is_empty() { o.seconds * share } else { o.seconds });

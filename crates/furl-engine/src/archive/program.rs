@@ -17,7 +17,8 @@ use crate::base::heap::{self, Roomy};
 use crate::base::{Fault, Res};
 use crate::{Errc, Error};
 
-/// Every copy of `Furl.sfx` has this inside. It has to understand what this version writes.
+/// Every copy of `Furl.sfx` has this inside. It has to understand what this version of Furl writes, so an archive that is changed gets
+/// the program of this version, unless it has that already.
 pub const MARK: &str = concat!("Furl unpacks itself, ", env!("CARGO_PKG_VERSION"), ".");
 const MODULE: &str = "Furl.sfx";
 const LARGEST_MODULE: u64 = 64 << 20;
@@ -158,13 +159,18 @@ pub fn new_front(settings: &Settings) -> Res<Vec<u8>> {
     front.add_all(&settings.pack());
     Ok(front)
 }
-/// What an archive that is changed has in front of it, which stays. A signature of the whole file does not: it would be wrong.
+/// What an archive that is changed has in front of it. The program of this version of Furl stays, others could not read what the archive
+/// becomes. A signature of the whole file does not stay: it would be wrong.
 pub fn old_front(file: &File, start: u64) -> Res<Vec<u8>> {
     let mut front = heap::filled(0u8, start as usize);
-    let header = sections(file)?.map_or(0, |(header, _)| header as usize);
-    if file.read_at(0, &mut front)? != front.len() {
+    let (header, program) = sections(file)?.unwrap_or((0, start));
+    if file.read_at(0, &mut front)? != front.len() || program > start {
         return Err(Fault::Damaged);
     }
+    if !front.windows(MARK.len()).any(|w| w == MARK.as_bytes()) {
+        return new_front(&Settings::unpack(&front[program as usize..]));
+    }
+    let header = header as usize;
     let optional = header + 24;
     if front.len() >= optional + 2 {
         let directories = if u16_at(&front, optional) == 0x20b { 112 } else { 96 };
@@ -258,6 +264,7 @@ mod tests {
     #[test]
     fn a_signature_of_the_whole_file_goes() {
         let mut p = program(2048, &[(1024, 1024)]);
+        p[1100..1100 + MARK.len()].copy_from_slice(MARK.as_bytes());
         let at = 152 + 112 + 32;
         for (place, stays) in [(5000u32, false), (1500, true)] {
             p[at..at + 4].copy_from_slice(&place.to_le_bytes());

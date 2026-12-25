@@ -32,7 +32,7 @@ both when packing and when unpacking.
 
 | At | Size | |
 |---:|---:|---|
-| 0 | 8 | signature `46 55 52 4C 1A 0D 0A`, format version `01` to `03` |
+| 0 | 8 | signature `46 55 52 4C 1A 0D 0A`, format version `01` to `04` |
 | 8 | 4 | flags: 1 = encrypted |
 | 12 | 4 | rounds of the password function |
 | 16 | 8 | position of the index |
@@ -44,11 +44,15 @@ both when packing and when unpacking.
 
 A new archive is written to a temporary file and renamed when it is complete, so there is never a half-written one.
 
-**Versions.** An archive has the first version that can say all there is to say. Version 2 (Furl 1.3) is needed as soon as a
-group copies something from another one, which takes more than one group, so more than 256 MB of files. It lists copies in
-another order, allows larger groups, and packs long metadata in parts. Version 3 (Furl 1.4) is needed as soon as something that
-was packed in a file has been opened, see "Streams that are made again". Everything else is the same. Older versions of Furl say
-that such an archive was made by a newer one.
+**Versions.** Furl reads all versions and writes the latest one, 4, since 1.5. Older versions of Furl say that such an archive was made by
+a newer one. Up to 1.4 an archive had the first version that could say all there was to say: version 2 (Furl 1.3) as soon as a
+group copied something from another one, which takes more than one group, so more than 256 MB of files; it lists copies in
+another order, allows larger groups, and packs long metadata in parts. Version 3 (Furl 1.4) as soon as something that
+was packed in a file had been opened, see "Streams that are made again". Everything else is the same in these three.
+
+Version 4 has all that version 3 has, and in front of the position of its payload every group has a byte that says for which *vintage* of the codecs
+its blocks were made: 0 for those of Furl up to 1.4, 1 for the current ones. Groups of an older archive stay as they are when it is changed, so
+both can stand next to each other.
 
 Checksums are 64 bits, not cryptographic (`base/hash.rs`); of those of the blocks the index keeps the lower 32. They cover
 stored bytes, so damage is noticed before anything is decoded. Files have a second checksum over their contents: hashes of
