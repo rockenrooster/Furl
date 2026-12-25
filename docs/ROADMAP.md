@@ -16,13 +16,13 @@ new ones. Pushing and releasing is left to the owner.
 | | | state |
 |---|---|---|
 | 0 | Version 4 of the format as common ground, archives of released versions as tests, `tools/suite.py` | done |
-| 1 | A faster and more accurate test loop | under way |
-| 2 | Gaps in the packer at `-3`: lists of GUIDs and hashes, shorter trials | open |
-| 3 | `-2` towards the goal: py, packages, py.tar, media.tar, bigfolder | open |
-| 4 | New kinds of data: JPEG, sound with 24 bits and floats, lines of PNG, then tuning of the models | open |
-| 5 | Snapshots: many versions of a folder in one archive | open |
+| 1 | A faster and more accurate test loop | done, but for the reference results of 7-Zip and zstd on the new sets (need a quiet PC) |
+| 2 | Gaps in the packer at `-3`: lists of GUIDs and hashes, shorter trials | done |
+| 3 | `-2` towards the goal: py, packages, py.tar, media.tar, bigfolder | under way |
+| 4 | New kinds of data: JPEG, sound with 24 bits and floats, lines of PNG, then tuning of the models | under way, branch `new-kinds` |
+| 5 | Snapshots: many versions of a folder in one archive | under way, branch `snapshots` |
 | 6 | Drive images | open |
-| 7 | Vulkan as an experiment | open |
+| 7 | Vulkan as an experiment | under way, branch `packer-gaps` |
 | 8 | A release for Linux (added by the owner while the others were under way) | open |
 
 ## Decisions
@@ -33,3 +33,6 @@ new ones. Pushing and releasing is left to the owner.
 - **Self-extracting archives of older versions** get the program of this version when they are changed. The old one in front could not read what they become.
 - **The version is 1.5.0 from here on**, because `Furl.sfx` is told from older ones by that number.
 - **Linux: the command line tool and the engine first.** The app is made of Direct2D, DirectComposition and Explorer, none of which is there.
+- **Where the time of `-2` goes into files that are packed already** (task 3). Finding out what a packer did and doing it again takes 80 ns for every byte of content, on
+  one thread, and saves about a fifth of the packed bytes. So `-2` opens the streams with the least content for a packed byte first, up to 24 MB and a quarter of the files'
+  size, and none with more than 64 times as much. `-3` opens everything as before.

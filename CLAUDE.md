@@ -23,6 +23,7 @@ cargo test --profile quick       the same one after the other, a few minutes; in
 cargo test --profile quick -p furl-tests --test formats rar        a single one
 cargo clippy --workspace --all-targets        and again with --features furl-app/mock,furl-tests/fuzz, and with -p furl-app --features
                                  extractor; then cargo fmt --all
+python tools/fuzz.py             the stages of the fuzzer side by side, 40 seconds each
 cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|formats]
                                  hostile archives with valid checksums, and a system that fails: memory, system calls, single
                                  pages of mapped files; a failure prints the command that repeats it
@@ -47,7 +48,7 @@ tests seem to hang while the disk is busy.
 **After a change to a codec** `python tools/lab.py sizes --tests runs,lz2,...` shows within seconds what every set gains or loses, to the byte: it replays what the
 archiver has handed to each codec (recorded with `lab.py record`, once more whenever something before the codec has changed). `python tools/lab.py keep NAME` and
 `python tools/pairs.py OLD NEW` compare the speed of two builds, block by block in turns, to half a percent. `python tools/same.py A.exe B.exe` tells whether
-two builds make the same archives. The size-only profile (`cargo sizes`) is up to 6 % off in speed: never time with it.
+two builds make the same archives, `python tools/sizes.py NEW.exe OLD.exe` by how much whole archives of all sets differ, in a minute. The size-only profile (`cargo sizes`) is up to 6 % off in speed: never time with it.
 `bench/sets.json` lists the test data: `tune` for choosing, `check` only for confirming what was chosen. It lies in `S:\furl-test` (`FURL_DATA`), master copies in `corpora\`;
 `python tools/corpora.py check` tells whether it is what it was, `restore` brings it back.
 `cargo run --release -p furl-tests --bin bench -- files...` times every codec by itself. With a furl.exe built with `--features trace`,
@@ -95,7 +96,8 @@ mapped from a smaller size on, or half of the ways would never be seen.
 
 **Packed files** (`opened.rs`, `codec/replay`). `-2` and `-3` open streams of DEFLATE that lie in files (ZIP members, GZIP, PNG, programs with such data). Their contents and *notes* come into the group behind all its files, where they
 are found as copies or packed like anything else; the packed bytes become holes and are made again in the end (`Decoder::make_again`). `foresight.rs` does what the packer would have done (`MANNERS`: zlib, zlib-ng, .NET, ...), and the notes only say where that
-was wrong. `opened::find` follows the streams and decides, `Found::open` takes the notes. A group has two sizes then: `raw_size` is what belongs to files, `whole()` all it has in memory; `start` counts the first, `held` the second, and far copies
+was wrong. `opened::find` follows the streams and decides, `Found::open` takes the notes. `-2` only opens what is worth its time (`the_best_of`, `Thrift`; the limits
+are in `group::PATIENCE`): streams with the least content for a packed byte come first, their sizes come from headers, and contents go right behind the files. A group has two sizes then: `raw_size` is what belongs to files, `whole()` all it has in memory; `start` counts the first, `held` the second, and far copies
 count in `held`. For files of made-up packers in tests there are `Kind::Packed`, `Packer` and `Wrap`.
 
 **Unpacking** (`read.rs`, `decode.rs`): blocks are read when their turn comes. If a group lies inside one big file the
