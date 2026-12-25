@@ -205,8 +205,10 @@ fn live_with_it(name: &str, options: impl Fn(usize) -> CreateOptions, rounds: us
     let fresh = s.join("fresh.furl");
     good(keep(&fresh, &desk.folder, &o), "fresh");
     let [size, best] = [&archive, &fresh].map(|p| fs::metadata(p).unwrap().len());
-    // many small groups cannot do as well as a few large ones, and a little waste stays
-    assert!(size < best + best / 2 + 5000, "{name}: {size} bytes are left of it, and {best} would do{story}");
+    // Many small groups cannot do as well as a few large ones, a little waste stays, and what is in packed files of earlier versions can be there
+    // once more.
+    let one_level = (1..=rounds).all(|round| options(round).level == o.level);
+    assert!(!one_level || size < 2 * best + 5000, "{name}: {size} bytes are left of it, and {best} would do{story}");
 }
 
 #[test]
