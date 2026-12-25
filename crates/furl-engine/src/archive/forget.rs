@@ -284,8 +284,7 @@ impl Work<'_> {
         let old = &groups[i];
         // Contents stay behind the files as far as something is made of them or somebody copies from there. Notes follow.
         let mut all = live.wanted.clone();
-        let remakes: Vec<&Remake> =
-            heap::gather(old.remakes.iter().filter(|m| live.wanted.touches(m.to, m.end() - m.to)));
+        let remakes: Vec<&Remake> = heap::gather(old.remakes.iter().filter(|m| live.wanted.has_some_of(m)));
         remakes.iter().for_each(|m| all.add(m.from - m.window, m.window + m.content));
         let contents_end = all.iter().last().map_or(0, |s| s.offset + s.size).max(old.raw_size);
         let notes: u64 = remakes.iter().map(|m| m.notes_size).sum();
