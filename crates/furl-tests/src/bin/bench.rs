@@ -18,7 +18,7 @@ use furl_engine::base::pool::Pool;
 use furl_engine::codec::samples::{self, Shape};
 use furl_engine::codec::text::words::{self, Dictionary, WordCounter};
 use furl_engine::codec::text::{lzp, wide};
-use furl_engine::codec::{bwt, exe, lz, quick, runs};
+use furl_engine::codec::{Vintage, bwt, exe, lz, quick, runs};
 
 const MB: usize = 1 << 20;
 
@@ -150,16 +150,20 @@ struct Samples {
 }
 impl Codec for Samples {
     unsafe fn pack(&mut self, block: &[u8]) -> Option<usize> {
-        self.shape = samples::guess(block);
+        self.shape = samples::guess(block).all().next();
         let n = block.len();
         self.out.resize(samples::bound(n));
-        self.size = samples::encode(block.as_ptr(), n, self.shape.as_ref()?, self.out.mut_ptr(), &mut self.space);
+        let shape = self.shape.as_mut()?;
+        if !shape.settle(block) {
+            return None;
+        }
+        self.size = samples::encode(block.as_ptr(), n, shape, self.out.mut_ptr(), &mut self.space);
         (self.size < n).then_some(self.size)
     }
     fn unpack(&mut self, out: &mut Buffer<u8>) -> bool {
         let n = out.len();
         let Some(shape) = &self.shape else { return false };
-        unsafe { samples::decode(self.out.ptr(), self.size, out.mut_ptr(), n, shape, &mut self.space) }
+        unsafe { samples::decode(self.out.ptr(), self.size, out.mut_ptr(), n, shape, Vintage::Latest, &mut self.space) }
     }
 }
 

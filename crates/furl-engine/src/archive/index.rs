@@ -10,6 +10,7 @@ use crate::Level;
 use crate::base::Buffer;
 use crate::base::bytes::{ByteReader, ByteWriter};
 use crate::base::heap::{self, Roomy};
+pub use crate::codec::Vintage;
 use crate::codec::{bwt, jpeg, lz, quick, replay, samples};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -223,6 +224,12 @@ impl LiveMap {
     pub fn raw_at(&self, live: u64) -> u64 {
         self.segments.get(self.find(live)).map_or(0, |s| s.raw + (live - s.live))
     }
+    /// What is left in one piece at a raw position or, if that is a copy, behind it: where it begins, live and raw, and its size.
+    pub fn stretch_from(&self, raw: u64) -> Option<(u64, u64, u64)> {
+        let s = self.segments.get(self.segments.partition_point(|s| s.raw + s.size <= raw))?;
+        let skip = raw.saturating_sub(s.raw);
+        Some((s.live + skip, s.raw + skip, s.size - skip))
+    }
     /// Calls f(raw offset, size) for the parts of live [offset, offset + size), one after the other.
     pub fn each(&self, mut offset: u64, mut size: u64, mut f: impl FnMut(u64, u64)) {
         let mut i = self.find(offset);
@@ -348,20 +355,6 @@ pub struct Item {
 
 /// Last position in the stream.
 pub const MOST_RAW: u64 = 1 << 60;
-
-/// Now and then the codecs learn to expect something else of the data. What was made for older ones has to be read with these for
-/// ever, and an update keeps such groups as they are, next to new ones.
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-#[repr(u8)]
-pub enum Vintage {
-    /// Up to Furl 1.4.
-    First,
-    #[default]
-    Latest,
-}
-impl Vintage {
-    pub const ALL: [Vintage; 2] = [Vintage::First, Vintage::Latest];
-}
 
 // Versions of the format. Furl reads all of them and writes the latest one, whatever is in an archive: older versions of Furl
 // don't have to understand new archives.

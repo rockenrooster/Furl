@@ -25,8 +25,9 @@ cargo test --profile quick       the same one after the other, a few minutes; in
 cargo test --profile quick -p furl-tests --test formats rar        a single one
 cargo clippy --workspace --all-targets        and again with --features furl-app/mock,furl-tests/fuzz, and with -p furl-app --features
                                  extractor; then cargo fmt --all
-python tools/fuzz.py             the stages of the fuzzer side by side, 40 seconds each
-cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|versions|images|formats]
+python tools/fuzz.py             the stages of the fuzzer side by side, 40 seconds each; --guard: behind every block of memory is a page that nobody may touch,
+                                 and what was given back is gone (`base/guard.rs`): finds who reads or writes in the wrong place
+cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|versions|images|formats] [--guard]
                                  hostile archives with valid checksums, and a system that fails: memory, system calls, single
                                  pages of mapped files; a failure prints the command that repeats it
 cargo run --profile quick -p furl-app --features mock [-- --selftest [--only NAME] | -- --shot SCENE|all OUT]
@@ -59,7 +60,7 @@ tests seem to hang while the disk is busy.
 **After a change to a codec** `python tools/lab.py sizes --tests runs,lz2,...` shows within seconds what every set gains or loses, to the byte: it replays what the
 archiver has handed to each codec (recorded with `lab.py record`, once more whenever something before the codec has changed). `python tools/lab.py keep NAME` and
 `python tools/pairs.py OLD NEW` compare the speed of two builds, block by block in turns, to half a percent. `python tools/same.py A.exe B.exe` tells whether
-two builds make the same archives, `python tools/sizes.py NEW.exe OLD.exe` by how much whole archives of all sets differ, in a minute. The size-only profile (`cargo sizes`) is up to 6 % off in speed: never time with it.
+two builds make the same archives, `python tools/sizes.py NEW.exe OLD.exe` by how much whole archives of all sets differ, and whether each can be unpacked, in a few minutes. The size-only profile (`cargo sizes`) is up to 6 % off in speed: never time with it.
 `bench/sets.json` lists the test data: `tune` for choosing, `check` only for confirming what was chosen. It lies in `S:\furl-test` (`FURL_DATA`), master copies in `corpora\`;
 `python tools/corpora.py check` tells whether it is what it was, `restore` brings it back.
 `cargo run --release -p furl-tests --bin bench -- files...` times every codec by itself. With a furl.exe built with `--features trace`,
@@ -122,6 +123,10 @@ count in `held`. For files of made-up packers in tests there are `Kind::Packed`,
 **Photographs** (`photos.rs`, `codec/jpeg`). `-3` looks for JPEG pictures, also inside of other files, and undoes their Huffman code. `jpeg::find` cuts a scan into parts of some rows that can be made again by themselves; each is a
 piece of the lane for photos. `jpeg::encode` makes every part again while it codes it and compares: a block that does not come out the same is stored as it is. `bits.rs` reads and writes the code, `head.rs` has the tables, `scans.rs` pictures that come in several scans
 (progressive ones), `model.rs` the kernel. Pictures for tests come from `furl_tests::Camera`.
+
+**Sound** (`sounds.rs`, `codec/samples`). What the head of a WAV or AIFF file says about its samples is taken as it is (`sounds::find`; `-3` looks everywhere, `-2` at the beginning of files and of what TAR files have inside), and `-2` does
+not even try anything else for them. All other data is looked at by `guess.rs`. Samples of three and four bytes and floats become numbers of 24 bits with some noise below (`wide.rs`); `Shape::settle` finds out how, and has to see all that is coded
+with a shape. `learn.rs` works out by least squares what foretells a sound best. Pieces end where big files do, also those inside of TAR files (`tar.rs`, `Border`), and at `-2` no sample of one large file decides about another.
 
 **Unpacking** (`read.rs`, `decode.rs`): blocks are read when their turn comes. If a group lies inside one big file the
 results go straight into a mapping of it; one thread touches its pages ahead of the others, and finished parts are let go of while
@@ -192,6 +197,11 @@ works for everybody who uses the PC. All it wants to have done in Explorer or to
   (`index.rs`) alone. Once a released version has made archives with that one, it takes another.
 - Notes only make sense together with exactly the guesses of `foresight.rs`: never change what a manner in `MANNERS` does, nor their order. `frozen_notes` finds out. New ones come at the end. Nobody copies from bytes that are made again, not even other groups (`Batch::sort_out`, `Index::parse`), as they come into being last.
 - A photo is taken only if it can be written in one way: what `Reading` and `BitReader` accept has to be what `Writing` and `BitWriter` make of it. Whoever teaches one of them something teaches the other.
+- `codec/samples/learn.rs` adds up and solves in a fixed order. To add the same numbers in another one gives other weights, and nothing that was packed before can be read any more. `frozen_samples` finds out. Whoever changes any of the constants there needs a new `Vintage`
+  once a version with them is released.
+- No lane sees a photo, and photos see nothing outside of them. Whatever one of them has in common with other data has to be a copy (`photos::leave_to_copies`), or it is stored twice.
+- A copy of something else spoils a file, and nothing but its checksum tells, when it is unpacked. Whoever turns anything into copies that `RepeatFinder::find` has not taken itself compares it first (`RawBytes::check`).
+- What crashes only under `cdb` on this PC is no mistake of Furl: it mixes up AVX registers of new threads (docs/RESEARCH.md, "Looking for mistakes"). Look for it without a debugger, with `--guard`.
 - What goes to a lane of its own from the middle of other data leaves a gap of a multiple of 16 bytes (`Part::more`), so that the numbers behind it stay in step with those before.
 - A file that has lost a part must never pass for complete. `Source::is_complete` compares what has been read of it with what should have been, at every
   part and in the end, and ends the job if there is no known reason. Whoever brings contents into a group in a new way has to count them there.

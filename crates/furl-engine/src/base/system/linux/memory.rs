@@ -37,6 +37,15 @@ pub fn reserve(bytes: usize) -> *mut u8 {
 pub unsafe fn commit(at: *mut u8, bytes: usize) -> bool {
     mprotect(at.cast::<c_void>(), bytes, PROT_READ | PROT_WRITE) == 0
 }
+/// Takes the memory away again and leaves the address space reserved.
+///
+/// # Safety
+/// `commit()` has put it there, and nobody uses it any more.
+#[cfg(feature = "testing")]
+pub unsafe fn withdraw(at: *mut u8, bytes: usize) {
+    let way = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | libc::MAP_FIXED;
+    mmap(at.cast::<c_void>(), bytes, PROT_NONE, way, -1, 0);
+}
 /// # Safety
 /// It lies in a block or in what `reserve()` has given, and nobody uses it any more.
 pub unsafe fn give_back(at: *mut u8, bytes: usize) {

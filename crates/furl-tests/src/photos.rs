@@ -407,9 +407,30 @@ impl<'a> Writer<'a> {
     }
 }
 
-/// A file of any kind. Some have something behind the end, or are cut off.
+/// Some programs save a small preview with a photo, and even the same one twice, each time behind the same words.
+pub fn with_previews(file: &[u8], words: &[u8], preview: &[u8]) -> Vec<u8> {
+    let mut out = file[..2].to_vec();
+    for more in [1500, 0] {
+        out.extend([0xff, 0xed]);
+        out.extend(((2 + words.len() + preview.len() + more) as u16).to_be_bytes());
+        out.extend_from_slice(words);
+        out.extend_from_slice(preview);
+        out.extend((0..more).map(|i| (i * i >> 3) as u8 & 0x7f));
+    }
+    out.extend_from_slice(&file[2..]);
+    out
+}
+
+/// A file of any kind. Some have previews, or something behind the end, or are cut off.
 pub fn photo(rng: &mut Rng) -> Vec<u8> {
     let mut file = Camera::any(rng).shoot(rng);
+    if file.starts_with(&[0xff, 0xd8]) && rng.one_in(5) {
+        let words: Vec<u8> = (0..rng.below(800) as u32).map(|i| (i.wrapping_mul(0x9E37_79B1) >> 24) as u8).collect();
+        let preview = Camera { width: 64 + 8 * rng.below(12), height: 80, restart: 0, ..Camera::any(rng) }.shoot(rng);
+        if preview.len() < 40_000 {
+            file = with_previews(&file, &words, &preview);
+        }
+    }
     match rng.below(8) {
         0 => file.truncate(rng.below(file.len())),
         1 => (0..rng.below(100)).for_each(|_| file.push(rng.number() as u8)),

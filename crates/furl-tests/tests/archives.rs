@@ -348,6 +348,71 @@ fn lists_of_keys() {
         }
     }
 }
+/// The models of photos see nothing of what lies outside, and no other lane sees a photo. What a picture has in common with another one
+/// must not be stored twice for that.
+#[test]
+fn variants_of_a_photo() {
+    let _alone = alone();
+    let (s, mut c) = (Scratch::new("variants"), Content::new("variants"));
+    let (folder, archive) = (s.join("in"), s.join("a.furl"));
+    // the smaller ones are the upper part of the first one
+    let picture = |height| {
+        let shape = vec![(1, 1)];
+        let camera = Camera {
+            width: 640,
+            height,
+            shape,
+            detail: 40,
+            restart: 0,
+            progressive: false,
+            together: true,
+            usual: true,
+            ones: true,
+        };
+        camera.shoot(&mut Rng::from(5))
+    };
+    let [first, second, third] = [900, 700, 500].map(picture);
+    let middle = &second[second.len() / 2..][..2000];
+    assert!(first.windows(2000).any(|x| x == middle), "they have nothing in common");
+    save(folder.join("a.jpg"), &first);
+    save(folder.join("other.jpg"), photo(&mut c.rng));
+    let before = good(pack(&archive, &folder, &Maximum.options()), "one of them").bytes_packed as usize;
+    save(folder.join("b.jpg"), &second);
+    save(folder.join("c.jpg"), &third);
+    let all = good(pack(&archive, &folder, &Maximum.options()), "all of them").bytes_packed as usize;
+    let (more, size) = (all.saturating_sub(before), second.len() + third.len());
+    assert!(more < size / 20, "{size} bytes that are there already take {more}");
+    for way in WAYS {
+        round_trip(&s, &folder, &way.options(), &format!("{way:?}"));
+    }
+}
+/// Two previews in every file, each behind the same words, which all files have. The second one repeats the words of another file and the preview of its own,
+/// and what is copied has to come from the right one.
+#[test]
+fn photos_with_previews() {
+    let _alone = alone();
+    let (s, mut c) = (Scratch::new("previews"), Content::new("previews"));
+    let folder = s.join("in");
+    let words = c.make(Kind::Random, 526);
+    for i in 0..6 {
+        let camera = Camera {
+            width: 160,
+            height: 120,
+            shape: vec![(1, 1)],
+            detail: 30,
+            restart: 0,
+            progressive: false,
+            together: true,
+            usual: true,
+            ones: true,
+        };
+        let (preview, large) = (camera.shoot(&mut c.rng), Camera::any(&mut c.rng).shoot(&mut c.rng));
+        save(folder.join(format!("{i}.jpg")), with_previews(&large, &words, &preview));
+    }
+    for way in WAYS {
+        round_trip(&s, &folder, &way.options(), &format!("{way:?}"));
+    }
+}
 /// If the first files of a group have too much content, it takes fewer of them. Files below a megabyte are never cut, so half of
 /// these two is both of them once more.
 #[test]

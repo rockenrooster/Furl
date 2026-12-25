@@ -33,7 +33,7 @@ use furl_engine::archive::pieces::{lanes_for, part_begin, samples_payload};
 use furl_engine::base::Buffer;
 use furl_engine::base::pool::{Pool, Priority};
 use furl_engine::codec::samples::{self, Shape};
-use furl_engine::codec::{bwt, lz, quick, runs};
+use furl_engine::codec::{Vintage, bwt, lz, quick, runs};
 use furl_tests::system::stay_on;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -92,13 +92,14 @@ impl Record {
             }
             Test::Samples => {
                 r.blocks = whole(n(0));
-                let shape = |s: &[u32]| Shape {
-                    width: s[0] as u8,
-                    big: s[1] != 0,
-                    negative: s[2] != 0,
-                    channels: s[3] as u8,
-                    row: s[4],
-                    skip: s[5],
+                let shape = |s: &[u32]| {
+                    let (width, float) = (s[0] as u8, s[0] >> 8 != 0);
+                    let (big, negative, channels) = (s[1] != 0, s[2] != 0, s[3] as u8);
+                    let (row, skip) = (s[4], s[5]);
+                    let mut shape = Shape { width, float, big, negative, channels, row, skip, ..Default::default() };
+                    // the rest shows in the numbers themselves
+                    shape.settle(bytes);
+                    shape
                 };
                 r.shapes = numbers[1..].chunks(6).map(shape).collect();
             }
@@ -331,7 +332,11 @@ fn pick(a: &Args) {
                     Test::Samples => {
                         let s = &r.shapes[0];
                         let flags = [u32::from(s.big), u32::from(s.negative), s.channels.into()];
-                        [size, s.width.into()].into_iter().chain(flags).chain([s.row, s.skip]).collect()
+                        [size, u32::from(s.width) | u32::from(s.float) << 8]
+                            .into_iter()
+                            .chain(flags)
+                            .chain([s.row, s.skip])
+                            .collect()
                     }
                 };
                 let head = [numbers.len() as u32, n].into_iter().chain(numbers);
@@ -436,7 +441,7 @@ fn unpack(r: &Record, input: &Buffer<u8>, starts: &[u32], to: &mut Buffer<u8>, s
                 lz::decode(from, size, to, n, 0, &mut s.copies, &mut false, &mut s.lz)
             }
             Test::Quick => quick::decode(from, size, to, n, &mut s.quick),
-            Test::Samples => samples::decode(from, size, to, n, &r.shapes[0], &mut s.samples),
+            Test::Samples => samples::decode(from, size, to, n, &r.shapes[0], Vintage::Latest, &mut s.samples),
         }
     }
 }

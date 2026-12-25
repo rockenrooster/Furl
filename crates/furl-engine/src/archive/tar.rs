@@ -1,6 +1,9 @@
 //! A look at what lies in a TAR file. Its members stand one behind the other, each behind a header with its name and size, so to go through all
 //! of them takes hardly more than to turn some pages.
+use core::ops::Range;
+
 use crate::base::bytes::ByteReader;
+use crate::base::heap::Roomy;
 
 const BLOCK: usize = 512;
 /// Whoever has more members than this is not asked: that would take longer than anything else does.
@@ -40,17 +43,17 @@ fn long_name(kind: u8, data: &[u8]) -> Option<&[u8]> {
     None
 }
 
-/// Whether there is a member with such a name. None if this is no TAR file, or if it is not certain.
-pub fn has_member(file: &[u8], is_one: impl Fn(&str) -> bool) -> Option<bool> {
-    let is_named = |name: &[u8]| is_one(&String::from_utf8_lossy(name));
-    let mut at = 0usize;
-    for _ in 0..MOST {
-        let Some(head) = file.get(at..at.checked_add(BLOCK)?) else {
-            return if at == 0 { None } else { Some(false) }; // the rest of it is in another group
-        };
-        if head.iter().all(|b| *b == 0) {
-            return if at == 0 { None } else { Some(false) };
-        }
+struct Member<'a> {
+    kind: u8,
+    /// As far as it stands in the header.
+    name: &'a [u8],
+    data: Range<usize>,
+}
+impl<'a> Member<'a> {
+    /// Reads the header that is there. None if this is no TAR file, and nothing in it at the end, or if the rest of it is in another group.
+    fn at(file: &'a [u8], at: usize) -> Option<Option<Self>> {
+        let there = file.get(at..at.checked_add(BLOCK)?).filter(|head| head.iter().any(|b| *b != 0));
+        let Some(head) = there else { return if at == 0 { None } else { Some(None) } };
         let mut r = ByteReader::new(head);
         let (name, _, size) = (text(r.bytes(100)), r.bytes(24), number(r.bytes(12))?);
         let (_, sum, kind) = (r.bytes(12), number(r.bytes(8))?, r.byte());
@@ -61,34 +64,66 @@ pub fn has_member(file: &[u8], is_one: impl Fn(&str) -> bool) -> Option<bool> {
         }
         let begin = at + BLOCK;
         let end = begin.checked_add(usize::try_from(size).ok()?)?;
-        let is_there = match kind {
-            b'L' | b'x' => file.get(begin..end).and_then(|data| long_name(kind, data)).is_some_and(is_named),
-            _ => size != 0 && is_named(name),
+        Some(Some(Self { kind, name, data: begin..end }))
+    }
+    /// Where the next one begins.
+    const fn next(&self) -> Option<usize> {
+        self.data.end.checked_next_multiple_of(BLOCK)
+    }
+}
+
+/// Whether there is a member with such a name. None if this is no TAR file, or if it is not certain.
+pub fn has_member(file: &[u8], is_one: impl Fn(&str) -> bool) -> Option<bool> {
+    let is_named = |name: &[u8]| is_one(&String::from_utf8_lossy(name));
+    let mut at = 0;
+    for _ in 0..MOST {
+        let Some(m) = Member::at(file, at)? else { return Some(false) };
+        let is_there = match m.kind {
+            b'L' | b'x' => file.get(m.data.clone()).and_then(|data| long_name(m.kind, data)).is_some_and(is_named),
+            _ => !m.data.is_empty() && is_named(m.name),
         };
         if is_there {
             return Some(true);
         }
-        at = end.checked_next_multiple_of(BLOCK)?;
+        at = m.next()?;
     }
     None
+}
+
+/// Where the data of all members lies that have so many bytes or more, as far as they are there. Nobody waits for that if most members are small.
+pub fn large_members(file: &[u8], least: usize) -> Vec<Range<usize>> {
+    const A_FEW: usize = 64;
+    const SMALL: usize = 64 << 10;
+    let (mut out, mut at, mut count) = (Vec::new(), 0, 0);
+    while count < A_FEW || at / count >= SMALL {
+        let Some(m) = Member::at(file, at).flatten() else { break };
+        if m.data.len() >= least && m.data.start < file.len() {
+            out.add(m.data.start..m.data.end.min(file.len()));
+        }
+        let Some(next) = m.next() else { break };
+        (at, count) = (next, count + 1);
+    }
+    out
+}
+
+/// Makes one.
+#[cfg(test)]
+pub fn member(name: &str, kind: u8, data: &[u8]) -> Vec<u8> {
+    let mut head = vec![0u8; BLOCK];
+    head[..name.len()].copy_from_slice(name.as_bytes());
+    head[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+    head[148..156].fill(b' ');
+    head[156] = kind;
+    let sum: u32 = head.iter().map(|b| u32::from(*b)).sum();
+    head[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    head.extend(data);
+    head.resize(head.len().next_multiple_of(BLOCK), 0);
+    head
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn member(name: &str, kind: u8, data: &[u8]) -> Vec<u8> {
-        let mut head = vec![0u8; BLOCK];
-        head[..name.len()].copy_from_slice(name.as_bytes());
-        head[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
-        head[148..156].fill(b' ');
-        head[156] = kind;
-        let sum: u32 = head.iter().map(|b| u32::from(*b)).sum();
-        head[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
-        head.extend(data);
-        head.resize(head.len().next_multiple_of(BLOCK), 0);
-        head
-    }
 
     #[test]
     fn members() {
@@ -114,6 +149,17 @@ mod tests {
         large[124..136].copy_from_slice(&[0x80, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
         assert_eq!(number(&large[124..136]), Some(1 << 32));
         assert_eq!([number(&[0x80; 8]), number(&[0xff; 12]), number(b"0000017\0")], [None, None, Some(15)]);
+        // large ones, the last of them cut off
+        let some = [&plain[..], &member("f", b'0', &[2; 5000]), &member("g", b'0', &[3; 9000])].concat();
+        let begin = plain.len() + BLOCK;
+        assert_eq!(
+            large_members(&some, 1000),
+            [begin - 2 * BLOCK - 512..begin - 2 * BLOCK + 488, begin..begin + 5000, begin + 5632..begin + 14_632]
+        );
+        assert_eq!(large_members(&some[..begin + 7000], 5000), [begin..begin + 5000, begin + 5632..begin + 7000]);
+        // many small ones before it
+        let many = [member("s", b'0', &[1; 100]).repeat(100), member("f", b'0', &[2; 5000])].concat();
+        assert_eq!(large_members(&many, 1000), []);
         // what is something else
         let mut damaged = plain.clone();
         damaged[BLOCK * 2 + 3] ^= 1;

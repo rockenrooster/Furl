@@ -9,12 +9,12 @@ use furl_engine::codec::exe::{self, Region};
 use furl_engine::codec::jpeg::{self, Decoder, Piece};
 use furl_engine::codec::quick::odd::odd_block;
 use furl_engine::codec::replay::{self, foresight::MANNERS};
-use furl_engine::codec::samples::{self, Shape};
+use furl_engine::codec::samples;
 use furl_engine::codec::text::lzp;
 use furl_engine::codec::text::wide::{narrow, narrow_bound, widen};
 use furl_engine::codec::text::words::{self, Dictionary, WordCounter};
-use furl_engine::codec::{bwt, lz, quick, runs};
-use furl_tests::{Content, Kind, Packer, Rng, photo};
+use furl_engine::codec::{Vintage, bwt, lz, quick, runs};
+use furl_tests::{Content, Kind, Packer, Rng, any_shape, photo};
 
 use crate::damage::{below, odd_number, spoil_bytes};
 use crate::model::{Bytes, odd_sequences, with_slack, write_sequences};
@@ -420,15 +420,11 @@ impl Codecs {
             let kind = *rng.pick(&[Kind::Sound, Kind::Picture]);
             self.content.make(kind, size)
         };
-        let rows = if rng.one_in(4) { samples::MAX_ROW - 31 } else { 1000 } as usize;
-        let mut shape = Shape {
-            width: 1 + rng.below(2) as u8,
-            big: rng.one_in(2),
-            negative: rng.one_in(2),
-            channels: 1 + rng.below(samples::MAX_CHANNELS) as u8,
-            row: if rng.one_in(2) { 0 } else { samples::MIN_ROW + rng.below(rows) as u32 },
-            skip: rng.below(64) as u32,
-        };
+        let mut shape = any_shape(rng);
+        if !shape.settle(&data) {
+            // no floats
+            (shape.float, shape.width, shape.scale, shape.rest) = (false, 1 + rng.below(2) as u8, 0, false);
+        }
         let mut space = samples::Workspace::default();
         let mut out = Buffer::<u8>::with_size(samples::bound(size));
         let coded_size = samples::encode(data.as_ptr(), size, &shape, out.mut_ptr(), &mut space);
@@ -442,6 +438,10 @@ impl Codecs {
             shape.row = odd_number(shape.row.into(), rng) as u32;
             shape.channels = rng.below(12) as u8;
             shape.skip = rng.below(80) as u32;
+            if rng.one_in(2) {
+                (shape.width, shape.scale, shape.rest) = (rng.below(6) as u8, rng.number() as i8, rng.one_in(2));
+                shape.gain = if rng.one_in(2) { rng.number() } else { (0.1f64 / 30_000.0).to_bits() };
+            }
             note("another shape");
             spoiled |= shape != old;
         }
@@ -452,7 +452,7 @@ impl Codecs {
         }
         let to = self.target.place(n, rng);
         let from = self.source.with_slack(&coded, rng);
-        let ok = samples::decode(from, coded.len(), to, n, &shape, &mut space);
+        let ok = samples::decode(from, coded.len(), to, n, &shape, Vintage::Latest, &mut space);
         judge("samples", ok, spoiled, bytes(to, n), &data);
     }
 

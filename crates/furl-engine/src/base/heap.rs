@@ -12,9 +12,13 @@ use core::cell::Cell;
 use core::hash::{BuildHasher, Hash};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
-use std::alloc::{GlobalAlloc, Layout, System};
+#[cfg(not(feature = "testing"))]
+use std::alloc::System as Below;
+use std::alloc::{GlobalAlloc, Layout};
 use std::collections::{HashMap, HashSet, VecDeque};
 
+#[cfg(feature = "testing")]
+use super::guard::Guarded as Below;
 use super::memory::{self, no_memory};
 use super::{Fault, Res, likely, system};
 
@@ -88,16 +92,16 @@ fn use_reserve(ask: &dyn Fn() -> *mut u8) -> *mut u8 {
 
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        get(l.size(), || unsafe { System.alloc(l) })
+        get(l.size(), || unsafe { Below.alloc(l) })
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        get(l.size(), || unsafe { System.alloc_zeroed(l) })
+        get(l.size(), || unsafe { Below.alloc_zeroed(l) })
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
-        get(size, || unsafe { System.realloc(p, l, size) })
+        get(size, || unsafe { Below.realloc(p, l, size) })
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        unsafe { System.dealloc(p, l) }
+        unsafe { Below.dealloc(p, l) }
     }
 }
 

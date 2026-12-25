@@ -31,6 +31,7 @@ pub mod program;
 pub mod progress;
 pub mod read;
 pub mod repeats;
+pub mod sounds;
 pub mod tar;
 pub mod thorough;
 pub mod versions;

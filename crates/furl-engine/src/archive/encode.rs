@@ -1,17 +1,26 @@
 //! How a group is packed: what repeats itself is taken out first, then one of the two ways takes over.
+use core::ops::Range;
+
 use super::classify::Survey;
 use super::direct::encode_directly;
 use super::group::{BlockSink, FilePart, Job, PATIENCE, RawGroup, Repeats};
 use super::index::{Group, LiveMap, Repeat};
 use super::photos;
-use super::pieces::{Pieces, Sequence, Slot, choose_words, least_count};
+use super::pieces::{Border, Pieces, Sequence, Slot, choose_words, least_count};
 use super::repeats::{Reach, RepeatFinder, Ways};
+use super::sounds;
+use super::tar;
 use super::thorough::{encode_thoroughly, store_all};
 use crate::Level;
 use crate::base::aside::Aside;
 use crate::base::heap::{self, Roomy};
 use crate::base::{Res, trace};
 use crate::codec::text::words::Dictionary;
+
+/// Files of this size and more have pieces of their own ...
+const BIG: u64 = 256 << 10;
+/// ... and in these no sample of others decides about them.
+const LARGE: u64 = 1 << 20;
 
 /// `survey` must have looked at everything, and so must `repeats` unless there is none, which leaves repeats in. `far`: what
 /// earlier groups have already, sorted by target. The result lacks the positions in the stream and in the archive file.
@@ -70,6 +79,7 @@ pub fn encode_group(
             None => Repeats::default(),
         };
         if !photos.is_empty() {
+            photos::leave_to_copies(raw, &mut photos, &mut found, files);
             photos::keep_whole(&mut found.taken, &photos);
         }
         if !closed.is_empty() {
@@ -82,7 +92,27 @@ pub fn encode_group(
         let live = LiveMap::new(&copies, size);
         // some are copies of others, and what earlier groups have can end anywhere
         photos.retain(|x| live.in_one_piece(live.live_at(x.at), x.size) == Some(x.at));
-        let pieces = Pieces { raw, files, live, job, sequence: &sequence, left: &found.left, photos: &photos };
+        // files in others as well: their neighbours are hardly ever like them
+        let mut members: Vec<Range<u64>> = Vec::new();
+        if level != Level::Store {
+            for f in files.iter().filter(|f| f.size >= 2 * BIG) {
+                let own = tar::large_members(unsafe { raw.part(f.offset as usize, f.size as usize) }, sounds::LEAST);
+                members.add_each(own.into_iter().map(|m| f.offset + m.start as u64..f.offset + m.end as u64));
+            }
+        }
+        let whole = files.iter().map(|f| f.offset..f.offset + f.size).chain(members.iter().cloned());
+        let ends = whole.filter(|x| x.end - x.start >= BIG).flat_map(|x| {
+            let is_large = x.end - x.start >= LARGE;
+            [x.start, x.end].map(|at| Border { at, is_large })
+        });
+        let mut borders: Vec<Border> = heap::gather(ends);
+        borders.sort_unstable();
+        let sounds = match level {
+            Level::Store => Vec::new(),
+            _ => sounds::find(raw, files, &members, &live, from.thorough, &job)?,
+        };
+        let (left, photos, sounds, borders) = (&found.left[..], &photos[..], &sounds[..], &borders[..]);
+        let pieces = Pieces { raw, files, live, job, sequence: &sequence, left, photos, sounds, borders };
         if level == Level::Store {
             store_all(&pieces, from.scratch, owner)?;
         } else if from.thorough {
