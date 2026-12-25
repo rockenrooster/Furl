@@ -113,7 +113,9 @@ mod on {
         let Some(path) = std::env::var_os("FURL_TRACE") else { return };
         with_log(|log| {
             let ms = |t: Instant| t.duration_since(log.zero).as_secs_f64() * 1e3;
-            let per_ms = (unsafe { _rdtsc() } - log.zero_cycles) as f64 / ms(Instant::now());
+            let elapsed = ms(Instant::now());
+            let cycles = unsafe { _rdtsc() }.saturating_sub(log.zero_cycles) as f64;
+            let per_ms = if elapsed > 0.0 { cycles / elapsed } else { 1.0 };
             let mut out = String::new();
             for e in &log.events {
                 let _ = writeln!(

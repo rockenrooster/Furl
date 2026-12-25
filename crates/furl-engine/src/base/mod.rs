@@ -139,13 +139,32 @@ impl<T: Plain> Buffer<T> {
         b
     }
     const fn bytes_for(n: usize) -> usize {
-        n * size_of::<T>() + SLACK
+        let size = size_of::<T>();
+        if size != 0 {
+            let max_n = (isize::MAX as usize) / size;
+            assert!(n <= max_n, "buffer size overflow");
+        }
+        let Some(bytes) = n.checked_mul(size) else { panic!("buffer size overflow") };
+        let Some(total) = bytes.checked_add(SLACK) else { panic!("buffer size overflow") };
+        total
+    }
+    fn checked_bytes_for(n: usize) -> usize {
+        let size = size_of::<T>();
+        let max_n = if size == 0 { isize::MAX as usize } else { (isize::MAX as usize) / size };
+        if n > max_n {
+            memory::no_memory();
+        }
+        match n.checked_mul(size).and_then(|b| b.checked_add(SLACK)) {
+            Some(total) => total,
+            None => memory::no_memory(),
+        }
     }
     /// Contents are lost when it has to grow.
     pub fn resize(&mut self, n: usize) {
         if n > self.capacity {
+            let bytes = Self::checked_bytes_for(n);
             self.release();
-            self.data = memory::take(Self::bytes_for(n)).cast();
+            self.data = memory::take(bytes).cast();
             self.capacity = n;
         }
         self.size = n;
@@ -153,8 +172,9 @@ impl<T: Plain> Buffer<T> {
     /// Contents are kept.
     pub fn grow(&mut self, n: usize) {
         if n > self.capacity {
-            let capacity = n.max(self.capacity + self.capacity / 2);
-            let p: *mut T = memory::take(Self::bytes_for(capacity)).cast();
+            let grown = self.capacity.saturating_add(self.capacity / 2);
+            let capacity = n.max(grown);
+            let p: *mut T = memory::take(Self::checked_bytes_for(capacity)).cast();
             let keep = self.size;
             if keep != 0 {
                 unsafe { core::ptr::copy_nonoverlapping(self.data, p, keep) };
@@ -300,5 +320,18 @@ impl<T: Copy> Sent<T> {
     #[inline(always)]
     pub fn get(&self) -> T {
         self.0
+    }
+}
+
+#[cfg(test)]
+mod buffer_overflow_tests {
+    use super::*;
+
+    #[test]
+    fn buffer_rejects_overflow_and_huge_zst() {
+        let r1 = std::panic::catch_unwind(|| Buffer::<u64>::with_size((1usize << 61) + 1));
+        assert!(r1.is_err_and(|e| e.is::<memory::NoMemory>()));
+        let r2 = std::panic::catch_unwind(|| Buffer::<[u8; 0]>::with_size(usize::MAX));
+        assert!(r2.is_err_and(|e| e.is::<memory::NoMemory>()));
     }
 }

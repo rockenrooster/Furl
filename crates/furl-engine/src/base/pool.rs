@@ -44,7 +44,11 @@ pub fn attempt<R>(f: impl FnOnce() -> Res<R>) -> Res<R> {
     #[cfg(feature = "testing")]
     let _inside = heap::testing::inside();
     let before = STOP.get();
+    let tls_mem = super::memory::save_tls();
+    let tls_prepared = super::heap::save_prepared();
     let r = catch_unwind(AssertUnwindSafe(|| with_disk(f)));
+    super::heap::restore_prepared(tls_prepared);
+    super::memory::restore_tls(tls_mem);
     STOP.set(before);
     match r {
         Ok(Ok(r)) => r,
@@ -262,7 +266,10 @@ impl Pool {
         }
         let inside = self.on_worker();
         if n == 1 && inside {
-            return body(0);
+            return attempt(|| {
+                heap::check();
+                body(0)
+            });
         }
         let shared = Loop::new(n, &body);
         self.submit_all(priority, (n - usize::from(inside)).min(self.size()), || Task::Loop(shared.clone()));

@@ -85,6 +85,10 @@ impl<'a> ByteReader<'a> {
         let mut v = 0u64;
         for shift in (0..64).step_by(7) {
             let b = self.byte();
+            if shift == 63 && b > 1 {
+                self.fail();
+                return 0;
+            }
             v |= u64::from(b & 0x7f) << shift;
             if b & 0x80 == 0 {
                 return v;
@@ -168,5 +172,8 @@ mod tests {
         r.number();
         assert!(!r.ok());
         assert_eq!(ByteReader::new(&[9]).number_up_to(8), 0);
+        let mut r = ByteReader::new(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02]);
+        assert_eq!(r.number(), 0);
+        assert!(!r.ok());
     }
 }

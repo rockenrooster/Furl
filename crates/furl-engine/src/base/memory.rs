@@ -315,6 +315,16 @@ impl Drop for Goodbye {
 pub fn leave() {
     GOODBYE.set(true);
 }
+pub(crate) fn save_tls() -> (*const Arena, bool) {
+    (
+        ARENA.try_with(Cell::get).unwrap_or(null()),
+        GOODBYE.try_with(Cell::get).unwrap_or(false),
+    )
+}
+pub(crate) fn restore_tls(state: (*const Arena, bool)) {
+    let _ = ARENA.try_with(|a| a.set(state.0));
+    let _ = GOODBYE.try_with(|g| g.set(state.1));
+}
 
 /// A stretch of memory that a task uses from its beginning, and the next task again: whatever they do, both touch
 /// the same pages, which are there already the second time and perhaps even in the cache.
@@ -359,7 +369,7 @@ impl Arena {
                 self.base.set(VirtualAlloc(null(), Self::SIZE, MEM_RESERVE, PAGE_NOACCESS).cast());
             }
             let (base, used) = (self.base.get(), self.used.get());
-            if base.is_null() || bytes > Self::SIZE - used - HEAD {
+            if base.is_null() || used >= Self::SIZE - HEAD || bytes > Self::SIZE - used - HEAD {
                 return null_mut();
             }
             let end = (used + HEAD + bytes + 63) & !63;

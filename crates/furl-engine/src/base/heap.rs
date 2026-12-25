@@ -53,8 +53,8 @@ pub fn lay_in() -> Res {
     if p.is_null() {
         return Err(Fault::NoMemory);
     }
+    SHORT.store(false, Ordering::Release);
     free_reserve(RESERVED.swap(p, Ordering::AcqRel));
-    SHORT.store(false, Ordering::Relaxed);
     Ok(())
 }
 fn free_reserve(p: *mut u8) {
@@ -71,7 +71,7 @@ static HEAP: Heap = Heap;
 fn get(_size: usize, ask: impl Fn() -> *mut u8) -> *mut u8 {
     #[cfg(feature = "testing")]
     if testing::refused(_size) {
-        return if PREPARED.get() { null_mut() } else { use_reserve(&ask) };
+        return if PREPARED.try_with(Cell::get).unwrap_or(false) { null_mut() } else { use_reserve(&ask) };
     }
     let p = ask();
     if likely(!p.is_null()) { p } else { insist(&ask) }
@@ -81,7 +81,7 @@ fn get(_size: usize, ask: impl Fn() -> *mut u8) -> *mut u8 {
 fn insist(ask: &dyn Fn() -> *mut u8) -> *mut u8 {
     memory::make_way();
     let p = ask();
-    if !p.is_null() || PREPARED.get() { p } else { use_reserve(ask) }
+    if !p.is_null() || PREPARED.try_with(Cell::get).unwrap_or(false) { p } else { use_reserve(ask) }
 }
 #[cold]
 fn use_reserve(ask: &dyn Fn() -> *mut u8) -> *mut u8 {
@@ -105,12 +105,22 @@ unsafe impl GlobalAlloc for Heap {
     }
 }
 
+pub(crate) fn save_prepared() -> bool {
+    PREPARED.try_with(Cell::get).unwrap_or(false)
+}
+pub(crate) fn restore_prepared(before: bool) {
+    let _ = PREPARED.try_with(|p| p.set(before));
+}
 /// Calls f, which asks for memory and can deal with a refusal, but never unwinds.
 pub fn prepared<R>(f: impl FnOnce() -> R) -> R {
-    let before = PREPARED.replace(true);
-    let r = f();
-    PREPARED.set(before);
-    r
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PREPARED.set(self.0);
+        }
+    }
+    let _restore = Restore(PREPARED.replace(true));
+    f()
 }
 fn or_unwind<E>(f: impl FnOnce() -> Result<(), E>) {
     if prepared(f).is_err() {
@@ -191,7 +201,13 @@ pub fn list<T>(n: usize) -> Vec<T> {
 pub fn zeros<T: super::Plain>(n: usize) -> Vec<T> {
     let l = Layout::array::<T>(n).unwrap_or_else(|_| no_memory());
     if l.size() == 0 {
-        return Vec::new();
+        if size_of::<T>() == 0 && n > isize::MAX as usize {
+            no_memory();
+        }
+        if n == 0 {
+            return Vec::new();
+        }
+        return unsafe { Vec::from_raw_parts(core::ptr::NonNull::<T>::dangling().as_ptr(), n, n) };
     }
     let p = prepared(|| unsafe { std::alloc::alloc_zeroed(l) });
     if p.is_null() {
@@ -393,5 +409,13 @@ mod tests {
         lay_in().unwrap();
         assert!(!RESERVED.load(Ordering::Relaxed).is_null());
         lay_in().unwrap();
+    }
+    #[test]
+    fn prepared_restores_on_unwind_and_zst_zeros_len() {
+        assert!(!PREPARED.get());
+        let _ = std::panic::catch_unwind(|| prepared(|| panic!("boom")));
+        assert!(!PREPARED.get());
+        let z: Vec<[u8; 0]> = zeros(7);
+        assert_eq!(z.len(), 7);
     }
 }

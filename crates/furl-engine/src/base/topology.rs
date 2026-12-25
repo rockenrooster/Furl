@@ -50,17 +50,21 @@ pub fn cache_groups() -> &'static [CacheGroup] {
         let mut out = Vec::new();
         let limited = limit();
         let (mut count, mut own) = (1u16, 0u16);
-        if limited != 0 {
-            GetProcessGroupAffinity(GetCurrentProcess(), &mut count, &mut own);
-        }
+        let has_own = limited != 0 && GetProcessGroupAffinity(GetCurrentProcess(), &mut count, &mut own) != 0;
         let mut size = 0;
         GetLogicalProcessorInformationEx(RelationCache, core::ptr::null_mut(), &mut size);
         let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
         let base = buffer.as_mut_ptr().cast::<u8>();
         if size != 0 && GetLogicalProcessorInformationEx(RelationCache, base.cast(), &mut size) != 0 {
-            let mut at = 0;
+            let mut at = 0u32;
             while at < size {
+                if size - at < (size_of::<u32>() * 2) as u32 {
+                    break;
+                }
                 let i = &*base.add(at as usize).cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>();
+                if i.Size < (size_of::<u32>() * 2) as u32 || at.checked_add(i.Size).is_none_or(|next| next > size) {
+                    break;
+                }
                 at += i.Size;
                 let c = &i.Anonymous.Cache;
                 if c.Level != 3 || c.Type == CacheInstruction {
@@ -69,7 +73,7 @@ pub fn cache_groups() -> &'static [CacheGroup] {
                 let g = c.Anonymous.GroupMask;
                 let mask = match limited {
                     0 => g.Mask as u64,
-                    _ if g.Group == own => g.Mask as u64 & limited,
+                    _ if !has_own || g.Group == own => g.Mask as u64 & limited,
                     _ => 0,
                 };
                 if mask != 0 {

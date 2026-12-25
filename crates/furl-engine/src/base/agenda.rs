@@ -90,23 +90,35 @@ impl<'a> Agenda<'a> {
             s.next = 0;
             s.count = n;
         }
-        let done = self.pool.each(threads.min(self.pool.size()), Priority::Normal, |_| {
+        let done = self.pool.each(threads.max(1).min(self.pool.size()), Priority::Normal, |_| {
             self.work();
             Ok(())
         });
         let mut s = lock(&self.state);
         s.body = None;
-        let result = done.and(s.error.take().map_or(Ok(()), Err));
+        let mut result = done;
+        if let Some(e) = s.error.take() {
+            match &mut result {
+                Ok(()) => result = Err(e),
+                Err(existing) => {
+                    let mut keep = Some(e);
+                    Fault::keep(&mut keep, core::mem::replace(existing, Fault::NoMemory));
+                    *existing = keep.unwrap();
+                }
+            }
+        }
         if result.is_err() {
             // What was not begun because of a fault must not turn up in the next job: it refers to things of this
             // one.
+            let mut cleared = Vec::new();
             let forgotten = (core::mem::take(&mut s.teams), core::mem::take(&mut s.short));
             for c in &mut s.caches {
-                c.teams.clear();
+                cleared.extend(c.teams.drain(..));
                 c.taken = 0;
             }
             drop(s);
             drop(forgotten);
+            drop(cleared);
         }
         result
     }
@@ -115,11 +127,26 @@ impl<'a> Agenda<'a> {
     /// them at a time would only make each other wait for the memory. Short tasks come next, they are the end of
     /// something and set memory free, and then the long ones. When nothing else is left, threads join the teams.
     pub fn add_team(&self, team: Arc<dyn Team<'a> + 'a>) {
-        heap::enqueue(&mut lock(&self.state).teams, team);
+        let mut s = lock(&self.state);
+        if heap::prepared(|| s.teams.try_reserve(1)).is_err() {
+            drop(s);
+            drop(team);
+            crate::base::memory::no_memory();
+        }
+        s.teams.push_back(team);
+        drop(s);
         self.wake.notify_all();
     }
     pub fn add(&self, short: impl FnOnce(&Agenda<'a>) -> Res + Send + 'a) {
-        heap::enqueue(&mut lock(&self.state).short, Box::new(short));
+        let boxed = Box::new(short);
+        let mut s = lock(&self.state);
+        if heap::prepared(|| s.short.try_reserve(1)).is_err() {
+            drop(s);
+            drop(boxed);
+            crate::base::memory::no_memory();
+        }
+        s.short.push_back(boxed);
+        drop(s);
         self.wake.notify_one();
     }
 
