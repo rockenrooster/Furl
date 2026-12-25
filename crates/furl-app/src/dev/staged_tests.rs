@@ -524,6 +524,13 @@ fn self_extracting(r: &Report) {
         r.check(run(false, &unpacked) == (true, PathBuf::new(), false), "but not if somebody does not want that");
         let another = |size: u64, modified: u64| unpacked(size, modified - 20_000_000);
         r.check(run(true, &another) == (true, PathBuf::new(), false), "nor something else that was there before");
+        run(false, &unpacked);
+        let wishes = Wishes { folder: Some(to.clone()), at_once: true, ..Default::default() };
+        let s = start("quick clean opens.furl.exe", wishes);
+        finished(&s);
+        s.advance(0.5);
+        let opened = s.host.opened.borrow().clone();
+        r.check(opened == PathBuf::new() && s.host.closed.get(), "-y opens nothing, as nobody has been asked");
     }
     {
         // making them

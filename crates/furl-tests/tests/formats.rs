@@ -615,7 +615,11 @@ fn zip_files_with_peculiarities() {
         let what = format!("an entry that lies at {place}");
         let nowhere = Member { at: Some(place), ..member("nowhere.txt", "?") };
         save(&p, Zip { large: true, ..Default::default() }.make(&[a.clone(), nowhere, b.clone()]));
-        let x = good(open_with(&p, ""), &what);
+        // newer versions of libarchive refuse all of it, which is as good
+        let x = match open_with(&p, "") {
+            Err(e) if e.code == Errc::Corrupt => continue,
+            x => good(x, &what),
+        };
         assert!(x.check().is_err(), "{what}: test");
         let to = s.fresh();
         if let Ok(r) = x.extract_all(&to) {

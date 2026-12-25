@@ -854,7 +854,9 @@ impl App {
         let Some(wishes) = self.wishes.borrow().clone() else { return };
         let folder = wishes.folder.unwrap_or_else(|| suggested_folder(&archive, &model));
         let opens = self.opened_afterwards(&archive, &model).map_or(String::new(), |e| e.path.clone());
-        let view = UnfurlView::new(&me, &archive, model, &folder, &opens, !wishes.leave_closed);
+        // The archive can suggest that. Whoever wants no questions has not been asked whether it may.
+        let open = !wishes.leave_closed && !wishes.at_once;
+        let view = UnfurlView::new(&me, &archive, model, &folder, &opens, open);
         self.put_view(view.clone());
         self.ui.on_structure.call(); // the window may need another size
         if wishes.at_once {

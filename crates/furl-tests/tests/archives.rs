@@ -436,6 +436,19 @@ fn small_files_with_much_in_them() {
         round_trip(&s, &folder, &way.options(), &format!("{way:?}"));
     }
 }
+/// A block of DEFLATE may have more content than Furl opens at once. What comes behind it copies from its end and has to find that there.
+#[test]
+fn blocks_with_too_much_in_them() {
+    let _alone = alone();
+    let (s, mut c) = (Scratch::new("too-much"), Content::new("too-much"));
+    let folder = s.join("in");
+    let all = [vec![b'a'; 18_000_000], c.make(Kind::Text, 3_000_000)].concat();
+    let packer = Packer { block: 72_000, kinds: &[1], ..Packer::usual(0) };
+    save(folder.join("a.gz"), Wrap::Gzip.around(&packer.pack(&all, &mut c.rng), &all, &mut c.rng));
+    for way in [Balanced, Little, Folder, Maximum] {
+        round_trip(&s, &folder, &way.options(), &format!("{way:?}"));
+    }
+}
 /// Whatever a released version of Furl has made can be opened for ever, changed and unpacked. Checksums tell whether it is all right. See
 /// `released/make.py` for what is in there.
 #[test]

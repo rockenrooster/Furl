@@ -869,11 +869,16 @@ impl Found {
             let (s, u) = (&streams[i], &streams[i].units[k]);
             let from = s.content + u.at;
             let Some(notes) = notes else {
-                // the next one may need the end of it
+                // The next one may need the end of it. Nobody has written that yet if there was too much content or it was too strange, and memory
+                // that nobody has written has things in it from elsewhere.
                 let next = all.get(n + 1).filter(|x| x.0 == i && is_opened[n + 1]);
-                let needed = next.map_or(0, |x| s.units[x.1].window.len() as u64);
-                if needed < u.size {
-                    batch.unused.add(from..from + u.size - needed);
+                let window = next.map_or(&[][..], |x| &s.units[x.1].window);
+                let end = from + u.size - window.len() as u64;
+                unsafe { to.part(end as usize, window.len()) }.copy_from_slice(window);
+                // what came before the first one is for that one alone
+                let begin = if k == 0 { s.content } else { from };
+                if begin < end {
+                    batch.unused.add(begin..end);
                 }
                 continue;
             };

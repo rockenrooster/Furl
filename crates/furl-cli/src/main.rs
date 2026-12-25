@@ -112,6 +112,8 @@ struct Options {
     names: Vec<OsString>,
     folder: PathBuf,
     create: CreateOptions,
+    /// A password that somebody was asked for. Whatever comes after that needs it as well.
+    typed: OnceLock<String>,
     replace: bool,
     skip: bool,
     quiet: bool,
@@ -165,6 +167,14 @@ impl Options {
     fn archive(&self) -> &Path {
         Path::new(&self.names[0])
     }
+    /// With the password that has been typed, if one was.
+    fn changes(&self) -> CreateOptions {
+        let mut o = self.create.clone();
+        if let Some(password) = self.typed.get() {
+            o.password.clone_from(password);
+        }
+        o
+    }
     fn open(&self) -> Result<Box<dyn Archive>> {
         self.open_at(self.archive())
     }
@@ -183,7 +193,12 @@ impl Options {
                 show!("Password: ");
                 let password = answer(true);
                 say!("");
-                open(archive, &password.ok_or(Errc::Cancelled)?, stop())
+                let password = password.ok_or(Errc::Cancelled)?;
+                let a = open(archive, &password, stop());
+                if a.is_ok() {
+                    _ = self.typed.set(password);
+                }
+                a
             }
             a => a,
         }
@@ -349,7 +364,7 @@ fn forget_some(o: &Options, archive: &Path, numbers: &[(u32, u32)]) -> Code {
         return 0;
     }
     let before = std::fs::metadata(archive).map_or(0, |m| m.len());
-    match o.watch(|progress| forget(archive, &gone, &o.create, progress, stop())) {
+    match o.watch(|progress| forget(archive, &gone, &o.changes(), progress, stop())) {
         Ok(r) => {
             if !o.quiet {
                 let left = there.iter().filter(|n| !gone.contains(n)).count();
@@ -582,7 +597,7 @@ fn delete(o: &Options) -> Code {
         }
         Err(e) => return fail(e),
     }
-    match o.watch(|progress| update(o.archive(), &request, &o.create, progress, stop())) {
+    match o.watch(|progress| update(o.archive(), &request, &o.changes(), progress, stop())) {
         Ok(r) => {
             if !o.quiet {
                 say!("{} files left, {}", r.files, bytes(r.bytes_packed));

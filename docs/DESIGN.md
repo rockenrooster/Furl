@@ -244,8 +244,8 @@ Running and finished it looks like any small window, but it does not close by it
 is the main button. The window keeps its height and does not jump. After cancelling, or when something went wrong, one can go back and
 choose another folder. A password is asked for before anything else.
 
-The archive has no say in anything else, above all it cannot do without the window. That is up to whoever starts it: `-y` asks nothing and closes at
-the end, `-s` shows nothing and ends with 0 if all went well (3: the password, 1: anything else), `-o` and `-p` give folder and password. They can be
+The archive has no say in anything else, above all it cannot do without the window. That is up to whoever starts it: `-y` asks nothing, opens
+nothing and closes at the end, `-s` shows nothing and ends with 0 if all went well (3: the password, 1: anything else), `-o` and `-p` give folder and password. They can be
 written as for those of 7-Zip and WinRAR. It writes nothing to the registry, keeps no settings, and takes no libraries from the folder
 it lies in, where anybody may have put something.
 
