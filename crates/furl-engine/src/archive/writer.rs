@@ -1190,15 +1190,15 @@ impl Reading<'_> {
         })?;
         Ok(survey)
     }
-    /// The usual level only looks into a big file if that takes no time, or if its name says that something is packed in there. In images of
-    /// drives there are all kinds of files.
+    /// The usual level only looks into a big file if that takes no time, or if its name says that something is packed in there. Images of drives
+    /// stay as they are: what is made again cannot be copied, so the next image would have to bring much of it once more.
     fn is_worth_opening(&self, source: usize) -> bool {
         let found = &self.sources[source].found;
         opens_files(self.works.options.level)
+            && found.made.is_none()
             && (self.thorough
                 || found.size <= PATIENCE.packed.load(Ordering::Relaxed)
-                || Packed::by_name(&found.name).is_some()
-                || found.made.is_some())
+                || Packed::by_name(&found.name).is_some())
     }
     /// How much of what is packed in so many bytes of files the usual level opens. `begins`: they are the first ones of the group. No limits for
     /// the highest level.
@@ -1374,7 +1374,10 @@ impl Reading<'_> {
             let coded = |fill: u64, opened: &Opened| fill + opened.size() - opened.left_out() - copied - known;
             let before = *cutter;
             let goal = (fill + most.saturating_sub(coded(fill, &opened))).min(largest.saturating_sub(opened.size()));
-            let parts = cutter.take(fill, goal.min(shorter), most / 3);
+            // What has been packed is only worth its time if it is the best of all. An ordinary archive looks at everything at once if it fits into
+            // a group, and so does a snapshot, which always comes here.
+            let step = if works.older.is_some() && fill == 0 { most } else { most / 3 };
+            let parts = cutter.take(fill, goal.min(shorter), step);
             if parts.is_empty() {
                 break;
             }
