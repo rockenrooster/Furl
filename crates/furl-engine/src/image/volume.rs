@@ -10,7 +10,7 @@ use crate::{Error, Result};
 
 /// A volume, or a shadow copy of one. Can only be read in whole sectors, so there is always an `Aligned` around it.
 ///
-/// Opening one takes administrator rights. NOBODY HAS TRIED THIS SO FAR.
+/// Opening one takes administrator rights; `tools/image-test.ps1` does it.
 pub struct Device {
     file: File,
     size: u64,

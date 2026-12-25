@@ -34,6 +34,8 @@ cargo run --profile quick -p furl-app --features mock [-- --selftest [--only NAM
                                  the real window off screen, --shot draws pictures of it; with --features dev on the real engine.
                                  --monkey [SECONDS] [SEED] clicks, types and drags at random and says where that panics
 cargo test -p furl-app -- --ignored --nocapture online       the updater asks the real GitHub instead of a pretended one
+.\tools\image-test.ps1           images of a drive that is in use, for real: makes a virtual disk as drive X:, and Windows mounts what comes out; needs
+                                 administrator rights, half a minute
 .\installer\test.ps1 [-Only NAME]     installs, updates and removes "Furl Test", with a part of the registry for itself, also over a
                                  copy of 1.1.1 (old.iss); needs administrator rights and what build.ps1 has made
 ```
@@ -149,7 +151,7 @@ any of that inside.
 **Images of drives** (`crates/furl-engine/src/image`). An image is one large file in an archive that keeps versions: a virtual disk (VHDX), which nobody ever writes to a disk before it is extracted. `Image` makes it up while the
 `Writer` reads it (`io::MadeUp`, `Found::made`), so versions share what they have in common like those of any large file. `table.rs` finds the partitions of a disk, or makes a table around a single volume; `ntfs.rs`
 says which clusters are in use, and takes out `pagefile.sys` and the like; `vhdx.rs` has what stands in front of the blocks, and reads virtual disks of others. `volume.rs` and `shadow.rs` are for drives that are in use, on Windows alone: that takes
-administrator rights, and nobody has tried it so far, but for tests with a stand-in for what Windows does.
+administrator rights. `tools/image-test.ps1` tries it with a virtual disk of its own, all other tests with a stand-in for what Windows does. No test ever opens a real drive.
 
 **Self-extracting archives** are a program with an archive behind it (`archive/program.rs`); `Container::start` says where that begins, and all
 positions in the index count from there. The program is `Furl.sfx`, which lies beside Furl's own: furl-app built with the feature `extractor` and the

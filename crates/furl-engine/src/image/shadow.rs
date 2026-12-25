@@ -1,10 +1,10 @@
 //! A shadow copy of a volume: what was on it at one moment, although everybody goes on writing to it. Windows makes one for programs with
 //! administrator rights, and takes it away again when they let go of it or end, however that may happen.
 //!
-//! NOBODY HAS TRIED THIS ON A REAL DRIVE SO FAR. Tests have the whole conversation with a stand-in, and see how Windows refuses it without these
-//! rights. It follows vsbackup.h of the Windows SDK 10.0.26100, from which
-//! the numbers of the functions come (Microsoft's compiler, asked where calls through this interface go, says the same), and Microsoft's own sample (vshadow) with "-nw": no program is asked to write down first what it has in
-//! memory, so files are as they would be after a power failure, but with all that was written.
+//! `tools/image-test.ps1` tries it on a volume of a virtual disk that is in use, with administrator rights; the other tests have the whole conversation with a
+//! stand-in, and see how Windows refuses it without these rights. It follows vsbackup.h of the Windows SDK 10.0.26100, from which the numbers of the functions come
+//! (Microsoft's compiler, asked where calls through this interface go, says the same), and Microsoft's own sample (vshadow) with "-nw": no program is asked to write
+//! down first what it has in memory, so files are as they would be after a power failure, but with all that was written.
 use core::ffi::c_void;
 use core::ptr::null_mut;
 use std::path::{Path, PathBuf};

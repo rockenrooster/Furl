@@ -71,7 +71,7 @@ furl i photos.furl                    details
 furl s work.furl D:\Work              keep another version of a folder: only what has changed is read and stored
 furl v work.furl                      list the versions; -v 3 picks one for l, x, t and i
 furl f work.furl 1-9                  forget versions and free their space
-furl m backup.furl D:                 keep an image of a whole drive; it is extracted as a virtual disk (.vhdx). Still an experiment
+furl m backup.furl D:                 keep an image of a whole drive, as administrator; it is extracted as a virtual disk (.vhdx)
 ```
 
 `-1`, `-2` (default) and `-3` choose between fast, balanced and maximum, `-p` sets a password, `furl` alone lists the rest.

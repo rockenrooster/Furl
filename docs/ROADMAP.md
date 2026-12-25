@@ -22,7 +22,7 @@ new ones. Pushing and releasing is left to the owner.
 | 3 | `-2` towards the goal: py, packages, py.tar, media.tar, bigfolder | done but for `py.tar`, see below; final numbers need a quiet PC |
 | 4 | New kinds of data: JPEG, sound with 24 bits and floats, lines of PNG, then tuning of the models | JPEG done and merged, the rest under way on branch `new-kinds` |
 | 5 | Snapshots: many versions of a folder in one archive | done and merged |
-| 6 | Drive images | done and merged as far as it goes without administrator rights: tried with volumes in files, never with a real drive, see "For the owner" |
+| 6 | Drive images | done and merged. Tried with administrator rights on a virtual disk of 3 GB that was in use, with a locked file: 4,604 of 4,604 files are the same in both versions, Windows mounts the VHDX and finds no errors (`tools/image-test.ps1`) |
 | 7 | Vulkan as an experiment | done and merged: unpacking 1 GB of text 1.3 to 1.5 times as fast, 3 GB 1.7 to 1.8 times, so it stays |
 | 8 | A release for Linux (added by the owner while the others were under way) | done and merged: engine, command line tool, tests, fuzzer and package. Never tried on a PC that runs Linux itself, only in WSL |
 
@@ -69,12 +69,9 @@ What the goals for the other levels leave to do, after the tasks above:
 - **What `release.ps1` publishes now:** the package for Linux as well. For that the PC needs Git for Windows in its usual place, and Rust downloads the target `x86_64-unknown-linux-gnu` once. The checks on GitHub have a second job
   for Linux, which has never run, as nothing has been pushed.
 
-- **Images of drives have to be tried once with administrator rights** before anybody relies on them: making a shadow copy, reading a volume that is in use, and attaching the finished VHDX in Windows. Until now these steps have only run against stand-ins. The way to do it without risk:
-  make a small VHDX in the disk management, put some files on it as drive X:, and run `furl m test.furl X:` in an elevated console. Furl opens drives for reading only. The change notes and the README call it an experiment until then.
-
 ## Left out so far
 
-- **Images of drives:** no restore that a PC could start from; partitions with FAT, exFAT or ReFS are taken as a whole, with their free space; the drive is read as a whole every time; shadow copies that are on it already come along; the image of an unlocked BitLocker drive is only
+- **Images of drives:** never tried on a physical drive or on one of many hundred gigabytes; no restore that a PC could start from; partitions with FAT, exFAT or ReFS are taken as a whole, with their free space; the drive is read as a whole every time; shadow copies that are on it already come along; the image of an unlocked BitLocker drive is only
   protected with `-p`; they are not in the app, and a single file only comes out after the whole disk has been extracted. On Linux only files with the contents of a disk work.
 - **Versions:** `-2` does not look whether the contents of packed files are known already before it decides what to open. Self-extracting archives cannot keep versions.
 
