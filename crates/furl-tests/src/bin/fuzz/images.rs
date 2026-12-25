@@ -213,8 +213,13 @@ pub fn run(seconds: f64) {
             }
             drop(made);
             if rng.one_in(6) || options().one.is_some() {
-                let r =
-                    image(&desk.archive, &[source.clone()], &CreateOptions::default(), NO_PROGRESS, &StopToken::new());
+                let r = image(
+                    &desk.archive,
+                    std::slice::from_ref(&source),
+                    &CreateOptions::default(),
+                    NO_PROGRESS,
+                    &StopToken::new(),
+                );
                 judge("archive", &r);
                 if r.is_ok() {
                     let good = open_with(&desk.archive, "").is_ok_and(|a| a.check().is_ok());

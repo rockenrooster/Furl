@@ -121,8 +121,8 @@ impl Header {
 pub struct Versions {
     /// `Container::open_book`
     pub open: fn(&mut Container, Option<u32>) -> Res,
-    /// `Container::items_of`
-    pub files: fn(&Container, usize) -> Res<Vec<Item>>,
+    /// `Container::all_files`
+    pub all_files: fn(&Container) -> Res<Vec<Item>>,
 }
 
 /// An archive file opened for reading.

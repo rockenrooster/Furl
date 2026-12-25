@@ -17,6 +17,7 @@
 //! What the index is in other archives stands on sheets, which are never changed either: the groups, the versions, for every version a
 //! list of its files, mostly as the difference to an earlier version, and fingerprints of what is in the groups. A sheet with little on it is
 //! written once more together with what is new, so there are never many of them.
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -441,7 +442,7 @@ pub fn pieces_of(g: &Group, encrypted: bool) -> impl Iterator<Item = PayloadPiec
     begins.zip(ends).map(|((from, at), end)| PayloadPiece { from, at, size: end.saturating_sub(from) })
 }
 
-pub static VERSIONS: Versions = Versions { open: Container::open_book, files: Container::items_of };
+pub static VERSIONS: Versions = Versions { open: Container::open_book, all_files: Container::all_files };
 impl Container {
     /// What comes behind the header of an archive that keeps versions: its groups, and the files of one version. `which`: its number,
     /// `None` for the latest one.
@@ -476,6 +477,23 @@ impl Container {
         self.index.comment = v.about.comment.clone();
         self.index.items = self.items_of(k).map_err(damaged)?;
         Ok(())
+    }
+    /// The files of all versions, each once.
+    fn all_files(&self) -> Res<Vec<Item>> {
+        let book = self.book.as_ref().unwrap();
+        if book.lost_the_newest {
+            return Err(Error::new(Errc::Corrupt, "The newest version is damaged.", self.file.path()).into());
+        }
+        let mut files: BTreeMap<u64, Item> = BTreeMap::new();
+        for k in 0..book.versions.len() {
+            for x in self.items_of(k)?.into_iter().filter(|x| !x.folder && x.size != 0) {
+                let there = files.entry(x.start).or_insert_with(|| x.clone());
+                refuse((there.size, there.checksum) == (x.size, x.checksum))?;
+            }
+        }
+        let all: Vec<Item> = heap::gather(files.into_values());
+        refuse(all.windows(2).all(|x| x[0].start + x[0].size <= x[1].start))?;
+        Ok(all)
     }
     /// The files of number k in the list of versions.
     pub fn items_of(&self, k: usize) -> Res<Vec<Item>> {

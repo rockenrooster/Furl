@@ -1,6 +1,6 @@
 //! Furl's own archives: listing and decoding.
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -384,27 +384,9 @@ impl Kind for Own {
     fn decode(&self, list: &Listing, request: Request) -> Res {
         decode_items(&self.c, &list.items, list.info.level == Level::Maximum, request)
     }
-    /// The files of all versions, each once.
     fn all_there_is(&self) -> Res<Option<Vec<Item>>> {
-        let Some(book) = self.c.book.as_ref().filter(|_| self.whole) else { return Ok(None) };
-        if book.lost_the_newest {
-            return Err(Error::new(Errc::Corrupt, "The newest version is damaged.", self.c.file.path()).into());
-        }
-        let files = self.c.versions.unwrap().files; // or there would be no book
-        let mut all: BTreeMap<u64, Item> = BTreeMap::new();
-        for k in 0..book.versions.len() {
-            for x in files(&self.c, k)?.into_iter().filter(|x| !x.folder && x.size != 0) {
-                let there = all.entry(x.start).or_insert_with(|| x.clone());
-                if (there.size, there.checksum) != (x.size, x.checksum) {
-                    return Err(Fault::Damaged);
-                }
-            }
-        }
-        let all: Vec<Item> = heap::gather(all.into_values());
-        if all.windows(2).any(|x| x[0].start + x[0].size > x[1].start) {
-            return Err(Fault::Damaged);
-        }
-        Ok(Some(all))
+        let all = self.c.versions.filter(|_| self.whole && self.c.book.is_some()).map(|v| (v.all_files)(&self.c));
+        all.transpose()
     }
 }
 /// Restores some files. `chained`: see `decode_group()`.
