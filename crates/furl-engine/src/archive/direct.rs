@@ -10,7 +10,7 @@ use super::classify::{Look, Survey, TRIAL};
 use super::group::{Owner, PATIENCE, RawBytes, RawGroup, Read};
 use super::index::{CODE, Codec, Lane, NARROW, Piece, REPEATS, REVERSED, WORDS};
 use super::pieces::*;
-use super::thorough::encode_little_text;
+use super::thorough::{encode_little_text, encode_scattered};
 use crate::Level;
 use crate::base::aside::Aside;
 use crate::base::bytes::ByteWriter;
@@ -215,10 +215,10 @@ impl<'a> Direct<'a> {
     }
 
     /// If there is a `certain`, it gets the blocks for which no sample has to be tried, before that is done for the
-    /// others.
+    /// others. Pieces that need to see each other come apart from the blocks.
     fn plan_binary(
         &self, extents: &[Extent], survey: &Survey, certain: Option<&mut dyn FnMut(Plan) -> Res>,
-    ) -> Res<Plan> {
+    ) -> Res<(Plan, Vec<Work>)> {
         let p = self.p;
         let mut works = Vec::new();
         // The less there is, the finer it is cut: no block may take longer than all others together do with many threads.
@@ -277,7 +277,7 @@ impl<'a> Direct<'a> {
                     Fate::Table => (Way::Sorted, Lane::Table),
                     Fate::Dense => (Way::Quick, Lane::Stored),
                     Fate::Stored => (Way::Stored, Lane::Stored),
-                    Fate::Matched => (if strong { Way::Strong } else { Way::Quick }, Lane::Code),
+                    Fate::Matched | Fate::Scattered => (if strong { Way::Strong } else { Way::Quick }, Lane::Code),
                 };
                 if now != way || into != lane {
                     close(&mut plan, way, lane, &mut first);
@@ -299,6 +299,7 @@ impl<'a> Direct<'a> {
         };
         let least = if self.manner.table != 0 { M } else { NEVER };
         let parties = p.decide(
+            survey,
             &mut works,
             |w, room| unsafe { sample(p, w, place(w), room) },
             TRIAL,
@@ -307,7 +308,18 @@ impl<'a> Direct<'a> {
             self.arenas,
             Some(&mut hand_over),
         )?;
-        Ok(arrange(&parties, &mut works, &|x| x.asked || !early))
+        // if there is no more of them than a block has, that sees them all anyway
+        let bytes = |x: &Party| works[x.first..x.last].iter().map(|w| u64::from(w.piece.size)).sum::<u64>();
+        let all: u64 = parties.iter().filter(|x| x.fate == Fate::Scattered).map(bytes).sum();
+        let apart = |x: &Party| x.fate == Fate::Scattered && all > quick::MAX_BLOCK as u64;
+        let mut scattered = Vec::new();
+        for x in parties.iter().filter(|x| apart(x)) {
+            for w in &mut works[x.first..x.last] {
+                w.percent = x.percent;
+                scattered.add(core::mem::take(w));
+            }
+        }
+        Ok((arrange(&parties, &mut works, &|x| (x.asked || !early) && !apart(x)), scattered))
     }
 
     // ---- work
@@ -654,8 +666,9 @@ impl<'a> Direct<'a> {
         // What had to be tried first goes before the rest, because it is worked on before the rest as well.
         const TRIED: Slot = Slot::Table;
         const CERTAIN: Slot = Slot::Code;
+        const SCATTERED: Slot = Slot::Stored;
         for slot in Slot::ALL {
-            if !matches!(slot, Slot::Dictionary | Slot::Text | TRIED | CERTAIN)
+            if !matches!(slot, Slot::Dictionary | Slot::Text | TRIED | CERTAIN | SCATTERED)
                 && (slot != Slot::MatchedText || !little)
             {
                 p.sequence.expect(slot, 0)?;
@@ -708,9 +721,11 @@ impl<'a> Direct<'a> {
             if !gap {
                 p.sequence.expect(CERTAIN, 0)?;
             }
-            let mut others = self.plan_binary(&binary, survey, if gap { Some(&mut begin_early) } else { None })?;
+            let certain: Option<&mut dyn FnMut(Plan) -> Res> = if gap { Some(&mut begin_early) } else { None };
+            let (mut others, mut scattered) = self.plan_binary(&binary, survey, certain)?;
             drop(view);
             self.assign_leaves(&mut others.works, 0, &mut done);
+            self.assign_leaves(&mut scattered, 0, &mut done);
             let leaves: Vec<usize> = heap::gather((0..done.len()).filter(|&i| !done[i]));
             // Whoever finds nothing more to do gives its memory back. If that was left to the end, one thread would have to do
             // it for all of them.
@@ -720,9 +735,17 @@ impl<'a> Direct<'a> {
             }
             self.filters.expect(others.tasks.len());
             let priority = if gap { Priority::High } else { Priority::Normal };
+            for w in &mut scattered {
+                w.owner = Some(owner.clone());
+            }
+            let streams = match scattered.is_empty() {
+                true => p.sequence.expect(SCATTERED, 0).map(|()| None)?,
+                false => Some(Aside::new(scope, || encode_scattered(p, scattered, SCATTERED, &|w| self.bring(w)))?),
+            };
             let rest = self.carry_out(others, TRIED, priority, owner, &leaves);
             let early = early.map_or(Ok(()), Aside::get);
-            texts.get().and(early).and(rest)
+            let streams = streams.map_or(Ok(()), Aside::get);
+            texts.get().and(early).and(streams).and(rest)
         })
     }
     fn make_little_text(&self, mut works: Vec<Work>, words: &Dictionary, owner: Arc<Owner>) -> Res {
@@ -730,17 +753,19 @@ impl<'a> Direct<'a> {
             w.owner = Some(owner.clone());
         }
         drop(owner);
-        encode_little_text(self.p, works, words, &|w| {
-            let mut room = Buffer::new();
-            let bytes = self.open(w, &mut room);
-            let (at, size) = (bytes.as_ptr(), bytes.len());
-            if room.is_empty() {
-                w.data = Bytes::There(RawBytes::new(at, size));
-            } else {
-                let begin = at as usize - room.ptr() as usize;
-                w.has(room, begin..begin + size);
-            }
-        })
+        encode_little_text(self.p, works, words, &|w| self.bring(w))
+    }
+    /// For the steps of the thorough way: puts the bytes of a piece where these look for them.
+    fn bring(&self, w: &mut Work) {
+        let mut room = Buffer::new();
+        let bytes = self.open(w, &mut room);
+        let (at, size) = (bytes.as_ptr(), bytes.len());
+        if room.is_empty() {
+            w.data = Bytes::There(RawBytes::new(at, size));
+        } else {
+            let begin = at as usize - room.ptr() as usize;
+            w.has(room, begin..begin + size);
+        }
     }
 }
 

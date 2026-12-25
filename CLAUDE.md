@@ -71,6 +71,9 @@ out and goes on in one of two ways:
 less on average, because to open them takes longer than all else, and else the text if there is no more than 64 MB of it
 (`encode_little_text`). Tests change these limits to see all ways at work (`group::PATIENCE`).
 
+Random values that come again far away, as in lists of keys, show in no sample. The survey marks some places in all that is not text, and `Recurring` counts how many
+of the marks stand elsewhere as well; such pieces (`Fate::Scattered`) go through LZ as one stream, also in the direct way (`encode_scattered`).
+
 `pieces.rs` has what both need: cutting, trying samples in several ways (`decide`), payloads, and `Sequence`, which gives finished blocks
 their final order and lets the writer have them while others are still being compressed. Groups overlap (`Flight`): the next one
 starts when the current one has hardly more left to begin than there are threads (`RawGroup::nearly_done`).
