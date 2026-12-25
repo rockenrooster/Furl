@@ -18,12 +18,12 @@ new ones. Pushing and releasing is left to the owner.
 | 0 | Version 4 of the format as common ground, archives of released versions as tests, `tools/suite.py` | done |
 | 1 | A faster and more accurate test loop | done, but for the reference results of 7-Zip and zstd on the new sets (need a quiet PC) |
 | 2 | Gaps in the packer at `-3`: lists of GUIDs and hashes, shorter trials | done |
-| 3 | `-2` towards the goal: py, packages, py.tar, media.tar, bigfolder | under way |
-| 4 | New kinds of data: JPEG, sound with 24 bits and floats, lines of PNG, then tuning of the models | under way, branch `new-kinds` |
-| 5 | Snapshots: many versions of a folder in one archive | under way, branch `snapshots` |
-| 6 | Drive images | open |
-| 7 | Vulkan as an experiment | under way, branch `packer-gaps` |
-| 8 | A release for Linux (added by the owner while the others were under way) | open |
+| 3 | `-2` towards the goal: py, packages, py.tar, media.tar, bigfolder | done but for `py.tar`, see below; final numbers need a quiet PC |
+| 4 | New kinds of data: JPEG, sound with 24 bits and floats, lines of PNG, then tuning of the models | JPEG done and merged, the rest under way on branch `new-kinds` |
+| 5 | Snapshots: many versions of a folder in one archive | done and merged |
+| 6 | Drive images | under way, branch `snapshots` |
+| 7 | Vulkan as an experiment | done and merged: 1.5 to 1.8 times as fast, so it stays |
+| 8 | A release for Linux (added by the owner while the others were under way) | under way, branch `packer-gaps` |
 
 ## Decisions
 
@@ -36,3 +36,8 @@ new ones. Pushing and releasing is left to the owner.
 - **Where the time of `-2` goes into files that are packed already** (task 3). Finding out what a packer did and doing it again takes 80 ns for every byte of content, on
   one thread, and saves about a fifth of the packed bytes. So `-2` opens the streams with the least content for a packed byte first, up to 16 MB and an eighth of the files'
   size, and none with more than 64 times as much. `-3` opens everything as before.
+- **Large folders at `-2`** (task 3) were packed twice as fast as with zstd and got 36 % larger than with 7-Zip. That lead is spent now: they go the thorough way with settings that
+  save time, 17 % smaller than with 7-Zip and still quicker than zstd in both directions.
+- **`py.tar` stays as it is.** Everything that makes it smaller costs two to three times the processor time, and there is none left: zstd needs 0.15 s for it. `RESEARCH.md` says what it would take.
+- **A crash of released versions came up on the way:** extracting folders of several groups with version 1.4 can end with an access violation. Archives are not damaged. The fix is in this branch and, alone,
+  ready to be released as 1.4.2 on branch `fix-1.4.2`, which begins at `main`.
