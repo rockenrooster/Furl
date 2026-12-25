@@ -15,6 +15,8 @@ use std::alloc::Layout;
 use std::sync::OnceLock;
 use std::sync::{Mutex, MutexGuard};
 
+#[cfg(feature = "testing")]
+use super::guard;
 pub use super::system::{available, left_to_ask_for};
 use super::{Sent, heap, system, trace};
 
@@ -115,6 +117,12 @@ pub fn take(bytes: usize) -> *mut u8 {
     if bytes > isize::MAX as usize / 2 {
         no_memory();
     }
+    #[cfg(feature = "testing")]
+    if guard::is_on() {
+        // nothing is used twice
+        let p = if refused(bytes) { null_mut() } else { guard::get(small(bytes)) };
+        return if p.is_null() { no_memory() } else { p };
+    }
     let arena = ARENA.get();
     if !arena.is_null() {
         let p = unsafe { (*arena).take(bytes) };
@@ -163,6 +171,10 @@ pub unsafe fn give(p: *mut u8, bytes: usize) {
     }
     if bytes < BIG {
         return std::alloc::dealloc(p, small(bytes));
+    }
+    #[cfg(feature = "testing")]
+    if guard::has(p) {
+        return guard::give(p, small(bytes));
     }
     let block = p.sub(HEAD);
     let size = (*block.cast::<Head>()).size;

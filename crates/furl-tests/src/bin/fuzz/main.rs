@@ -4,10 +4,11 @@
 //!
 //! ```text
 //! cargo fuzz [--quick] [--seconds N] [--seed N] [--only attacks|codecs|archives|versions|formats] [--case N] [--from N]
-//!            [--threads N] [--processors N] [--patience SECONDS] [--memory MB] [--folder PATH] [--keep] [--stay]
+//!            [--threads N] [--processors N] [--patience SECONDS] [--memory MB] [--folder PATH] [--keep] [--stay] [--guard]
 //!
 //! --processors  stay on so many       --patience, --memory  what a case may take      --folder  where to work
 //! --keep        in "furl-fuzz" there, which stays             --stay  wait for a debugger when something hangs
+//! --guard       every block of memory lies between pages that nobody may touch, and is gone when it is given back; slower
 //!
 //! attacks   archives made by hand, one for every trick that came to mind, and a system that fails
 //! codecs    spoiled input for each decoder on its own, between pages that nobody may touch
@@ -29,7 +30,7 @@ mod vandal;
 mod versions;
 mod watch;
 
-use std::process::exit;
+use std::process::{Command, Stdio, exit};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 use std::{env, fs, path::PathBuf};
@@ -38,7 +39,7 @@ use furl_engine::Level;
 use furl_engine::archive::io;
 use furl_engine::archive::program::{MARK, PLACE};
 use furl_engine::archive::read::KEEP_AT_MOST;
-use furl_engine::base::memory;
+use furl_engine::base::{Buffer, SLACK, guard, memory};
 use furl_engine::card::Program;
 use furl_tests::handmade::program;
 use furl_tests::{Content, Kind, Mistake, Packer, Pretended, Rng, SmallGroups, Wrap};
@@ -250,6 +251,8 @@ fn read_options() -> Options {
             "--quick" => (o.quick, o.seconds) = (true, 3.0),
             "--keep" => o.keep = true,
             "--stay" => o.stay = true,
+            "--guard" => guard::switch_on(),
+            "--stumble" => stumble(number(value())),
             "--seconds" => o.seconds = number(value()),
             "--seed" => o.seed = number(value()),
             "--only" => o.only = value(),
@@ -272,6 +275,44 @@ fn read_options() -> Options {
     o
 }
 
+/// Makes one of the mistakes that the guard is there for, and does not come back if it finds out.
+fn stumble(way: u32) -> ! {
+    watch::behave();
+    let small = vec![1u8; 100];
+    let large = Buffer::<u8>::with_size(1 << 20);
+    let (at, far) = (small.as_ptr().cast_mut(), large.ptr().cast_mut());
+    unsafe {
+        match way {
+            0 => at.add(100).write_volatile(1),
+            1 => far.add(large.len() + SLACK).write_volatile(1),
+            2 => _ = far.add(large.len() + SLACK).read_volatile(),
+            3 => {
+                drop(small);
+                at.write_volatile(1);
+            }
+            4 => {
+                drop(large);
+                at.write_volatile(far.read_volatile());
+            }
+            5 => {
+                at.sub(1).write_volatile(0);
+                drop(small);
+            }
+            _ => exit(1),
+        }
+    }
+    exit(0)
+}
+/// The guard itself: each of these mistakes has to end the program.
+fn try_guard() {
+    let program = env::current_exe().unwrap();
+    for way in 0..6 {
+        let mut same = Command::new(&program);
+        let r = same.args(["--guard", "--stumble", &way.to_string()]).stderr(Stdio::null()).status();
+        watch::check(r.is_ok_and(|r| !r.success()), format!("the guard does not notice mistake number {way}"));
+    }
+}
+
 fn main() {
     let start = Instant::now();
     _ = watch::OPTIONS.set(read_options());
@@ -285,6 +326,9 @@ fn main() {
     watch::limit_memory((o.memory + 5000) << 20);
     watch::start_watching();
     println!("seed {}", o.seed);
+    if guard::is_on() {
+        try_guard();
+    }
     // archives of older versions that unpack themselves get this one when they are changed
     let module = o.folder.join("Furl.sfx");
     fs::write(literal(&module), program(20_000, MARK)).unwrap();

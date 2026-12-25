@@ -83,6 +83,14 @@ pub fn reserve(bytes: usize) -> *mut u8 {
 pub unsafe fn commit(at: *mut u8, bytes: usize) -> bool {
     !VirtualAlloc(at.cast(), bytes, MEM_COMMIT, PAGE_READWRITE).is_null()
 }
+/// Takes the memory away again and leaves the address space reserved.
+///
+/// # Safety
+/// `commit()` has put it there, and nobody uses it any more.
+#[cfg(feature = "testing")]
+pub unsafe fn withdraw(at: *mut u8, bytes: usize) {
+    VirtualFree(at.cast(), bytes, windows_sys::Win32::System::Memory::MEM_DECOMMIT);
+}
 /// # Safety
 /// A whole allocation: a block or one of its slices, or what `reserve()` has given. Nobody uses it any more.
 pub unsafe fn give_back(at: *mut u8, _bytes: usize) {

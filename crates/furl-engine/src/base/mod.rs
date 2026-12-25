@@ -5,6 +5,8 @@ pub mod aside;
 pub mod bytes;
 pub mod capture;
 pub mod disk;
+#[cfg(feature = "testing")]
+pub mod guard;
 pub mod hash;
 pub mod heap;
 pub mod memory;

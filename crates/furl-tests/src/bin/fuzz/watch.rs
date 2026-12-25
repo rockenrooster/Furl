@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-use furl_engine::base::heap;
+use furl_engine::base::{guard, heap};
 use furl_engine::{Errc, Result};
 use furl_tests::Rng;
 
@@ -239,7 +239,8 @@ pub fn numbers_of(stage: &str, case: u64) -> Rng {
     Rng::from(mix(mix(options().seed, salt), case))
 }
 pub fn how_to_repeat(stage: &str, case: u64) -> String {
-    format!("fuzz --seed {} --only {stage} --case {case}", options().seed)
+    let guard = if guard::is_on() { "--guard " } else { "" };
+    format!("fuzz {guard}--seed {} --only {stage} --case {case}", options().seed)
 }
 /// Calls one(random numbers) until the time is up, or only for the case that was asked for.
 pub fn run_cases(stage: &str, seconds: f64, mut one: impl FnMut(&mut Rng)) {
