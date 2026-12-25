@@ -30,10 +30,12 @@ struct Shared {
     web: Box<dyn Web>,
     key: String,
     current: Version,
-    folder: PathBuf,
+    folder: Option<PathBuf>,
     changed: Changed,
     state: Mutex<State>,
     stop: AtomicBool,
+    /// Retains `(Child, File)` if the watcher thread cannot be spawned so the installer file stays locked.
+    pending_installer: Mutex<Option<Arc<Mutex<Option<(std::process::Child, fs::File)>>>>>,
 }
 pub struct RealUpdates {
     shared: Arc<Shared>,
@@ -54,11 +56,11 @@ impl Shared {
             s.status.message = why.into();
         });
     }
-    fn installer(&self) -> PathBuf {
-        self.folder.join(INSTALLER)
+    fn installer(&self) -> Option<PathBuf> {
+        Some(self.folder.as_ref()?.join(INSTALLER))
     }
-    fn partial(&self) -> PathBuf {
-        self.folder.join(format!("{INSTALLER}.download"))
+    fn partial(&self) -> Option<PathBuf> {
+        Some(self.folder.as_ref()?.join(format!("{INSTALLER}.download")))
     }
 
     fn look(&self) {
@@ -78,10 +80,13 @@ impl Shared {
 
     fn fetch(&self) {
         let Some(wanted) = self.state().release.clone() else { return };
-        _ = fs::create_dir_all(&self.folder);
+        let (Some(folder), Some(partial)) = (&self.folder, self.partial()) else {
+            return self.fail("The update folder could not be found.");
+        };
+        _ = fs::create_dir_all(folder);
         let result = self.load(&wanted);
         if result.is_err() || self.stop.load(Relaxed) {
-            _ = fs::remove_file(self.partial());
+            _ = fs::remove_file(partial);
         }
         match result {
             _ if self.stop.load(Relaxed) => self.set(|s| s.status.stage = Stage::Available),
@@ -95,10 +100,13 @@ impl Shared {
     fn load(&self, wanted: &Release) -> Result<(), String> {
         const DISK: &str = "The download could not be written to the disk.";
         const WRONG: &str = "The download is not what it should be.";
+        let (Some(partial), Some(installer)) = (self.partial(), self.installer()) else {
+            return Err("The update folder could not be found.".into());
+        };
         // nobody may take it away, least of all another window that clears up when it opens
         let mut how = fs::File::options();
         how.write(true).create(true).truncate(true).share_mode(FILE_SHARE_READ.0);
-        let mut file = how.open(self.partial()).map_err(|_| "There is no room for the download.")?;
+        let mut file = how.open(&partial).map_err(|_| "There is no room for the download.")?;
         let (mut sha, mut got, mut shown) = (Sha256::new(), 0, 0);
         let (mut too_much, mut written) = (false, true);
         let answer = self.web.fetch(&wanted.url, &mut |data| {
@@ -131,7 +139,7 @@ impl Shared {
         if self.stop.load(Relaxed) {
             Ok(())
         } else {
-            fs::rename(self.partial(), self.installer()).map_err(|_| DISK.into())
+            fs::rename(&partial, &installer).map_err(|_| DISK.into())
         }
     }
 }
@@ -139,10 +147,14 @@ impl Shared {
 impl RealUpdates {
     /// Everything exchangeable, for tests.
     pub fn with(web: Box<dyn Web>, key: &str, current: Version, folder: PathBuf, changed: Changed) -> Self {
-        let (state, stop) = Default::default();
-        let shared = Shared { web, key: key.into(), current, folder, changed, state, stop };
+        let folder = (!folder.as_os_str().is_empty()).then_some(folder);
+        Self::with_folder(web, key, current, folder, changed)
+    }
+    fn with_folder(web: Box<dyn Web>, key: &str, current: Version, folder: Option<PathBuf>, changed: Changed) -> Self {
+        let (state, stop, pending_installer) = Default::default();
+        let shared = Shared { web, key: key.into(), current, folder, changed, state, stop, pending_installer };
         // what an update has left behind; while its installer is still running that stays until the next time
-        for old in [shared.installer(), shared.partial()] {
+        for old in [shared.installer(), shared.partial()].into_iter().flatten() {
             _ = fs::remove_file(old);
         }
         Self { shared: Arc::new(shared), worker: RefCell::default() }
@@ -150,11 +162,14 @@ impl RealUpdates {
     pub fn new(changed: Changed) -> Self {
         let web = WindowsWeb::new(format!("Furl/{}", furl_engine::VERSION));
         // %LOCALAPPDATA%\Furl\Updates
-        let folder = crate::core::settings::local_folder().unwrap_or_default().join("Updates");
-        Self::with(Box::new(web), RELEASE_KEY, Version::current(), folder, changed)
+        let folder = crate::core::settings::local_folder().map(|p| p.join("Updates"));
+        Self::with_folder(Box::new(web), RELEASE_KEY, Version::current(), folder, changed)
     }
     fn begin(&self, stage: Stage, may: impl Fn(&State) -> bool, work: fn(&Shared)) {
         let shared = &self.shared;
+        if shared.folder.is_none() {
+            return shared.fail("The update folder could not be found.");
+        }
         {
             let mut state = shared.state();
             if !may(&state) {
@@ -199,33 +214,46 @@ impl Updates for RealUpdates {
     }
     fn install(&self) -> bool {
         let shared = &self.shared;
-        let wanted = {
-            let state = shared.state();
-            state.release.clone().filter(|_| state.status.stage == Stage::Ready)
+        let Some(installer) = shared.installer() else {
+            shared.fail("The update folder could not be found.");
+            return false;
         };
-        let Some(wanted) = wanted else { return false };
-        let (mut process, checked) = match start_installer(&shared.installer(), wanted.size, &wanted.sha256) {
+        let wanted = {
+            let mut state = shared.state();
+            if state.status.stage != Stage::Ready {
+                return false;
+            }
+            let Some(wanted) = state.release.clone() else { return false };
+            state.status.stage = Stage::Installing;
+            state.status.message.clear();
+            wanted
+        };
+        (shared.changed)();
+        let (process, checked) = match start_installer(&installer, wanted.size, &wanted.sha256) {
             Ok(started) => started,
             Err(why) => {
                 shared.fail(why);
                 return false;
             }
         };
-        shared.set(|s| {
-            s.status.stage = Stage::Installing;
-            s.status.message.clear();
-        });
+        let holder = Arc::new(Mutex::new(Some((process, checked))));
         // It closes this program when it gets that far. If it ends before that, somebody has said no to Windows.
-        let shared = shared.clone();
+        let shared_watch = shared.clone();
+        let watch_holder = holder.clone();
         let watch = move || {
-            _ = process.wait();
-            drop(checked);
-            shared.set(|s| {
+            let pair = watch_holder.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some((mut process, checked)) = pair {
+                _ = process.wait();
+                drop(checked);
+            }
+            shared_watch.set(|s| {
                 s.status.stage = Stage::Ready;
                 s.status.message = "The update was not installed.".into();
             });
         };
-        _ = std::thread::Builder::new().name("furl waits for its installer".into()).spawn(watch);
+        if std::thread::Builder::new().name("furl waits for its installer".into()).spawn(watch).is_err() {
+            *shared.pending_installer.lock().unwrap_or_else(|e| e.into_inner()) = Some(holder);
+        }
         true
     }
     fn installed(&self) -> bool {

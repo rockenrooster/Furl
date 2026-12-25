@@ -2,11 +2,16 @@
 use std::fs::File;
 use std::io::Read;
 use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
-use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ, GetFileAttributesW, GetFinalPathNameByHandleW,
+    INVALID_FILE_ATTRIBUTES, VOLUME_NAME_DOS,
+};
 use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 use windows::core::HSTRING;
 
@@ -38,9 +43,25 @@ pub fn start_installer(file: &Path, size: u64, sha256: &str) -> Result<(Child, F
         // the installer would end it in the middle of its work
         return Err("The furl command is still working. Try again when it is done.".into());
     }
+    let attrs = unsafe { GetFileAttributesW(&HSTRING::from(file)) };
+    if attrs == INVALID_FILE_ATTRIBUTES || attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return Err("The installer is not there any more. Download it again.".into());
+    }
     // As long as this is open nobody can write to the file or put another one in its place.
     let opened = File::options().read(true).share_mode(FILE_SHARE_READ.0).open(file);
     let mut held = opened.map_err(|_| "The installer is not there any more. Download it again.")?;
+    let mut resolved = vec![0u16; 1024];
+    let len = unsafe {
+        GetFinalPathNameByHandleW(HANDLE(held.as_raw_handle()), &mut resolved, VOLUME_NAME_DOS)
+    } as usize;
+    if len == 0 || len >= resolved.len() {
+        return Err("The installer could not be verified. Download it again.".into());
+    }
+    let final_text = String::from_utf16_lossy(&resolved[..len]);
+    let final_clean = final_text.strip_prefix(r"\\?\").unwrap_or(&final_text);
+    if !same_place(Path::new(final_clean), file) {
+        return Err("The installer could not be verified. Download it again.".into());
+    }
     let (mut sha, mut got, mut buffer) = (Sha256::new(), 0, vec![0; 1 << 20]);
     while let Ok(n @ 1..) = held.read(&mut buffer) {
         sha.add(&buffer[..n]);
@@ -49,7 +70,7 @@ pub fn start_installer(file: &Path, size: u64, sha256: &str) -> Result<(Child, F
     if got != size || sha.finish() != sha256 {
         return Err("The installer is not what it should be. Download it again.".into());
     }
-    match Command::new(file).raw_arg(ARGUMENTS).spawn() {
+    match Command::new(final_clean).raw_arg(ARGUMENTS).spawn() {
         Ok(process) => Ok((process, held)),
         Err(_) => Err("Windows did not allow the installer to start.".into()),
     }
