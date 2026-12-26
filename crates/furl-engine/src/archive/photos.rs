@@ -164,28 +164,29 @@ pub fn leave_to_copies(raw: RawBytes, photos: &mut Vec<Photo>, found: &mut Repea
     let mut more: Vec<Repeat> = Vec::new();
     let Repeats { taken, left } = &*found;
     photos.retain(|x| {
-        // the parts of copies that lie in [a, b)
-        let within = |list: &'_ [Repeat], a: u64, b: u64| -> Vec<Repeat> {
+        // the parts of copies that lie in [a, b), if they have so many bytes there
+        let within = |list: &'_ [Repeat], a: u64, b: u64, least: u64| -> Vec<Repeat> {
             let first = list.partition_point(|c| c.end() <= a);
             let mut out: Vec<Repeat> = Vec::new();
             let mut at = a;
             for c in list[first..].iter().take_while(|c| c.to < b) {
                 let (to, end) = (c.to.max(at), c.end().min(b));
-                if end >= to + LEAST_COPY {
+                if end >= to + least {
                     out.add(Repeat { to, from: c.from + (to - c.to) as i64, size: end - to });
                     at = end;
                 }
             }
             out
         };
-        let own = within(taken, x.at, x.end());
+        // Even one that only reaches a few bytes into the photo: nothing else may be copied to there.
+        let own = within(taken, x.at, x.end(), 1);
         if own.first().is_some_and(|c| c.size == x.size) {
             return true; // it is a copy as a whole
         }
         let begin = more.len();
         let mut at = x.at;
         for next in own.iter().map(|c| (c.to, c.end())).chain([(x.end(), x.end())]) {
-            more.add_each(within(left, at, next.0));
+            more.add_each(within(left, at, next.0, LEAST_COPY));
             at = next.1;
         }
         let new = &more[begin..];
@@ -284,6 +285,11 @@ mod tests {
         );
         // as a whole
         assert_eq!(after(&[(59_000, 11_500)], &[]), (vec![60_000, 70_000], vec![(59_000, 11_500)]));
+        // one that is taken already reaches a few bytes into the photo, at either end: nothing is copied to there twice
+        assert_eq!(
+            after(&[(59_000, 1012), (69_992, 1000)], &[(60_000, 10_000)]),
+            (vec![70_000], vec![(59_000, 1012), (60_012, 9980), (69_992, 1000)])
+        );
         // what follows stays in step
         assert_eq!(after(&[], &[(61_001, 6003)]), (vec![70_000], vec![(61_001, 6000)]));
     }
