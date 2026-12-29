@@ -1261,11 +1261,15 @@ fn newest_pages_that_are_not_right() {
         // every state has its place, by its count
         add(Lost, "the older page once more", &|b| b.copy_within(old..old + PAGE, new));
         add(Lost, "the page of another archive", &|b| b[new..new + PAGE].copy_from_slice(&other[new..new + PAGE]));
+        // it says that there is no state, and has one all the same
+        add(Lost, "no count at all", &|b| {
+            b[new + 8..new + 16].fill(0);
+            seal_page(&mut b[new..new + PAGE]);
+        });
         if !password.is_empty() {
             // the page as it is, but for something that somebody has done to it, with a checksum that is right again
-            let changes: [(&str, &dyn Fn(&mut [u8])); 6] = [
+            let changes: [(&str, &dyn Fn(&mut [u8])); 5] = [
                 ("another count", &|p| p[8] ^= 64),
-                ("no count at all", &|p| p[8..16].fill(0)),
                 ("the highest count", &|p| p[8..16].fill(0xff)),
                 ("other contents", &|p| p[30] ^= 1),
                 ("no copy", &|p| p[PAGE - HEADER..].fill(0)),
