@@ -1,4 +1,5 @@
 //! Bytes that a file has as letters: base64 and hexadecimal numbers.
+use furl_engine::base::system::thread_time;
 use furl_engine::codec::replay::letters::{LEAST, Run, note, read, take_out};
 use furl_engine::codec::replay::play;
 use furl_tests::{Content, Kind, Rng, Typist, any_mail, bytes_with_streams, opened_in, or_long, runs_of_letters};
@@ -99,16 +100,17 @@ fn many_numbers_in_one_line() {
         line.extend((0..digits).map(|_| *c.rng.pick(Typist::SMALL.as_bytes())));
         line.push(*c.rng.pick(b"ghijk"));
     }
+    // of this thread alone, or it would depend on what else the PC has to do
     let time = |size: usize| {
         let one = |_| {
-            let start = std::time::Instant::now();
+            let start = thread_time();
             std::hint::black_box(runs_of_letters(&line[..size]));
-            start.elapsed()
+            thread_time() - start
         };
         (0..5).map(one).min().unwrap()
     };
     let (little, much) = (time(line.len() / 8), time(line.len()));
-    assert!(much < little * 24, "{much:?} for eight times of what takes {little:?}");
+    assert!(much < little * 24, "{much} for eight times of what takes {little}");
 }
 /// Whatever stands around them and however they are cut off, nothing may get lost, and nearly all of them have to be found.
 #[test]
