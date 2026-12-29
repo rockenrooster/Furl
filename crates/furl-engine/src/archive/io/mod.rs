@@ -252,15 +252,13 @@ impl FrontToBack {
     }
 }
 
-/// Makes a folder, and those above it that are missing. It may be there already.
-pub fn make_folder(p: &Path) -> Result {
+/// Makes a folder, and those above it that are missing. False if it is there already.
+pub fn make_folder(p: &Path) -> Result<bool> {
     let name = name_for(p);
-    let make = || {
-        if create_folder(&name).map_err(|e| error_of(e, p))? || facts_of(p)?.folder {
-            Ok(())
-        } else {
-            Err(Error::new(Errc::AlreadyExists, "", p))
-        }
+    let make = || match create_folder(&name).map_err(|e| error_of(e, p))? {
+        true => Ok(true),
+        false if facts_of(p)?.folder => Ok(false),
+        false => Err(Error::new(Errc::AlreadyExists, "", p)),
     };
     match (make(), p.parent()) {
         (Err(e), Some(above)) if e.code == Errc::NotFound && !above.as_os_str().is_empty() && above != p => {

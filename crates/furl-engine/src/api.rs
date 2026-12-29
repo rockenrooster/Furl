@@ -580,6 +580,8 @@ pub struct Stats {
     /// Archive size in bytes.
     pub bytes_packed: u64,
     pub files: u32,
+    /// Of these files those that were there already with the same contents, see `ExtractOptions::compare`.
+    pub unchanged: u32,
     pub folders: u32,
     pub seconds: f64,
     pub skipped: Vec<Skipped>,
@@ -792,6 +794,9 @@ pub struct ExtractOptions<'a> {
     pub threads: u32,
     /// Asked once per existing file, never concurrently: before anything is written, and in the middle of the work about files that others have made meanwhile. None = replace.
     pub on_conflict: Option<&'a (dyn Fn(&ConflictInfo<'_>) -> Conflict + Sync)>,
+    /// A file that is there already with the same contents stays, and nobody is asked about it. It only gets the time and the attributes. That is how somebody goes back to an earlier version of a
+    /// folder, and only what is different is written. Files of the same size are read for that. Only for Furl's own archives, as others do not say enough about the contents.
+    pub compare: bool,
     /// A folder that is cut off the paths, for example the one being browsed. What does not lie in it is left out.
     pub strip_prefix: String,
     pub restore_times: bool,
@@ -804,6 +809,7 @@ impl Default for ExtractOptions<'_> {
         Self {
             threads: 0,
             on_conflict: None,
+            compare: true,
             strip_prefix: String::new(),
             restore_times: true,
             restore_attributes: true,

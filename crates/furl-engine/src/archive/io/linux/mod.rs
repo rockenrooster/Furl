@@ -520,6 +520,10 @@ pub fn facts_of(path: &Path) -> Result<Facts> {
 pub fn in_the_way(path: &Path) -> Option<(u64, u64)> {
     fs::symlink_metadata(path).ok().map(|m| (m.len(), ticks(m.mtime(), m.mtime_nsec())))
 }
+/// The size of a file that stands there itself: no folder, no link to something else, and nothing like a pipe.
+pub fn size_of_plain(path: &Path) -> Option<u64> {
+    fs::symlink_metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len())
+}
 /// What stands there, link or not.
 pub fn occupant(path: &Path) -> Option<Occupant> {
     let m = fs::symlink_metadata(path).ok()?;

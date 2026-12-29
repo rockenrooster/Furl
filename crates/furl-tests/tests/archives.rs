@@ -3015,6 +3015,83 @@ fn files_that_are_there_already() {
     }
 }
 
+/// Files with the same contents stay where they are: nobody is asked about them, and nothing is written but their time. That goes for Furl's own archives; others do not say enough about contents.
+#[test]
+fn files_that_are_the_same_already() {
+    let _alone = alone();
+    let (s, mut c) = (Scratch::new("the-same"), Content::new("the-same"));
+    let folder = s.join("in");
+    // one that ends within a leaf of the checksums, one that ends with it, small ones and an empty one
+    save(folder.join("large.bin"), c.make(Kind::Random, 2_500_000));
+    save(folder.join("deep/even.bin"), c.make(Kind::Random, 1 << 20));
+    save(folder.join("deep/text.txt"), c.make(Kind::Text, 3000));
+    save(folder.join("empty.txt"), "");
+    save(folder.join("touched.txt"), "touched");
+    save(folder.join("changed.txt"), "0123456789");
+    save(folder.join("end.bin"), c.make(Kind::Random, 1_100_000));
+    save(folder.join("longer.txt"), "longer");
+    save(folder.join("gone.txt"), "gone");
+    let wanted = files_in(&folder);
+    let time_of = |p: &Path| fs::metadata(p).unwrap().modified().unwrap();
+    let times: BTreeMap<String, SystemTime> = wanted.keys().map(|n| (n.clone(), time_of(&folder.join(n)))).collect();
+    let other = ["changed.txt", "end.bin", "longer.txt"];
+    for name in ["a.furl", "a.zip"] {
+        good(pack(s.join(name), &folder, &Fast.options()), name);
+        let a = good(open_with(s.join(name), ""), name);
+        for (compare, asks) in [(true, true), (false, true), (true, false)] {
+            let what = format!("{name}, compare {compare}, asks {asks}");
+            let to = s.fresh();
+            for (name, content) in &wanted {
+                save(to.join(name), content);
+                fs::File::options().write(true).open(to.join(name)).unwrap().set_modified(times[name]).unwrap();
+            }
+            save(to.join("changed.txt"), "012345678x");
+            let mut end = wanted["end.bin"].clone();
+            *end.last_mut().unwrap() ^= 1;
+            save(to.join("end.bin"), end);
+            save(to.join("longer.txt"), "longer than before");
+            save(to.join("only here.txt"), "nobody touches this");
+            fs::remove_file(to.join("gone.txt")).unwrap();
+            let other_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+            fs::File::options().write(true).open(to.join("touched.txt")).unwrap().set_modified(other_time).unwrap();
+            let which = |n: &str| furl_engine::archive::io::occupant(&to.join(n)).unwrap().which;
+            let before: BTreeMap<&String, _> =
+                wanted.keys().filter(|n| *n != "gone.txt").map(|n| (n, which(n))).collect();
+
+            let asked = Mutex::new(BTreeSet::new());
+            let ask = |i: &ConflictInfo| {
+                assert!(asked.lock().unwrap().insert(i.incoming.path.clone()), "asked once");
+                Conflict::Replace
+            };
+            let options =
+                ExtractOptions { on_conflict: if asks { Some(&ask) } else { None }, compare, ..Default::default() };
+            let r = good(a.extract(&[], &to, &options, NO_PROGRESS, &never()), &what);
+            let sees = compare && name == "a.furl";
+            let asked = asked.into_inner().unwrap();
+            let expected: BTreeSet<String> = match (asks, sees) {
+                (false, _) => BTreeSet::new(),
+                (true, true) => other.iter().map(|x| x.to_string()).collect(),
+                (true, false) => before.keys().map(|n| n.to_string()).collect(),
+            };
+            assert_eq!(asked, expected, "{what}");
+            let same = wanted.len() - other.len() - 1;
+            assert_eq!((r.files, r.unchanged), (wanted.len() as u32, if sees { same as u32 } else { 0 }), "{what}");
+            assert_eq!(r.bytes_in, wanted.values().map(|x| x.len() as u64).sum::<u64>(), "{what}");
+            let mut files = files_in(&to);
+            assert_eq!(files.remove("only here.txt").as_deref(), Some(&b"nobody touches this"[..]));
+            assert!(files == wanted, "{what}: the contents");
+            for (n, time) in &times {
+                let off = time_of(&to.join(n)).duration_since(*time).unwrap_or_else(|e| e.duration());
+                assert!(off < Duration::from_secs(3), "{what}: the time of {n}");
+            }
+            for (n, before) in before {
+                let stayed = which(n) == before;
+                assert_eq!(stayed, sees && !other.contains(&n.as_str()), "{what}: whether {n} was written again");
+            }
+        }
+    }
+}
+
 /// Another job makes files where this one is about to, when it has looked already and found nothing. Nobody has said that these may go, so whoever decides is asked about them as well. The question about the last
 /// file is where the other job comes in: by then the others have been looked at, and nothing has been written.
 #[test]

@@ -699,6 +699,7 @@ fn extract(o: &Options) -> Code {
     let options = ExtractOptions {
         threads: o.create.threads,
         on_conflict: if o.replace && !o.skip { None } else { Some(&on_conflict) },
+        compare: !o.skip, // whatever is there stays anyway
         ..Default::default()
     };
     let to = if o.folder.as_os_str().is_empty() { Path::new(".") } else { &o.folder };
@@ -725,7 +726,12 @@ fn extract(o: &Options) -> Code {
         complain!("furl: {left} files were there already and stay as they are; -y replaces them");
     }
     if !o.quiet {
-        say!("{} files, {}, {}", r.files, bytes(r.bytes_in), speed(&r));
+        let there = match r.unchanged {
+            0 => String::new(),
+            1 => ", 1 of them was there already".into(),
+            n => format!(", {n} of them were there already"),
+        };
+        say!("{} files, {}, {}{there}", r.files, bytes(r.bytes_in), speed(&r));
     }
     Code::from(!r.skipped.is_empty() || missing || is_older || lacks || left != 0)
 }

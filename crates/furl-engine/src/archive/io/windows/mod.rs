@@ -703,6 +703,12 @@ fn own_facts_of(path: &Path) -> Result<Facts> {
 pub fn in_the_way(path: &Path) -> Option<(u64, u64)> {
     own_facts_of(path).ok().map(|facts| (facts.size, facts.modified))
 }
+/// The size of a file that stands there itself: no folder, and no link to something else.
+pub fn size_of_plain(path: &Path) -> Option<u64> {
+    let facts = own_facts_of(path).ok().filter(|facts| !facts.folder)?;
+    let is_link = facts.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && is_link_here(path);
+    (!is_link).then_some(facts.size)
+}
 /// What stands there, link or not.
 pub fn occupant(path: &Path) -> Option<Occupant> {
     let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;

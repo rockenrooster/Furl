@@ -12,10 +12,10 @@ use super::index::Item;
 use super::io::{self, File, FrontToBack, Mapping, NewFile, Occupant};
 use super::other::other_parts;
 use super::progress::{Status, reporting};
-use crate::base::hash::HASH_LEAF;
+use crate::base::hash::{HASH_LEAF, hash_combine, hash_leaf};
 use crate::base::heap::{self, Roomy, RoomyTable};
 use crate::base::pool::{Pool, Priority, attempt, lock};
-use crate::base::{Fault, Handed, Res, topology, trace};
+use crate::base::{Buffer, Fault, Handed, Res, topology, trace};
 use crate::*;
 
 /// `wanted`: 0 for all processors.
@@ -121,6 +121,10 @@ pub trait Kind: Send + Sync {
     }
     /// Whether files are sure to become as large as their items say. If not, no space is set aside for them.
     fn sizes_are_certain(&self) -> bool;
+    /// Whether the checksums of the files are those of `hash_combine()`.
+    fn has_hashes(&self) -> bool {
+        false
+    }
     /// The files that a test looks at, if there are others than those in the list. An error if it is clear without looking that something
     /// is missing.
     fn all_there_is(&self) -> Res<Option<Vec<Item>>> {
@@ -304,18 +308,38 @@ impl<K: Kind> Contents<K> {
         target.names = Mutex::new(names);
 
         let mut ways = Ways::default();
+        // in a folder that has only been made now nothing can be in the way
+        let mut old_folders: HashSet<PathBuf> = HashSet::new();
         for p in &folders {
             if stop.stopped() {
                 return Err(Fault::Cancelled);
             }
             let made = if ways.stay_below(destination, p) { io::make_folder(p) } else { Err(leads_away(p)) };
-            if let Err(e) = made {
-                if p == destination || e.code == Errc::DiskFull {
-                    return Err(e.into());
+            match made {
+                Ok(true) => {}
+                Ok(false) => {
+                    old_folders.make_room();
+                    old_folders.insert(p.clone());
                 }
+                Err(e) if p == destination || e.code == Errc::DiskFull => return Err(e.into()),
                 // a name that the disk does not take must not keep the others from being extracted
-                stats.skipped.add(Skipped { path: p.clone(), reason: io::about_the_name(e) });
+                Err(e) => stats.skipped.add(Skipped { path: p.clone(), reason: io::about_the_name(e) }),
             }
+        }
+        let beside_others = |path: &Path| path.parent().is_some_and(|p| old_folders.contains(p));
+        let pool = Pool::new(thread_count(options.threads))?;
+        let job = Job { pool: &pool, stop, bytes_done: &status.bytes_done };
+
+        // files that are there already, with the same contents
+        let same: Vec<AtomicBool> = heap::gather(files.iter().map(|_| AtomicBool::new(false)));
+        if options.compare && self.kind.has_hashes() && !old_folders.is_empty() {
+            pool.each(files.len(), Priority::Normal, |k| {
+                let (item, path) = (list.item(files[k]), &target.outs[files[k] as usize].path);
+                let may_be =
+                    !is_link(item.attributes) && beside_others(path) && io::size_of_plain(path) == Some(item.size);
+                same[k].store(may_be && has_contents(path, item, &job)?, Ordering::Relaxed);
+                Ok(())
+            })?;
         }
         // A file may stand where a folder was wanted. It must keep its own attributes and times.
         if !stats.skipped.is_empty() {
@@ -327,8 +351,14 @@ impl<K: Kind> Contents<K> {
 
         // files that are in the way
         let mut todo: Vec<u32> = Vec::new();
-        for &i in &files {
+        for (&i, same) in files.iter().zip(&same) {
+            if same.load(Ordering::Relaxed) {
+                target.is_there(i);
+                stats.unchanged += 1;
+                continue;
+            }
             if options.on_conflict.is_some()
+                && beside_others(&target.outs[i as usize].path)
                 && let Some(there) = io::occupant(&target.outs[i as usize].path)
                 && target.ask(i, there)? == Conflict::Skip
             {
@@ -356,10 +386,8 @@ impl<K: Kind> Contents<K> {
             folder_items.retain(|(p, _)| !ways.lead_away(destination, p));
         }
         let target = target;
-        let pool = Pool::new(thread_count(options.threads))?;
         // empty files have no content that would bring them into being
         let empty: Vec<u32> = heap::gather(todo.iter().copied().filter(|&i| !self.kind.has_content(list, i)));
-        let job = Job { pool: &pool, stop, bytes_done: &status.bytes_done };
         pool.each(empty.len(), Priority::Normal, |k| {
             job.check()?;
             target.opened(empty[k])?;
@@ -548,6 +576,24 @@ impl Ways {
     fn lead_away(&self, top: &Path, p: &Path) -> bool {
         p.ancestors().take_while(|a| *a != top).any(|a| self.away.contains(a))
     }
+}
+/// Whether a file has these contents. If it cannot be read, or not as a whole, it does not.
+fn has_contents(path: &Path, item: &Item, job: &Job) -> Res<bool> {
+    let Ok(file) = File::open(path) else { return Ok(false) };
+    let (mut leaves, mut room, mut at) = (Vec::new(), Buffer::<u8>::new(), 0);
+    room.resize(item.size.min(HASH_LEAF as u64) as usize);
+    while at < item.size {
+        job.check()?;
+        let leaf = &mut room[..(item.size - at).min(HASH_LEAF as u64) as usize];
+        if !file.read_at(at, leaf).is_ok_and(|n| n == leaf.len()) {
+            return Ok(false);
+        }
+        leaves.add(hash_leaf(leaf, 0));
+        at += leaf.len() as u64;
+    }
+    // an empty one has no checksum
+    Ok(file.size().is_ok_and(|n| n == item.size)
+        && (item.size == 0 || hash_combine(&leaves, item.size) == item.checksum))
 }
 fn leads_away(path: &Path) -> Error {
     Error::new(Errc::Unsupported, "A link that is there already leads to another place.", path)
@@ -793,6 +839,20 @@ impl FileTarget<'_> {
             }
             self.ask(i, there)?;
         }
+    }
+    /// A file that lies there already with its contents: only what else belongs to it is seen to.
+    fn is_there(&self, i: u32) {
+        let (item, path) = (self.list.item(i), &self.outs[i as usize].path);
+        if self.options.restore_times && io::in_the_way(path).is_some_and(|(_, modified)| modified != item.modified) {
+            let _ = io::set_folder_times(path, item.modified);
+        }
+        if self.options.restore_attributes {
+            io::set_attributes(path, item.attributes);
+        }
+        self.files.fetch_add(1, Ordering::Relaxed);
+        self.bytes.fetch_add(item.size, Ordering::Relaxed);
+        self.status.files_done.fetch_add(1, Ordering::Relaxed);
+        self.status.bytes_done.fetch_add(item.size, Ordering::Relaxed);
     }
     /// What is to become of a file that is there already.
     fn ask(&self, i: u32, there: Occupant) -> Res<Conflict> {
