@@ -95,7 +95,7 @@ The name of a new archive decides what it becomes.
 | TAR, TAR.GZ, TAR.BZ2, TAR.XZ | yes | yes | |
 | TAR.ZST | yes | on Windows 11 and Linux | |
 | RAR, ISO, CAB, LZH, WIM, DEB, RPM, MSI, DMG, VHD and others | yes | | open |
-| single files with gzip, bzip2, xz, zstd | yes | | |
+| single files with gzip, bzip2, xz, zstd, lz4 | yes | | |
 
 They are packed with all cores as well. RAR archives can only be made by WinRAR, as its licence says. TAR and ISO files have no checksums for their contents, so nobody can tell whether those are damaged; Furl says so when it tests them.
 

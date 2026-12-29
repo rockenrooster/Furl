@@ -41,7 +41,7 @@ where a clever archive could get at something, so that is where most of the test
 
 **Other people's code.** 7z, RAR and many rarer kinds go through `7z.dll`, the library of 7-Zip, some others through the library that comes with Windows or Linux. A mistake there is one in Furl as well. For what the library of the system cannot unpack itself it would start another program, such as an `lz4.exe` that lies in the current folder; Furl leaves out all these
 parts of it, and a test puts programs of many such names everywhere and sees that none is started. Furl uses the version of `7z.dll` that comes with it, and
-takes a new one with its own updates. Furl's own code reads `.furl` and ordinary ZIP files.
+takes a new one with its own updates. Furl's own code reads `.furl`, ordinary ZIP files, GZIP and LZ4.
 
 ## Updates
 

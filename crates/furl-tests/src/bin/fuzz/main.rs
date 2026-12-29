@@ -17,7 +17,7 @@
 //! folders   nothing is spoiled: folders with the same files in several places have to come out of the archive as they were
 //! versions  the same for archives that keep versions, and the power fails while one is added or taken out
 //! images    disks and volumes with nonsense in their tables, of which somebody wants to have an image
-//! formats   ZIP, TAR, GZIP and 7z files put together from random parts; FURL_WITHOUT_7ZIP=1 and FURL_OLD_LIBRARY=1 as for the tests
+//! formats   ZIP, TAR, GZIP, LZ4 and 7z files put together from random parts; FURL_WITHOUT_7ZIP=1 and FURL_OLD_LIBRARY=1 as for the tests
 //! ```
 //!
 //! A failure prints the command that repeats it. When the process dies, "now.txt" in its folder says what it was doing.

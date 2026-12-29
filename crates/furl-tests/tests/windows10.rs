@@ -97,6 +97,14 @@ fn zip_files_with_other_methods() {
     }
 }
 
+/// Nobody may hear that such a file is no archive, or that it is damaged.
+#[test]
+fn files_packed_in_a_way_that_is_unknown_here() {
+    let s = Scratch::new("unknown-way");
+    save(s.join("a.txt.lz"), b"LZIP\x01\x0c and what follows");
+    fails(open_with(s.join("a.txt.lz"), ""), Errc::Unsupported, "LZIP");
+}
+
 /// Runs in a process of its own, as nothing can bring 7z.dll back.
 #[test]
 fn nor_without_the_other_library() {

@@ -127,7 +127,7 @@ its version and that of the format (`program::MARK`), because no other one is ce
 
 `Contents` (`contents.rs`) is what all opened archives have in common: choosing files, safe names, writing to disk. `read.rs` has Furl's own kind, `open.rs` the others:
 - `zip_archive.rs` reads ZIP itself;
-- `system.rs` goes through the libarchive of Windows or Linux (`library.rs`, loaded when needed; GZIP is unpacked by `codec/deflate.rs`);
+- `system.rs` goes through the libarchive of Windows or Linux (`library.rs`, loaded when needed; GZIP is unpacked by `codec/deflate.rs`, LZ4 by `lz4.rs`);
 - `borrowed.rs` goes through 7z.dll (`seven_zip.rs`), which comes first for 7z and RAR: the one beside the program, as that is the one it was tested with, or else that
   of an installed 7-Zip.
 

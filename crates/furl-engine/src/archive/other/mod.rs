@@ -7,6 +7,7 @@
 mod borrowed;
 mod catalog;
 mod library;
+mod lz4;
 mod open;
 pub mod pack;
 #[allow(clippy::unnecessary_cast, clippy::useless_conversion)] // numbers of C have other sizes elsewhere

@@ -56,7 +56,7 @@ type E = *mut EntryHandle;
 libarchive! {
     support
     read_support_filter_gzip read_support_filter_bzip2 read_support_filter_compress read_support_filter_lzma
-    read_support_filter_xz read_support_filter_lzip read_support_filter_zstd read_support_filter_lz4
+    read_support_filter_xz read_support_filter_lzip read_support_filter_zstd
     read_support_filter_rpm
     read_support_format_ar read_support_format_cab read_support_format_cpio read_support_format_empty
     read_support_format_iso9660 read_support_format_lha read_support_format_rar read_support_format_rar5
@@ -144,7 +144,6 @@ impl Library {
             &mut self.read_support_filter_xz,
             &mut self.read_support_filter_lzip,
             &mut self.read_support_filter_zstd,
-            &mut self.read_support_filter_lz4,
         ];
         for filter in unpacking {
             let a = (self.read_new)();
@@ -186,7 +185,7 @@ pub fn c_string(s: &str) -> std::ffi::CString {
 mod tests {
     use super::*;
 
-    /// On Windows 11 that goes for LZ4, on Windows 10 for nearly all of them.
+    /// On Windows 10 nearly all of them would.
     #[test]
     fn it_never_starts_other_programs() {
         let Ok(lib) = Library::get() else { return println!("there is no libarchive here") };
@@ -198,7 +197,6 @@ mod tests {
             ("xz", lib.read_support_filter_xz),
             ("lzip", lib.read_support_filter_lzip),
             ("zstd", lib.read_support_filter_zstd),
-            ("lz4", lib.read_support_filter_lz4),
             ("rpm", lib.read_support_filter_rpm),
         ];
         let packing = [

@@ -991,21 +991,129 @@ fn gzip_files() {
     }
 }
 
-/// The library of Windows cannot unpack LZ4 and would start a program of that name instead. Nobody may hear that such a file is no archive.
+/// The library of Windows cannot unpack these, so Furl does it itself.
 #[test]
-fn files_packed_in_a_way_that_is_unknown_here() {
-    let s = Scratch::new("unknown-way");
-    // header, one block as it is, end
-    let text = b"hello, hello";
-    let mut lz4 = b"\x04\x22\x4d\x18\x60\x40\x82".to_vec();
-    lz4.extend_from_slice(&(text.len() as u32 | 1 << 31).to_le_bytes());
-    lz4.extend_from_slice(text);
-    lz4.extend_from_slice(&[0; 4]);
-    save(s.join("a.txt.lz4"), &lz4);
-    match open_with(s.join("a.txt.lz4"), "") {
-        Ok(a) => assert_eq!(good(a.whole(0), "LZ4"), text),
-        Err(e) => assert_eq!(e.code, Errc::Unsupported, "{e:?}"),
+fn lz4_files() {
+    let s = Scratch::new("lz4");
+    let p = s.join("notes.txt.lz4");
+    let is = |bytes: Vec<u8>, data: &[u8], what: &str| {
+        save(&p, bytes);
+        expect(&s, &p, of(&files([("notes.txt", data)]), Format::Other), what)
+    };
+    // from the program itself, with all checksums and with none
+    let text = "one two three four, one two three four, five. ".repeat(3);
+    for (hex, checks) in [
+        (
+            "04224d187c408a00000000000000802c000000ff056f6e652074776f20746872656520666f75722c201400015f666976652e1a00020f2e0030506976652e2021c7eb00000000000fc98534",
+            true,
+        ),
+        (
+            "04224d1860408229000000ff056f6e652074776f20746872656520666f75722c201400016f666976652e202e0044506976652e2000000000",
+            false,
+        ),
+    ] {
+        let bytes = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        let a = is(bytes, text.as_bytes(), "made by lz4");
+        assert_eq!((a.info().has_checksums, &a.info().format_name[..]), (checks, "LZ4"));
     }
+    let mut content = Content::new("lz4");
+    let (small, large) = (content.make(Kind::Text, 3000), content.make(Kind::Mixed, 300_000));
+    let zeros = vec![0; 5_000_000];
+    for flags in (0..16).map(|n| n << 2) {
+        for blocks in [4, 7] {
+            for data in [&b""[..], b"x", &small, &large, &zeros] {
+                if data.len() > 1_000_000 && !matches!(flags, 0 | 0x3c) {
+                    continue; // takes its time
+                }
+                is(
+                    lz4(data, Lz4 { flags, blocks }),
+                    data,
+                    &format!("flags {flags:x}, blocks {blocks}, {}", data.len()),
+                );
+            }
+        }
+    }
+    // several one behind the other, of both kinds, with something in between that only others know
+    let all = Lz4 { flags: 0x3c, blocks: 4 };
+    let skipped = |n: u32| [&(0x184d_2a50 + n % 16).to_le_bytes()[..], &n.to_le_bytes(), &vec![7; n as usize]].concat();
+    let twice = [&small[..], &large].concat();
+    let (one, two) = (lz4(&small, all), lz4(&large, all));
+    for (what, bytes) in [
+        ("two", [&one[..], &two].concat()),
+        ("with something else", [&skipped(5)[..], &one, &skipped(0), &two, &skipped(300_000)].concat()),
+        ("old and new", [&old_lz4(&small)[..], &two].concat()),
+        ("new and old", [&one[..], &old_lz4(&large)].concat()),
+        ("old and old", [&old_lz4(&small)[..], &skipped(9), &old_lz4(&large)].concat()),
+    ] {
+        is(bytes, &twice, what);
+    }
+    is(old_lz4(&zeros.repeat(4)), &zeros.repeat(4), "old, with several blocks");
+    // copies from as far away as there are, through all blocks, and from so near that they copy themselves
+    let noise = content.make(Kind::Random, 65_535);
+    for blocks in 4..8 {
+        for (flags, what) in [(0, "blocks that know each other"), (0x20, "blocks that do not")] {
+            is(lz4(&noise.repeat(40), Lz4 { flags, blocks }), &noise.repeat(40), what);
+        }
+    }
+    let near: Vec<u8> = (1..70).flat_map(|n| noise[100 * n..][..n].repeat(400 / n + 3)).collect();
+    is(lz4(&near, all), &near, "copies of themselves");
+    // a TAR archive in it
+    save(s.join("a.tar.lz4"), lz4(&tar(&[entry("x/y.txt", &small)]), all));
+    let a = expect(&s, &s.join("a.tar.lz4"), of(&files([("x/y.txt", &small)]), Format::Other), "TAR");
+    assert_eq!((&a.info().format_name[..], a.info().can_change), ("TAR, LZ4", false));
+
+    let refused = |bytes: &[u8], code: Errc, what: &str| {
+        save(&p, bytes);
+        let r = open_with(&p, "").and_then(|a| a.check());
+        fails(r, code, what);
+    };
+    for i in 0..one.len() {
+        let mut bad = one.clone();
+        bad[i] ^= 1 << (i % 8);
+        save(&p, &bad);
+        assert!(open_with(&p, "").and_then(|a| a.check()).is_err(), "damage in byte {i} of {}", one.len());
+        if i > 4 {
+            refused(&one[..i], Errc::Corrupt, &format!("cut after {i} bytes"));
+        }
+    }
+    refused(&[&one[..], b"more"].concat(), Errc::Corrupt, "something behind it");
+    // the scripts of the Linux kernel write behind it how large it was
+    let of_kernel = |data: &[u8], size: usize| [&old_lz4(data)[..], &(size as u32).to_le_bytes()].concat();
+    for data in [&small[..], &large, &zeros.repeat(2)] {
+        is(of_kernel(data, data.len()), data, "an image of the kernel");
+        refused(&of_kernel(data, data.len() - 1), Errc::Corrupt, "a size that is not its own");
+        refused(&[&of_kernel(data, data.len())[..], b"more"].concat(), Errc::Corrupt, "something behind the size");
+    }
+    // tapes are filled up with zeros
+    for n in [1, 3, 4, 5, 100_000] {
+        for (what, bytes) in [("new", &one), ("old", &old_lz4(&small))] {
+            is([&bytes[..], &vec![0; n]].concat(), &small, &format!("{what} and {n} zeros"));
+            let more = [&bytes[..], &vec![0; n], b"x"].concat();
+            refused(&more, Errc::Corrupt, &format!("{what}, {n} zeros and something behind them"));
+        }
+    }
+    // the header with other blocks; its checksum is right
+    let head = |flags: u8, more: &[u8]| {
+        let head = [&[0x40 | flags, 0x40], more].concat();
+        [&LZ4.to_le_bytes()[..], &head, &[(xxh32(&head) >> 8) as u8]].concat()
+    };
+    let block = |bytes: &[u8]| [&head(0x20, b"")[..], &(bytes.len() as u32).to_le_bytes(), bytes, &[0; 4]].concat();
+    is(block(b"\x50hello"), b"hello", "a block by hand");
+    for (what, bytes) in [
+        ("a copy from nowhere", &b"\x50hello\x06\0\x10x"[..]),
+        ("a copy of nothing", b"\x50hello\0\0\x10x"),
+        ("letters that are not there", b"\x60hello"),
+        ("a length without an end", b"\xf0\xff\xff"),
+        ("half a distance", b"\x50hello\x01"),
+    ] {
+        refused(&block(bytes), Errc::Corrupt, what);
+    }
+    // the header allows 64 KB, and this would be 16 MB
+    let much = [&b"\x1fx\x01\0"[..], &[255; 65_000], &[0, 0]].concat();
+    refused(&block(&much), Errc::Corrupt, "more than a block may have");
+    let long = [&head(0x20, b"")[..], &(70_000u32 | 1 << 31).to_le_bytes(), &[0; 70_004]].concat();
+    refused(&long, Errc::Corrupt, "a block that is too long");
+    refused(&[head(0x21, b"\x01\x02\x03\x04"), vec![0; 4]].concat(), Errc::Unsupported, "a dictionary");
 }
 
 /// A program that knows archives has the marks of all their kinds in it, and the library takes it for one that unpacks itself. Packed on its own it is a file like any other, and not a damaged archive.

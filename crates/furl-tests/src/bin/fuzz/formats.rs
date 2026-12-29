@@ -10,6 +10,7 @@ use furl_engine::archive::io::key_of;
 use furl_engine::archive::other::crc32;
 use furl_engine::archive::other::pack::{Method, pack_part};
 use furl_engine::{Archive, CreateOptions, Level, StopToken, UpdateRequest};
+use furl_tests::handmade::{self, Lz4, join};
 use furl_tests::{Quietly, Rng, change, input, open_with};
 
 use crate::desk::files_below;
@@ -416,6 +417,46 @@ fn gzip(rng: &mut Rng) -> Bytes {
     all.0
 }
 
+/// Frames for LZ4. Where there are checksums they are right for what has been spoiled before, so that it gets as far as possible.
+fn lz4(rng: &mut Rng) -> Bytes {
+    let mut all = out();
+    for _ in 0..1 + rng.below(3) {
+        let data = if rng.one_in(3) { some_data(rng) } else { tar(rng) };
+        let mut b = match rng.below(8) {
+            0 => handmade::old_lz4(&data),
+            1 => join(&[
+                &(0x184d_2a50 + rng.below(16) as u32).to_le_bytes(),
+                &spoiled(9, 5, rng).to_le_bytes()[..4],
+                &noise(9, rng),
+            ]),
+            2 => {
+                // a block of anything
+                let (flags, block) =
+                    (0x40 | (rng.below(16) as u8) << 2 | u8::from(rng.one_in(20)), some_noise(400, rng));
+                let head = [flags, *rng.pick(&[0x40, 0x50, 0x60, 0x70, 0x70, 0xf0])];
+                let mut o = out();
+                o.n(handmade::LZ4.into(), 4).b(head).n(u64::from(handmade::xxh32(&head) >> 8), 1);
+                o.n(spoiled(block.len() as u64, 10, rng), 4).b(&block);
+                if flags & 16 != 0 {
+                    o.n(handmade::xxh32(&block).into(), 4);
+                }
+                o.n(0, 4);
+                o.0
+            }
+            _ => handmade::lz4(&data, Lz4 { flags: (rng.below(16) as u8) << 2, blocks: 4 + rng.below(4) as u8 }),
+        };
+        for _ in 0..if rng.one_in(2) { rng.below(4) } else { 0 } {
+            let at = rng.below(b.len());
+            b[at] ^= 1 << rng.below(8);
+        }
+        if rng.one_in(20) {
+            b.truncate(rng.below(b.len() + 1));
+        }
+        all.b(b);
+    }
+    all.0
+}
+
 /// The first byte tells with its upper bits how many more there are.
 fn count(v: u64, rng: &mut Rng) -> Bytes {
     let v = spoiled(v, 100, rng);
@@ -585,7 +626,8 @@ fn examine(base: &Path, file: &Path, bytes: &[u8]) {
 
 pub fn run(seconds: f64) {
     type Make = fn(&mut Rng) -> Bytes;
-    const KINDS: [(&str, Make); 4] = [("a.zip", zip), ("a.tar", tar), ("a.tar.gz", gzip), ("a.7z", seven_zip)];
+    const KINDS: [(&str, Make); 5] =
+        [("a.zip", zip), ("a.tar", tar), ("a.tar.gz", gzip), ("a.tar.lz4", lz4), ("a.7z", seven_zip)];
     let base = literal(&options().folder).join("formats");
     fs::create_dir_all(&base).unwrap();
     save_file(&base.join("more.txt"), b"xxxxx");

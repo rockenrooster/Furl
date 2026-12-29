@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 
 use super::Receiver;
 use super::library::*;
+use super::lz4::{Lz4, is_lz4};
 use super::seven_zip::SevenZip;
 use super::volumes::Volumes;
 use super::zip::crc32;
@@ -90,7 +91,7 @@ pub fn from_utf8(s: &[u8]) -> Option<String> {
 // ---- what comes before the library
 
 /// Unpacks a file as a whole before the library sees it.
-trait Unpacker {
+pub trait Unpacker {
     /// The next stretch of the content, empty at the end.
     fn next(&mut self) -> Res<&[u8]>;
     /// How much of the file has been read, if it reads it itself.
@@ -460,6 +461,10 @@ impl Reader {
             let own = Input { at: source.input.at.clone(), ..input() };
             source.unpacker = Some(Box::new(Gunzip::new(own)));
             filter = GZIP;
+        } else if is_lz4(|at, to| Ok(file.read_at(at, to)?))? {
+            let own = Input { at: source.input.at.clone(), ..input() };
+            source.unpacker = Some(Box::new(Lz4::new(own)));
+            filter = LZ4;
         } else if let Some((_, by)) = known
             && let Some(library) = SevenZip::get()
         {
@@ -472,8 +477,7 @@ impl Reader {
                 Err(fault) => return Err(fault),
             }
         }
-        let checked =
-            [&b"\xfd"[..], b"BZh", b"LZIP", b"\x28\xb5\x2f\xfd", b"\x04\x22\x4d\x18"].iter().any(|x| begins(x));
+        let checked = [&b"\xfd"[..], b"BZh", b"LZIP", b"\x28\xb5\x2f\xfd"].iter().any(|x| begins(x));
         if checked && source.unpacker.is_none() && !manner.one_file {
             let whole = Whole::new(path, stop)?;
             filter = whole.reader.filter();
@@ -495,7 +499,6 @@ impl Reader {
             (b"BZh", lib.read_support_filter_bzip2),
             (b"\x28\xb5\x2f\xfd", lib.read_support_filter_zstd),
             (b"LZIP", lib.read_support_filter_lzip),
-            (b"\x04\x22\x4d\x18", lib.read_support_filter_lz4),
         ];
         let still_packed = filter == NONE && missing.iter().any(|(x, by)| begins(x) && by.is_none());
         // 7-Zip knows some of them, so if it does not take one there is something wrong with it
@@ -531,7 +534,6 @@ impl Reader {
                 lib.read_support_filter_xz,
                 lib.read_support_filter_lzip,
                 lib.read_support_filter_zstd,
-                lib.read_support_filter_lz4,
                 lib.read_support_filter_rpm,
                 lib.read_support_format_empty,
                 lib.read_support_format_raw,
@@ -717,7 +719,7 @@ impl Reader {
             // whoever packed it had the choice, and the header says so
             XZ => return head[7] & 15 != 0,
             ZSTD => return head[4] & 4 != 0,
-            LZ4 => return head[4] & (4 | 16) != 0,
+            LZ4 => return head.starts_with(b"\x04\x22\x4d\x18") && head[4] & (4 | 16) != 0,
             _ => {}
         }
         // of the successor of RAR the library does not check files that are just stored

@@ -255,6 +255,109 @@ pub fn gzip(data: impl AsRef<[u8]>) -> Vec<u8> {
     gzip_with(data.as_ref(), 0)
 }
 
+/// How a file for LZ4 is made: the bits of its header that say which checksums and sizes there are, and how large its blocks are (4 to 7).
+#[derive(Clone, Copy)]
+pub struct Lz4 {
+    pub flags: u8,
+    pub blocks: u8,
+}
+/// One block. `from`: where it begins in the data. `back`: how much of what is in front of it may be copied.
+fn lz4_block(data: &[u8], from: usize, end: usize, back: usize) -> Vec<u8> {
+    let (mut out, mut known) = (Vec::new(), std::collections::HashMap::new());
+    let begin = from.saturating_sub(back);
+    let long = |out: &mut Vec<u8>, n: usize| {
+        if n >= 15 {
+            out.resize(out.len() + (n - 15) / 255, 255);
+            out.push(((n - 15) % 255) as u8);
+        }
+    };
+    let (mut at, mut last) = (begin, from);
+    // the last five are never copied, and no copy begins in the last twelve
+    while at + 12 < end {
+        let before = known.insert(&data[at..at + 4], at);
+        let same = before.filter(|&b| at >= from && at - b < 65_536);
+        let Some(there) = same else {
+            at += 1;
+            continue;
+        };
+        let n = (4..end - 5 - at).find(|&n| data[there + n] != data[at + n]).unwrap_or(end - 5 - at);
+        out.push(((at - last).min(15) << 4 | (n - 4).min(15)) as u8);
+        long(&mut out, at - last);
+        out.extend(&data[last..at]);
+        out.extend(((at - there) as u16).to_le_bytes());
+        long(&mut out, n - 4);
+        at += n;
+        last = at;
+    }
+    out.push(((end - last).min(15) << 4) as u8);
+    long(&mut out, end - last);
+    out.extend(&data[last..end]);
+    out
+}
+/// A frame of a file for LZ4, with everything that the header says.
+pub fn lz4(data: &[u8], how: Lz4) -> Vec<u8> {
+    let has = |bit: u8| how.flags & bit != 0;
+    let mut head = vec![0x40 | how.flags, how.blocks << 4];
+    if has(8) {
+        head.extend((data.len() as u64).to_le_bytes());
+    }
+    let check = (xxh32(&head) >> 8) as u8;
+    let mut out = join(&[&LZ4.to_le_bytes(), &head, &[check]]);
+    let size = 1 << (2 * how.blocks + 8);
+    for from in (0..data.len()).step_by(size) {
+        let end = data.len().min(from + size);
+        let packed = lz4_block(data, from, end, if has(0x20) { 0 } else { 65_536 });
+        let (stored, mark) = if packed.len() < end - from { (&packed[..], 0) } else { (&data[from..end], 1 << 31) };
+        out.extend((stored.len() as u32 | mark).to_le_bytes());
+        out.extend(stored);
+        if has(0x10) {
+            out.extend(xxh32(stored).to_le_bytes());
+        }
+    }
+    out.extend([0; 4]);
+    if has(4) {
+        out.extend(xxh32(data).to_le_bytes());
+    }
+    out
+}
+pub const LZ4: u32 = 0x184d_2204;
+/// The kind from before there were frames.
+pub fn old_lz4(data: &[u8]) -> Vec<u8> {
+    let mut out = 0x184c_2102u32.to_le_bytes().to_vec();
+    for from in (0..data.len()).step_by(8 << 20) {
+        let packed = lz4_block(data, from, data.len().min(from + (8 << 20)), 0);
+        out.extend((packed.len() as u32).to_le_bytes());
+        out.extend(packed);
+    }
+    out
+}
+/// The checksum of LZ4, as its description has it.
+pub fn xxh32(data: &[u8]) -> u32 {
+    const P: [u32; 5] = [0x9e37_79b1, 0x85eb_ca77, 0xc2b2_ae3d, 0x27d4_eb2f, 0x1656_67b1];
+    let word = |x: &[u8]| u32::from_le_bytes(x[..4].try_into().unwrap());
+    let (stripes, mut rest) = data.split_at(data.len() / 16 * 16);
+    let mut h = P[4];
+    if !stripes.is_empty() {
+        let mut lanes = [P[0].wrapping_add(P[1]), P[1], 0, 0u32.wrapping_sub(P[0])];
+        for (i, x) in stripes.chunks(4).enumerate() {
+            let sum = lanes[i % 4].wrapping_add(word(x).wrapping_mul(P[1]));
+            lanes[i % 4] = sum.rotate_left(13).wrapping_mul(P[0]);
+        }
+        h = (0..4).fold(0, |h: u32, i| h.wrapping_add(lanes[i].rotate_left([1, 7, 12, 18][i])));
+    }
+    h = h.wrapping_add(data.len() as u32);
+    while rest.len() >= 4 {
+        h = h.wrapping_add(word(rest).wrapping_mul(P[2])).rotate_left(17).wrapping_mul(P[3]);
+        rest = &rest[4..];
+    }
+    for &b in rest {
+        h = h.wrapping_add(u32::from(b).wrapping_mul(P[4])).rotate_left(11).wrapping_mul(P[0]);
+    }
+    h = (h ^ h >> 15).wrapping_mul(P[1]);
+    h = (h ^ h >> 13).wrapping_mul(P[2]);
+    h ^ h >> 16
+}
+
 /// RAR 5 with files that are just stored. More than that only WinRAR may make.
 pub fn rar(files: &[(&str, &[u8])]) -> Vec<u8> {
     let put = |mut v: usize| {
