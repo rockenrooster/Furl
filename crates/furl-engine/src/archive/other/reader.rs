@@ -301,6 +301,33 @@ impl Unpacker for Fetched {
     }
 }
 
+/// Something unpacked whose beginning has been looked at.
+struct Begun {
+    first: Option<Res<Vec<u8>>>,
+    now: Vec<u8>,
+    rest: Box<dyn Unpacker>,
+}
+impl Begun {
+    fn new(mut rest: Box<dyn Unpacker>) -> Self {
+        let first = rest.next().map(heap::copy_of);
+        Self { first: Some(first), now: Vec::new(), rest }
+    }
+    /// For Windows or for Linux.
+    fn is_program(&self) -> bool {
+        self.first.iter().flatten().any(|x| x.starts_with(b"MZ") || x.starts_with(b"\x7fELF"))
+    }
+}
+impl Unpacker for Begun {
+    fn next(&mut self) -> Res<&[u8]> {
+        let Some(first) = self.first.take() else { return self.rest.next() };
+        self.now = first?;
+        Ok(&self.now)
+    }
+    fn position(&self) -> Option<u64> {
+        self.rest.position()
+    }
+}
+
 /// What the library itself unpacks. It stops where the archive inside ends, but the checksum stands behind all that may
 /// follow. So one of its kind unpacks everything, and another one reads the archive.
 struct Whole {
@@ -455,6 +482,14 @@ impl Reader {
             }
         }
 
+        // The library looks for an archive in every program. One that knows archives has the marks of all kinds in it, such as 7z.dll, and then it finds a damaged one.
+        let mut is_program = false;
+        if let Some(unpacker) = source.unpacker.take() {
+            let begun = Begun::new(unpacker);
+            is_program = begun.is_program();
+            source.unpacker = Some(Box::new(begun));
+        }
+
         let missing = [
             (&b"\xfd7zXZ\0"[..], lib.read_support_filter_xz),
             (b"BZh", lib.read_support_filter_bzip2),
@@ -517,7 +552,8 @@ impl Reader {
                 lib.read_support_format_iso9660,
                 if manner.no_directory { lib.read_support_format_zip_streamable } else { lib.read_support_format_zip },
             ];
-            for support in filters.iter().chain(if manner.one_file { &[][..] } else { &formats }).flatten() {
+            let is_a_file = manner.one_file || is_program;
+            for support in filters.iter().chain(if is_a_file { &[][..] } else { &formats }).flatten() {
                 support(a);
             }
             // Names that do not say what they are written in are in UTF-8 nowadays.

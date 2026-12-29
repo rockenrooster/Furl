@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use furl_engine::archive::io::{CASE_MATTERS, HAS_LINKS};
+use furl_engine::archive::other::pack::{Method, pack_part};
 use furl_engine::*;
 use furl_tests::handmade::*;
 use furl_tests::system::{add_peculiar_files, make_sparse, odd_names, set_attributes, write_at};
@@ -1004,6 +1005,30 @@ fn files_packed_in_a_way_that_is_unknown_here() {
     match open_with(s.join("a.txt.lz4"), "") {
         Ok(a) => assert_eq!(good(a.whole(0), "LZ4"), text),
         Err(e) => assert_eq!(e.code, Errc::Unsupported, "{e:?}"),
+    }
+}
+
+/// A program that knows archives has the marks of all their kinds in it, and the library takes it for one that unpacks itself. Packed on its own it is a file like any other, and not a damaged archive.
+#[test]
+fn programs_that_know_archives() {
+    let s = Scratch::new("programs");
+    let of_windows = load("../../third_party/7-Zip/7z.dll");
+    // the library looks at every sixteenth byte from 64 KB on
+    let some = [b'-'; 0x10020];
+    let of_linux = [&b"\x7fELF"[..], &some[4..], b"Rar!\x1a\x07\0", &some].concat();
+    let pack = |method, data: &[u8]| pack_part(method, Level::Fast, data, &never()).unwrap();
+    for (name, data) in [("7z.dll", &of_windows), ("7z.so", &of_linux)] {
+        let mut all = vec![(".gz", "GZIP", gzip(data))];
+        if can_be_made("a.tar.bz2") {
+            all.push((".bz2", "BZIP2", pack(Method::Bzip2, data)));
+            all.push((".xz", "XZ", pack(Method::Xz, data)));
+        }
+        for (ending, how, bytes) in all {
+            let p = s.join(format!("{name}{ending}"));
+            save(&p, bytes);
+            let a = expect(&s, &p, of(&files([(name, data)]), Format::Other), ending);
+            assert_eq!(a.info().format_name, how, "{name}{ending}");
+        }
     }
 }
 
