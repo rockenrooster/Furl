@@ -40,7 +40,7 @@ export room=$(mktemp -d /tmp/furl-tests-XXXXXX)
 mount -t tmpfs -o size=16g tmpfs "$room" 2>/dev/null || true
 trap 'cd /; umount "$room" 2>/dev/null; rm -rf "$room"' EXIT
 mkdir "$room/bin" "$room/t"
-cp -r "$here"/{crates,docs,CHANGELOG.md,README.md} "$room/"
+cp -r "$here"/{crates,docs,third_party,CHANGELOG.md,README.md} "$room/"
 for c in furl-engine furl-cli; do
     mkdir -p "$room/crates/$c/$windows\\crates\\$c"
     ln -s ../furl-tests "$room/crates/$c/furl-tests"
