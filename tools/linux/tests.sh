@@ -32,6 +32,7 @@ here=$(there "$root")
 python tools/benchlock.py --limit 900 -- "$(cygpath -w "$SYSTEMROOT/System32/wsl.exe")" "${system[@]}" -- ${libraries:+env "LIBRARIES=$libraries"} ${CPUS:+taskset -c "$CPUS"} bash "$here/target/$target/tests.sh" "$here" "$root" "$@"
 exit
 # ---- on Linux: tests.sh SOURCES PATH-ON-WINDOWS [NAME...]
+exec 2>&1 # wsl.exe writes both kinds of output from the same place on if they go to one file, so errors would stand where the results have been
 here=$1 windows=${2//\//\\}; shift 2 # wsl.exe takes backslashes away
 all=(furl_engine furl cli archives codecs formats windows10 images inside versions)
 [ $# = 0 ] || all=("$@")

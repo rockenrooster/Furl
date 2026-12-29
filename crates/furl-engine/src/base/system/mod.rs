@@ -118,7 +118,9 @@ mod tests {
             turns += 1;
         }
         let ran = (thread_time() - before) as f64 / clock.per_millisecond();
-        assert!((1.0..60.0).contains(&ran), "{ran} ms");
+        // On a slow PC the turns alone take longer than 20 ms, in an emulator 67. But a thread never runs for longer than time has passed.
+        let passed = start.elapsed().as_secs_f64() * 1e3;
+        assert!((1.0..passed + 40.0).contains(&ran), "{ran} of {passed} ms");
     }
 
     #[test]
