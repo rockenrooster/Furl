@@ -70,13 +70,21 @@ pub struct ArchiveModel {
     rank: Vec<u32>,
     kinds: KindTotals,
     stripes: Vec<Stripe>,
+    /// The rows of the folder that somebody sees first, if they are many.
+    first: Option<(NodeId, Sort, Vec<NodeId>)>,
 }
 
+/// Listings up to this size are sorted between two frames; anything bigger goes to another thread.
+pub const SYNC_LIMIT: usize = 30_000;
 /// Below this one thread is quicker.
 const PARALLEL_FROM: usize = 20_000;
+/// As many as may run at once: some people keep a program on a part of the processors.
+fn threads() -> usize {
+    furl_engine::base::topology::processor_count().clamp(1, 16) as usize
+}
 /// Sorts with several threads if that is worth it.
 fn sort_fast<T: Copy + Send + Sync>(items: &mut [T], less: impl Fn(&T, &T) -> std::cmp::Ordering + Sync) {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
+    let threads = threads();
     if items.len() < PARALLEL_FROM || threads < 2 {
         return items.sort_unstable_by(&less);
     }
@@ -106,7 +114,7 @@ fn sort_fast<T: Copy + Send + Sync>(items: &mut [T], less: impl Fn(&T, &T) -> st
 
 /// A list of what is made for each number, by several threads if that is worth it.
 fn make_fast<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
+    let threads = threads();
     if count < PARALLEL_FROM || threads < 2 {
         return (0..count).map(make).collect();
     }
@@ -121,8 +129,8 @@ fn make_fast<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> 
 }
 
 impl ArchiveModel {
-    /// None when stopped.
-    pub fn build(archive: Box<dyn Archive>, stop: &StopToken) -> Option<Arc<Self>> {
+    /// None when stopped. `folder` and `sort` are what somebody sees first.
+    pub fn build(archive: Box<dyn Archive>, folder: &str, sort: Sort, stop: &StopToken) -> Option<Arc<Self>> {
         let mut model = Self {
             info: archive.info().clone(),
             source: Source::Open(archive),
@@ -131,12 +139,17 @@ impl ArchiveModel {
             rank: Vec::new(),
             kinds: KindTotals::default(),
             stripes: Vec::new(),
+            first: None,
         };
         for step in [Self::build_tree, Self::build_totals, Self::build_ranks] {
             step(&mut model);
             if stop.stopped() {
                 return None;
             }
+        }
+        let folder = model.find_folder(folder);
+        if model.children(folder).len() > SYNC_LIMIT {
+            model.first = Some((folder, sort, model.list(folder, sort, stop)));
         }
         Some(Arc::new(model))
     }
@@ -154,6 +167,7 @@ impl ArchiveModel {
             rank: self.rank.clone(),
             kinds: self.kinds,
             stripes: self.stripes.clone(),
+            first: None,
         })
     }
     /// None when detached.
@@ -367,6 +381,10 @@ impl ArchiveModel {
         sort_fast(&mut items, |a, b| a.cmp(b));
         ids.iter_mut().zip(items).for_each(|(id, item)| *id = item.2);
     }
+    /// The rows of a large folder that have been sorted already.
+    pub fn ready(&self, folder: NodeId, sort: Sort) -> Option<Vec<NodeId>> {
+        self.first.as_ref().filter(|x| (x.0, x.1) == (folder, sort)).map(|x| x.2.clone())
+    }
     /// One folder, sorted, folders first. Empty when stopped.
     pub fn list(&self, folder: NodeId, sort: Sort, stop: &StopToken) -> Vec<NodeId> {
         let mut ids = if stop.stopped() { Vec::new() } else { self.children(folder).to_vec() };
@@ -376,7 +394,7 @@ impl ArchiveModel {
     /// Everything in the archive that matches, sorted the same way.
     pub fn search(&self, query: &Query, sort: Sort, stop: &StopToken) -> Vec<NodeId> {
         const CHUNK: usize = 1 << 13;
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
+        let threads = threads();
         let size = self.nodes.len().div_ceil(threads).max(CHUNK);
         // several threads work through a part each; the pieces join up in order
         let scan = |part: usize| {

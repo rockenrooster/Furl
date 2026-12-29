@@ -324,6 +324,24 @@ fn small_window(r: &Report) {
         r.check(early && s.app.model().is_some(), "a rubber band from before the list was there");
     }
     {
+        // whoever is in a very large folder when its archive changes, or has one at the top of an archive
+        let s = command(&["D:\\Backups\\huge.furl"]);
+        s.wait_for(|| s.app.model().is_some());
+        let view = s.app.view_as::<ArchiveView>().unwrap();
+        view.browse("frames", true);
+        s.wait_for(|| !view.working());
+        let old = s.app.model();
+        s.app.reload_archive("");
+        s.wait_for(|| {
+            s.app.model().is_some_and(|new| old.as_ref().is_none_or(|old| !std::sync::Arc::ptr_eq(old, &new)))
+        });
+        let view = s.app.view_as::<ArchiveView>().unwrap();
+        r.check(
+            view.list().count() == 500_000 && !view.working(),
+            "a large folder has its rows as soon as the archive is open",
+        );
+    }
+    {
         // "Furl into an archive..." asks for more, and that must not be lost
         let start = |name: &str| {
             let s = command(&["--create", "S:\\x\\Harbour"]);

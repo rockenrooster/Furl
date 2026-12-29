@@ -582,8 +582,12 @@ impl App {
     fn load(&self, path: &Path, password: &str, version: Option<u32>, then: Then, toast: &str) {
         type Opened = std::result::Result<Arc<ArchiveModel>, Error>;
         let (file, secret) = (path.to_path_buf(), password.to_string());
+        // what will be on the screen: after a change that is the folder that people are in
+        let folder = self.session.borrow().as_ref().filter(|s| s.path == path).map(|s| s.folder.borrow().clone());
+        let (folder, sort) = (folder.unwrap_or_default(), self.settings.borrow().sort());
         let work = move |stop: &StopToken| -> Option<Opened> {
-            or_error(|| Ok(ArchiveModel::build(engine::open(&file, &secret, version, stop)?, stop))).transpose()
+            let build = || Ok(ArchiveModel::build(engine::open(&file, &secret, version, stop)?, &folder, sort, stop));
+            or_error(build).transpose()
         };
         let (me, file, secret, toast) = (self.me.clone(), path.to_path_buf(), password.to_string(), toast.to_string());
         let done = move |opened: Opened| {

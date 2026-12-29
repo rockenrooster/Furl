@@ -14,7 +14,7 @@ use crate::base::format;
 use crate::base::geom::*;
 use crate::base::words;
 use crate::core::app::{App, Session};
-use crate::core::archive_model::{ArchiveModel, Column, NodeId, ROOT, Sort};
+use crate::core::archive_model::{ArchiveModel, Column, NodeId, ROOT, SYNC_LIMIT, Sort};
 use crate::core::names::{Query, folder_name};
 use crate::core::scan::name_of;
 use crate::core::worker::LatestWorker;
@@ -30,8 +30,6 @@ use crate::ui::menu::{MenuItem, open_menu, open_menu_under};
 use crate::ui::text_field::TextField;
 use crate::ui::widget::*;
 
-/// Listings up to this size are sorted between two frames; anything bigger goes to another thread.
-const SYNC_LIMIT: usize = 30_000;
 /// Seconds before anything says "please wait".
 const PATIENCE: f64 = 0.15;
 
@@ -292,8 +290,7 @@ impl ArchiveView {
             let app = self.app();
             let s = app.settings.borrow();
             self.list.set_widths(&s.columns);
-            let column = Column::ALL[s.sort_column.min(Column::ALL.len() - 1)];
-            self.list.set_sort(Sort { column, descending: s.sort_descending });
+            self.list.set_sort(s.sort());
         }
         self.list.on_sort.set_with(when_told(me, |view: &Self, sort: &Sort| view.set_sort(*sort)));
         self.list.on_widths.set(when(me, |view: &Self| {
@@ -473,6 +470,10 @@ impl ArchiveView {
         let rows = move |model: &ArchiveModel, stop: &StopToken| {
             if searching { model.search(&wanted, sort, stop) } else { model.list(folder, sort, stop) }
         };
+        if let Some(rows) = model.ready(folder, sort).filter(|_| !searching) {
+            self.worker.cancel();
+            return self.rows_ready(rows, query, scroll);
+        }
         let many = if searching { model.len() } else { model.children(folder).len() };
         if many <= SYNC_LIMIT {
             self.worker.cancel();

@@ -1320,7 +1320,7 @@ impl<'a> Test<'a> {
             let stop = StopToken::new();
             let Ok(archive) = crate::engine::open(huge, "", None, &stop) else { return };
             let start = Instant::now();
-            let model = ArchiveModel::build(archive, &stop).unwrap();
+            let model = ArchiveModel::build(archive, "", Sort::default(), &stop).unwrap();
             let entries = format::count(model.len() as u64);
             r.note(format!("tree, totals and name order of {entries} entries take {:.2} s", since(start)));
             let start = Instant::now();

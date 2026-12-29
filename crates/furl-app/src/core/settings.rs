@@ -13,6 +13,7 @@ use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingl
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::core::w;
 
+use super::archive_model::{Column, Sort};
 use crate::base::kinds::Kind;
 use crate::base::words::Language;
 use crate::gfx::roll::Stripe;
@@ -192,6 +193,10 @@ impl Settings {
     const MOST_RECENT: usize = 8;
     const MOST_SOURCES: usize = 32;
 
+    /// The order of the list in an archive.
+    pub fn sort(&self) -> Sort {
+        Sort { column: Column::ALL[self.sort_column.min(Column::ALL.len() - 1)], descending: self.sort_descending }
+    }
     /// The kind that the next new archive has as well, also those that "Furl here" makes without asking. One that
     /// unpacks itself is only wanted for the archive it was chosen for: what was remembered before stays.
     pub fn remember_format(&mut self, format: Format) {
