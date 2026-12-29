@@ -40,6 +40,7 @@ use crate::ui::ui::{Overlay, OverlayKind, OverlayState, Ui};
 use crate::ui::widget::*;
 use crate::update::{Stage, UpdateStatus, Updates, Version};
 use crate::views::archive_view::ArchiveView;
+use crate::views::changes_sheet::{Changes, changes_sheet};
 use crate::views::create_view::CreateView;
 use crate::views::dialogs::{confirm, conflict_dialog, error_dialog, links_dialog, password_dialog};
 use crate::views::home_view::{HomeView, RecentList};
@@ -208,6 +209,7 @@ pub struct App {
     /// All that is selected there, as soon as it has said so.
     selected: RefCell<Option<Selection>>,
     asker: LatestWorker,
+    comparer: LatestWorker,
     /// That was all of them; whoever comes now is on their own.
     pub on_gathered: Handler,
     job: RefCell<Option<Current>>,
@@ -271,6 +273,7 @@ impl App {
             gathered: RefCell::default(),
             selected: RefCell::default(),
             asker: LatestWorker::default(),
+            comparer: LatestWorker::default(),
             on_gathered: Handler::default(),
             job: RefCell::default(),
             #[cfg(feature = "dev")]
@@ -514,6 +517,40 @@ impl App {
     /// Asks where to.
     pub fn extract_version(&self, version: Option<u32>) {
         self.load_version(version, Then::ExtractAsk);
+    }
+    /// The sheet with all versions of the archive on the screen.
+    pub fn show_versions(&self) {
+        if let Some(view) = self.view_as::<ArchiveView>() {
+            view.show_versions();
+        }
+    }
+    /// What is different in one version from another one. `sheet` stays until that is known.
+    pub fn show_changes(&self, first: u32, second: u32, sheet: Weak<Dialog>) {
+        let Some(s) = self.session.borrow().clone().filter(|_| !self.working()) else { return };
+        let (file, secret) = (s.path.clone(), s.password.borrow().clone());
+        let work = move |stop: &StopToken| {
+            Some(or_error(|| {
+                let open = |number| engine::open(&file, &secret, Some(number), stop);
+                Changes::between(&*open(first)?, &*open(second)?)
+            }))
+        };
+        let me = self.me.clone();
+        let done = move |changes: std::result::Result<Changes, Error>| {
+            let (Some(app), Some(sheet)) = (me.upgrade(), sheet.upgrade()) else { return };
+            // whoever has closed it in the meantime does not want to know any more
+            if sheet.try_ui().is_none() {
+                return;
+            }
+            sheet.close();
+            match changes {
+                Ok(changes) => {
+                    app.ui.open(changes_sheet(&me, changes));
+                }
+                Err(e) if e.code == Errc::Cancelled => {}
+                Err(e) => app.show_error(&e, ""),
+            }
+        };
+        self.comparer.run(&*self.host(), work, done);
     }
     fn load_version(&self, version: Option<u32>, then: Then) {
         let session = self.session.borrow().clone();

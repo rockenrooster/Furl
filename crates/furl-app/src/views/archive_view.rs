@@ -754,7 +754,7 @@ impl ArchiveView {
             self.ui().open(info_dialog(&model, &self.session.path));
         }
     }
-    fn show_versions(&self) {
+    pub fn show_versions(&self) {
         if let Some(model) = self.model().filter(|_| self.ready()) {
             self.ui().open(versions_sheet(&self.app(), &self.session, &model));
         }

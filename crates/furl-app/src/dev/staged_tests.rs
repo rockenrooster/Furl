@@ -31,6 +31,7 @@ use crate::ui::widget::*;
 use crate::update::{Stage as Step, Updates, Version, VersionNotes};
 use crate::views::archive_list::ArchiveList;
 use crate::views::archive_view::ArchiveView;
+use crate::views::changes_sheet::ChangeList;
 use crate::views::create_view::CreateView;
 use crate::views::home_view::HomeView;
 use crate::views::job_view::JobView;
@@ -1503,6 +1504,44 @@ fn versions(r: &Report) {
         "and says what is special about a version",
     );
     r.check(enabled(&s, "open-version") && enabled(&s, "delete-versions"), "one of them can be opened and deleted");
+
+    // What has changed
+    let compare = || {
+        s.click("compare-versions");
+        s.wait_for(|| s.app.ui.find("versions-sheet").is_none());
+        s.advance(0.3);
+    };
+    let changes = || {
+        s.find("change-list").map(|list| {
+            let list = list.as_a::<ChangeList>().unwrap();
+            (0..list.count()).map(|i| list.row_label(i)).collect::<Vec<_>>()
+        })
+    };
+    compare();
+    let since_last = changes().unwrap_or_default();
+    let has = |all: &[String], what: &str| all.iter().any(|x| x.starts_with(what));
+    r.check(
+        has(&since_last, "New, ") && has(&since_last, "Changed, ") && since_last.iter().any(|x| x.contains(" before")),
+        "Changes says which files are different from the version before",
+    );
+    s.click("back-to-versions");
+    s.advance(0.3);
+    r.check(
+        shows(&s, "versions-sheet") && s.app.model().is_some_and(|m| m.archive().is_some()),
+        "and leads back to the versions",
+    );
+    s.focus("version-list");
+    let one_more = || _ = s.key_with(key::DOWN, Mods { shift: true, ..Default::default() });
+    one_more();
+    r.check(selected() == 2 && enabled(&s, "compare-versions"), "two of them can be compared");
+    one_more();
+    r.check(selected() == 3 && !enabled(&s, "compare-versions"), "but not three");
+    escape(&s);
+    sheet();
+    (0..13).for_each(|_| _ = s.key(key::DOWN));
+    r.check(!enabled(&s, "compare-versions"), "and the first one has none before it");
+    escape(&s);
+    sheet();
 
     // Looking into one
     (0..4).for_each(|_| _ = s.key(key::DOWN));

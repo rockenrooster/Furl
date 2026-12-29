@@ -1070,6 +1070,51 @@ Add what has changed since the last one
 Take them out of the archive
 从压缩包中移除
 
+Changes
+更改
+
+What has changed
+更改了哪些内容
+
+Which files are different from the version before, or between two of them
+哪些文件与上一个版本不同，或在选中的两个版本之间不同
+
+Changes in version {}
+版本 {} 中的更改
+
+Since version {} of {}: {}.
+与版本 {0}（{1}）相比：{2}。
+
+No file is different from version {} of {}.
+与版本 {0}（{1}）相比，没有任何文件不同。
+
+{} new
+{} 个新增
+
+{} moved
+{} 个已移动
+
+{} gone
+{} 个已删除
+
+New
+新增
+
+Changed
+已更改
+
+Moved
+已移动
+
+Gone
+已删除
+
+{} before
+之前为 {}
+
+from {}
+原位置：{}
+
 Delete version {}?
 删除版本 {}？
 

@@ -194,11 +194,14 @@ Furl's own archives have; "How it was packed" needs more than one method to be w
 "Versions of Harbour.furl", "14 versions take 119 MB together." and a list with the latest one at the top: number, date, files and size, on the right what it has added to the archive and how much of the
 contents had changed. The one on screen says so. A comment and the number of files that could not be read stand behind the size. Several can be selected.
 
-Buttons: `Open` (Enter, double-click) shows what was in it, `Unfurl to...` extracts it, `Delete` (Del) asks first and gives back the space that no other version needs, and on the left `New version...`.
+Buttons: `Open` (Enter, double-click) shows what was in it, `Changes` which files are different from the version before it, or between two that are selected, `Unfurl to...` extracts it, `Delete` (Del) asks first and gives back the space that no other version needs, and on the left `New version...`.
 "One version has to stay", so `Delete` is off when all are selected. An archive that keeps no versions explains what they are and has `New version...` as its main button: what is in
 it then becomes the first one.
 
 Images of drives are for the command line only so far (`furl m`). In the app such an archive has a single file per version, "C.vhdx". Extracted, Explorer opens it like a drive.
+
+### Changes (sheet)
+"Changes in version 7", "Since version 6 of 10/13/2025 9:41 AM: 12 new, 3 changed, 1 moved." and a list by name: a sign and a word for what has become of a file (green plus New, yellow pencil Changed, accent arrow Moved, red bin Gone), its path, on the right the size, and before that what it was: "34.1 KB before", "from docs/old.md". Colour never says it alone. A file has moved if the same contents have another name or lie elsewhere. Folders are only named if there is nothing in them. `Versions` leads back.
 
 ### Job
 Centre: the roll at work, with the percentage. Under it a small throughput graph (area, last 30 s), then four facts:

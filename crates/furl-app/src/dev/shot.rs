@@ -683,6 +683,13 @@ const SCENES: &[(&str, Scene)] = &[
     ("archive-rar-empty", |s| open(s, "D:\\Backups\\empty.rar")),
     ("versions-archive", |s| open(s, VERSIONS)),
     ("versions", versions),
+    ("changes", |s| {
+        versions(s);
+        (0..6).for_each(|_| _ = s.key(key::DOWN));
+        s.click("compare-versions");
+        s.wait_for(|| s.app.ui.find("changes-sheet").is_some());
+        s.advance(0.6);
+    }),
     ("versions-lost", |s| {
         open(s, "D:\\Backups\\Harbour lost versions.furl");
         s.click("versions");

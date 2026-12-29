@@ -63,6 +63,7 @@ pub struct VersionList {
     /// It has a place, so that rows can be brought into view.
     placed: Cell<bool>,
     open: Handler,
+    compare: Handler,
     extract: Handler,
     delete: Handler,
 }
@@ -78,6 +79,7 @@ impl VersionList {
             shown,
             placed: Cell::default(),
             open: Handler::default(),
+            compare: Handler::default(),
             extract: Handler::default(),
             delete: Handler::default(),
         });
@@ -92,6 +94,17 @@ impl VersionList {
     }
     fn can_delete(&self) -> bool {
         (1..self.rows.len()).contains(&self.chosen().len())
+    }
+    /// Two versions to compare: those that are selected, or the one that is and what was there before it.
+    fn to_compare(&self) -> Option<(u32, u32)> {
+        match self.chosen()[..] {
+            [later, earlier] => Some((earlier, later)),
+            [one] => {
+                let at = self.rows.iter().position(|v| v.number == one)?;
+                Some((self.rows.get(at + 1)?.number, one))
+            }
+            _ => None,
+        }
     }
     /// The way to open the one that is selected. None stands for the latest.
     fn wanted(&self) -> Option<Option<u32>> {
@@ -162,6 +175,8 @@ impl List for VersionList {
         let run = |what: fn(&Self) -> &Handler| when(&self.me, move |list: &Self| what(list).call());
         let entries = vec![
             MenuItem::new(t!("Open"), Icon::OpenFile, run(|list| &list.open)).shortcut("Enter").enabled(one),
+            MenuItem::new(t!("What has changed"), Icon::Edit, run(|list| &list.compare))
+                .enabled(self.to_compare().is_some()),
             MenuItem::new(t!("Unfurl to..."), Icon::Extract, run(|list| &list.extract))
                 .help(t!("Extract to a folder"))
                 .enabled(one),
@@ -275,7 +290,7 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) ->
     if !info.flaw.is_empty() {
         note += &format!(" {}", words::of_any(&info.flaw));
     }
-    let dialog = Dialog::new(t!("Versions of {}", name), note, 620.0);
+    let dialog = Dialog::new(t!("Versions of {}", name), note, 680.0);
     dialog.set_tag("versions-sheet");
     let list = dialog.set_body(VersionList::new(&info.versions, info.version));
     dialog.set_first_focus(&*list);
@@ -298,6 +313,13 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) ->
             }
         }),
     );
+    let (us, sheet) = (app.clone(), Rc::downgrade(&dialog));
+    let rows = me.clone();
+    let compare = dialog.add_staying_button(t!("Changes"), Look::Plain, move || {
+        if let (Some(app), Some((first, second))) = (us.upgrade(), rows.upgrade().and_then(|list| list.to_compare())) {
+            app.show_changes(first, second, sheet.clone());
+        }
+    });
     let extract = dialog.add_button(
         t!("Unfurl to..."),
         Look::Plain,
@@ -319,6 +341,7 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) ->
     });
     for (button, tag, tip) in [
         (&open, "open-version", t!("Look into it")),
+        (&compare, "compare-versions", t!("Which files are different from the version before, or between two of them")),
         (&extract, "extract-version", t!("Extract what it has to a folder")),
         (&delete, "delete-versions", ""),
         (&new, "new-version", t!("Add what has changed since the last one")),
@@ -326,7 +349,9 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) ->
         button.set_tag(tag);
         button.set_tooltip(tip);
     }
-    for (handler, button) in [(&list.open, &open), (&list.extract, &extract), (&list.delete, &delete)] {
+    for (handler, button) in
+        [(&list.open, &open), (&list.compare, &compare), (&list.extract, &extract), (&list.delete, &delete)]
+    {
         let button = Rc::downgrade(button);
         handler.set(move || {
             if let Some(button) = button.upgrade() {
@@ -334,10 +359,14 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) ->
             }
         });
     }
-    let buttons = [&open, &extract, &delete].map(Rc::downgrade);
+    let buttons = [&open, &compare, &extract, &delete].map(Rc::downgrade);
     let changed = when(&me, move |list: &VersionList| {
-        let [Some(open), Some(extract), Some(delete)] = [0, 1, 2].map(|i| buttons[i].upgrade()) else { return };
+        let [Some(open), Some(compare), Some(extract), Some(delete)] = [0, 1, 2, 3].map(|i| buttons[i].upgrade())
+        else {
+            return;
+        };
         open.enable(list.wanted().is_some());
+        compare.enable(list.to_compare().is_some());
         extract.enable(list.wanted().is_some());
         delete.enable(list.can_delete());
         let all = list.chosen().len() == list.count();

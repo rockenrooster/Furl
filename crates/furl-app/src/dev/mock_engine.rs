@@ -982,6 +982,16 @@ pub fn open(path: &Path, password: &str, version: Option<u32>, _: &StopToken) ->
         apply_edits(path, &mut entries);
     } else {
         entries.retain(|e| at_that_time(v.created)(&e));
+        // what is newer than that version was not always new: some files had other contents then, some lay elsewhere, and some are gone since
+        let later = last.number - shown;
+        for (i, e) in entries.iter_mut().enumerate().filter(|(_, e)| !e.is_folder()) {
+            match i % 97 {
+                x if x < later as usize => (e.size, e.checksum) = (e.size * 9 / 10, e.checksum ^ 1),
+                x if x > 97 - later as usize / 3 => e.path = format!("{} (draft)", e.path),
+                _ => {}
+            }
+        }
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
     }
     Ok(Box::new(MockArchive::new(path, entries, nature.format, encrypted).with_versions(versions, shown)))
 }

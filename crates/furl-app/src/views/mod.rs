@@ -1,6 +1,7 @@
 //! The screens.
 pub mod archive_list;
 pub mod archive_view;
+pub mod changes_sheet;
 pub mod create_view;
 pub mod dialogs;
 pub mod home_view;

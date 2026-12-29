@@ -31,6 +31,10 @@ impl Icon {
     pub const Video: Icon = Icon(0xE714);
     pub const Archive: Icon = Icon(0xF012);
     pub const Delete: Icon = Icon(0xE74D);
+    /// A pencil.
+    pub const Edit: Icon = Icon(0xE70F);
+    /// An arrow to the right.
+    pub const Forward: Icon = Icon(0xE72A);
     /// A check mark.
     pub const Test: Icon = Icon(0xE73E);
     pub const Info: Icon = Icon(0xE946);
