@@ -27,6 +27,8 @@ const HELP: &str = "Furl {version} - rolls files up tight
   furl s <archive> <files or folders>...   make a snapshot: an archive that keeps every version of them. Only what has
                                            changed is read and stored
   furl v <archive>                         list its versions
+  furl v <archive> <number> [<number>]     what is different in this version from the one before, or in the second of
+                                           the two from the first: files that are new, changed, moved or gone
   furl f <archive> <numbers>...            forget versions and free their space, for example 3 or 1-9
   furl m <archive> <drives>...             experimental: make an image of whole drives (C:), or of files with the
                                            contents of a disk (.vhdx, .img), and keep it as another version. It is
@@ -208,16 +210,21 @@ impl Options {
         self.open_at(self.archive())
     }
     fn open_at(&self, archive: &Path) -> Result<Box<dyn Archive>> {
-        let open = |path: &Path, password: &str, stop: &StopToken| match self.version {
+        self.open_as(archive, self.version)
+    }
+    /// Asks for a password if that takes one, but only once.
+    fn open_as(&self, archive: &Path, version: Option<u32>) -> Result<Box<dyn Archive>> {
+        let open = |path: &Path, password: &str, stop: &StopToken| match version {
             Some(n) => open_version(path, password, n, stop),
             None => open(path, password, stop),
         };
-        let a = open(archive, &self.create.password, stop());
+        let a = open(archive, self.typed.get().unwrap_or(&self.create.password), stop());
         match a {
             Err(e)
                 if matches!(e.code, Errc::PasswordRequired | Errc::WrongPassword)
                     && self.terminal
-                    && self.create.password.is_empty() =>
+                    && self.create.password.is_empty()
+                    && self.typed.get().is_none() =>
             {
                 show!("Password: ");
                 let password = answer(true);
@@ -545,6 +552,75 @@ fn forget_versions(o: &Options) -> Code {
     }
     forget_some(o, o.archive(), &numbers)
 }
+/// What is different in a version from the one before it, or in one from any other.
+fn changes(o: &Options, a: &dyn Archive) -> Code {
+    let there: Vec<u32> = a.info().versions.iter().map(|v| v.number).collect();
+    let mut numbers = Vec::new();
+    for name in &o.names[1..] {
+        let text = name.to_string_lossy();
+        match text.parse::<u32>() {
+            Ok(n) if there.contains(&n) => numbers.push(n),
+            Ok(n) => {
+                complain!("furl: there is no version {n}");
+                return 1;
+            }
+            Err(_) => {
+                complain!("furl: {} is no number of a version", plain(&text));
+                return 2;
+            }
+        }
+    }
+    let (first, second) = match numbers[..] {
+        [n] => match there.iter().rev().find(|x| **x < n) {
+            Some(before) => (*before, n),
+            None => {
+                complain!("furl: version {n} is the first one here, so there is none before it");
+                return 1;
+            }
+        },
+        [first, second] => (first, second),
+        _ => {
+            complain!("furl: name one version or two");
+            return 2;
+        }
+    };
+    let both = |n| o.open_as(o.archive(), Some(n));
+    let (before, after) = match (both(first), both(second)) {
+        (Ok(before), Ok(after)) => (before, after),
+        (Err(e), _) | (_, Err(e)) => return fail(e),
+    };
+    let (before, after) = (before.entries(), after.entries());
+    let all = match differences(before, after) {
+        Ok(all) => all,
+        Err(e) => return fail(e),
+    };
+    let count = |what: Change| all.iter().filter(|d| d.change == what).count();
+    let kinds = [(Change::New, "new"), (Change::Changed, "changed"), (Change::Moved, "moved"), (Change::Gone, "gone")];
+    let counts: Vec<String> =
+        kinds.iter().filter(|k| count(k.0) != 0).map(|k| format!("{} {}", count(k.0), k.1)).collect();
+    if !o.quiet {
+        let counts = if counts.is_empty() { "nothing is different".into() } else { counts.join(", ") };
+        say!("From version {first} to version {second}: {counts}");
+    }
+    let mut out = String::new();
+    for d in &all {
+        let (old, new) = (d.before.map(|i| &before[i as usize]), d.after.map(|i| &after[i as usize]));
+        let Some(e) = new.or(old) else { continue };
+        let (size, end) = if e.is_folder() { (String::new(), "/") } else { (bytes(e.size), "") };
+        let more = match (d.change, old) {
+            (Change::Changed, Some(old)) if old.size != e.size => format!("  ({} before)", bytes(old.size)),
+            (Change::Moved, Some(old)) => format!("  (from {})", plain(&shown_path(&old.path))),
+            _ => String::new(),
+        };
+        out += &format!("{:<8}{size:>12}  {}{end}{more}\n", format!("{:?}", d.change), plain(&shown_path(&e.path)));
+        if out.len() > 1 << 16 {
+            show!("{out}");
+            out.clear();
+        }
+    }
+    show!("{out}");
+    0
+}
 fn versions(o: &Options) -> Code {
     let a = match o.open() {
         Ok(a) => a,
@@ -554,6 +630,9 @@ fn versions(o: &Options) -> Code {
     if i.versions.is_empty() && i.flaw.is_empty() {
         complain!("furl: this archive does not keep versions. furl s adds one, and then it does");
         return 1;
+    }
+    if o.names.len() > 1 {
+        return changes(o, &*a);
     }
     let mut out =
         format!("{:>7}  {:16}  {:>9}  {:>9}  {:>9}  {:>9}\n", "Version", "Made", "Files", "Size", "Changed", "Added");

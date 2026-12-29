@@ -656,6 +656,24 @@ pub struct Version {
     pub left_out: u32,
 }
 
+/// What has become of a file from one version to another, see `differences()`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Change {
+    New,
+    /// It has other contents.
+    Changed,
+    /// The same contents are in another folder now, or have another name.
+    Moved,
+    Gone,
+}
+/// One of them, with its places in the two lists of entries. One that is new was nowhere before, and one that is gone is nowhere now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Difference {
+    pub change: Change,
+    pub before: Option<u32>,
+    pub after: Option<u32>,
+}
+
 /// What an image was made of, see `image()`.
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct ImageInfo {

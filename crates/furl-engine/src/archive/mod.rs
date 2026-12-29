@@ -9,6 +9,7 @@ use ledger::VERSIONS;
 
 pub mod attributes;
 pub mod classify;
+pub mod compare;
 pub mod container;
 pub mod contents;
 pub mod create;

@@ -16,6 +16,7 @@ pub mod codec;
 pub mod image;
 
 pub use api::*;
+pub use archive::compare::differences;
 pub use archive::create::{create, update};
 pub use archive::forget::forget;
 pub use archive::io::{key_of, pattern_for, shown_path, wildcard_match as matches};

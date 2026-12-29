@@ -977,6 +977,27 @@ fn snapshots() {
     assert!(code == 0 && list.lines().count() == 4 && list.contains("the beginning"), "{list}");
     let about = run(&["i", "diary.furl"]).1;
     assert!(about.contains("Versions   3, this is number 3") && about.contains("2 files"), "{about}");
+    let (code, changes, _) = run(&["v", "diary.furl", "2"]);
+    let lines: Vec<&str> = changes.lines().collect();
+    assert_eq!((code, lines[0], lines.len()), (0, "From version 1 to version 2: 1 changed, 1 gone", 3), "{changes}");
+    assert_eq!(
+        lines[1..],
+        ["Gone         3 bytes  in/deep/zwei Käfer 🐞.txt", "Changed     15 bytes  in/one.txt  (3 bytes before)"]
+    );
+    assert!(run(&["v", "diary.furl", "1", "3"]).1.starts_with("From version 1 to version 3: 1 new, 1 changed, 1 gone"));
+    assert!(run(&["v", "diary.furl", "3", "1"]).1.starts_with("From version 3 to version 1: 1 new, 1 changed, 1 gone"));
+    assert_eq!(run(&["v", "diary.furl", "3", "3"]).1.trim_end(), "From version 3 to version 3: nothing is different");
+    assert_eq!(run(&["v", "diary.furl", "3", "-q"]).1.lines().count(), 1);
+    let wrong = |numbers: &[&str]| run(&[&["v", "diary.furl"], numbers].concat());
+    for (numbers, code, why) in [
+        (&["1"][..], 1, "version 1 is the first one here"),
+        (&["9"], 1, "there is no version 9"),
+        (&["1", "x"], 2, "x is no number of a version"),
+        (&["1", "2", "3"], 2, "name one version or two"),
+    ] {
+        let (code_is, out, complaint) = wrong(numbers);
+        assert!(code_is == code && out.is_empty() && complaint.contains(why), "{numbers:?}: {complaint}");
+    }
 
     let names = |folder: &str| files_in(&s.join(folder)).into_keys().collect::<Vec<_>>();
     assert_eq!(run(&["x", "diary.furl", "-o", "latest"]).0, 0);

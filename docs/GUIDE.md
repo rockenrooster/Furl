@@ -42,6 +42,8 @@ One archive can keep every state of a folder, like a backup. Only what has chang
 furl s work.furl D:\Work              keep another version
 furl s work.furl D:\Work --keep 5     and only the latest five
 furl v work.furl                      list them
+furl v work.furl 3                    which files number 3 has changed: new, changed, moved, gone
+furl v work.furl 1 3                  and all that is different between 1 and 3
 furl x work.furl -v 3 -o D:\Old       unpack number 3
 furl f work.furl 1-9                  forget some
 ```
