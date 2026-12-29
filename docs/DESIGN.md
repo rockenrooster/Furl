@@ -209,6 +209,7 @@ speed, elapsed, left, "212 MB to 43 MB", and two thin meters side by side: `CPU`
 `Background`, `Pause` and `Cancel`.
 Finished, same place: **Furled in 0.31 s** and "212 MB became 43 MB, 80% smaller", or **Unfurled in 0.31 s** and
 "1,284 files, 212 MB, extracted to Harbour", then `Open archive`, `Show in folder`, `Done`. For another version the line says "Version 15. 882 KB were new or had changed and take up 3.1 KB".
+Files that were there already with the same contents are not written again, and a line of its own says how many: "1,280 of them were there already".
 Between that line and the buttons there is everything else that is known, as a row of numbers with small names under them. It never repeats what the lines above say: files, folders, "202 MB"
 `unpacked`, "43 MB" `archive`, speed, `CPU on average`, `CPU at most`, `RAM at most`. What says nothing is left out: no folders, the speed of a further version, for which most files are not even
 read, and the processors of a job that was over before they could be measured. The average is about the time that the headline names, so without pauses. Jobs that did not work have no numbers.

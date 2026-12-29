@@ -787,6 +787,10 @@ const SCENES: &[(&str, Scene)] = &[
         finish(s, JobKind::Extract, stats(1.27, false));
         s.advance(1.2);
     }),
+    ("job-extract-again", |s| {
+        finish(s, JobKind::Extract, stats(1.27, false).map(|s| Stats { unchanged: 1280, ..s }));
+        s.advance(1.2);
+    }),
     ("job-extract-short", |s| {
         play_for(s, JobKind::Extract, 0.4, 0.3).done(&stats(0.31, false));
     }),

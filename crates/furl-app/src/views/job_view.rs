@@ -243,6 +243,16 @@ fn skipped_text(kind: JobKind, n: u64, lacks: bool) -> String {
         _ => format::plural(n, "file was skipped", "files were skipped"),
     }
 }
+/// How many of the files have not been written, as they were there already with the same contents.
+fn there_already(s: &Stats) -> String {
+    match s.unchanged {
+        0 => String::new(),
+        _ if s.files == 1 => t!("It was there already").into(),
+        n if n == s.files => t!("All of them were there already").into(),
+        1 => t!("1 of them was there already").into(),
+        n => t!("{} of them were there already", format::count(n.into())),
+    }
+}
 impl JobView {
     /// What the small window has below its title bar.
     pub const SMALL: Size = size(460.0, 168.0);
@@ -647,8 +657,9 @@ impl JobView {
                 };
                 spoken = if older || damaged || lacks { headline.clone() } else { t!("Done in {}", time) };
                 let bytes = format::size_round(s.bytes_in);
+                let more = if older { words::of_any(&self.flaw) } else { there_already(s) };
                 summary = t!("{}, {}, extracted to {}", files, bytes, self.folder())
-                    + &if older { format!(".\n{}", words::of_any(&self.flaw)) } else { String::new() };
+                    + &if more.is_empty() { more } else { format!(".\n{more}") };
                 self.add_result_button(t!("Show in folder"), "show", Self::reveal);
                 self.add_result_button(t!("Done"), "done", Self::leave);
             }
@@ -1228,6 +1239,24 @@ impl Widget for JobView {
             () if self.paused.get() => t!("{}, paused", self.headline()),
             () if self.in_background.get() => t!("{}, in the background", self.headline()),
             () => self.headline(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_that_were_there_already() {
+        for (files, unchanged, said) in [
+            (5, 0, ""),
+            (1, 1, "It was there already"),
+            (5, 5, "All of them were there already"),
+            (5, 1, "1 of them was there already"),
+            (1284, 1280, "1,280 of them were there already"),
+        ] {
+            assert_eq!(there_already(&Stats { files, unchanged, ..Default::default() }), said);
         }
     }
 }

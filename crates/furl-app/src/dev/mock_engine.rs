@@ -23,6 +23,7 @@
 //! *lost*        with versions: there was a newer state, but nobody can read it
 //! *quick*       jobs take 0.3 s instead of 4 s
 //! *clean*       jobs without conflicts and skipped files
+//! *again*       all of its files but one are there already, with the same contents
 //! *outside*     links in what goes into it lead elsewhere
 //! *twice*       and so do others in what these lead to
 //! *mistake*     jobs come upon a mistake in Furl itself, and mistaken.* cannot even be opened for that
@@ -812,6 +813,7 @@ impl Archive for MockArchive {
             stats.bytes_in += of(i).size;
             stats.bytes_packed += of(i).packed;
         }
+        stats.unchanged = if says(&self.path, "again") { total - 1 } else { 0 };
         let clean = says(&self.path, "clean") || total == 1;
         let work = Work {
             phase: Phase::Extracting,

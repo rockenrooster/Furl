@@ -2010,6 +2010,15 @@ fn other_archives(r: &Report) {
     );
     s.click("done");
     s.advance(0.3);
+    let again = unfurl("D:\\Backups\\quick clean again.furl");
+    r.check(
+        again.headline().starts_with("Unfurled in ")
+            && again.outcome().contains(", extracted to Harbour.\n")
+            && again.outcome().ends_with(" of them were there already"),
+        format!("and how many of its files were there already: {}", again.outcome()),
+    );
+    s.click("done");
+    s.advance(0.3);
     open(&s, "D:\\Backups\\damaged.zip");
     archive(&s).browse("assets/audio/music", true);
     let model = s.app.model().unwrap();

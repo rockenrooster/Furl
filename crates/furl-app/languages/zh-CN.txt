@@ -865,6 +865,18 @@ Done in {}
 {}, {}, extracted to {}
 {}，{}，已解压到 {}
 
+It was there already
+它原本就已存在
+
+All of them were there already
+这些文件原本就已全部存在
+
+1 of them was there already
+其中 1 个原本就已存在
+
+{} of them were there already
+其中 {} 个原本就已存在
+
 Furled in {}
 压缩完成，用时 {}
 
