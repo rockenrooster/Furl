@@ -13,8 +13,8 @@ SEVEN, ZSTD = "7-Zip -mx9", "zstd"
 SAME = .0005  # smaller differences in size are none
 NOISE = .03  # the same for time
 PAQ8PX = 27_541_219  # the twelve files of Silesia by themselves, version 218 with -12L: http://mattmahoney.net/dc/silesia.html
-# what others publish who only want the smallest result: Silesia, enwik8, and nanoseconds for a byte to pack and to unpack (http://mattmahoney.net/dc/text.html)
-SMALLEST = [("PAQ8px (v218; v206 for enwik8)", PAQ8PX, 15_849_084, 291_916, 294_847), ("cmix v21", 28_261_094, 14_623_723, 622_949, 638_442), ("ZPAQ at its strongest", 38_995_519, 17_855_729, 6_699, 14_739)]
+# What others publish who only want the smallest result: Silesia, enwik8, and nanoseconds for a byte to pack and to unpack (http://mattmahoney.net/dc/text.html). flz and silpack: their own pages, for Silesia
+SMALLEST = [("silpack 0.2.0, made for just these twelve files", 19_508_675, None, 7_851, 7_743), ("flz 2.3 `-smax`", 25_533_040, None, 3_072, 2_737), ("PAQ8px (v218; v206 for enwik8)", PAQ8PX, 15_849_084, 291_916, 294_847), ("cmix v21", 28_261_094, 14_623_723, 622_949, 638_442), ("ZPAQ at its strongest", 38_995_519, 17_855_729, 6_699, 14_739)]
 # Ultra and Maximum on 8 cores, from docs/RESEARCH.md, "The branch against 1.5.6": only until docs/benchmarks.json has numbers for Ultra. Size, seconds to pack and to unpack; 7-Zip at its strongest needed 24 s to pack the packages with 12 cores
 BEFORE = {"silesia.tar": {"Furl -4": (36_145_843, 2.84, 1.79), "Furl -3": (39_048_090, 1.20, .32), SEVEN: (48_690_074, 53.2, 1.39)}, "py": {"Furl -4": (14_988_261, 1.84, 1.16), "Furl -3": (17_127_451, 1.18, .38), SEVEN: (20_021_623, 21.1, 1.73)},
           "x64": {"Furl -4": (16_571_602, 1.42, 1.01), "Furl -3": (17_385_834, .63, .11), SEVEN: (20_496_190, 18.9, .63)}, "packages": {"Furl -4": (98_180_520, 14.7, 7.72), "Furl -3": (108_505_005, 9.20, 2.58), SEVEN: (228_300_000, 24, None)}}
@@ -263,7 +263,7 @@ def ultra(numbers):
     size, pack, unpack = found["silesia.tar"]["Furl -4"]
     enwik8 = numbers.public.get("enwik8", {})
     known = ["| | Silesia, MB | enwik8, MB | A gigabyte takes, to pack / to unpack |", "|---|---:|---:|---:|"]
-    known += [f"| {name} | {a / 1e6:.1f} | {b / 1e6:.1f} | {hours(c)} / {hours(d)} hours |" for name, a, b, c, d in SMALLEST]
+    known += [f"| {name} | {a / 1e6:.1f} | {f'{b / 1e6:.1f}' if b else ''} | {hours(c)} / {hours(d)} hours |" for name, a, b, c, d in SMALLEST]
     known.append(f"| **Furl Ultra** | **{size / 1e6:.1f}** | {'**%.1f**' % (enwik8['Furl -4']['size'] / 1e6) if 'Furl -4' in enwik8 else 'not measured'} | {pack / .212:.0f} / {unpack / .212:.0f} seconds |")
     size, pack, unpack = found["silesia.tar"][SEVEN]
     known.append(f"| 7-Zip Ultra | {size / 1e6:.1f} | {enwik8[SEVEN]['size'] / 1e6 if SEVEN in enwik8 else 0:.1f} | {pack / .212:.0f} / {unpack / .212:.0f} seconds |")

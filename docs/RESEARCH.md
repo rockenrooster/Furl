@@ -1143,6 +1143,55 @@ Found on the way, while asking why some sets grew:
 - **A sample says little about data that repeats itself.** Import libraries shrink to 3% in 128 KB, sorted a little better than with LZ, but LZ has all of them in its window at `-3`. If less than a tenth is left, sorting has to be ahead by 20% there instead of
   3: `packages2` -0.55%, `packages` -0.09%, `wav` -0.30%, `bigfolder2` -0.07%, `py.tar` +0.03%. With 40% `py` lost 0.2%.
 
+## What the strongest other programs show (30 December)
+
+Silesia, file by file, in bytes. Furl 1.7 measured here, the others as their authors publish it:
+
+| | Furl Maximum | Furl Ultra | flz 2.3 `-smax` | silpack 0.2.0 |
+|---|---:|---:|---:|---:|
+| dickens, novels | 2,301,187 | 2,255,907 | 1,852,233 | 1,777,562 |
+| mozilla, programs for Alpha | 11,942,300 | 10,271,497 | 6,084,094 | 3,919,142 |
+| mr, scan of a head | 1,802,289 | 1,802,289 | 1,357,074 | 1,175,471 |
+| nci, molecules | 1,302,530 | 1,266,780 | 337,300 | 143,639 |
+| ooffice, a program | 1,819,041 | 1,678,310 | 1,287,212 | 1,009,996 |
+| osdb, a database | 2,300,401 | 2,209,397 | 1,815,763 | 76 |
+| reymont, a PDF | 1,015,247 | 970,242 | 719,139 | 515,515 |
+| samba, source code | 3,142,614 | 2,745,151 | 1,762,531 | 1,445,737 |
+| sao, stars | 2,075,002 | 2,075,002 | 1,866,129 | 1,806,567 |
+| webster, a dictionary | 6,891,314 | 6,717,835 | 4,745,181 | 4,110,151 |
+| x-ray, a picture | 3,530,114 | 3,530,114 | 3,449,983 | 3,394,300 |
+| xml | 387,945 | 347,913 | 256,401 | 210,519 |
+| **All of them** | **38,509,984** | **35,870,437** | **25,533,040** | **19,508,675** |
+| Pack / unpack all of them | 1 / 0.3 s | 4 / 1.6 s | 11 / 10 min | 28 / 27 min |
+
+- **[silpack](https://github.com/Eppie/silpack/tree/v0.2.0)** (C++, MIT) is tuned to this data: it has code of its own for each of the twelve files. For osdb it stores how the made-up table was generated, in 76 bytes, and for the molecules it works out a checksum in every record. So it shows how much there is to find in these files if somebody looks for weeks, and says nothing about other files. What is general in it are small neural networks that learn along the way, at 130 KB a second.
+- **[flz](https://github.com/kznsq/flz)** (C++, MIT) takes any file, but needs up to 14 GB of memory for this. Since [version 2.2](RESEARCH-2026-12-24.md#flz) it has got better at numbers in tables, at programs and at PDF text, and runs on Windows. Worth taking: raw photos that a camera has compressed, a Canon CR2 to 77%, and H.264 video, screen recordings to 57–86%. Furl gets next to nothing out of either. Both are on the [dream sheet](DREAM-SHEET.md#what-comes-next).
+- **[Asym](https://github.com/Beratcyln/Asym)** 1.0 (Rust and C++) is under the GPL or a paid licence, so nothing of its code can go into Furl. On the 25 MB that its own benchmark makes, with 8 threads: 5.53 MB at Fast, 5.34 at Balanced and 4.68 at its highest level, against 5.07, 5.03 and 4.96 with Furl, and 0.3 to 5 seconds to pack against 0.1.
+  Its lead at the top comes from second differences, how the difference between two numbers changes. In a rough estimate with 31 kinds of our own files, that and third differences only paid for fields of floating-point numbers, such as height maps: 27% less than Furl makes of them today. A step for the [recipes](DREAM-SHEET.md#recipes).
+
+### Furl in the two public lists
+
+Matt Mahoney's lists rank hundreds of programs by size: the [first gigabyte of Wikipedia](https://mattmahoney.net/dc/text.html) (`enwik9`) and [Silesia](https://mattmahoney.net/dc/silesia.html).
+
+**Silesia:** 57 of its 330 entries are smaller than Ultra (35.9 MB). Apart from silpack and flz, all of these foretell every bit with many contexts, the PAQ family above all, and take minutes. The best one without that is xwrt with 41.8 MB, and Maximum makes 38.5. Zstd's best entry is 53.3 MB, 7-Zip's 48.8.
+
+**Wikipedia:** 103 of 239 programs are smaller than Ultra, 109 than Maximum and 120 than Balanced. Here Furl has more to learn. These are the smallest for the time they take to unpack; Furl was measured on a PC of ours with 16 threads, the others by their authors:
+
+| | MB | ns for a byte to pack | to unpack | Memory in GB |
+|---|---:|---:|---:|---:|
+| Furl Fast | 277.7 | 0.7 | 0.3 | |
+| Furl Balanced | 213.1 | 1.8 | 1.1 | |
+| Furl Maximum | 200.3 | 3.6 | 1.5 | |
+| Furl Ultra | 196.5 | 27 | 6 | |
+| zstd 0.6.0 `--ultra -22` | 215.7 | 701 | 2.2 | 0.8 |
+| lzham 1.0 | 202.4 | 1,096 | 6.6 | 7.8 |
+| **bsc 3.25, blocks of 1 GB** | **164.0** | **23** | **8** | **5** |
+| glza 0.12 | 161.7 | 11,771 | 9.4 | 15 |
+| bsc-m03 0.4.0, blocks of 1 GB | 160.4 | 160 | 135 | 13 |
+| mcm 0.83 | 144.9 | 394 | 281 | 6 |
+
+bsc sorts text as Furl does, but all of it at once, where Furl sorts 16 MB at a time. That is most of the difference, and it costs memory: five bytes for each byte of the block. So larger sorted blocks are the next step for large texts. They need a new version of the format, as version 5 ends at 16 MB.
+
 ## Looking for mistakes
 
 - **Sizes say nothing about archives.** Copies of previews in photographs came from the wrong place for a day, in every archive of the 36 photos of `media`. Tests, fuzzer and all comparisons of sizes passed: test photos

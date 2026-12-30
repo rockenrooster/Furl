@@ -145,6 +145,8 @@ With fewer cores it takes longer: on one thread, source code takes four to six t
 <!-- evidence: smallest -->
 | | Silesia, MB | enwik8, MB | A gigabyte takes, to pack / to unpack |
 |---|---:|---:|---:|
+| silpack 0.2.0, made for just these twelve files | 19.5 |  | 2.2 / 2.2 hours |
+| flz 2.3 `-smax` | 25.5 |  | 0.9 / 0.8 hours |
 | PAQ8px (v218; v206 for enwik8) | 27.5 | 15.8 | 81 / 82 hours |
 | cmix v21 | 28.3 | 14.6 | 173 / 177 hours |
 | ZPAQ at its strongest | 39.0 | 17.9 | 1.9 / 4.1 hours |
@@ -152,7 +154,7 @@ With fewer cores it takes longer: on one thread, source code takes four to six t
 | 7-Zip Ultra | 48.7 | 24.8 | 256 / 8 seconds |
 <!-- end -->
 
-Some programs get further with Silesia (25.5 MB and less), because they know something about just these twelve files. That helps nobody with files of their own.
+[silpack](https://github.com/Eppie/silpack/tree/v0.2.0) has code of its own for each of these twelve files, so its number says nothing about other data: one of them, 10 MB, becomes 76 bytes because silpack knows how it was made. [flz](https://github.com/kznsq/flz) packs any file, but knows a few of these especially well. [File by file, and what we can learn from them](RESEARCH.md#what-the-strongest-other-programs-show-30-december).
 
 **What could still come:** textures of games, prices and MP3 files, [see below](#what-comes-next). Then what the comparison with PAQ8px shows, file by file: it has not been made yet. Books and other prose are the first suspect, as Ultra still sorts them. And whatever is ahead at Ultra in [the list above](#where-7-zip-or-zstd-is-better).
 
@@ -203,6 +205,8 @@ In this order: first where others are ahead today, then by how much people have 
 7. **Numbers written as text:** tables, SQL, 3D models, column by column. First trials go from 24% smaller to 59% larger, so every file has to be asked.
 8. **More packed files that nobody opens:** CAB and MSI, fax pictures in PDF, layers in PSD, Snappy in Parquet. And Java classes.
 9. **MP3 at Maximum and Ultra.** Another program makes them 16% smaller.
+10. **Raw photos that the camera has already compressed** (Canon CR2, Nikon NEF, Sony ARW, Fujifilm RAF and others), at Maximum and Ultra. Nearly every program leaves them as they are; flz makes a CR2 file 23% smaller. The camera's own compression has to be undone and made again, bit for bit, and flz shows how under a licence that lets us use it.
+11. **Screen recordings and other H.264 video at Ultra.** With flz, screen recordings shrink to 57–86%, videos from phones and cameras only by 2–4%, at about 2 MB a second for each core. It takes a good part of a video decoder.
 
 1 and 2 need no new format. 3 and 4 are the first ones for version 6, and [recipes](#recipes) may do 4, 6 and 7 all at once.
 
@@ -217,6 +221,7 @@ itself how a block was taken apart, as a short list of simple steps:
 | Take numbers apart into bytes or bits | measurements, AI models, textures |
 | Keep the difference to the neighbour, or to the one before that | counters, times, coordinates, sounds |
 | Keep the difference to the row above, or to the picture before | pictures, maps, medical pictures, raw video |
+| Keep how that difference changes, up to three times over | height fields and simulations: about 27% smaller in a rough estimate |
 
 - **The trial:** some twenty kinds that Furl knows nothing special about today, two folders of each, one to choose with and one to confirm. Outside of the format, against what Furl makes of them now.
 - **It is worth it** if at least half of the kinds get 5% smaller and none gets larger, if looking for the recipe takes at most a tenth of the time to pack, and if unpacking is no slower than zstd at its default.
