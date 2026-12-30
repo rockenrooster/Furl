@@ -4,36 +4,42 @@
 #
 #   tools/linux/tests.sh [NAME of a test program...]          furl_engine furl_cli cli archives codecs formats windows10 images inside versions
 #
+# NO_AVX2=yes does the same with the build for processors without AVX2. EMULATOR="/mnt/.../qemu-x86_64-static -cpu Nehalem" has the test programs run in an emulator, which knows no other instructions than
+# such a processor. That takes many times as long: LIMIT=7200 is how many seconds all of it may take.
 # CPUS=0-15 keeps it on these processors of the Linux side: which ones of the PC they are is up to Windows, but it leaves half of a PC with 32 to others.
 # LINUX=name says which system of WSL does it. It is not ended afterwards: wsl --terminate NAME. Tests of archives of other kinds need libarchive.so.13
 # and 7z.so there, and say so: without these they do not count as failures. LIBRARIES=folder brings them along for a system that has not installed them. A few look for files under the path of this PC, for which a folder with that name is made.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 cd "$(dirname "$0")/../.."
-target=x86_64-unknown-linux-gnu stubs=target/linux-libraries
+target=x86_64-unknown-linux-gnu stubs=target/linux-libraries into=target processor=x86-64-v3
+[ -z "${NO_AVX2:-}" ] || into=target/no-avx2 processor=x86-64-v2
 root=$(cygpath -m "$PWD")
 [ -e "$stubs/ld-linux-x86-64.so.2.map" ] || LINUX=none ./build-linux.sh --program-only
 separator=$'\x1f'
-flags=(-C target-cpu=x86-64-v3 -C linker=rust-lld -C linker-flavor=ld.lld
+flags=(-C linker=rust-lld -C linker-flavor=ld.lld
     -C "link-arg=-L$root/$stubs" -C "link-arg=$root/$stubs/start.o" -C link-arg=-lloader
     -C link-arg=--dynamic-linker=/lib64/ld-linux-x86-64.so.2 -C link-arg=-znoexecstack
     -C link-arg=--unresolved-symbols=ignore-all) # tests need more of the system than the program, and it is there when they run
-encoded=$(printf "%s$separator" "${flags[@]}")
-built=target/$target/tests.txt
-CARGO_ENCODED_RUSTFLAGS=${encoded%"$separator"} cargo test --no-run --profile sizes --target $target -p furl-engine -p furl-cli -p furl-tests \
+encode() { local all; all=$(printf "%s$separator" "$@" "${flags[@]}"); echo "${all%"$separator"}"; }
+built=$into/$target/tests.txt
+mkdir -p "$into/$target"
+CARGO_ENCODED_RUSTFLAGS=$(encode -C target-cpu=$processor) cargo test --no-run --profile sizes --target $target --target-dir $into -p furl-engine -p furl-cli -p furl-tests \
     --message-format short 2>&1 | tee "$built" | grep -E "^error|warning: unused" || true
+# what furl hands over to on a processor without AVX2: a test of the tool tries that
+[ -n "${NO_AVX2:-}" ] || CARGO_ENCODED_RUSTFLAGS=$(encode -C target-cpu=x86-64-v2) cargo build -q --profile sizes --target $target --target-dir target/no-avx2 -p furl-cli
 grep -q Executable "$built" || { tail -5 "$built"; exit 1; }
 system=(); [ -z "${LINUX:-}" ] || system=(-d "$LINUX")
 # the script for the other side comes from the end of this file
-sed '1,/^exit$/d' "$0" > "target/$target/tests.sh"
+sed '1,/^exit$/d' "$0" > "$into/$target/tests.sh"
 there() { wsl.exe "${system[@]}" -- wslpath -a "$1" | tr -d '\r\0'; }
 here=$(there "$root")
 [ -z "${LIBRARIES:-}" ] || libraries=$(there "$(cygpath -m "$LIBRARIES")")
-python tools/benchlock.py --tests --limit 900 -- "$(cygpath -w "$SYSTEMROOT/System32/wsl.exe")" "${system[@]}" -- ${libraries:+env "LIBRARIES=$libraries"} ${CPUS:+taskset -c "$CPUS"} bash "$here/target/$target/tests.sh" "$here" "$root" "$@"
+python tools/benchlock.py --tests --limit ${LIMIT:-900} -- "$(cygpath -w "$SYSTEMROOT/System32/wsl.exe")" "${system[@]}" -- env ${libraries:+"LIBRARIES=$libraries"} ${EMULATOR:+"EMULATOR=$EMULATOR"} ${CPUS:+taskset -c "$CPUS"} bash "$here/$into/$target/tests.sh" "$here" "$root" "$into" "$@"
 exit
-# ---- on Linux: tests.sh SOURCES PATH-ON-WINDOWS [NAME...]
+# ---- on Linux: tests.sh SOURCES PATH-ON-WINDOWS FOLDER-WITH-THE-PROGRAMS [NAME...]
 exec 2>&1 # wsl.exe writes both kinds of output from the same place on if they go to one file, so errors would stand where the results have been
-here=$1 windows=${2//\//\\}; shift 2 # wsl.exe takes backslashes away
+here=$1 windows=${2//\//\\} folder=$3 into=$here/$3/x86_64-unknown-linux-gnu; shift 3 # wsl.exe takes backslashes away
 all=(furl_engine furl_cli cli archives codecs formats windows10 images inside versions)
 [ $# = 0 ] || all=("$@")
 # never below /dev: Furl makes no images of anything there
@@ -46,11 +52,13 @@ for c in furl-engine furl-cli; do
     mkdir -p "$room/crates/$c/$windows\\crates\\$c"
     ln -s ../furl-tests "$room/crates/$c/furl-tests"
 done
-grep Executable "$here/target/x86_64-unknown-linux-gnu/tests.txt" | sed 's/.*(\(.*\)).*/\1/; s/\\/\//g' | while read -r program; do
+grep Executable "$into/tests.txt" | sed 's/.*(\(.*\)).*/\1/; s/\\/\//g' | while read -r program; do
     name=$(basename "$program")
     cp "$here/$program" "$room/bin/${name%-*}"
 done
-cp "$here/target/x86_64-unknown-linux-gnu/sizes/furl" "$room/bin/$windows\\target\\x86_64-unknown-linux-gnu\\sizes\\furl"
+cp "$into/sizes/furl" "$room/bin/furl"
+[ "$folder" = target/no-avx2 ] || cp "$here/target/no-avx2/x86_64-unknown-linux-gnu/sizes/furl" "$room/bin/furl-no-avx2"
+export FURL_PROGRAM=$room/bin/furl
 chmod +x "$room"/bin/*
 export PATH=$room/bin:$PATH
 # Furl looks for 7z.so beside itself first
@@ -69,7 +77,7 @@ one() {
     read -r b d t <<< "$1"
     own=$(mktemp -d "$room/t/XXXXXX")
     # one that was not found is none that went well
-    if (cd "$room/crates/$d" && TMPDIR=$own timeout 600 "$room/bin/$b" --exact "$t") > "$own.out" 2>&1 &&
+    if (cd "$room/crates/$d" && TMPDIR=$own timeout ${EMULATOR:+20}600 ${EMULATOR:-} "$room/bin/$b" --exact "$t") > "$own.out" 2>&1 &&
         grep -qE '^test result: ok\. (1 passed; 0 failed; 0|0 passed; 0 failed; 1) ignored' "$own.out"; then
         echo "good $b: $t"
     else

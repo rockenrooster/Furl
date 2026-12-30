@@ -11,13 +11,13 @@ You need:
 - PowerShell 7.
 - [Inno Setup 6](https://jrsoftware.org/isinfo.php), only for the installer.
 
-The flags for all builds are in `.cargo/config.toml` (static C runtime, AVX2).
+The flags for all builds are in `.cargo/config.toml` (static C runtime, AVX2), and those for CPUs without AVX2 in `.cargo/no-avx2.toml`.
 
 | Command | What you get |
 |---|---|
 | `cargo sizes -p furl-cli` | `target\sizes\furl.exe`, 8 seconds after a change. Use it for everything except timing. Tests and the fuzzer are built this way too |
 | `cargo build --profile quick -p furl-cli` | `target\quick\furl.exe`, for timing. Nearly the same as the released program, in one minute instead of six |
-| `.\build.ps1 -ProgramsOnly` | `FurlApp.exe`, `furl.exe`, `Furl.sfx` and `FurlMenu.dll` in `target\release`. Takes minutes, because all code is optimized as one piece |
+| `.\build.ps1 -ProgramsOnly` | `FurlApp.exe`, `furl.exe`, `FurlNoAVX2.dll`, `Furl.sfx` and `FurlMenu.dll` in `target\release`. Takes minutes, because all code is optimized as one piece |
 | `.\build.ps1` | What people download, in `dist\`: folder, ZIP file, installer and the Linux package |
 | `./build-linux.sh [--arm64]` | Only the Linux tool, as `dist\furl-<version>-linux-x64.tar.gz` or `-arm64`. Runs in Git Bash or on any Linux, and needs nothing but Rust |
 
@@ -34,6 +34,7 @@ For parts of that:
 | `python tools/suite.py` | All tests side by side. `--only NAME,...` runs some of them, `--seeds 2-41` repeats them with other contents, once for each number |
 | `cargo test --profile sizes -p furl-tests --test formats rar` | A single test, like `tools/suite.py --only rar`. Don't use the dev profile, it's too slow for the codecs |
 | `python tools/app-test.py` | The app's self-test, in 30 seconds. Run it after every change to the app. Names of parts run only those |
+| `python tools/no_avx2.py test` | All tests with the build for [CPUs without AVX2](#cpus-without-avx2) |
 | `python tools/fuzz.py` | All stages of the fuzzer side by side, 40 seconds each. With `--guard`, every block of memory ends at a page that nobody may touch |
 | `cargo fuzz [--quick] [--seconds N] [--seed N] [--only STAGE] [--guard]` | The stages one after the other: `attacks`, `codecs`, `archives`, `leftovers`, `folders`, `versions`, `images`, `formats`. A failure prints the command that repeats it |
 | `python tools/readers.py` | Whether Python and 7-Zip can read what Furl writes, and the other way round. Two seconds, part of `check.py` |
@@ -47,11 +48,11 @@ After certain changes, and before a release:
 | `python tools/disks.py FOLDER...` | After changes to how files are opened, locked, created or replaced. Changes and extracts archives on other kinds of disks: a pool, a memory stick, a network drive. Ten seconds each |
 | `cargo test -p furl-app -- --ignored --nocapture online` | After changes to the updater. Asks the real GitHub instead of a pretended one |
 | `.\installer\test.ps1 [-Only NAME]` | After changes to the installer, the updater or the entries in Explorer. Installs, updates and removes "Furl Test", which has its own registry keys and package. Needs administrator rights and the output of `build.ps1` |
-| `.\tools\windows-test.ps1 -Iso FILE [-Before FILE]` | Before every release, with the oldest Windows that Furl supports. Installs Furl in a virtual PC over an earlier version, uses it, updates it while it's open and removes it. Ten minutes, and nobody has to do anything. Needs administrator rights, Hyper-V and the output of `build.ps1` |
+| `.\tools\windows-test.ps1 -Iso FILE [-WithoutAvx] [-Before FILE]` | Before every release, with the oldest Windows that Furl supports, and once without AVX. Installs Furl in a virtual PC over an earlier version, uses it, updates it while it's open and removes it. Ten minutes, and nobody has to do anything. Needs administrator rights, Hyper-V and the output of `build.ps1` |
 | `.\tools\image-test.ps1` | After changes to drive images. Makes an image of a drive that is in use (a virtual disk as drive X:) and lets Windows mount the result. Needs administrator rights |
 | `.\tools\boot-test.ps1` | The same for a whole disk with a small Windows on it. Virtual PCs start from every version that comes out, with EFI and with BIOS. Needs administrator rights and Hyper-V |
 
-GitHub runs `suite.py`, the lints and the fuzzer for every pull request. Every Sunday it also runs the long tests on `experimental`: the fuzzer for 20 minutes, then with guard pages, and the codecs under AddressSanitizer (`weekly.yml`).
+GitHub runs `suite.py`, the lints and the fuzzer for every pull request. Every Sunday it also runs the long tests on `experimental`: the fuzzer for 20 minutes, then with guard pages and with the build for CPUs without AVX2, and the codecs under AddressSanitizer (`weekly.yml`).
 
 Without Python, these four do nearly the same as `check.py`:
 
@@ -96,6 +97,15 @@ One test in `crates/furl-cli/tests/cli.rs` starts a self-extracting archive. It 
 - **Try many different contents.** Test contents are random but the same every time, so passing tests say nothing about one folder in thirty. Furl 1.5.0 to 1.5.2 couldn't remove some versions from an archive. 7 of 200 contents showed it, and nobody had tried them. Before a release, and after changes to versions, copies or packed files, run `python tools/suite.py --only versions --seeds 2-41` (six minutes), and the other groups with a few numbers. A failure names its number, and `FURL_SEED=number` repeats it, but only with the same build: machine code in the contents comes from the test program itself. If a test fails on GitHub but not on your PC, look for it with `--seeds 2-200`.
 - **Keep the checks for overflowing numbers on.** The profile `sizes` and the fuzzer have them, along with every `debug_assert!`; releases don't. A size of -1 once got into a list of copies, and nobody noticed until the archive couldn't be read. Where a codec is meant to wrap around, say so with `wrapping_add`.
 - **Never create a link to a drive, not even in a test folder.** Whoever deletes that folder later could empty the drive through the link. `where_links_lead` judges such links by their paths alone.
+
+### CPUs without AVX2
+
+[The engine's guide](../crates/furl-engine/CLAUDE.md#cpus) explains how this works. Few of us have such a CPU, so here's how to test it anyway:
+
+- `tools/check.py` builds that version too and checks every instruction in the finished library. `build.ps1` and `build-linux.sh` do the same for everything we ship. If new code checks the CPU before using a newer instruction, add it to the list in `tools/no_avx2.py`, with the reason.
+- `python tools/no_avx2.py test` runs all tests with that build, and `python tools/app-test.py --no-avx2` runs the app's self-test through the library. `pretend` makes a copy of a program that acts as if the CPU had no AVX2.
+- `tools/windows-test.ps1 -WithoutAvx` runs Furl on a Windows with AVX turned off (`bcdedit /set xsavedisable 1`), where any AVX instruction crashes the program.
+- On Linux, `qemu-x86_64 -cpu Nehalem` emulates a CPU from 2008, and `tools/linux/tests.sh` can use it. The QEMU in Ubuntu 24.04 (8.2) crashes with Rust programs, but 10.0 works, and Debian's package doesn't need to be installed (`dpkg-deb -x`).
 
 ### Linux
 
@@ -180,8 +190,8 @@ The version number is only in `Cargo.toml`. What's new is in `CHANGELOG.md`, whi
 
 `release.ps1` builds the commit that is checked out in a separate folder on the system drive, tests it, and signs a manifest of the installer (version, size, SHA-256) with `keys/update-signing-private.pem`. With `-Publish` it pushes and creates the release on GitHub. With `-Quick` it only runs the app's tests, for a small fix that touches nothing else.
 
-- **Try every release on the oldest Windows that Furl supports.** That is Windows 10 1809, or LTSC 2019. `tools/windows-test.ps1` does it with a trial version from Microsoft. An old Windows may not know something that Furl asks for, and its answer looks like any other. Furl 1.2.0 to 1.6.1 didn't start there on any PC, and nobody had noticed.
-- **Build programs for other people only with `build.ps1`.** It builds `-p furl-app -p furl-cli` and nothing else. cargo combines the features of everything it builds together, and the engine's `testing` feature, which can refuse memory, is only for the fuzzer. The script also removes the paths of your PC, including your user name, from the programs.
+- **Try every release on the oldest Windows that Furl supports.** That is Windows 10 1809, or LTSC 2019. `tools/windows-test.ps1` does it with a trial version from Microsoft. An old Windows may not know something that Furl asks for, and its answer looks like any other. Furl 1.2.0 to 1.6.1 didn't start there on any PC, and nobody had noticed. Run it again with `-WithoutAvx`, because few of us have a CPU without it.
+- **Build programs for other people only with `build.ps1`.** It builds `-p furl-app -p furl-cli` and nothing else, and `furl-no-avx2` and `Furl.sfx` in folders of their own. cargo combines the features of everything it builds together, and the engine's `testing` feature, which can refuse memory, is only for the fuzzer. The script also removes the paths of your PC, including your user name, from the programs.
 - **The installer works for everyone who uses the PC.** It leaves changes in Explorer, and what happens to an old copy, to the app, see [DESIGN.md](DESIGN.md).
 - **`Furl.msix`, `FurlMenu.dll` and `Furl.png` are only in the installer.** They add Furl to the right-click menu of Windows 11, which a copy unpacked from the ZIP file couldn't use.
 - **Add examples for new formats.** A new version of the format, or a codec that writes something new, needs archives in `crates/furl-tests/tests/released`, made with the released program (`make.py` there).

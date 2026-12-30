@@ -6,6 +6,8 @@
 #   ./build-linux.sh --arm64          that for ARM64, furl-<version>-linux-arm64.tar.gz
 #   ... --program-only                only the program, target/x86_64-unknown-linux-gnu/release/furl or target/aarch64-unknown-linux-gnu/release/furl
 #
+# That for x86-64 has a second program in it, furl-no-avx2, for processors without AVX2 (target/no-avx2/...). furl looks at the processor and lets that one take its place there.
+#
 # In the end the program packs and unpacks itself, on Windows with WSL if that is installed: LINUX=name says which of the systems there does it, or none.
 # One for another processor than this PC has nobody can try here.
 #
@@ -77,24 +79,53 @@ compile tools/linux/start.rs "$stubs/start.o"
 # ---- the program
 # Messages about mistakes name the source file that they come from. Where that lies on this PC, with the name of its user, is nobody's business.
 separator=$'\x1f'
-if [ $processor = aarch64 ]; then needs=(-C target-feature=+crc); else needs=(-C target-cpu=x86-64-v3); fi
-flags=("${needs[@]}" -C linker=rust-lld -C linker-flavor=ld.lld
+flags=(-C linker=rust-lld -C linker-flavor=ld.lld
     -C "link-arg=-L$root/$stubs" -C "link-arg=$root/$stubs/start.o" -C link-arg=-lloader
     -C "link-arg=--dynamic-linker=$folder/$loader" -C link-arg=-znoexecstack
     "--remap-path-prefix=$(native "$HOME")=~" "--remap-path-prefix=$root=.")
 [ "$root" = "$PWD" ] || flags+=("--remap-path-prefix=$(cygpath -w "$HOME")=~" "--remap-path-prefix=$(cygpath -w "$PWD")=.")
-encoded=$(printf "%s$separator" "${flags[@]}")
-CARGO_ENCODED_RUSTFLAGS=${encoded%"$separator"} cargo build --release --locked --target "$target" -p furl-cli
-program=target/$target/release/furl
-name=$(basename "$HOME")
-if grep -aqF "$(native "$HOME")" "$program" || grep -aqF "$root" "$program" || grep -aqF "/$name/" "$program"; then
-    fail "$program contains paths of this PC"
+# build FOLDER FLAGS-FOR-THE-PROCESSOR...
+build() {
+    local folder=$1 encoded program=$1/$target/release/furl name
+    shift
+    encoded=$(printf "%s$separator" "$@" "${flags[@]}")
+    CARGO_ENCODED_RUSTFLAGS=${encoded%"$separator"} cargo build --release --locked --target "$target" --target-dir "$folder" -p furl-cli
+    name=$(basename "$HOME")
+    if grep -aqF "$(native "$HOME")" "$program" || grep -aqF "$root" "$program" || grep -aqF "/$name/" "$program"; then
+        fail "$program contains paths of this PC"
+    fi
+}
+program=target/$target/release/furl second=
+if [ $processor = aarch64 ]; then
+    build target -C target-feature=+crc
+else
+    second=target/no-avx2/$target/release/furl
+    build target -C target-cpu=x86-64-v3 -C "link-arg=-Map=$root/${program%/*}/furl.map"
+    build target/no-avx2 -C target-cpu=x86-64-v2 -C "link-arg=-Map=$root/${second%/*}/furl.map"
 fi
 
 # ---- whether it works
 try=target/linux-try
 rm -rf "$try" && mkdir -p "$try" && cp "$program" LICENSE "$try"
-steps='./furl a try.furl furl LICENSE -q && ./furl t try.furl -q && ./furl x try.furl -o out -q && cmp furl out/furl && cmp LICENSE out/LICENSE'
+if [ -n "$second" ]; then
+    cp "$second" "$try/furl-no-avx2"
+    python=
+    for name in python3 python; do # on Windows the first one may be there and only lead to a shop
+        [ -n "$python" ] || ! "$name" -c '' 2>/dev/null || python=$name
+    done
+    if [ -n "$python" ]; then
+        # A single instruction that such a processor lacks would end the program there, and nobody here would notice.
+        "$python" tools/no_avx2.py begins "$program" || fail "furl needs more than a CPU without AVX2 has before it starts furl-no-avx2"
+        "$python" tools/no_avx2.py check "$second" || fail "furl-no-avx2 needs more than a processor without AVX2 has"
+        # the usual program on a processor without AVX2, or so it believes: this one has to do all the work
+        mkdir "$try/without" && cp "$second" "$try/without/furl-no-avx2"
+        "$python" tools/no_avx2.py pretend "$program" "$try/without/furl" && chmod +x "$try/without/furl"
+    else
+        echo "build-linux.sh: there is no Python here, so nobody has looked for instructions that processors without AVX2 lack" >&2
+    fi
+fi
+steps='set -e; for f in ./furl ./furl-no-avx2 ./without/furl; do [ -e $f ] || continue; rm -rf out try.furl; $f a try.furl furl LICENSE -q; ./furl t try.furl -q; $f x try.furl -o out -q'
+steps+='; cmp furl out/furl; cmp LICENSE out/LICENSE; done'
 if [ "$(uname -m)" != $processor ]; then
     echo "build-linux.sh: this PC has another processor, so nobody has tried the program" >&2
 elif [ "$(uname -s)" = Linux ]; then
@@ -105,21 +136,26 @@ else
     echo "build-linux.sh: there is no Linux here, so nobody has tried the program" >&2
 fi
 rm -rf "$try"
-[ -z "$only" ] || { ls -l "$program"; exit 0; }
+[ -z "$only" ] || { ls -l "$program" $second; exit 0; }
 
 # ---- what people get
 name=furl-$version-linux-$people
 rm -rf "dist/$name" "dist/$name.tar.gz" "dist/$name.tar.gz.sha256" && mkdir -p "dist/$name"
 cp "$program" "dist/$name/furl"
+[ -z "$second" ] || cp "$second" "dist/$name/furl-no-avx2"
 cp LICENSE "dist/$name/LICENSE"
 cp THIRD-PARTY-NOTICES.md "dist/$name/THIRD-PARTY-NOTICES.md"
-[ $processor = x86_64 ] && needs="a processor with AVX2 (Intel since 2013, AMD since 2015)" || needs="an ARM64 processor (nearly all of them; ARMv8.0 only with CRC32)"
-sed "s/{version}/$version/g; s/{processor}/$needs/" tools/linux/README.txt > "dist/$name/README"
+if [ $processor = x86_64 ]; then
+    needs="a CPU with SSE4.2 (Intel since 2009, AMD since 2011)" install='"furl" and "furl-no-avx2"' why=' "furl" uses "furl-no-avx2" automatically on CPUs without AVX2.'
+else
+    needs="an ARM64 processor (nearly all of them; ARMv8.0 only with CRC32)" install='"furl"' why=
+fi
+sed "s/{version}/$version/g; s/{processor}/$needs/; s/{programs}/$install/; s/{why}/$why/" tools/linux/README.txt > "dist/$name/README"
 sed -i 's/\r$//' "dist/$name/"{LICENSE,THIRD-PARTY-NOTICES.md,README}
 # The same files give the same archive: no names of users, no times but that of the commit. Windows does not know which files are programs.
 when=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date +%s)}
 pack=(tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime="@$when" -C dist)
-"${pack[@]}" --mode=755 -cf "dist/$name.tar" --no-recursion "$name" "$name/furl"
+"${pack[@]}" --mode=755 -cf "dist/$name.tar" --no-recursion "$name" "$name/furl" ${second:+"$name/furl-no-avx2"}
 "${pack[@]}" --mode=644 -rf "dist/$name.tar" "$name/LICENSE" "$name/README" "$name/THIRD-PARTY-NOTICES.md"
 gzip -9n "dist/$name.tar"
 (cd dist && sha256sum "$name.tar.gz" | sed 's/\*/ /' > "$name.tar.gz.sha256")

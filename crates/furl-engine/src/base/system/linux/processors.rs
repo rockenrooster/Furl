@@ -2,6 +2,7 @@
 use libc::{cpu_set_t, sched_getaffinity, sched_getcpu, sched_setaffinity};
 
 use super::told_by;
+#[cfg(target_arch = "aarch64")]
 use crate::base::processor::TOO_OLD;
 use crate::base::topology::CacheGroup;
 
@@ -107,11 +108,11 @@ fn set(p: &Processors) -> bool {
     unsafe { sched_setaffinity(0, Processors::SIZE, core::ptr::from_ref(p).cast()) == 0 }
 }
 
-// ---- whether this one is new enough
+// ---- whether this one has what the program needs
 
 /// For `checks_processor!`. Does not come back if the processor is too old.
 #[cfg(target_arch = "aarch64")]
-pub unsafe extern "C" fn look_at_processor() -> i32 {
+pub unsafe extern "C" fn look_at_processor<const WHO: u32>() -> i32 {
     if libc::getauxval(libc::AT_HWCAP) & libc::HWCAP_CRC32 == 0 {
         libc::write(2, TOO_OLD.as_ptr().cast(), TOO_OLD.len());
         libc::_exit(2);
@@ -120,66 +121,145 @@ pub unsafe extern "C" fn look_at_processor() -> i32 {
 }
 
 #[cfg(target_arch = "x86_64")]
-static TEXT: [u8; TOO_OLD.len()] = *TOO_OLD.as_bytes().first_chunk().unwrap();
-
-/// For `checks_processor!`. Does not come back if the processor is too old.
+pub use x86_64::look_at_processor;
 #[cfg(target_arch = "x86_64")]
-#[unsafe(naked)]
-pub unsafe extern "C" fn look_at_processor() -> i32 {
-    use crate::base::processor::{FACTS_1, FACTS_7, FACTS_8, SAVED};
-    core::arch::naked_asm!(
-        "push rbx",
-        "xor eax, eax",
-        "xor ecx, ecx",
-        "cpuid",
-        "cmp eax, 7",
-        "jb 2f",
-        "mov eax, 1",
-        "xor ecx, ecx",
-        "cpuid",
-        "not ecx",
-        "test ecx, {facts_1}",
-        "jnz 2f",
-        "mov eax, 7",
-        "xor ecx, ecx",
-        "cpuid",
-        "not ebx",
-        "test ebx, {facts_7}",
-        "jnz 2f",
-        "mov eax, 0x80000001",
-        "xor ecx, ecx",
-        "cpuid",
-        "not ecx",
-        "test ecx, {facts_8}",
-        "jnz 2f",
-        // and the system saves the wide registers, too
-        "xor ecx, ecx",
-        "xgetbv",
-        "not eax",
-        "test eax, {saved}",
-        "jnz 2f",
-        "xor eax, eax",
-        "pop rbx",
-        "ret",
-        "2:",
-        "mov edi, 2",
-        "lea rsi, [rip + {text}]",
-        "mov edx, {size}",
-        "mov eax, {write}",
-        "syscall",
-        "mov edi, 2",
-        "mov eax, {exit}",
-        "syscall",
-        "ud2",
-        facts_1 = const FACTS_1,
-        facts_7 = const FACTS_7,
-        facts_8 = const FACTS_8,
-        saved = const SAVED,
-        size = const TOO_OLD.len(),
-        write = const libc::SYS_write,
-        exit = const libc::SYS_exit_group,
-        text = sym TEXT,
-    )
+mod x86_64 {
+    use libc::{PATH_MAX, SYS_execve, SYS_exit_group, SYS_readlink, SYS_write};
+
+    use crate::base::processor::*;
+
+    static NOT_ENOUGH: [u8; TOO_OLD.len()] = *TOO_OLD.as_bytes().first_chunk().unwrap();
+    static NOT_THERE: [u8; MISSING.len()] = *MISSING.as_bytes().first_chunk().unwrap();
+    /// Leads to the program that runs.
+    static THIS: [u8; 15] = *b"/proc/self/exe\0";
+    /// With zeros behind it, so that it fills a register.
+    static PROGRAM: [u8; 16] = {
+        let (mut out, mut i) = ([0; 16], 0);
+        while i < NO_AVX2.len() {
+            out[i] = NO_AVX2.as_bytes()[i];
+            i += 1;
+        }
+        assert!(NO_AVX2.len() < 16);
+        out
+    };
+    const LONGEST: usize = PATH_MAX as usize;
+    static mut PATH: [u8; LONGEST + 16] = [0; LONGEST + 16];
+
+    /// For `checks_processor!`: comes back if the processor has all that this build needs. If it has not, but would do for the other build, that program takes the place of this one: the same process, with
+    /// the same files and terminal, and with the arguments and the environment that this function is called with.
+    #[unsafe(naked)]
+    pub unsafe extern "C" fn look_at_processor<const WHO: u32>() -> i32 {
+        core::arch::naked_asm!(
+            "push rbx",
+            "push r12",
+            "push r13",
+            "mov r12, rsi",
+            "mov r13, rdx",
+            "xor eax, eax",
+            "xor ecx, ecx",
+            "cpuid",
+            "cmp eax, {leaves}",
+            "jb 3f",
+            "mov eax, 1",
+            "xor ecx, ecx",
+            "cpuid",
+            "not ecx",
+            "test ecx, {facts_1}",
+            "jnz 3f",
+            "mov eax, 7",
+            "xor ecx, ecx",
+            "cpuid",
+            "not ebx",
+            "test ebx, {facts_7}",
+            "jnz 3f",
+            "mov eax, 0x80000001",
+            "xor ecx, ecx",
+            "cpuid",
+            "not ecx",
+            "test ecx, {facts_8}",
+            "jnz 3f",
+            // and the system saves the wide registers, too
+            "mov eax, {saved}",
+            "test eax, eax",
+            "jz 2f",
+            "xor ecx, ecx",
+            "xgetbv",
+            "not eax",
+            "test eax, {saved}",
+            "jnz 3f",
+            "2:",
+            "xor eax, eax",
+            "pop r13",
+            "pop r12",
+            "pop rbx",
+            "ret",
+            // ---- the other build
+            "3:",
+            "mov eax, 1",
+            "xor ecx, ecx",
+            "cpuid",
+            "not ecx",
+            "test ecx, {least}",
+            "jnz 6f",
+            "mov eax, {who}",
+            "test eax, eax",
+            "jz 6f",
+            // it lies in the folder of the program
+            "mov eax, {readlink}",
+            "lea rdi, [rip + {this}]",
+            "lea rsi, [rip + {path}]",
+            "mov edx, {longest}",
+            "syscall",
+            "4:",
+            "sub rax, 1",
+            "js 5f",
+            "cmp byte ptr [rsi + rax], {stroke}",
+            "jne 4b",
+            "movups xmm0, xmmword ptr [rip + {program}]",
+            "movups xmmword ptr [rsi + rax + 1], xmm0",
+            "mov eax, {execve}",
+            "mov rdi, rsi",
+            "mov rsi, r12",
+            "mov rdx, r13",
+            "syscall",
+            // it only comes back if there is none
+            "5:",
+            "lea rsi, [rip + {not_there}]",
+            "mov edx, {not_there_size}",
+            "jmp 7f",
+            "6:",
+            "lea rsi, [rip + {not_enough}]",
+            "mov edx, {not_enough_size}",
+            "7:",
+            "mov eax, {write}",
+            "mov edi, 2",
+            "syscall",
+            "mov eax, {exit}",
+            "mov edi, 2",
+            "syscall",
+            "ud2",
+            leaves = const LEAVES,
+            facts_1 = const FACTS_1,
+            facts_7 = const FACTS_7,
+            facts_8 = const FACTS_8,
+            least = const LEAST,
+            saved = const SAVED,
+            who = const if WITHOUT_AVX2 { ALONE } else { WHO },
+            longest = const LONGEST,
+            stroke = const b'/',
+            readlink = const SYS_readlink,
+            execve = const SYS_execve,
+            write = const SYS_write,
+            exit = const SYS_exit_group,
+            this = sym THIS,
+            path = sym PATH,
+            program = sym PROGRAM,
+            not_there = sym NOT_THERE,
+            not_there_size = const MISSING.len(),
+            not_enough = sym NOT_ENOUGH,
+            not_enough_size = const TOO_OLD.len(),
+        )
+    }
 }
 
 /// The loader calls what stands in this section before anything else of the program.

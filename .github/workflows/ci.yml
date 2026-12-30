@@ -41,6 +41,12 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           New-Item -ItemType Directory -Force target/sizes | Out-Null
           Copy-Item target/extractor/sizes/FurlApp.exe target/sizes/Furl.sfx
+          # what it hands over to on a processor without AVX2, for another test of it, and whether there is an instruction in it that such a processor lacks
+          cargo build --locked --profile sizes --config .cargo/no-avx2.toml --target-dir target/no-avx2 -p furl-no-avx2
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item target/no-avx2/sizes/FurlNoAVX2.dll target/sizes
+          python tools/no_avx2.py check target/no-avx2/sizes/deps/FurlNoAVX2.dll
+          if ($LASTEXITCODE) { exit 1 }
           python tools/suite.py --limit 3000 --locked
           if ($LASTEXITCODE) { exit 1 }
         env:

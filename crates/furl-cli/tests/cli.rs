@@ -1,10 +1,11 @@
 //! The command line tool as a real program: its exit codes, what it writes where, and what only shows in a program with a
 //! manifest of its own.
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use furl_engine::archive::other::crc32;
+use furl_engine::base::processor::NO_AVX2;
 use furl_engine::{DAMAGED_OR_LOCKED, END_IS_MISSING, MORE_BEHIND, NOTHING_RECOVERED, OLDER_ONES_STAY, PART_RECOVERED};
 use furl_tests::handmade::{Member, Zip, entry, gzip, member, tar, zip};
 use furl_tests::{
@@ -12,9 +13,25 @@ use furl_tests::{
     zip_with_two_passwords,
 };
 
+/// The one that cargo has built, or another one that is to do the same: `python tools/no_avx2.py test` has the build for processors without AVX2 do all this.
+/// Every test takes the program from here: on Linux it lies elsewhere than where it was built, and `tools/no_avx2.py test` has another one do all of this.
+fn the_program() -> PathBuf {
+    std::env::var_os("FURL_PROGRAM").map_or_else(|| env!("CARGO_BIN_EXE_furl").into(), PathBuf::from)
+}
+
+/// With the build for processors without AVX2 that lies beside it, if there is one.
+fn copy_program(from: &Path, to: &Path) {
+    std::fs::copy(from, to).unwrap();
+    if let other = from.with_file_name(NO_AVX2)
+        && other.exists()
+    {
+        std::fs::copy(other, to.with_file_name(NO_AVX2)).unwrap();
+    }
+}
+
 /// Exit code, output, complaints.
 fn furl(folder: &Path, args: &[impl AsRef<OsStr>]) -> (i32, String, String) {
-    let mut program = Command::new(env!("CARGO_BIN_EXE_furl"));
+    let mut program = Command::new(the_program());
     let done = program.args(args).current_dir(folder).output().unwrap();
     let text = |b: Vec<u8>| String::from_utf8(b).expect("what goes to a file is UTF-8");
     (done.status.code().unwrap(), text(done.stdout), text(done.stderr))
@@ -55,13 +72,9 @@ fn no_other_program_is_started() {
     }
     let usual = std::env::var_os("PATH").unwrap_or_default();
     let furl = own.join(format!("furl{ending}"));
-    let built = Path::new(env!("CARGO_BIN_EXE_furl")).to_path_buf();
-    // tools/linux/tests.sh has it in a folder of PATH, under that very name
-    let mut places = std::env::split_paths(&usual).map(|folder| folder.join(&built));
-    let built = if built.exists() { built } else { places.find(|p| p.exists()).expect("there is no furl") };
-    std::fs::copy(built, &furl).unwrap();
+    copy_program(&the_program(), &furl);
     // libraries that lie beside it are its own, but not those of the folder somebody is in
-    for name in ["7z.dll", "archiveint.dll", "7z.so", "libarchive.so.13"] {
+    for name in ["7z.dll", "archiveint.dll", "7z.so", "libarchive.so.13", "FurlNoAVX2.dll", "furl-no-avx2"] {
         std::fs::hard_link(&this, work.join(name))
             .or_else(|_| std::fs::copy(&this, work.join(name)).map(|_| ()))
             .unwrap();
@@ -629,7 +642,7 @@ fn what_linux_makes() {
         for mask in [0o077, 0o027, 0o022, 0] {
             let what = format!("{archive}, umask {mask:03o}");
             let to = s.fresh();
-            let mut program = Command::new(env!("CARGO_BIN_EXE_furl"));
+            let mut program = Command::new(the_program());
             program.args(["x", archive, "-o"]).arg(&to).current_dir(s.path());
             unsafe { program.pre_exec(move || Ok(_ = libc::umask(mask))) };
             let done = program.output().unwrap();
@@ -682,7 +695,7 @@ fn what_linux_makes_up() {
 fn typing_right_away() {
     use furl_tests::terminal::Terminal;
     let s = Scratch::new("cli-right-away");
-    let exe = Path::new(env!("CARGO_BIN_EXE_furl"));
+    let exe = &the_program();
     save(s.join("in/letter.txt"), "a letter");
     assert_eq!(furl(s.path(), &["a", "locked.furl", "in", "-p", "Käfer"]).0, 0);
     std::thread::scope(|scope| {
@@ -707,7 +720,7 @@ fn typing_right_away() {
 fn at_a_terminal() {
     use furl_tests::terminal::Terminal;
     let s = Scratch::new("cli-terminal");
-    let exe = Path::new(env!("CARGO_BIN_EXE_furl"));
+    let exe = &the_program();
     let run = |args: &[&str]| furl(s.path(), args);
     // longer than what is read at once, and with letters of one to four bytes
     let password = "Käfer 🐞 und 漢字 ".repeat(25);
@@ -834,7 +847,7 @@ fn nobody_listens_any_more() {
     // far more than a pipe holds
     let names: Vec<String> = (0..20_000).map(|i| format!("a folder/a rather long name of a file {i}.txt")).collect();
     save(s.join("many.zip"), zip(&names.iter().map(|n| member(n, "")).collect::<Vec<_>>()));
-    let mut program = Command::new(env!("CARGO_BIN_EXE_furl"));
+    let mut program = Command::new(the_program());
     program.args(["l", "many.zip"]).current_dir(s.path()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut program = program.spawn().unwrap();
     let mut out = program.stdout.take().unwrap();
@@ -864,7 +877,7 @@ fn several_at_the_same_moment() {
         // somebody who has it open does not matter
         let reader = (round % 3 == 2).then(|| furl_engine::open(&s.join(&archive), "", &Default::default()).unwrap());
         let start = |i: usize| {
-            let mut program = Command::new(env!("CARGO_BIN_EXE_furl"));
+            let mut program = Command::new(the_program());
             program.args(["a", &archive, &format!("{i}.txt"), "-q"]).current_dir(s.path());
             program.stderr(std::process::Stdio::piped()).spawn().unwrap()
         };
@@ -921,10 +934,90 @@ fn files_that_are_there_already() {
     assert_eq!(run(&["x", "a.furl", "-o", "fresh"]).0, 0, "nothing in the way");
 }
 
+#[cfg(windows)]
+fn system_folder() -> PathBuf {
+    Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32")
+}
+
+/// On a processor without AVX2 the program hands over to another build, which `tools/suite.py` puts beside it. Nobody needs such a processor to see that: this copy of the program looks for one thing
+/// more than AVX2, which no processor has ever had. `python tools/no_avx2.py test` has it do all that is in here.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn on_a_processor_without_avx2() {
+    use furl_engine::base::processor::{FACTS_7, WITHOUT_AVX2};
+    let s = Scratch::new("cli-no-avx2");
+    let (built, own, work) = (the_program(), s.join("own"), s.join("wörk with spaces"));
+    let looks = |facts: u32| [&[0xf7, 0xc3], &facts.to_le_bytes()[..]].concat(); // test ebx, facts
+    let (mut changed, usual) = (load(&built), looks(FACTS_7));
+    let places: Vec<usize> = (0..changed.len() - 6).filter(|&i| changed[i..i + 6] == usual).collect();
+    if WITHOUT_AVX2 || places.is_empty() && std::env::var_os("FURL_PROGRAM").is_some() {
+        return println!("{} is not the usual program", built.display());
+    }
+    assert_eq!(places.len(), 1, "the program does not look at the processor as this test knows it");
+    changed[places[0]..places[0] + 6].copy_from_slice(&looks(FACTS_7 | 1 << 22));
+    save(work.join("in/zwei Käfer 🐞.txt"), Content::new("no avx2").make(Kind::Text, 300_000));
+    save(work.join("in/deep/code"), Content::new("no avx2").make(Kind::Code, 300_000));
+    std::fs::create_dir_all(&own).unwrap();
+    let program = own.join(built.file_name().unwrap());
+    std::fs::copy(&built, &program).unwrap();
+    std::fs::write(&program, changed).unwrap();
+    let run = |program: &Path, args: &[&str]| {
+        let mut command = Command::new(program);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+        let done = command.args(args).current_dir(&work).output().unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (done.status.code().unwrap(), text(done.stdout), text(done.stderr))
+    };
+    // It is not there, but in the folder that somebody is in, which is not to be trusted. Then there is something of another version, or none at all.
+    let refuses = || {
+        let (code, out, complaint) = run(&program, &["--version"]);
+        assert!((code, &out[..]) == (2, "") && complaint.contains(NO_AVX2), "{code}: {out}{complaint}");
+    };
+    let other = built.with_file_name(NO_AVX2);
+    if other.exists() {
+        std::fs::copy(&other, work.join(NO_AVX2)).unwrap();
+    }
+    refuses();
+    #[cfg(windows)]
+    std::fs::copy(system_folder().join("version.dll"), own.join(NO_AVX2)).unwrap();
+    #[cfg(not(windows))]
+    std::fs::copy(work.join("in/deep/code"), own.join(NO_AVX2)).unwrap();
+    refuses();
+    if !other.exists() {
+        return println!("There is no {}", other.display());
+    }
+
+    std::fs::copy(&other, own.join(NO_AVX2)).unwrap();
+    let (code, version, _) = run(&program, &["--version"]);
+    assert_eq!((code, version), (0, run(&built, &["--version"]).1));
+    let quiet =
+        |program: &Path, args: &[&str]| assert_eq!(run(program, args), (0, String::new(), String::new()), "{args:?}");
+    for level in ["-1", "-2", "-3", "-4"] {
+        let archives = ["usual", "other"].map(|who| format!("{who}{level}.furl"));
+        quiet(&built, &["a", &archives[0], "in", level, "-q"]);
+        quiet(&program, &["a", &archives[1], "in", level, "-q"]);
+        // all but the index, which has the time in it
+        let [usual, other] = archives.each_ref().map(|name| {
+            let archive = load(work.join(name));
+            let end = u64::from_le_bytes(archive[16..24].try_into().unwrap()) as usize;
+            archive[64..end].to_vec()
+        });
+        assert!(usual == other, "{level}: not the archive that the usual program makes");
+        for (who, archive) in [(&program, &archives[0]), (&built, &archives[1])] {
+            quiet(who, &["x", archive, "-o", &format!("out of {archive}"), "-q"]);
+            same_files(&files_in(&work.join(format!("out of {archive}/in"))), &files_in(&work.join("in")), archive);
+        }
+    }
+    let (code, _, complaint) = run(&program, &["t", "nobody.furl"]);
+    assert!(code == 1 && complaint.contains("nobody.furl"), "{code}: {complaint}");
+    assert_eq!(run(&program, &["--no-such-option"]).0, 2);
+}
+
 /// The real `Furl.sfx`, if it lies beside the program: `build.ps1` and the tests on GitHub put it there.
 #[test]
 fn archives_that_unpack_themselves() {
-    let module = Path::new(env!("CARGO_BIN_EXE_furl")).with_file_name("Furl.sfx");
+    let module = the_program().with_file_name("Furl.sfx");
     if !module.exists() {
         return println!("There is no {}", module.display());
     }
@@ -1041,7 +1134,7 @@ fn new_archives_that_are_tested() {
     save(s.join("more.txt"), "more");
     let mut names = vec!["a.furl", "a.zip", "a.7z", "a.tar", "a.tar.gz", "a.tar.xz", "a.tar.bz2", "a.tar.zst"];
     names.retain(|name| furl_tests::can_be_made(name));
-    if Path::new(env!("CARGO_BIN_EXE_furl")).with_file_name("Furl.sfx").exists() {
+    if the_program().with_file_name("Furl.sfx").exists() {
         names.push("a.furl.exe");
     }
     for name in names {
@@ -1428,7 +1521,7 @@ fn in_the_background() {
     let s = Scratch::new("cli-background");
     save(s.join("in/much"), Content::new("background").make(Kind::Code, 30_000_000));
     let archive = |name: &str, options: &[&str]| {
-        let mut program = Command::new(env!("CARGO_BIN_EXE_furl"));
+        let mut program = Command::new(the_program());
         furl_tests::system::at_usual_priority(&mut program);
         let mut running =
             program.args(["a", name, "in", "-3", "-q"]).args(options).current_dir(s.path()).spawn().unwrap();
@@ -1720,7 +1813,7 @@ fn killed_at_any_moment() {
         } else {
             args.push("in".into())
         }
-        let mut program = Command::new(env!("CARGO_BIN_EXE_furl")).args(&args).current_dir(s.path()).spawn().unwrap();
+        let mut program = Command::new(the_program()).args(&args).current_dir(s.path()).spawn().unwrap();
         let start = std::time::Instant::now();
         std::thread::sleep(std::time::Duration::from_micros(c.rng.below(usual + usual / 3) as u64));
         let ended = program.try_wait().unwrap();

@@ -41,6 +41,7 @@ Before you change something, read every `CLAUDE.md` on the way down to it. Some 
 | `crates/furl-app` | the app, the updater, what self-extracting archives begin with | [CLAUDE.md](crates/furl-app/CLAUDE.md) |
 | `crates/furl-menu` | Furl in the right-click menu of Windows 11: a library that Explorer asks | [CLAUDE.md](crates/furl-menu/CLAUDE.md) |
 | `crates/furl-cli` | the command line tool; `tests/cli.rs` runs the real program | |
+| `crates/furl-no-avx2` | the app and the command line tool again, as a library for CPUs without AVX2 | [the engine's](crates/furl-engine/CLAUDE.md#cpus) |
 | `crates/furl-tests` | tests that look at the engine from outside, the fuzzer, made-up contents | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) |
 | `tools`, `bench`, `installer`, `*.ps1` | checks, measuring, benchmarks, releases | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) |
 

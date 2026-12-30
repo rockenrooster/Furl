@@ -12,7 +12,7 @@ lock of tools/benchlock.py while the tests run, not while they are built. With 1
 them, a third of the time goes into the system, where they wait for each other (105 instead of 86 seconds). How many threads a job has if a test says so does not change. What fails is run once more by itself in the end, because a busy PC can make a test
 fail that only waited for too long. That helps to find the reason, but on GitHub all of it counts as failed then, because nobody reads there what a good run has to say. A program that ends before all of its tests have come to an end is wrong, whatever a second try says. Temporary files go to TEMP, which should lie on an ordinary disk, not in a pool.
 """
-import concurrent.futures, ctypes, itertools, json, os, re, shutil, subprocess, sys, tempfile, time
+import concurrent.futures, ctypes, itertools, json, os, platform, re, shutil, subprocess, sys, tempfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import benchlock
@@ -27,6 +27,20 @@ ON_GITHUB = "GITHUB_ACTIONS" in os.environ
 NAMES = {"furl_engine": "unit", "furl_app": "app", "furl_cli": "furl", "FurlMenu": "menu"}
 # with LLVM's linker, as `cargo sizes`
 FAST = ["--profile", "sizes", *(["--config", "target.x86_64-pc-windows-msvc.linker='rust-lld'"] if os.name == "nt" else [])]
+# The build for processors without AVX2. It has a folder for itself, or everything would be built anew whenever somebody turns to the other one.
+NO_AVX2 = ["--config", ".cargo/no-avx2.toml", "--target-dir", "target/no-avx2"]
+
+
+def build_no_avx2():
+    """What the usual program hands over to on a processor without AVX2, beside it: a test of the tool tries that. For ARM64 there is only one build."""
+    if platform.machine().lower() not in ("amd64", "x86_64"):
+        return
+    made, name, package = ("FurlNoAVX2.dll", "FurlNoAVX2.dll", "furl-no-avx2") if os.name == "nt" else ("furl", "furl-no-avx2", "furl-cli")
+    p = subprocess.run(["cargo", "build", "-q", *FAST, *NO_AVX2, "-p", package, "--message-format", "short"], cwd=ROOT)
+    if p.returncode:
+        sys.exit(p.returncode)
+    os.makedirs(os.path.join(ROOT, "target", "sizes"), exist_ok=True)
+    shutil.copy2(os.path.join(ROOT, "target", "no-avx2", "sizes", made), os.path.join(ROOT, "target", "sizes", name))
 
 
 def build(extra):
@@ -39,6 +53,8 @@ def build(extra):
     sfx = os.path.join(ROOT, "target", "{}", "Furl.sfx")
     if os.path.exists(sfx.format("quick")) and not os.path.exists(sfx.format("sizes")):
         shutil.copyfile(sfx.format("quick"), sfx.format("sizes"))
+    if NO_AVX2[-1] in extra and os.path.exists(sfx.format("sizes")):
+        shutil.copyfile(sfx.format("sizes"), sfx.format("no-avx2/sizes"))
     found = {}
     for line in p.stdout.splitlines():
         m = json.loads(line)
@@ -192,6 +208,8 @@ def main():
         else:
             extra.append(word)
     programs = {n: x for n, x in build(extra).items()}
+    if (not only or "cli" in only) and not any("no-avx2.toml" in x for x in extra):
+        build_no_avx2()
     sys.exit(benchlock.run_alone([sys.executable, os.path.abspath(__file__), "--run", json.dumps([programs, only, seeds])], limit, 24.0, False))
 
 

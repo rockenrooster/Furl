@@ -82,8 +82,10 @@ Use `-1` through `-4` to choose a compression level and `-p` to set a password.
 
 ## Requirements
 
-- **Windows 11, or Windows 10 version 1809 or later,** on an x86-64 processor with AVX2 and BMI2. Most Intel processors since 2013 and AMD processors since 2015 have both, but some Celeron, Pentium and Atom models don't.
-- **Linux** on an x86-64 processor with AVX2 and BMI2, or on an ARM64 processor with CRC32 instructions. The Linux packages require glibc 2.17 or later.
+- **Windows 11, or Windows 10 version 1809 or later,** on an x86-64 processor with SSE4.2 and POPCNT (Intel since 2009, AMD since 2011).
+- **Linux** on the same processors, or on an ARM64 processor with CRC32 instructions. The Linux packages require glibc 2.17 or later.
+
+On processors without AVX2, Furl is 10–20% slower. The archives are identical.
 
 ## Learn more
 

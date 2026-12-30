@@ -1656,3 +1656,21 @@ On an ARM64 server (Neoverse N1, 3 GHz, Ubuntu, one core) 80 files with 42.8 MB 
 
 Never tried: several cores, other systems for ARM64 than Linux, and processors of another make.
 
+
+### CPUs without AVX2 (29 December)
+
+Older CPUs don't have it, and neither do many budget CPUs sold with Windows 11. For these we build all of Furl a second time, on the same layer that ARM64 uses, with a third set of instructions below it (`sse`: 16 bytes at a time). Archives are identical.
+
+- **Requirements:** SSE4.2 and POPCNT (Intel since 2009, AMD since 2011). Windows 11 hasn't started without them since 24H2. A third build with AVX, for the first CPUs that have it, would pack 2–4% faster, extract at the same speed (within 2%) and handle sound 8–10% faster. Not worth it.
+- **Cost:** the same PC (Ryzen 9 5950X, 16 threads) with both builds; the median of silesia.tar, py, x64 and media, seven runs each, in the night of 30 December. Nobody has measured on an old CPU yet.
+
+| extra time, wall / CPU | `-1` | `-2` | `-3` | `-4` |
+|---|---:|---:|---:|---:|
+| pack | 10% / 24% | 14% / 16% | 13% / 16% | 22% / 21% |
+| extract | 8% / 6% | 12% / 17% | 10% / 11% | 22% / 22% |
+
+- **One library for both programs** (`FurlNoAVX2.dll`, 9 MB) adds 1.7 MB to the installer and 3.8 MB to the ZIP. Two libraries would have added 2.1 and 6.2 MB. Loading every Windows library that only the app needs took 5 ms, so they now load on demand, and starting through the library costs 0.5 ms. All in all, the installer is now 9.2 MB instead of 7.0, and the ZIP 13.6 MB instead of 8.7.
+- **On Linux** we ship a second program that replaces the first one (`execve`), so the package is 5.8 MB instead of 2.7. A library would have been possible, but it's more work for no visible difference.
+- **On a CPU without AVX2:** in QEMU 10, emulating an Intel Nehalem from 2008, the Linux version makes the same archives as the regular one at all four levels, byte for byte, and each opens the other's. Installing, using, updating and removing Furl also works on Windows 10 in a virtual PC with that CPU (QEMU with KVM). On a Penryn or Phenom II, which have no SSE4.2, it says so and exits.
+- **The installer works on these CPUs too,** but not on a Windows with AVX turned off (`xsavedisable`): Inno Setup's programs, or rather Delphi's memory copy in them, use AVX when the CPU has it (CPUID leaf 1, ECX bit 28) and never ask whether Windows allows it.
+- **What the instruction check found** (`tools/no_avx2.py`): one `vzeroupper` in the handwritten code for failing disks on Linux. No test on a new CPU could have caught it. On an old one, Furl would have crashed at the moment the disk failed.

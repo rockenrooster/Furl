@@ -3,6 +3,16 @@ use core::arch::aarch64::*;
 
 use super::*;
 
+#[derive(Clone, Copy, Debug)]
+#[repr(C, align(16))]
+pub struct __m128i(uint8x16_t);
+#[derive(Clone, Copy, Debug)]
+#[repr(C, align(16))]
+pub struct __m128(float32x4_t);
+#[derive(Clone, Copy, Debug)]
+#[repr(C, align(16))]
+pub struct __m128d(float64x2_t);
+
 /// From `lanes`, where the compiler finds the right instructions by itself or it does not matter.
 pub use super::lanes::{
     _addcarry_u64, _blsr_u64, _bzhi_u32, _bzhi_u64, _mm_add_ss, _mm_and_pd, _mm_and_ps, _mm_andnot_ps, _mm_blend_epi16,
@@ -12,8 +22,8 @@ pub use super::lanes::{
     _mm_loadh_pd, _mm_loadl_epi64, _mm_loadu_ps, _mm_max_ss, _mm_min_ss, _mm_movehl_ps, _mm_movemask_pd,
     _mm_movemask_ps, _mm_or_pd, _mm_pause, _mm_set_epi64x, _mm_set_sd, _mm_set_ss, _mm_setr_epi8, _mm_setr_epi16,
     _mm_setr_epi32, _mm_setr_ps, _mm_setzero_ps, _mm_setzero_si128, _mm_sfence, _mm_shuffle_epi32, _mm_shuffle_pd,
-    _mm_shuffle_ps, _mm_store_si128, _mm_storeh_pd, _mm_storel_epi64, _mm_unpackhi_pd, _mm_unpacklo_pd, _mm_xor_ps,
-    _pext_u32, _tzcnt_u32, _tzcnt_u64,
+    _mm_shuffle_ps, _mm_store_si128, _mm_storeh_pd, _mm_storel_epi64, _mm_stream_si128, _mm_unpackhi_pd,
+    _mm_unpacklo_pd, _mm_xor_ps, _pext_u32, _tzcnt_u32, _tzcnt_u64,
 };
 
 macro_rules! of_two {

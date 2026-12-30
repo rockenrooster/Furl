@@ -75,22 +75,22 @@ fn r_same(kind: u64) -> u64 {
 const ROUNDS: usize = 3000;
 
 /// 16 or 32 bytes, or a number.
-trait Shown {
-    fn shown(self) -> Vec<u8>;
+trait Shown: Sized {
+    fn shown(self) -> Vec<u8> {
+        unsafe { core::slice::from_raw_parts((&raw const self).cast::<u8>(), size_of::<Self>()) }.to_vec()
+    }
 }
-macro_rules! shown {
-    ($($t:ty)*) => {$(
-        impl Shown for $t {
-            fn shown(self) -> Vec<u8> {
-                let size = size_of::<Self>();
-                unsafe { core::slice::from_raw_parts((&raw const self).cast::<u8>(), size) }.to_vec()
-            }
-        }
-    )*};
-}
-shown!(i32 i64 u8 u32 u64 f32 f64 __m128i __m128 __m128d);
+impl<T: Copy> Shown for T {}
+
+/// Without them there is nothing to compare with. Such processors are what `sse` is for, and there all other tests show whether it is right.
 #[cfg(target_arch = "x86_64")]
-shown!(right::__m128i right::__m128 right::__m128d right::__m256i right::__m256 right::__m256d __m256i __m256 __m256d);
+fn has_avx2_and_bmi() -> bool {
+    let has = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("bmi1") && is_x86_feature_detected!("bmi2");
+    if !has {
+        println!("this processor has no AVX2 to compare with");
+    }
+    has
+}
 
 /// Numbers with a point: nothing and less than nothing are told apart, but not two that are none.
 fn tell_apart(name: &str, ours: Vec<u8>, right: Vec<u8>, from: &[[u8; 32]]) {
@@ -155,7 +155,7 @@ fn of_sixteen_bytes() {
         _mm_cmpgt_epi8(x x); _mm_cmpgt_epi16(x x); _mm_cmpgt_epi32(x x); _mm_cmpgt_epi64(x x);
         _mm_min_epu8(x x); _mm_max_epu8(x x); _mm_min_epu16(x x); _mm_max_epu16(x x); _mm_max_epi16(x x); _mm_min_epu32(x x); _mm_max_epu32(x x); _mm_max_epi32(x x);
         _mm_mulhi_epu16(x x); _mm_mulhi_epi16(x x); _mm_mullo_epi16(x x); _mm_mullo_epi32(x x); _mm_mulhrs_epi16(x x);
-        _mm_avg_epu16(x x); _mm_sign_epi8(x x); _mm_srlv_epi32(x x); _mm_abs_epi8(x); _mm_abs_epi16(x);
+        _mm_avg_epu16(x x); _mm_sign_epi8(x x); _mm_abs_epi8(x); _mm_abs_epi16(x);
         _mm_slli_epi16::<0, 1, 3, 15, 16, 200>(x); _mm_slli_epi32::<0, 1, 20, 31, 32>(x); _mm_slli_epi64::<0, 32, 63, 64>(x);
         _mm_srli_epi16::<0, 1, 12, 15, 16, 200>(x); _mm_srli_epi32::<0, 1, 13, 31, 32>(x); _mm_srli_epi64::<0, 32, 47, 63, 64>(x);
         _mm_srai_epi16::<0, 1, 8, 15, 16, 200>(x); _mm_srai_epi32::<0, 1, 21, 31, 32>(x);
@@ -186,9 +186,22 @@ fn of_sixteen_bytes() {
     assert!(names.len() > 140, "{}", names.len());
 }
 
+/// The only one of them that came with AVX2.
+#[test]
+fn by_as_many_bits_as_another_says() {
+    #[cfg(target_arch = "x86_64")]
+    if !has_avx2_and_bmi() {
+        return;
+    }
+    compare! { _mm_srlv_epi32(x x); };
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn of_thirty_two_bytes() {
+    if !has_avx2_and_bmi() {
+        return;
+    }
     compare! {
         _mm256_add_epi8(v v); _mm256_add_epi16(v v); _mm256_add_epi32(v v); _mm256_add_epi64(v v); _mm256_sub_epi8(v v); _mm256_sub_epi16(v v); _mm256_sub_epi32(v v);
         _mm256_adds_epi8(v v); _mm256_adds_epi16(v v); _mm256_adds_epu8(v v); _mm256_adds_epu16(v v); _mm256_subs_epi16(v v);
@@ -224,6 +237,9 @@ fn of_thirty_two_bytes() {
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn of_whole_numbers() {
+    if !has_avx2_and_bmi() {
+        return;
+    }
     compare! {
         _bzhi_u32(n32 bits); _bzhi_u64(n64 bits); _pext_u32(n32 n32); _tzcnt_u32(n32); _tzcnt_u64(n64); _blsr_u64(n64);
     };
@@ -232,6 +248,7 @@ fn of_whole_numbers() {
         let [a, b, c] = [some.any(), some.any(), some.any()].map(|x| u64::from_le_bytes(x[..8].try_into().unwrap()));
         let (mut ours, mut theirs) = (0, 0);
         let carry = (c % 2) as u8;
+        #[allow(unused_unsafe)] // where ours is that of the processor
         let more = unsafe { (_addcarry_u64(carry, a, b, &mut ours), right::_addcarry_u64(carry, a, b, &mut theirs)) };
         assert!(ours == theirs && more.0 == more.1, "{a} + {b} + {carry}");
     }
@@ -243,6 +260,9 @@ fn of_whole_numbers() {
 fn from_memory() {
     #[repr(C, align(32))]
     struct Room([u8; 96]);
+    if !has_avx2_and_bmi() {
+        return;
+    }
     let mut some = Some(9);
     for i in 0..300 {
         let mut room = Room([0; 96]);
@@ -286,6 +306,8 @@ fn from_memory() {
             right::_mm_storeh_pd(y.add(40 + at).cast(), b);
             _mm_store_si128(x.add(80).cast(), seen(half));
             right::_mm_store_si128(y.add(80).cast(), seen(half));
+            _mm_stream_si128(x.add(64).cast(), seen(half));
+            right::_mm_stream_si128(y.add(64).cast(), seen(half));
             assert!(to[0].0 == to[1].0);
         }
     }

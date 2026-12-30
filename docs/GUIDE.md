@@ -183,7 +183,7 @@ To install an older version, uninstall the current one first. Check [archive com
 
 ## Linux
 
-The command-line tool requires glibc 2.17 or later. Choose the x86-64 build for processors with AVX2 and BMI2 or the ARM64 build for processors with CRC32 instructions. It doesn't need additional archive libraries for `.furl` files. Support for other formats depends on `libarchive.so.13` and `7z.so`.
+The command-line tool requires glibc 2.17 or later. Choose the x86-64 build for Intel processors since 2009 and AMD processors since 2011 (with SSE4.2 and POPCNT), or the ARM64 build for processors with CRC32 instructions. Keep `furl-no-avx2` in the same folder as `furl`, which needs it on processors without AVX2. It doesn't need additional archive libraries for `.furl` files. Support for other formats depends on `libarchive.so.13` and `7z.so`.
 
 On Linux, `.furl` archives preserve file permissions and symbolic links. They don't preserve file ownership or access control lists.
 

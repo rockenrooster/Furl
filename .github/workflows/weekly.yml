@@ -1,7 +1,7 @@
 name: Long tests
 
-# What takes too long for every push: the fuzzer for twenty minutes, then with a guard behind every block of memory, and the codecs under
-# AddressSanitizer. An hour and a half. Every Sunday for the version that is being made, whenever somebody starts it, and when this file changes.
+# What takes too long for every push: the fuzzer for twenty minutes, then with a guard behind every block of memory and with the build for
+# CPUs without AVX2, and the codecs under AddressSanitizer. Not quite two hours. Every Sunday for the version that is being made, whenever somebody starts it, and when this file changes.
 on:
   schedule:
     - cron: '17 4 * * 0'
@@ -55,6 +55,11 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: ${{ matrix.python }} tools/fuzz.py --seconds 600 --seed "$SEED" --guard
+
+      - name: Fuzzer with the build for CPUs without AVX2
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: ${{ matrix.python }} tools/fuzz.py --seconds 600 --seed "$SEED" --no-avx2
 
       - name: Codecs under AddressSanitizer
         if: ${{ !cancelled() }}

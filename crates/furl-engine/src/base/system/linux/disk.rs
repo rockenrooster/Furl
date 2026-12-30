@@ -91,6 +91,19 @@ core::arch::global_asm!(
     ".cfi_endproc",
     ".size furl_call_with_disk, . - furl_call_with_disk",
 );
+/// Whoever was in the middle of something with the wide registers has left them full, and that would hold up all that comes after. The build for processors without AVX2 has none.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+macro_rules! empty_wide_registers {
+    () => {
+        "vzeroupper"
+    };
+}
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+macro_rules! empty_wide_registers {
+    () => {
+        ""
+    };
+}
 #[cfg(target_arch = "x86_64")]
 core::arch::global_asm!(
     ".text",
@@ -138,7 +151,7 @@ core::arch::global_asm!(
     // here somebody arrives from the middle of f, with the stack as it was
     "3:",
     ".cfi_restore_state",
-    "vzeroupper",
+    empty_wide_registers!(),
     "mov eax, 1",
     "jmp 2b",
     ".cfi_endproc",

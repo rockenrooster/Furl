@@ -199,7 +199,7 @@ $tests = [ordered]@{
     'new, then updates' = {
         Set-Path $new 'C:\Tools'
         Install
-        $all = 'FurlApp.exe', 'furl.exe', 'Furl.sfx', '7z.dll', 'License.txt', '7-Zip License.txt' | ForEach-Object { "$($new.App)\$_" }
+        $all = 'FurlApp.exe', 'furl.exe', 'FurlNoAVX2.dll', 'Furl.sfx', '7z.dll', 'License.txt', '7-Zip License.txt' | ForEach-Object { "$($new.App)\$_" }
         Check 'everything is in Program Files and in the start menu' (!($all + $menu | Where-Object { !(Test-Path $_) }))
         Check 'Windows knows where' ((Get-ItemProperty $new.Entry).InstallLocation.TrimEnd('\') -eq $new.App)
         Check 'Explorer has everything' ((Read-State) -eq 14) (Read-State)
@@ -252,9 +252,10 @@ $tests = [ordered]@{
     }
     'could never run'   = {
         # As up to 1.6.1 on Windows 10 before version 2004: all that the old copy does is to say that the processor is not good enough. These programs do that because they ask for one thing more than AVX2,
-        # which no processor has ever had.
+        # which no processor has ever had, and have no library beside them.
         Set-Path $new 'C:\Tools'
         Install '/TASKS=""'
+        Remove-Item "$($new.App)\FurlNoAVX2.dll"
         foreach ($program in 'furl.exe', 'FurlApp.exe') {
             $bytes = [IO.File]::ReadAllBytes("$($new.App)\$program")
             $looks = "$([char]0xF7)$([char]0xC3)$([char]0x28)$([char]1)$([char]0)$([char]0)" # test ebx, BMI1 | AVX2 | BMI2

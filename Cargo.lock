@@ -209,6 +209,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "furl-no-avx2"
+version = "1.7.2"
+dependencies = [
+ "embed-resource",
+ "furl-app",
+ "furl-cli",
+ "furl-engine",
+]
+
+[[package]]
 name = "furl-tests"
 version = "1.7.2"
 dependencies = [

@@ -88,6 +88,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 [Files]
 Source: "{#SourceDir}\FurlApp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\furl.exe"; DestDir: "{app}"; Flags: ignoreversion
+; both programs once more, for processors without AVX2. It is there on every PC: a disk can move to another one.
+Source: "{#SourceDir}\FurlNoAVX2.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\Furl.sfx"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\7z.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; for the right-click menu that only Windows 11 has. The app adds the package to Windows, and the settings of Windows show the picture.

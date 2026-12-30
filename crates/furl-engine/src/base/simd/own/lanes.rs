@@ -353,6 +353,11 @@ pub unsafe fn _mm_load_si128(p: *const __m128i) -> __m128i {
 pub unsafe fn _mm_store_si128(p: *mut __m128i, a: __m128i) {
     p.write(a);
 }
+/// Past the caches, where a processor can do that.
+#[inline(always)]
+pub unsafe fn _mm_stream_si128(p: *mut __m128i, a: __m128i) {
+    p.write(a);
+}
 #[inline(always)]
 pub unsafe fn _mm_loadl_epi64(p: *const __m128i) -> __m128i {
     _mm_cvtsi64_si128(p.cast::<i64>().read_unaligned())

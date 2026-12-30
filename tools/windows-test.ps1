@@ -2,17 +2,19 @@
 # removes it. Nothing else shows what an old Windows does not know: up to 1.6.1 no Furl started on Windows 10 1809, and nobody had noticed. Nobody has to sit in front of it.
 # Needs an elevated PowerShell 7, Hyper-V, what build.ps1 has made, 4 GB of memory, 15 GB on a disk and a quarter of an hour.
 #
-#   .\tools\windows-test.ps1 -Iso FILE [-Before FILE] [-App target\quick\FurlApp.exe] [-Index 1] [-Work FOLDER] [-Log FOLDER]
+#   .\tools\windows-test.ps1 -Iso FILE [-WithoutAvx] [-Before FILE] [-App target\quick\FurlApp.exe] [-Index 1] [-Work FOLDER] [-Log FOLDER]
 #
 # -Iso: for x64. Microsoft offers trial versions in its Evaluation Center. The oldest Windows that Furl is for is 10 1809, and that is LTSC 2019. Its trial period may be over: then it goes off an hour after
 #       it has started, which is long enough.
+# -WithoutAvx: turns AVX off in that Windows, so FurlNoAVX2.dll has to do all the work, and any AVX instruction in it crashes. AVX stays on while the installer runs: Inno Setup only asks the CPU whether it has
+#       AVX, not whether Windows uses it, so its installers crash there. On CPUs that really have no AVX, they work.
 # -Before: the installer of an earlier version, usually the last release. The new one comes over it.
-# -App: the app with its fake engine, as tools/app-test.py builds it. Its self-test runs there as well.
+# -App: the app with its fake engine, as tools/app-test.py builds it. Its self-test runs there as well. For -WithoutAvx, `app-test.py --no-avx2` also makes its FurlNoAVX2.dll, in ..\no-avx2\quick beside it.
 #
 # The virtual PC has no network. Nothing is done to a disk that is not certainly the file that has just been made in the folder: Attach looks at that, and stops everything otherwise. In the end the virtual
 # PC and the folder are gone, whatever has happened; what it said and the pictures stay in a new folder in -Log. It never removes anything that was there before.
 param(
-    [Parameter(Mandatory)][string]$Iso, [string]$Before, [string]$App, [int]$Index = 1, [string]$Work = (Join-Path ([IO.Path]::GetTempPath()) "furl-windows-test-$PID"), [string]$Log
+    [Parameter(Mandatory)][string]$Iso, [switch]$WithoutAvx, [string]$Before, [string]$App, [int]$Index = 1, [string]$Work = (Join-Path ([IO.Path]::GetTempPath()) "furl-windows-test-$PID"), [string]$Log
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -26,7 +28,8 @@ $setup, $programs = "$root\dist\Furl-Setup.exe", "$root\dist\Furl-$version"
 if (!(Test-Path $setup) -or !(Test-Path "$programs\furl.exe")) { throw "There is no Furl $version in dist\. Run build.ps1 first." }
 if ((Get-Item $setup).VersionInfo.ProductVersion.Trim() -ne $version) { throw "dist\Furl-Setup.exe is not that of $version." }
 $Iso = (Resolve-Path $Iso).Path
-foreach ($file in $Before, $App) { if ($file -and !(Test-Path $file)) { throw "There is no $file." } }
+if ($App -and $WithoutAvx) { $appLibrary = Join-Path (Split-Path (Split-Path (Resolve-Path $App))) 'no-avx2\quick\FurlNoAVX2.dll' }
+foreach ($file in $Before, $App, $appLibrary) { if ($file -and !(Test-Path $file)) { throw "There is no $file." } }
 if (Test-Path $Work) { throw "There is a folder $Work already." }
 if (!$Log) { $Log = Join-Path $root 'target\windows-test' }
 $Log = Join-Path $Log "$(Get-Date -Format 'yyyy-MM-dd HH-mm-ss') $PID"
@@ -129,6 +132,10 @@ function Wait-There {
     throw 'Nobody is signed in after 15 minutes.'
 }
 function Restart-There { Remove-PSSession $script:there; Restart-VM -Name $vmName -Force -Type Reboot; Start-Sleep 5; Wait-There }
+function Set-Avx([bool]$On) {
+    Invoke-Command -Session $there -ArgumentList $On { param($on) $(if ($on) { bcdedit.exe /deletevalue '{current}' xsavedisable } else { bcdedit.exe /set '{current}' xsavedisable 1 }) | Out-Null }
+    Restart-There
+}
 $script:bad = 0
 # Runs a part of the script for the other side on the desktop there, with the rights of an administrator or without, and shows what it says.
 function Do-There([string]$Part, [switch]$AsAdministrator, [int]$Minutes = 5) {
@@ -158,7 +165,8 @@ function Do-There([string]$Part, [switch]$AsAdministrator, [int]$Minutes = 5) {
 $other = @'
 param([string]$Part)
 $ErrorActionPreference = 'Stop'
-$program = Get-Content C:\furl\version.txt
+$program, $withoutAvx = Get-Content C:\furl\what.txt
+$withoutAvx = $withoutAvx -eq 'True'
 $app, $furl, $data = "$env:ProgramFiles\Furl", "$env:ProgramFiles\Furl\furl.exe", 'C:\furl\data'
 $entry = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{E6A8C772-4A80-4EC4-AA5F-BCE8049E0667}_is1'
 Add-Type -AssemblyName System.Drawing, UIAutomationClient, UIAutomationTypes
@@ -190,6 +198,9 @@ function Start-App([string]$Words) {
     $p
 }
 function Stop-App { Get-Process FurlApp -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500 }
+# Which build does the work: on a processor without AVX2 it has to be the library, on any other nobody may load it. A process keeps its first answer until Refresh().
+function Uses-Library($Process) { $Process.Refresh(); [bool]($Process.Modules | Where-Object ModuleName -eq 'FurlNoAVX2.dll') }
+function Is-RightBuild($Process) { (Uses-Library $Process) -eq $withoutAvx }
 # What a program says, complaints as well: with 'Stop' the old PowerShell takes the first one for a mistake of the script.
 function Ask([string]$Program) { $ErrorActionPreference = 'Continue'; (& $Program @args 2>&1 | ForEach-Object { "$_" }) -join ' ' }
 # Messages that are on the screen are written down and closed.
@@ -219,7 +230,7 @@ switch ($Part) {
         $v = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
         "    $($v.ProductName), $($v.CurrentBuild).$($v.UBR), $((Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim())"
         "    Windows says: SSE4.2 $([Native]::IsProcessorFeaturePresent(38)), AVX $([Native]::IsProcessorFeaturePresent(39)), AVX2 $([Native]::IsProcessorFeaturePresent(40))"
-        Check 'the wide registers are on' ([Native]::IsProcessorFeaturePresent(17))
+        Check "the wide registers are $(if ($withoutAvx) { 'off' } else { 'on' })" ([Native]::IsProcessorFeaturePresent(17) -ne $withoutAvx)
     }
     'the earlier version' {
         $code = Install 'C:\furl\before.exe' $quietly
@@ -246,6 +257,10 @@ switch ($Part) {
         $said = Ask $furl --version
         Check 'furl.exe says its version' ($LASTEXITCODE -eq 0 -and $said -eq "furl $program") "$LASTEXITCODE, $said"
         $want = Look "$data\in"
+        $p = Start-Process $furl 'a', 'big.furl', 'data\in', '-4', '-q' -WindowStyle Hidden -PassThru
+        $libraries = @() # at the very beginning and end a process has none of them, or does not say
+        while (!$p.HasExited) { $p.Refresh(); try { foreach ($m in $p.Modules) { $libraries += $m.ModuleName } } catch { }; Start-Sleep -Milliseconds 20 }
+        Check "$(if ($withoutAvx) { 'FurlNoAVX2.dll' } else { 'furl.exe' }) does the work" ($libraries -contains 'kernel32.dll' -and ($libraries -contains 'FurlNoAVX2.dll') -eq $withoutAvx) (($libraries | Sort-Object -Unique) -join ', ')
         foreach ($level in 1, 2, 3, 4) {
             & $furl a "there-$level.furl" data\in "-$level" -q; $made = $LASTEXITCODE
             foreach ($which in 'there', 'here') {
@@ -276,6 +291,7 @@ switch ($Part) {
         $first = Start-App '"C:\furl\data\here-2.furl"'
         Start-Sleep 2; $first.Refresh()
         Check 'it opens an archive' ($first.MainWindowTitle -like '*here-2*') $first.MainWindowTitle
+        Check "$(if ($withoutAvx) { 'FurlNoAVX2.dll' } else { 'FurlApp.exe' }) does the work" (Is-RightBuild $first)
         $names = @(Names-In $first)
         Check 'and shows what is in it' ($names -match '^in\b' -or $names -match 'numbers\.txt') ($names -join ' / ')
         Picture 'an archive'
@@ -298,7 +314,7 @@ switch ($Part) {
         $p = Start-Process C:\furl\self.furl.exe -PassThru
         for ($i = 0; $i -lt 200 -and !$p.HasExited -and $p.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
         Start-Sleep 1; Picture 'an archive that unpacks itself'
-        Check 'an archive that unpacks itself has a window' ($p.MainWindowHandle -ne 0) $p.MainWindowTitle
+        Check 'an archive that unpacks itself has a window' (!(Uses-Library $p) -and $p.MainWindowHandle -ne 0) $p.MainWindowTitle
         $p | Stop-Process -Force -ErrorAction SilentlyContinue
         $crash = "$env:LOCALAPPDATA\Furl\crash.log"
         Check 'nothing has gone wrong inside' (!(Test-Path $crash)) (Get-Content $crash -Tail 3 -ErrorAction SilentlyContinue)
@@ -322,6 +338,7 @@ switch ($Part) {
     'an update while the app is open' {
         # as the app does it itself, without the rights of an administrator
         $before = Start-App '"C:\furl\data\here-2.furl"'
+        if ($withoutAvx) { Check 'the app runs from FurlNoAVX2.dll meanwhile' (Uses-Library $before) }
         $p = Start-Process C:\furl\Furl-Setup.exe '/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS' -PassThru
         if (!$p.WaitForExit(180000)) { $p | Stop-Process -Force }
         Check 'the installer is content' ($p.ExitCode -eq 0) $p.ExitCode
@@ -329,6 +346,7 @@ switch ($Part) {
         $after = $null
         for ($i = 0; $i -lt 200 -and !$after; $i++) { Start-Sleep -Milliseconds 100; $after = Get-Process FurlApp -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1 }
         Check 'and is open again' ($null -ne $after)
+        if ($after) { Check 'in the right build' (!(Uses-Library $after)) }
         Stop-App
         $state = (Start-Process "$app\FurlApp.exe" '--state' -PassThru -Wait).ExitCode
         Check 'Explorer still has everything' ($state -eq 14) $state
@@ -369,17 +387,18 @@ Start-Transcript "$Log\said.txt" | Out-Null
 New-Item -ItemType Directory $Work | Out-Null
 $clock = [Diagnostics.Stopwatch]::StartNew()
 try {
-    "Furl $version on $(Split-Path $Iso -Leaf)"
+    "Furl $version on $(Split-Path $Iso -Leaf)$(if ($WithoutAvx) { ', without AVX' })"
     # what goes there: programs, and something of every kind, with names that not every program can write
     $box = "$Work\there"
     New-Item -ItemType Directory "$box\data\in\deep\empty", "$box\pictures" | Out-Null
     Copy-Item $setup $box; Copy-Item "$root\installer\menu.ps1" $box
     Set-Content "$box\there.ps1" $other -Encoding utf8BOM
-    Set-Content "$box\version.txt" $version
+    Set-Content "$box\what.txt" $version, ([bool]$WithoutAvx)
     Set-Content "$box\files.txt" (Get-ChildItem $programs).Name -Encoding utf8BOM
     if ($Before) { Copy-Item $Before "$box\before.exe" }
     if ($App) {
         New-Item -ItemType Directory "$box\mock" | Out-Null; Copy-Item $App "$box\mock\FurlApp.exe"
+        if ($appLibrary) { Copy-Item $appLibrary "$box\mock" }
     }
     Copy-Item "$programs\furl.exe", "$programs\7z.dll" "$box\data\in\deep"
     Copy-Item "$root\crates\furl-engine\src" "$box\data\in\source" -Recurse
@@ -403,9 +422,10 @@ try {
     Invoke-Command -Session $there { Set-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System ConsentPromptBehaviorAdmin 0; icacls.exe C:\furl /grant '*S-1-1-0:(OI)(CI)F' /T /q | Out-Null }
     Restart-There
 
-    Do-There 'this PC'
     if ($Before) { Do-There 'the earlier version' -AsAdministrator }
     Do-There 'installing' -AsAdministrator
+    if ($WithoutAvx) { Set-Avx $false }
+    Do-There 'this PC'
     Do-There 'the command line' -Minutes 15
     New-Item -ItemType Directory "$Work\back" | Out-Null
     foreach ($level in 1, 2, 3, 4) {
@@ -416,8 +436,20 @@ try {
     }
     Do-There 'the app'
     Do-There 'the right-click menu'
-    Do-There 'an update while the app is open'
     if ($App) { Do-There 'the self-test of the app' -Minutes 30 }
+    if ($WithoutAvx) {
+        Set-Avx $true
+        # These copies act as if there was no AVX2, because they also ask for something that no CPU has (see tools\no_avx2.py). So the app still runs from the library when the update comes.
+        Invoke-Command -Session $there {
+            $asks = [Text.Encoding]::GetEncoding(28591).GetString([byte[]](0xF7, 0xC3, 0x28, 1, 0, 0)) # test ebx, BMI1 | AVX2 | BMI2
+            foreach ($file in "$env:ProgramFiles\Furl\FurlApp.exe", "$env:ProgramFiles\Furl\furl.exe") {
+                $bytes = [IO.File]::ReadAllBytes($file)
+                $bytes[[Text.Encoding]::GetEncoding(28591).GetString($bytes).IndexOf($asks, [StringComparison]::Ordinal) + 4] = 0x40
+                [IO.File]::WriteAllBytes($file, $bytes)
+            }
+        }
+    }
+    Do-There 'an update while the app is open'
     Do-There 'uninstalling' -AsAdministrator
 } catch {
     $script:bad++

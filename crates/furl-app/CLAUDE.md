@@ -1,6 +1,7 @@
 # The app
 
-`FurlApp.exe`, for Windows alone, and in another build `Furl.sfx`, the program that self-extracting archives begin with. `docs/DESIGN.md` says how it looks, what it says and how it
+`FurlApp.exe`, for Windows alone, and in another build `Furl.sfx`, the program that self-extracting archives begin with. All of it stands in `lib.rs`, and `main.rs` only calls it, because `FurlNoAVX2.dll` has it as
+well ([CPUs](../furl-engine/CLAUDE.md#cpus)). `docs/DESIGN.md` says how it looks, what it says and how it
 behaves; read section 7 before you write a text that people see.
 
 | Folder | What |
@@ -27,7 +28,7 @@ Somebody waits for every one of these threads: what it does goes through `or_err
 ## Work on it
 
 ```
-python tools/app-test.py [NAME...]                                                    the self-test: drives the real window off screen, on a fake engine
+python tools/app-test.py [NAME...]                                                    the self-test: drives the real window off screen, on a fake engine; --no-avx2: through FurlNoAVX2.dll
 cargo run --profile quick -p furl-app --features mock -- --selftest [--only NAME]     the same in one go, or one part of it with every check that it makes
 cargo run --profile quick -p furl-app --features mock -- --shot SCENE|all OUT         pictures of every state: look at them after a change
 cargo run --profile quick -p furl-app --features mock -- --monkey [SECONDS] [SEED]    clicks, types and drags at random, and says where that panics

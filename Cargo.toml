@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/furl-engine", "crates/furl-cli", "crates/furl-app", "crates/furl-menu", "crates/furl-tests"]
+members = ["crates/furl-engine", "crates/furl-cli", "crates/furl-app", "crates/furl-no-avx2", "crates/furl-menu", "crates/furl-tests"]
 
 [workspace.package]
 version = "1.7.2" # the version of Furl: the programs, the installer and the updater all take it from here

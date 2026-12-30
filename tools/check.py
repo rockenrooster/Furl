@@ -9,8 +9,9 @@ import argparse, os, subprocess, sys, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WINDOWS = os.name == "nt"
-LINTS = [["--workspace", "--features", "furl-app/mock,furl-tests/fuzz"], ["-p", "furl-app", "--features", "extractor"]] if WINDOWS else [
-    ["-p", "furl-engine", "-p", "furl-cli", "-p", "furl-tests", "--features", "furl-tests/fuzz"]]
+# the last one is the build for processors without AVX2: what a kernel wants that these do not have does not compile there
+LINTS = [["--workspace", "--features", "furl-app/mock,furl-tests/fuzz"], ["-p", "furl-app", "--features", "extractor"], ["--config", ".cargo/no-avx2.toml", "-p", "furl-no-avx2", "-p", "furl-engine"]] if WINDOWS else [
+    ["-p", "furl-engine", "-p", "furl-cli", "-p", "furl-tests", "--features", "furl-tests/fuzz"], ["--config", ".cargo/no-avx2.toml", "-p", "furl-engine", "-p", "furl-cli"]]
 
 
 def run(command, **env):
@@ -59,6 +60,8 @@ def main():
     aside.join()
     if not o.only:
         step("readers", python("readers.py"))
+        if WINDOWS:  # tools/suite.py has built it
+            step("no AVX2", python("no_avx2.py", "check", os.path.join("target", "no-avx2", "sizes", "deps", "FurlNoAVX2.dll")))
     if o.fuzz:
         step("fuzzer", python("fuzz.py", "--seconds", o.fuzz))
     if o.sizes:

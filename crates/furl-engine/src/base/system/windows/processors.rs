@@ -5,6 +5,9 @@ use windows_sys::Win32::Storage::FileSystem::{GetFileType, WriteFile};
 use windows_sys::Win32::System::Console::{GetConsoleWindow, GetStdHandle, STD_ERROR_HANDLE};
 use windows_sys::Win32::System::Diagnostics::Debug::FatalAppExitW;
 use windows_sys::Win32::System::Kernel::PROCESSOR_NUMBER;
+use windows_sys::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows_sys::Win32::System::SystemInformation::{
     CacheInstruction, GROUP_AFFINITY, GetLogicalProcessorInformationEx, GetSystemInfo, RelationCache, SYSTEM_INFO,
     SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
@@ -14,7 +17,9 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentThread, GetProcessAffinityMask, GetProcessGroupAffinity, SetThreadGroupAffinity,
 };
 
-use crate::base::processor::{FACTS_1, FACTS_7, FACTS_8, SAVED, TOO_OLD};
+use crate::base::processor::{
+    ALONE, FACTS_1, FACTS_7, FACTS_8, LEAST, LEAVES, MISSING, NO_AVX2, SAVED, TOO_OLD, WITHOUT_AVX2,
+};
 use crate::base::topology::CacheGroup;
 
 /// Some logical processors, all of them in the same group of Windows.
@@ -122,31 +127,73 @@ impl Drop for StayNear {
     }
 }
 
-// ---- whether this one is new enough
+// ---- whether this one has what the program needs
 
-const IN_WINDOW: &str = "Furl needs a processor with AVX2 and BMI2: Intel's since 2013, AMD's since 2015. This one does not \
-                         have them.";
-static CONSOLE_TEXT: [u8; TOO_OLD.len()] = *TOO_OLD.as_bytes().first_chunk().unwrap();
-static WINDOW_TEXT: [u16; IN_WINDOW.len() + 1] = {
-    let mut wide = [0; IN_WINDOW.len() + 1];
+/// What people read, in a console or in a window.
+#[repr(C)]
+struct Text {
+    console: *const u8,
+    size: usize,
+    window: *const u16,
+}
+unsafe impl Sync for Text {}
+/// Letters of ASCII, with zeros behind them.
+const fn wide<const N: usize>(text: &str) -> [u16; N] {
+    let mut out = [0; N];
     let mut i = 0;
-    while i < IN_WINDOW.len() {
-        wide[i] = IN_WINDOW.as_bytes()[i] as u16;
+    while i < text.len() {
+        out[i] = text.as_bytes()[i] as u16;
         i += 1;
     }
-    wide
-};
+    out
+}
+macro_rules! text {
+    ($name:ident, $console:expr, $window:expr) => {
+        static $name: Text = {
+            static WINDOW: [u16; $window.len() + 1] = wide($window);
+            Text { console: $console.as_ptr(), size: $console.len(), window: WINDOW.as_ptr() }
+        };
+    };
+}
+text!(
+    NOT_ENOUGH,
+    TOO_OLD,
+    "Furl needs a CPU with SSE4.2 and POPCNT (Intel since 2009, AMD since 2011). This PC's CPU doesn't have them."
+);
+text!(
+    NOT_THERE,
+    MISSING,
+    "This PC's CPU has no AVX2, so Furl needs the file FurlNoAVX2.dll. It's missing or from another version. Please install \
+     Furl again: https://github.com/rockenrooster/Furl/releases"
+);
+static LIBRARY: [u16; NO_AVX2.len() + 1] = wide(NO_AVX2);
+/// Its only function has the version in its name, so nobody ever calls that of another one.
+static FUNCTION: [u8; FUNCTION_NAME.len()] = *FUNCTION_NAME.as_bytes().first_chunk().unwrap();
+const FUNCTION_NAME: &str = concat!("furl_", env!("CARGO_PKG_VERSION"), "\0");
+/// No path is longer.
+const LONGEST: usize = 32767;
+static mut PATH: [u16; LONGEST + NO_AVX2.len() + 1] = [0; LONGEST + NO_AVX2.len() + 1];
 
-/// For `checks_processor!`. Does not come back if the processor is too old.
+/// For `checks_processor!`: comes back if the processor has all that this build needs. If it has not, but would do for the other build, that one does everything from here on, as a library in this
+/// process, which ends with it.
 #[unsafe(naked)]
-pub unsafe extern "system" fn look_at_processor() -> i32 {
+pub unsafe extern "system" fn look_at_processor<const WHO: u32>() -> i32 {
     naked_asm!(
+        // Windows has to find its way through here when something goes wrong in the library
+        ".seh_proc {this}",
         "push rbx",
+        ".seh_pushreg rbx",
+        "push rsi",
+        ".seh_pushreg rsi",
+        "push rdi",
+        ".seh_pushreg rdi",
         "sub rsp, 48", // room for the functions called, their fifth parameter and a number
+        ".seh_stackalloc 48",
+        ".seh_endprologue",
         "xor eax, eax",
         "xor ecx, ecx",
         "cpuid",
-        "cmp eax, 7",
+        "cmp eax, {leaves}",
         "jb 2f",
         "mov eax, 1",
         "xor ecx, ecx",
@@ -167,55 +214,125 @@ pub unsafe extern "system" fn look_at_processor() -> i32 {
         "test ecx, {facts_8}",
         "jnz 2f",
         // and Windows saves the wide registers, too
+        "mov eax, {saved}",
+        "test eax, eax",
+        "jz 5f",
         "xor ecx, ecx",
         "xgetbv",
         "not eax",
         "test eax, {saved}",
         "jnz 2f",
+        "5:",
         "xor eax, eax",
         "add rsp, 48",
+        "pop rdi",
+        "pop rsi",
         "pop rbx",
         "ret",
+        // ---- the other build
         "2:",
+        "lea rsi, [rip + {not_enough}]",
+        "mov eax, 1",
+        "xor ecx, ecx",
+        "cpuid",
+        "not ecx",
+        "test ecx, {least}",
+        "jnz 7f",
+        "mov edi, {who}",
+        "test edi, edi",
+        "jz 7f",
+        // it lies in the folder of the program
+        "lea rsi, [rip + {not_there}]",
+        "lea rbx, [rip + {path}]",
+        "xor ecx, ecx",
+        "mov rdx, rbx",
+        "mov r8d, {longest}",
+        "call {own_name}",
+        "3:",
+        "sub eax, 1",
+        "jb 7f",
+        "cmp word ptr [rbx + 2 * rax], {backslash}",
+        "jne 3b",
+        "lea rcx, [rbx + 2 * rax + 2]",
+        "lea rdx, [rip + {library}]",
+        "4:",
+        "movzx eax, word ptr [rdx]",
+        "mov word ptr [rcx], ax",
+        "add rdx, 2",
+        "add rcx, 2",
+        "test eax, eax",
+        "jnz 4b",
+        // and what it needs itself in that of Windows
+        "mov rcx, rbx",
+        "xor edx, edx",
+        "mov r8d, {of_system}",
+        "call {load}",
+        "test rax, rax",
+        "jz 7f",
+        "mov rcx, rax",
+        "lea rdx, [rip + {function}]",
+        "call {find}",
+        "test rax, rax",
+        "jz 7f",
+        "mov ecx, edi",
+        "call rax",
+        "mov ecx, eax",
+        "call {exit}",
+        "int3",
+        // ---- or none of them: rsi has what to say
+        "7:",
         "mov ecx, {errors}",
         "call {std_handle}",
         "mov rbx, rax",
         "call {console}",
         "test rax, rax",
-        "jnz 3f",
+        "jnz 8f",
         "mov rcx, rbx",
         "call {file_type}",
         "test eax, eax",
-        "jnz 3f",
+        "jnz 8f",
         "xor ecx, ecx",
-        "lea rdx, [rip + {window_text}]",
+        "mov rdx, qword ptr [rsi + 16]",
         "call {message}",
-        "jmp 4f",
-        "3:",
+        "jmp 9f",
+        "8:",
         "mov rcx, rbx",
-        "lea rdx, [rip + {console_text}]",
-        "mov r8d, {console_size}",
+        "mov rdx, qword ptr [rsi]",
+        "mov r8, qword ptr [rsi + 8]",
         "lea r9, [rsp + 40]",
         "mov qword ptr [rsp + 32], 0",
         "call {write}",
-        "4:",
+        "9:",
         "mov ecx, 2",
         "call {exit}",
         "int3",
+        ".seh_endproc",
+        this = sym look_at_processor::<WHO>,
+        leaves = const LEAVES,
         facts_1 = const FACTS_1,
         facts_7 = const FACTS_7,
         facts_8 = const FACTS_8,
+        least = const LEAST,
         saved = const SAVED,
+        who = const if WITHOUT_AVX2 { ALONE } else { WHO },
+        longest = const LONGEST,
+        backslash = const b'\\',
+        of_system = const LOAD_LIBRARY_SEARCH_SYSTEM32,
         errors = const STD_ERROR_HANDLE,
-        console_size = const TOO_OLD.len(),
+        own_name = sym GetModuleFileNameW,
+        load = sym LoadLibraryExW,
+        find = sym GetProcAddress,
         std_handle = sym GetStdHandle,
         console = sym GetConsoleWindow,
         file_type = sym GetFileType,
         message = sym FatalAppExitW,
         write = sym WriteFile,
         exit = sym ExitProcess,
-        window_text = sym WINDOW_TEXT,
-        console_text = sym CONSOLE_TEXT,
+        not_enough = sym NOT_ENOUGH,
+        not_there = sym NOT_THERE,
+        path = sym PATH,
+        library = sym LIBRARY,
+        function = sym FUNCTION,
     )
 }
 
@@ -277,7 +394,7 @@ mod tests {
         let places = places_of(c"IsProcessorFeaturePresent");
         let before: Vec<usize> = places.iter().map(|&p| put(p, no as *const () as usize)).collect();
         let knows_sse2 = unsafe { IsProcessorFeaturePresent(PF_XMMI64_INSTRUCTIONS_AVAILABLE) };
-        let good = unsafe { look_at_processor() }; // which ends the program if it is not
+        let good = unsafe { look_at_processor::<{ ALONE }>() }; // which ends the program if it is not
         places.iter().zip(before).for_each(|(&p, function)| _ = put(p, function));
         assert_eq!((knows_sse2, good), (0, 0));
     }

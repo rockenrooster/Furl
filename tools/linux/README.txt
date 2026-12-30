@@ -4,7 +4,7 @@ Furl {version} for Linux: rolls files up tight
     ./furl x photos.furl               extract
     ./furl                             all commands
 
-There is nothing to install. To have it everywhere, copy "furl" to ~/.local/bin or /usr/local/bin.
+There is nothing to install. To have it everywhere, copy {programs} to ~/.local/bin or /usr/local/bin.{why}
 
 It needs {processor} and a distribution with glibc 2.17 or newer, that is nearly every one since 2014 but
 Alpine.

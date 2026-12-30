@@ -1,0 +1,9 @@
+# The build for processors without AVX2, with nothing newer than SSE4.2 and POPCNT:
+#
+#   cargo ... --config .cargo/no-avx2.toml --target-dir target/no-avx2
+#
+# It is added to config.toml, and of two flags of a kind the last one counts. The map says where every function has come to lie: tools/no_avx2.py wants to know that.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-cpu=x86-64-v2", "-C", "link-arg=/MAP"]
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=x86-64-v2"]

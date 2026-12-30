@@ -3,7 +3,7 @@
 # Git for Windows, see build-linux.sh). Run from PowerShell 7. release.ps1 calls this, signs the result and publishes it.
 #
 #   .\build.ps1                 everything
-#   .\build.ps1 -ProgramsOnly   only target\release\FurlApp.exe, furl.exe, Furl.sfx and FurlMenu.dll
+#   .\build.ps1 -ProgramsOnly   only target\release\FurlApp.exe, furl.exe, FurlNoAVX2.dll, Furl.sfx and FurlMenu.dll
 #
 # The version stands in Cargo.toml, under [workspace.package].
 param([switch]$ProgramsOnly)
@@ -25,10 +25,14 @@ $version = $matches[1]
 # Messages about mistakes name the source file that they come from. Where that lies on this PC, with the name of its user, is
 # nobody's business.
 $hide = "target.x86_64-pc-windows-msvc.rustflags=['--remap-path-prefix=$HOME=~', '--remap-path-prefix=$root=.']"
-# Furl.sfx, which self-extracting archives begin with, is the app once more, with next to nothing in it: see crates\furl-app\src\extractor.rs.
-# It is made at the same time, in a folder of its own, and so is FurlMenu.dll for the right-click menu of Windows 11, which has to be small as well.
+# FurlNoAVX2.dll is both of them once more, for processors without AVX2: see crates\furl-no-avx2. Furl.sfx, which self-extracting archives begin with, is the app with next to nothing in it: see
+# crates\furl-app\src\extractor.rs. Like FurlMenu.dll for the right-click menu of Windows 11 it has to be small.
+# All of them are made at the same time, in folders of their own. The linker writes down where every function has come to lie (NAME.map).
+$noAvx2 = '.cargo\no-avx2.toml'
+$map = "target.x86_64-pc-windows-msvc.rustflags=['-C', 'link-arg=/MAP']"
 $builds = @(
-    , @('build', '--release', '--locked', '--config', $hide, '-p', 'furl-app', '-p', 'furl-cli')
+    , @('build', '--release', '--locked', '--config', $hide, '--config', $map, '-p', 'furl-app', '-p', 'furl-cli')
+    , @('build', '--release', '--locked', '--config', $hide, '--config', $noAvx2, '-p', 'furl-no-avx2', '--target-dir', 'target\no-avx2')
     , @('build', '--profile', 'small', '--locked', '--config', $hide, '-p', 'furl-app', '--features', 'furl-app/extractor', '-p', 'furl-menu', '--target-dir', 'target\extractor')
 )
 $codes = $builds | ForEach-Object -Parallel {
@@ -37,10 +41,11 @@ $codes = $builds | ForEach-Object -Parallel {
     cargo @arguments 2>&1 | ForEach-Object { "$_" } | Out-Host # what cargo tells would count as an error out here
     $LASTEXITCODE
 }
-if (@($codes | Where-Object { $_ -ne 0 }).Count -or @($codes).Count -ne 2) { throw 'The programs do not compile.' }
+if (@($codes | Where-Object { $_ -ne 0 }).Count -or @($codes).Count -ne 3) { throw 'The programs do not compile.' }
 Copy-Item "$root\target\extractor\small\FurlApp.exe" "$root\target\release\Furl.sfx" -Force
 Copy-Item "$root\target\extractor\small\FurlMenu.dll" "$root\target\release" -Force
-$programs = 'FurlApp.exe', 'furl.exe', 'Furl.sfx' | ForEach-Object { Join-Path $root "target\release\$_" }
+Copy-Item "$root\target\no-avx2\release\FurlNoAVX2.dll" "$root\target\release" -Force
+$programs = 'FurlApp.exe', 'furl.exe', 'FurlNoAVX2.dll', 'Furl.sfx' | ForEach-Object { Join-Path $root "target\release\$_" }
 $library = Join-Path $root 'target\release\FurlMenu.dll'
 foreach ($program in $programs + $library) {
     $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($program))
@@ -53,15 +58,39 @@ foreach ($program in $programs + $library) {
     if ($text -match 'FURL_(CAPTURE|TRACE)') { throw "$program was built with $($matches[0])." }
     if ((Get-Item $program).VersionInfo.ProductVersion -notlike "$version*") { throw "$program has another version than $version." }
 }
+# A single instruction that a processor without AVX2 lacks would end Furl there, and nobody here would notice.
+$python = Get-Command python -ErrorAction SilentlyContinue
+if ($python) {
+    Run $python.Source "$root\tools\no_avx2.py" check "$root\target\no-avx2\release\deps\FurlNoAVX2.dll"
+    Run $python.Source "$root\tools\no_avx2.py" begins "$root\target\release\deps\furl.exe" "$root\target\release\deps\FurlApp.exe"
+} else {
+    Write-Warning 'Python is not there, so nobody has looked for instructions that processors without AVX2 lack.'
+}
 # An archive that unpacks itself has to do so.
 $try = Join-Path ([IO.Path]::GetTempPath()) "furl-build-$PID"
-New-Item -ItemType Directory "$try\in" | Out-Null
+New-Item -ItemType Directory "$try\in", "$try\without" | Out-Null
+# Neither of these shows a window, but for a message if something is wrong with it, and that nobody would ever close.
+function Start-Quietly([string]$program, [string[]]$words, [string]$trouble) {
+    $p = Start-Process $program -ArgumentList $words -WindowStyle Hidden -PassThru
+    if (!$p.WaitForExit(60000)) { $p.Kill(); throw $trouble }
+    $p.ExitCode
+}
+$isSame = { param($out) foreach ($f in Get-ChildItem "$try\in") { (Get-FileHash $f.FullName).Hash -eq (Get-FileHash "$out\in\$($f.Name)" -ErrorAction SilentlyContinue).Hash } }
 try {
     Copy-Item "$root\README.md", "$root\LICENSE", $programs[0] "$try\in"
     Run $programs[1] a "$try\try.furl.exe" "$try\in" -q
-    $p = Start-Process "$try\try.furl.exe" -ArgumentList '-s', '-o', "`"$try\out`"" -PassThru
-    if (!$p.WaitForExit(60000)) { $p.Kill(); throw 'A self-extracting archive does not come to an end.' }
-    $same = foreach ($f in Get-ChildItem "$try\in") { (Get-FileHash $f.FullName).Hash -eq (Get-FileHash "$try\out\in\$($f.Name)" -ErrorAction SilentlyContinue).Hash }
+    if ($python) {
+        # The same programs on a processor without AVX2, or so they believe: the library has to do all the work.
+        foreach ($program in 'furl.exe', 'FurlApp.exe') { Run $python.Source "$root\tools\no_avx2.py" pretend "$root\target\release\$program" "$try\without\$program" }
+        Copy-Item $programs[2], $programs[3] "$try\without"
+        Run "$try\without\furl.exe" a "$try\second.furl.exe" "$try\in" -q
+        Run "$try\without\furl.exe" x "$try\try.furl.exe" -o "$try\out-1" -q
+        Run $programs[1] x "$try\second.furl.exe" -o "$try\out-2" -q
+        $code = Start-Quietly "$try\without\FurlApp.exe" ('--state', '--below', 'Software\FurlTest', '--settings', "`"$try\settings.json`"") 'The app does not come to an end with FurlNoAVX2.dll.'
+        if ($code -ne 0 -or @(& $isSame "$try\out-1") + @(& $isSame "$try\out-2") -contains $false) { throw "FurlNoAVX2.dll does not do its work ($code)." }
+    }
+    $code = Start-Quietly "$try\try.furl.exe" ('-s', '-o', "`"$try\out`"") 'A self-extracting archive does not come to an end.'
+    $same = & $isSame "$try\out"
     # It has to look like Furl in Explorer.
     Add-Type -AssemblyName System.Drawing
     $icons = foreach ($f in "$try\try.furl.exe", $programs[0]) {
@@ -70,7 +99,7 @@ try {
         [Convert]::ToBase64String($m.ToArray())
     }
     if ($icons[0] -ne $icons[1]) { throw 'A self-extracting archive does not have the icon of Furl.' }
-    if ($p.ExitCode -ne 0 -or @($same).Count -ne 3 -or $same -contains $false) { throw "A self-extracting archive does not unpack itself ($($p.ExitCode))." }
+    if ($code -ne 0 -or @($same).Count -ne 3 -or $same -contains $false) { throw "A self-extracting archive does not unpack itself ($code)." }
 } finally { Remove-Item $try -Recurse -Force }
 if ($ProgramsOnly) { return }
 
@@ -86,12 +115,13 @@ Copy-Item "$root\THIRD-PARTY-NOTICES.md" "$folder\Third-party notices.txt"
 $readme = @"
 Furl $version
 
-FurlApp.exe   the app. Drop files on it to furl them, or an archive to unfurl it.
-furl.exe      the same for the command line; start it without anything for a list of commands.
-Furl.sfx      what self-extracting archives begin with. Keep it in the same folder as the programs.
-7z.dll        opens RAR, 7z and others. Keep it in the same folder as the programs.
+FurlApp.exe      the app. Drop files on it to furl them, or an archive to unfurl it.
+furl.exe         the same for the command line; start it without anything for a list of commands.
+FurlNoAVX2.dll   used automatically on CPUs without AVX2. Keep it in the same folder as the programs.
+Furl.sfx         what self-extracting archives begin with. Keep it in the same folder as the programs.
+7z.dll           opens RAR, 7z and others. Keep it in the same folder as the programs.
 
-Needs Windows 10 or 11 and a processor with AVX2 (Intel since 2013, AMD since 2015). There is nothing to install.
+Requires Windows 10 or 11 and a CPU with SSE4.2 (Intel since 2009, AMD since 2011). There is nothing to install.
 Furl is free software under the MIT License: https://github.com/rockenrooster/Furl
 
 7z.dll is the library of 7-Zip by Igor Pavlov (https://www.7-zip.org, where its source code is, too). 7-Zip is licensed

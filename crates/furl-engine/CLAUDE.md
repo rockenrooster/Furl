@@ -75,6 +75,18 @@ well. Nothing unwinds across the interface. Whatever can fail behind it returns 
 - The program for Linux runs with glibc 2.17. What came later does not link in `build-linux.sh`, although `cargo build` on a new system takes it: go through
   `libc::syscall` or `dlsym` then. `tools/linux/glibc-2.17.txt` lists what is there.
 
+## CPUs
+
+We build everything for x86-64 twice: once for CPUs with AVX2 and BMI2, and once for those that only have SSE4.2 and POPCNT (`--config .cargo/no-avx2.toml`). Both make identical archives; the second build is 10–20% slower.
+
+- **The programs check the CPU before any other code runs** (`base/processor.rs`, `look_at_processor` in `base/system`). Without AVX2, `furl.exe` and `FurlApp.exe` load `FurlNoAVX2.dll` into their own process and call its only function. On Linux, `furl`
+  replaces itself with `furl-no-avx2`. That file has to be in the same folder and from the same version. The check only uses instructions that every x64 CPU has, so nothing may run before it: no constructors, no `static` that needs a function.
+- Ask the CPU what it can do, never Windows, because older versions don't know: up to 1.6.1, Furl didn't start on Windows 10 1809 to 1909.
+- **A single newer instruction crashes the program on such a CPU, and we wouldn't notice.** Kernels can't use one by accident, because `base/simd/own/sse.rs` lists every intrinsic they may use and anything else doesn't compile. If you use `core::arch` directly, or add a
+  library that does, check the CPU first (see `sha256.rs`) and add it to `tools/no_avx2.py`, which checks every instruction in the finished programs.
+- Icons, manifest, command line and `current_exe()` come from the program that was started, even when the library does the work. `main()` of the app and the command line tool is in `lib.rs`, so both builds share it.
+- `python tools/no_avx2.py test` runs all tests with the second build, and the command line tests again through the library. Run it after changes to `base/simd`, `processor.rs` or the way the programs start, and before a release.
+
 ## Images of drives (`src/image`)
 
 Experimental, and only in the command line tool.

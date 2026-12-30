@@ -1,11 +1,11 @@
 """The fuzzer with all of its stages side by side, each in a folder of its own: hostile archives, codecs, whole archives, what is left of damaged ones, folders that
 nobody spoils, versions, images of drives, other formats.
 
-    python tools/fuzz.py [--seconds N] [--seed N] [--only attacks,codecs,archives,leftovers,folders,versions,images,formats] [--guard]
+    python tools/fuzz.py [--seconds N] [--seed N] [--only attacks,codecs,archives,leftovers,folders,versions,images,formats] [--guard] [--no-avx2]
 
 Every stage but `attacks`, which takes as long as it takes, runs for so many seconds (40). It holds the lock of tools/benchlock.py meanwhile. For long
 runs, and to repeat a single case, there is `cargo fuzz`; a failure prints the command for that. --guard: every block of memory ends at a page that
-nobody may touch and is gone when it is given back. That finds whoever reads or writes in the wrong place, and takes longer.
+nobody may touch and is gone when it is given back. That finds whoever reads or writes in the wrong place, and takes longer. --no-avx2: with the build for processors that have none.
 """
 import concurrent.futures, json, os, re, shutil, subprocess, sys, tempfile, time
 
@@ -16,10 +16,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def stage(name, seconds, seed, more, temp):
+    more = list(more)
+    built = os.path.join(ROOT, *(["target", "no-avx2"] if "--no-avx2" in more else ["target"]), "sizes", "fuzz.exe" if os.name == "nt" else "fuzz")
+    if "--no-avx2" in more:
+        more.remove("--no-avx2")
     start = time.perf_counter()
     folder = os.path.join(temp, name)
     os.makedirs(folder)
-    command = [os.path.join(ROOT, "target", "sizes", "fuzz.exe" if os.name == "nt" else "fuzz"), "--quick", "--seconds", seconds, "--seed", seed, "--only", name, *more]
+    command = [built, "--quick", "--seconds", seconds, "--seed", seed, "--only", name, *more]
     p = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", env=dict(os.environ, TMP=folder, TEMP=folder))
     return name, p.returncode, p.stdout + p.stderr, time.perf_counter() - start
 
@@ -47,8 +51,8 @@ def main():
     names, seconds, seed, more, rest = "attacks,codecs,archives,leftovers,folders,versions,images,formats", "40", "1", [], sys.argv[1:]
     while rest:
         word = rest.pop(0)
-        if word == "--guard":
-            more = [word]
+        if word in ("--guard", "--no-avx2"):
+            more.append(word)
             continue
         if word not in ("--seconds", "--seed", "--only") or not rest:
             sys.exit(__doc__)
@@ -59,7 +63,7 @@ def main():
             seed = value
         else:
             names = value
-    p = subprocess.run(["cargo", "build", "-q", "-p", "furl-tests", "--features", "fuzz", *suite.FAST, "--bin", "fuzz", "--message-format", "short"], cwd=ROOT)
+    p = subprocess.run(["cargo", "build", "-q", "-p", "furl-tests", "--features", "fuzz", *suite.FAST, *(suite.NO_AVX2 if "--no-avx2" in more else []), "--bin", "fuzz", "--message-format", "short"], cwd=ROOT)
     if p.returncode:
         sys.exit(p.returncode)
     plan = json.dumps([names.split(","), seconds, seed, more])

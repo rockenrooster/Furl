@@ -2,7 +2,7 @@
 
     python tools/selftest.py
 """
-import contextlib, importlib.util, io, json, os, pathlib, re, shutil, stat, subprocess, sys, tarfile, tempfile, zipfile
+import contextlib, importlib.util, io, json, os, pathlib, re, shutil, stat, struct, subprocess, sys, tarfile, tempfile, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 wrong = []
@@ -482,9 +482,117 @@ def trial(work):
         check(f"trial.py, {'the same' if good else 'something else'}", ends(tool.measure, options) == int(not good))
 
 
+def no_avx2(work):
+    """One instruction that a processor without AVX2 lacks, anywhere in a program, has to be found, unless it is in a function that asks before. And not what only looks like one."""
+    tool = load("tools/no_avx2.py")
+    path = os.path.join(work, "program")
+
+    def program(*functions):
+        """For Linux, with nothing in it but these functions, and the map that LLD writes."""
+        code, where = b"", []
+        for name, instructions in functions:
+            where.append((0x1000 + len(code), name))
+            code += bytes.fromhex(instructions) + b"\xc3" + b"\xcc" * 3
+        names = b"\0.text\0.names\0"
+        part = lambda name, kind, flags, at, begin, size: struct.pack("<IIQQQQIIQQ", name, kind, flags, at, begin, size, 0, 0, 1, 0)
+        head = b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0x1000, 0, 64 + len(code) + len(names), 0, 64, 0, 0, 64, 3, 2)
+        parts = part(0, 0, 0, 0, 0, 0) + part(1, 1, 6, 0x1000, 64, len(code)) + part(7, 3, 0, 0, 64 + len(code), len(names))
+        with open(path, "wb") as f:
+            f.write(head + code + names + parts)
+        with open(path + ".map", "w") as f:
+            f.write("".join(f"{at:16x} {at:16x} {5:8x}     1                 {name}\n" for at, name in where))
+
+    fine = "660f3800c1 f30fb8c0 f20f38f0c0 f30fbcc0 0fbdc0 48b8c5f1fec0c5f1fec0 660f3a0fc108 0f1f440000"  # pshufb, popcnt, crc32, "rep bsf", bsr, a number that looks like vpaddd, palignr, a gap
+    sha = "0f38cbc1"
+    addresses = "8f100000 c4100000 c5100000 62100000"  # places nearby, as in a table for `switch`
+    for what, functions, good in [
+        ("nothing newer", [("a", fine), ("b", fine)], True),
+        *((f"{name} in the middle", [("a", fine), ("b", fine + code + fine), ("c", fine)], False) for name, code in [
+            ("AVX", "c5f1fec0"), ("AVX2 at the end of a table", "c4e27d58c0"), ("AVX-512", "62f17c4858c1"), ("LZCNT", "f30fbdc0"), ("BMI", "c4e271f7c0"), ("ANDN", "c4e278f2c1"), ("MOVBE", "0f38f000"),
+            ("FMA", "c4e2f1b8c2"), ("AES", "660f38dcc1"), ("PCLMUL", "660f3a44c100"), ("SHA", sha)]),
+        ("SHA where the processor is asked", [("_ZN11furl_engine4base6sha25618add_blocks_quickly17hE", fine + sha), ("b", fine)], True),
+        ("SHA in the function behind that one", [("_ZN11furl_engine4base6sha25618add_blocks_quickly17hE", fine), ("b", sha)], False),
+        ("AVX where only SHA is asked for", [("_ZN11furl_engine4base6sha25618add_blocks_quickly17hE", "c5f1fec0")], False),
+        ("a table of addresses that look like newer instructions", [("a", fine), ("$LN76", addresses), ("b", fine)], True),
+        ("the same in a function", [("a", fine), ("b", addresses)], False),
+        ("AVX where the name is that of a table", [("a", fine), ("$LN76", "c5f1fec0")], False),
+        ("no code", [], False),
+    ]:
+        program(*functions)
+        r = ends(tool.look, path, "all_that_need_more")
+        check(f"no_avx2.py, {what}: {r}", r == (not good))
+    for what, code, needs in [("AVX-512, a short distance", "62f17c48104001", "AVX-512"), ("AVX-512, a long one", "62f17c48108000010000", "AVX-512"), ("AVX-512, on the stack", "62f17c48104c2401", "AVX-512"),
+                              ("AVX-512 with a number", "62f3fd4800400103", "AVX-512"), ("AVX, a short distance", "c5fc104001", "AVX"), ("XOP with a number of four bytes", "8fea7810c001000000", "XOP")]:
+        r = tool.decode(bytes.fromhex(code) + bytes(16), 0)
+        check(f"no_avx2.py, how long an instruction is, {what}: {r}", r == (len(code) // 2, needs))
+
+    def beginning(windows, functions, order, early=0):
+        """A program with these functions, the first of which is where it begins, and a table with those that are called before main()."""
+        code, where = b"", {}
+        for name, instructions, calls in functions:
+            where[name] = 0x1000 + len(code)
+            code += bytes.fromhex(instructions) + b"".join(b"\xe8" + calls_to.to_bytes(4, "little") for calls_to in [0] * len(calls)) + b"\xc3" + b"\xcc" * 3
+        code = bytearray(code)
+        for name, instructions, calls in functions:
+            at = where[name] - 0x1000 + len(instructions.replace(" ", "")) // 2
+            for i, to in enumerate(calls):
+                struct.pack_into("<i", code, at + 5 * i + 1, where[to] - 0x1000 - (at + 5 * i + 5))
+        library = lambda name: "libcmt:x.obj" if name.startswith("crt") else "furl:y.obj"
+        if windows:
+            base, table = 0x140000000, struct.pack(f"<{len(order) + 2}Q", 0, *(0x140000000 + where[n] for n in order), 0)
+            head = bytearray(b"MZ".ljust(60, b"\0") + struct.pack("<I", 64) + struct.pack("<4sHHIIIHH", b"PE", 0x8664, 2, 0, 0, 0, 240, 0) + bytes(240))
+            struct.pack_into("<I", head, 64 + 40, 0x1000)
+            struct.pack_into("<Q", head, 64 + 48, base)
+            for part, at, begin, size, how in ((b".text", 0x1000, 1024, len(code), 0x60000020), (b".rdata", 0x9000, 1024 + len(code), len(table), 0x40000040)):
+                head += struct.pack("<8sIIIIIIHHI", part, size, at, size, begin, 0, 0, 0, 0, how)
+            whole = bytes(head).ljust(1024, b"\0") + code + table
+            lines = [f" 0001:{at - 0x1000:08x}       {n}   {base + at:016x} f   {library(n)}" for n, at in where.items()]
+            lines += [f" 0002:{at - 0x9000:08x}       {n}   {base + at:016x}     libcmt:x.obj" for n, at in (("__xi_a", 0x9000), ("__xi_z", 0x9000 + len(table)))]
+        else:
+            put = b"".join(struct.pack("<QQq", 0x9000 + 8 * i, 8, where[n]) for i, n in enumerate(order)) + struct.pack("<QQq", 0x9900, early or 8, 0x1000)
+            names, head = b"\0.text\0.names\0.x\0", b"\x7fELF\x02\x01\x01" + bytes(9)
+            pieces = [bytes(code), put, names]
+            at = [64 + sum(map(len, pieces[:i])) for i in range(4)]
+            part = lambda name, kind, flags, place, begin, size: struct.pack("<IIQQQQIIQQ", name, kind, flags, place, begin, size, 0, 0, 1, 0)
+            parts = [part(0, 0, 0, 0, 0, 0), part(1, 1, 6, 0x1000, at[0], len(code)), part(7, 3, 0, 0, at[2], len(names)), part(14, 4, 2, 0x8000, at[1], len(put)), part(14, 14, 3, 0x9000, at[0], 8 * len(order))]
+            whole = head + struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0x1000, 0, at[3], 0, 64, 0, 0, 64, len(parts), 2) + b"".join(pieces) + b"".join(parts)
+            lines = [f"{at:16x} {at:16x} {5:8x}     1                 {n}" for n, at in where.items()]
+        with open(path, "wb") as f:
+            f.write(whole)
+        with open(path + ".map", "w") as f:
+            f.write("\n".join(lines) + "\n")
+
+    new = "f30fbdc0"  # lzcnt, which nobody may use there
+    for windows in (True, False):
+        start, first = ("crt_start", "crt_first") if windows else ("_start", "furl_prepare")
+        usual = {start: (fine, [first, "main"]), first: (fine, []), "main": (new, []), "xlook_at_processorx": (fine, ["helper"]), "helper": (fine, []), "later": (new, [])}
+        table = [first, "xlook_at_processorx", "later"] if windows else ["xlook_at_processorx", "later"]
+        for what, changed, order, early, good in [
+            ("newer instructions only after it", {}, table, 0, True),
+            ("in the check itself", {"xlook_at_processorx": (new, ["helper"])}, table, 0, False),
+            ("in what the check calls", {"helper": (new, [])}, table, 0, False),
+            ("where the program begins", {start: (new, [first, "main"])}, table, 0, False),
+            ("in what the start calls", {first: (new, [])}, table, 0, False),
+            ("another function before the check", {}, ["helper", *table], 0, None),
+            ("no check", {}, table[:-2] + ["later"], 0, None),
+            *([] if windows else [("something for the loader before everything", {}, table, 37, None)]),
+        ]:
+            beginning(windows, [(n, *x) for n, x in {**usual, **changed}.items()], order, early)
+            r = ends(tool.look, path, "that_begin_first")
+            check(f"no_avx2.py begins, {'Windows' if windows else 'Linux'}, {what}: {r}", isinstance(r, str) if good is None else r == (not good))
+    usual = b"some code \xf7\xc3\x28\x01\0\0 more code"
+    for what, code, good in [("a usual program", usual, True), ("one that does not look", b"some code", False), ("one that looks twice", usual * 2, False)]:
+        with open(path, "wb") as f:
+            f.write(code)
+        r = ends(tool.pretend, path, path + "2")
+        with open(path + "2" if good else path, "rb") as f:
+            changed = f.read() == usual.replace(b"\x28\x01\0", b"\x28\x01\x40")
+        check(f"no_avx2.py, a program that is to believe that there is no AVX2, {what}: {r}", changed if good else "does not look at the processor" in str(r))
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # it prints signs that a file may not take
-    for tool in [suite, fuzz, linux, check_all, app_test, corpora, disks, readers, public, behind, evidence, *([compare, trial, scale, benchlock] if os.name == "nt" else [])]:  # benchmarks run on Windows only
+    for tool in [suite, fuzz, linux, check_all, app_test, corpora, disks, readers, public, behind, evidence, no_avx2, *([compare, trial, scale, benchlock] if os.name == "nt" else [])]:  # benchmarks run on Windows only
         with tempfile.TemporaryDirectory(prefix="furl-selftest-") as work:
             tool(work)
     print("\n".join("WRONG: " + x for x in wrong) or "all of them notice what is wrong")

@@ -6,8 +6,10 @@ fn main() {
     let of = |name: &str| env::var(name).unwrap();
     let is_app = of("CARGO_PKG_NAME") == "furl-app";
     let is_menu = of("CARGO_PKG_NAME") == "furl-menu";
+    let is_without_avx2 = of("CARGO_PKG_NAME") == "furl-no-avx2";
+    let is_library = is_menu || is_without_avx2;
     if of("CARGO_CFG_TARGET_OS") != "windows" {
-        if is_app || is_menu {
+        if is_app || is_library {
             println!(
                 "cargo::error=The app is for Windows only. Name the others: -p furl-engine -p furl-cli -p furl-tests"
             );
@@ -30,15 +32,16 @@ fn main() {
     let version = of("CARGO_PKG_VERSION");
     let (file, about) = match () {
         _ if is_menu => ("FurlMenu.dll", of("CARGO_PKG_DESCRIPTION")),
+        _ if is_without_avx2 => ("FurlNoAVX2.dll", of("CARGO_PKG_DESCRIPTION")),
         _ if is_extractor => ("Furl.sfx", "Furl self-extracting archive".into()),
         _ if is_app => ("FurlApp.exe", of("CARGO_PKG_DESCRIPTION")),
         _ => ("furl.exe", of("CARGO_PKG_DESCRIPTION")),
     };
     let name = file.split('.').next().unwrap();
     let numbers = version.replace('.', ",") + ",0";
-    // nobody sees the library in the menu itself
-    let icon = if is_menu { String::new() } else { format!("1 ICON \"{}\"", slashes(&icon)) };
-    let kind = if is_menu { 2 } else { 1 };
+    // nobody sees the libraries themselves, and what they show comes from the program
+    let icon = if is_library { String::new() } else { format!("1 ICON \"{}\"", slashes(&icon)) };
+    let kind = if is_library { 2 } else { 1 };
     // what .furl files look like in Explorer
     let file_icon = if is_app && !is_extractor { format!("2 ICON \"{}\"", slashes(&file_icon)) } else { String::new() };
     let script = format!(
@@ -76,9 +79,17 @@ END
     );
     let rc = PathBuf::from(of("OUT_DIR")).join("furl.rc");
     fs::write(&rc, script).unwrap();
-    if is_menu {
+    if is_library {
         embed_resource::compile_for_cdylib(&rc, embed_resource::NONE).manifest_required().unwrap();
         println!("cargo:rustc-link-arg-cdylib=/DEPENDENTLOADFLAG:0x800"); // the same as below
+        if is_without_avx2 {
+            // The command line tool does without them, and it takes a while to load them all.
+            println!("cargo:rerun-if-changed=of-the-app.txt");
+            for library in fs::read_to_string(here.join("of-the-app.txt")).unwrap().lines() {
+                println!("cargo:rustc-link-arg-cdylib=/DELAYLOAD:{library}");
+            }
+            println!("cargo:rustc-link-arg-cdylib=delayimp.lib");
+        }
         return;
     }
     embed_resource::compile(&rc, embed_resource::NONE).manifest_required().unwrap();

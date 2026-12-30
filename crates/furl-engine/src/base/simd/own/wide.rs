@@ -239,10 +239,10 @@ memory! {
     _mm256_load_ps _mm256_store_ps _mm256_loadu_ps _mm256_storeu_ps __m256, f32;
     _mm256_load_pd _mm256_store_pd _mm256_loadu_pd _mm256_storeu_pd __m256d, f64;
 }
-/// Past the caches, where a processor can do that.
 #[inline(always)]
 pub unsafe fn _mm256_stream_si256(p: *mut __m256i, a: __m256i) {
-    p.write(a);
+    _mm_stream_si128(p.cast(), a.0[0]);
+    _mm_stream_si128(p.cast::<__m128i>().add(1), a.0[1]);
 }
 #[inline(always)]
 pub unsafe fn _mm256_testz_si256(a: __m256i, b: __m256i) -> i32 {
