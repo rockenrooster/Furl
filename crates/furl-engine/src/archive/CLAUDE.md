@@ -93,7 +93,7 @@ because variants of a picture have to go the same way. Then the filters of all l
 
 What the head of a WAV or AIFF file says about its samples is taken as it is (`sounds::find`; `-3` looks everywhere, `-2` at the beginning of files and of what TAR files have
 inside), and `-2` does not even try anything else for them. A header that claims more samples than the file has only counts at the start of a file, because programs that record sound contain
-one. If LZ looks better for a sample of a sound, `-3` tries the whole piece (`classify::try_sound`). A sound can also end early (`sounds::end_at_photos`): every byte belongs to one lane,
+one. If LZ looks better for a sample of a sound, `-3` tries 256 KB from all over the piece (`classify::try_sound`). A sound can also end early (`sounds::end_at_photos`): every byte belongs to one lane,
 whatever headers say. As a safety net, a block of numbers that comes out much larger than its sample promised (`is_no_promise_kept`) is also packed with LZ, and the smaller result is kept. Pieces end where big files do, also those inside of TAR files (`tar.rs`, `Border`), and at `-2` no sample of
 one large file decides about another.
 

@@ -523,6 +523,8 @@ impl Trial {
 /// Sorting needs a good part of a hundred kilobytes to show what it can do; pictures and sound are known sooner.
 pub const TRIAL: usize = 128 * 1024;
 pub const SHAPE_TRIAL: usize = 40 * 1024;
+/// For sound that LZ seems to do better, in parts from all over it.
+const SOUND_TRIAL: usize = 256 * 1024;
 /// If two ways are close to each other and there is time: so much, from so many places.
 pub const CLOSE_TRIAL: usize = 512 * 1024;
 const CLOSE_PARTS: usize = 16;
@@ -877,14 +879,21 @@ pub fn try_middle(
     t
 }
 
-/// Tries the whole piece, for sound that seems to compress better another way: the middle says little about the rest.
+/// Tries samples from all over the piece, for sound that seems to compress better another way: its middle says little about the rest.
 pub fn try_sound(data: &[u8], shape: &samples::Shape, effort: lz::Effort, ws: &mut TrialSpace) -> Trial {
-    let n = data.len();
-    ws.take_sample(data);
-    let coded = or(ws.find_matches(n, lz::Contents::Other, lz::Effort::Fast) as usize, n) as u64;
-    let (raw, matched, predicted) = (n as u64, numbers_as_with(effort, coded, n as u64), code_numbers(data, shape));
+    let parts = if data.len() > SOUND_TRIAL { 16 } else { 1 };
+    let part = data.len().min(SOUND_TRIAL) / parts;
+    let (mut coded, mut predicted) = (0, 0);
+    for k in 0..parts {
+        let at = (data.len() - part) * k / (parts - 1).max(1);
+        let bytes = &data[at..at + part];
+        ws.take_sample(bytes);
+        coded += or(ws.find_matches(part, lz::Contents::Other, lz::Effort::Fast) as usize, part) as u64;
+        predicted += code_numbers(bytes, &shape.moved(at));
+    }
+    let raw = (part * parts) as u64;
     let hopeless = coded.min(predicted) * 100 > raw * 98;
-    Trial { raw, sorted: raw, matched, predicted, hopeless, needs_strong: false }
+    Trial { raw, sorted: raw, matched: numbers_as_with(effort, coded, raw), predicted, hopeless, needs_strong: false }
 }
 
 #[cfg(test)]
