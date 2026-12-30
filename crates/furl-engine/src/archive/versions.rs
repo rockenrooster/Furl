@@ -104,6 +104,11 @@ struct Look {
     more: Vec<Content>,
     differs: bool,
 }
+impl Look {
+    fn has(&self, x: &Content) -> bool {
+        self.first == *x || self.more.contains(x)
+    }
+}
 struct Candidate {
     source: PathBuf,
     /// Its name without a number.
@@ -176,10 +181,27 @@ impl Shared {
             looks.seen.make_room();
             looks.seen.entry((file.size, file.modified)).or_default().now += 1;
         }
+        // Many files are really called "a (1)", and `is_certain` looks for these under "a (1)" and "a". There can be copies of them that lie elsewhere in the stream.
+        let mut copies: Vec<(String, &Item)> = Vec::new();
+        for (key, x) in before.iter().map(|(key, &i)| (key, &list[i])) {
+            for name in all.contains_key(key).then(|| key.clone()).into_iter().chain(shorter_names(key)) {
+                let look = all.get(&name).and_then(|looks| looks.seen.get(&(x.size, x.modified)));
+                if let Some(look) = look.filter(|look| look.then != 0 && !look.has(&Content::of(x))) {
+                    alike.add_each([look.first, Content::of(x)]);
+                    copies.add((name, x));
+                }
+            }
+        }
         if !alike.is_empty() {
             let same = same(alike)?;
             for look in all.values_mut().flat_map(|looks| looks.seen.values_mut()) {
                 look.differs = look.more.iter().any(|x| !same.are(x, &look.first));
+            }
+            for (name, x) in copies {
+                let look = all.get_mut(&name).and_then(|looks| looks.seen.get_mut(&(x.size, x.modified)));
+                if let Some(look) = look.filter(|look| same.are(&Content::of(x), &look.first)) {
+                    look.more.add(Content::of(x));
+                }
             }
         }
         Ok(all)
@@ -202,8 +224,7 @@ impl Shared {
                     return false;
                 }
                 if let Some(look) = looks.seen.get(&(x.size, x.modified)) {
-                    let x = Content::of(x);
-                    if look.differs || (look.then != 0 && look.first != x && !look.more.contains(&x)) {
+                    if look.differs || (look.then != 0 && !look.has(&Content::of(x))) {
                         return false;
                     }
                     (then, now) = (then + look.then, now + look.now);
