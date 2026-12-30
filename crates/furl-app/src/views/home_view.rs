@@ -62,6 +62,27 @@ impl RecentList {
 fn folder_of(path: &Path) -> String {
     path.parent().unwrap_or(Path::new("")).display().to_string()
 }
+/// Where things go in a row.
+struct RecentPlaces {
+    roll: Rect,
+    name: Rect,
+    /// Not in a narrow window.
+    folder: Option<Rect>,
+    size: Rect,
+    saved: Rect,
+    day: Rect,
+}
+impl RecentPlaces {
+    fn of(r: Rect, room: f32) -> Self {
+        let mut line = r.inset_by(10.0, 0.0);
+        let roll = line.cut_left(30.0, 10.0);
+        let day = line.cut_right(96.0 * room, 0.0);
+        let saved = line.cut_right(96.0 * room, 0.0);
+        let size = line.cut_right(84.0 * room, 16.0);
+        let folder = (r.w >= FOLDER_FROM * room).then(|| line.cut_right(line.w * 0.52, 16.0));
+        Self { roll, name: line, folder, size, saved, day }
+    }
+}
 impl List for RecentList {
     fn list(&self) -> &ListState {
         &self.list
@@ -78,20 +99,27 @@ impl List for RecentList {
         if look.ring {
             c.stroke_wide(r.inset(1.0), c[Tok::Focus], 6.0, 2.0);
         }
-        let mut line = r.inset_by(10.0, 0.0);
+        let (p, number, quiet) = (RecentPlaces::of(r, c.room()), Type::Row.end().tabular(), c[Tok::Text2]);
         let bands = bands_of(c.theme, &simplify(&item.stripes, 5));
-        Roll::fitted(22.0, c.scale).draw_still(c, line.cut_left(30.0, 10.0), &bands, 0.0);
-        let (number, room) = (Type::Row.end().tabular(), c.room());
-        c.text(line.cut_right(96.0 * room, 0.0), &format::day(item.opened), Type::Row.end(), c[Tok::Text2]);
-        c.text(line.cut_right(96.0 * room, 0.0), &format::saved_text(item.size, item.packed), number, c[Tok::Text2]);
-        c.text(line.cut_right(84.0 * room, 16.0), &format::size(item.packed), number, c[Tok::Text2]);
-        if r.w >= FOLDER_FROM * room {
-            let place = line.cut_right(line.w * 0.52, 0.0);
+        Roll::fitted(22.0, c.scale).draw_still(c, p.roll, &bands, 0.0);
+        c.text(p.day, &format::day(item.opened), Type::Row.end(), quiet);
+        c.text(p.saved, &format::saved_text(item.size, item.packed), number, quiet);
+        c.text(p.size, &format::size(item.packed), number, quiet);
+        if let Some(place) = p.folder {
             let folder = c.text_engine.fit_middle(&folder_of(&item.path), Type::Row, place.w);
-            c.text(place, &folder, Type::Row, c[Tok::Text2]);
-            line.cut_right(16.0, 0.0);
+            c.text(place, &folder, Type::Row, quiet);
         }
-        c.text(line, &name_of(&item.path), Type::RowStrong, c[Tok::Text1]);
+        // many names only differ at the end, where they have a date or a number
+        let name = c.text_engine.fit_middle(&name_of(&item.path), Type::RowStrong, p.name.w);
+        c.text(p.name, &name, Type::RowStrong, c[Tok::Text1]);
+    }
+    fn row_tooltip(&self, row: usize) -> String {
+        let (path, ui) = (self.at(row).path, self.ui());
+        let (text, p) = (ui.text(), RecentPlaces::of(self.row_rect(row), ui.text().room()));
+        let fits = |words: &str, kind, place: Rect| text.measure(words, kind).w <= place.w;
+        let is_whole = fits(&name_of(&path), Type::RowStrong, p.name)
+            && p.folder.is_some_and(|place| fits(&folder_of(&path), Type::Row, place));
+        if is_whole { String::new() } else { path.display().to_string() }
     }
     fn row_label(&self, row: usize) -> String {
         let item = self.at(row);

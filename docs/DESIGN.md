@@ -110,7 +110,8 @@ A single job from the right-click menu has a small window instead, see "The smal
 One ribbon runs flat across the upper third of the window with a slow, small wave. Under it:
 **Drop files here to furl them** and, smaller, "or open an archive to look inside".
 Buttons: `Furl files` (accent), `Open archive`. Below, **Recent**: up to 8 rows with roll, name, folder, size,
-percent saved, date; a click opens; right-click offers Open, Unfurl to..., Show in folder, Remove from list.
+percent saved, date; a click opens; right-click offers Open, Unfurl to..., Show in folder, Remove from list. Names and folders that are too long are shortened in the middle, as many names
+only differ at the end, and then the whole path stands beside the pointer.
 At rest the ribbon is coral with one stripe of each content colour. While something is dragged over the window it
 lifts and takes on the stripes of what is being held, coming in from the right; an accent outline draws around the
 window content, the headline becomes "Release to create an archive", or "Release to open" when it is a single archive
@@ -156,7 +157,7 @@ Browse. It is empty at first ("Nothing"). A file that does not go into the archi
 ### Archive
 Header: roll, name, one line of facts ("4,498 files, 105.6 MB, packed to 14.2 MB, 87% smaller"), and the
 composition bar with a legend on hover. For archives of other kinds the facts begin with the kind ("RAR 5: 4,498
-files, ..."); for Furl's own it goes without saying. Toolbar: `Unfurl` (accent, with a menu: Unfurl to..., Unfurl
+files, ..."); for Furl's own it goes without saying. Toolbar: `Unfurl all`, or `Unfurl 3` with a selection, so that nobody has to guess what comes out (accent, with a menu: Unfurl to..., Unfurl
 here, Unfurl to "name\"; with a selection "Unfurl selected to...", "Unfurl 3 selected to..."), `Add`, `Delete`, `Test`,
 `Info`, for Furl's own archives `Versions`, then a search field (Ctrl+F) on the right. The folder in the last entry of that menu is the name without all of
 its extension: "a.tar.gz" goes to "a\".
@@ -195,12 +196,13 @@ contents had changed. The one on screen says so. A comment and the number of fil
 
 Buttons: `Open` (Enter, double-click) shows what was in it, `Changes` which files are different from the version before it, or between two that are selected, `Unfurl to...` extracts it, `Delete` (Del) asks first and gives back the space that no other version needs, and on the left `New version...`.
 "Keep at least one version", so `Delete` is off when all are selected. An archive that keeps no versions explains what they are and has `New version...` as its main button: what is in
-it then becomes the first one.
+it then becomes the first one. If comparing two versions takes longer than 0.3 s, the line above the list says "Comparing these versions..." and `Changes` becomes `Cancel`.
 
 Images of drives are for the command line only so far (`furl m`). In the app such an archive has a single file per version, "C.vhdx". Extracted, Explorer opens it like a drive.
 
 ### Changes (sheet)
-"Changes in version 7", "Since version 6 of 10/13/2025 9:41 AM: 12 new, 3 changed, 1 moved." and a list by name: a sign and a word for what has become of a file (green plus New, yellow pencil Changed, accent arrow Moved, red bin Gone), its path, on the right the size, and before that what it was: "34.1 KB before", "from docs/old.md". Colour never says it alone. A file has moved if the same contents have another name or lie elsewhere. Folders are only named if there is nothing in them. `Versions` leads back.
+"Changes in version 7", "Compared with version 6 of 10/13/2025 9:41 AM.", then a choice of what to show ("All 16", "12 new", "3 changed", "1 moved"), and a list by name: a sign and a word for what has become of a file (green plus New, yellow pencil Changed, accent arrow Moved, red bin Gone), its path, on the right the size, and before that what it was: "34.1 KB before", "from docs/old.md". Colour never says it alone. A file has moved if the same contents have another name or lie elsewhere. Folders are only named if there is nothing in them. If all changes are of one kind, there is no choice and the first line says it: "Since version 6 of 10/13/2025 9:41 AM: 12 new."
+Paths that are too long are shortened in the middle and stand beside the pointer in full. `Versions` leads back, with the same versions still selected.
 
 ### Job
 Centre: the roll at work, with the percentage. Under it a small throughput graph (area, last 30 s), then four facts:

@@ -210,7 +210,7 @@ impl ArchiveView {
             base: Base::new(me),
             app: app.clone(),
             session: session.clone(),
-            extract: Button::new(t!("Unfurl"), Icon::Extract, Look::Accent),
+            extract: Button::new(t!("Unfurl all"), Icon::Extract, Look::Accent),
             add: Button::new(t!("Add"), Icon::Add, Look::Ghost),
             delete: Button::new(t!("Delete"), Icon::Delete, Look::Ghost),
             test: Button::new(t!("Test"), Icon::Test, Look::Ghost),
@@ -257,6 +257,7 @@ impl ArchiveView {
             button.set_tooltip(&tip);
             button.on_click(when(me, action));
         }
+        self.extract.may_say([t!("Unfurl all"), ""]);
         self.extract.on_menu.set(when(me, |view: &Self| {
             open_menu_under(&view.ui(), view.extract.rect(), view.extract_entries(), 0);
         }));
@@ -576,8 +577,10 @@ impl ArchiveView {
     fn selection_changed(&self) {
         let n = self.list.selected_count();
         self.delete.enable(n > 0 && self.ready() && self.can_change());
+        let number = format::count(n as u64);
+        self.extract.set_text(if n > 0 { t!("Unfurl {}", number) } else { t!("Unfurl all").into() });
         let bytes = || format::size(self.list.selection_totals().size);
-        let text = if n > 0 { t!("{} selected, {}", format::count(n as u64), bytes()) } else { String::new() };
+        let text = if n > 0 { t!("{} selected, {}", number, bytes()) } else { String::new() };
         self.texts.borrow_mut().selection = text;
         self.repaint();
     }
@@ -755,8 +758,12 @@ impl ArchiveView {
         }
     }
     pub fn show_versions(&self) {
+        self.show_versions_with(&[]);
+    }
+    /// `picked`: the numbers of those that are selected in the list, or none for the one on screen.
+    pub fn show_versions_with(&self, picked: &[u32]) {
         if let Some(model) = self.model().filter(|_| self.ready()) {
-            self.ui().open(versions_sheet(&self.app(), &self.session, &model));
+            self.ui().open(versions_sheet(&self.app(), &self.session, &model, picked));
         }
     }
     /// What is on screen is not the latest one.

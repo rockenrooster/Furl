@@ -58,6 +58,8 @@ use crate::{EXTRACTOR, engine};
 const OPEN_PATIENCE: f64 = 0.12;
 /// The same for quiet jobs and the job view.
 const QUIET_PATIENCE: f64 = 0.30;
+/// Before the list of versions says that it compares two of them.
+const COMPARE_PATIENCE: f64 = 0.30;
 /// For what can wait until there is something to see.
 const AFTER_PICTURE: f64 = 0.2;
 /// Worth a flash in the taskbar when it ends in the background.
@@ -204,6 +206,7 @@ pub struct App {
     gather_timer: u32,
     drop_timer: u32,
     sheet_timer: u32,
+    compare_timer: u32,
     /// Files from Explorer that are to be packed at once.
     gathered: RefCell<Vec<PathBuf>>,
     /// All that is selected there, as soon as it has said so.
@@ -270,6 +273,7 @@ impl App {
             gather_timer: next_id(),
             drop_timer: next_id(),
             sheet_timer: next_id(),
+            compare_timer: next_id(),
             gathered: RefCell::default(),
             selected: RefCell::default(),
             asker: LatestWorker::default(),
@@ -519,13 +523,26 @@ impl App {
         self.load_version(version, Then::ExtractAsk);
     }
     /// The sheet with all versions of the archive on the screen.
-    pub fn show_versions(&self) {
+    /// `picked`: the numbers of those that are selected in it.
+    pub fn show_versions_with(&self, picked: &[u32]) {
         if let Some(view) = self.view_as::<ArchiveView>() {
-            view.show_versions();
+            view.show_versions_with(picked);
         }
     }
-    /// What is different in one version from another one. `sheet` stays until that is known.
-    pub fn show_changes(&self, first: u32, second: u32, sheet: Weak<Dialog>) {
+    /// Another thread compares two versions.
+    pub fn comparing(&self) -> bool {
+        self.comparer.busy()
+    }
+    pub fn stop_comparing(&self) {
+        self.ui.cancel_timers(self.compare_timer);
+        if self.comparing() {
+            self.comparer.cancel();
+        }
+    }
+    /// What is different in one version from another one. `sheet` stays until that is known, and `takes_long` hears if that is not at once. `picked`: what is selected there.
+    pub fn show_changes(
+        &self, first: u32, second: u32, picked: Vec<u32>, sheet: Weak<Dialog>, takes_long: impl Fn() + 'static,
+    ) {
         let Some(s) = self.session.borrow().clone().filter(|_| !self.working()) else { return };
         let (file, secret) = (s.path.clone(), s.password.borrow().clone());
         let work = move |stop: &StopToken| {
@@ -544,13 +561,20 @@ impl App {
             sheet.close();
             match changes {
                 Ok(changes) => {
-                    app.ui.open(changes_sheet(&me, changes));
+                    app.ui.open(changes_sheet(&me, changes, picked.clone()));
                 }
                 Err(e) if e.code == Errc::Cancelled => {}
                 Err(e) => app.show_error(&e, ""),
             }
         };
+        self.stop_comparing();
         self.comparer.run(&*self.host(), work, done);
+        let still = when(&self.me, move |app: &Self| {
+            if app.comparing() {
+                takes_long();
+            }
+        });
+        self.ui.after(COMPARE_PATIENCE, self.compare_timer, still);
     }
     fn load_version(&self, version: Option<u32>, then: Then) {
         let session = self.session.borrow().clone();

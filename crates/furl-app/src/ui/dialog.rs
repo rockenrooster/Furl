@@ -54,6 +54,10 @@ impl Dialog {
             on_closed: Handler::default(),
         })
     }
+    pub fn set_message(&self, message: impl Into<String>) {
+        *self.message.borrow_mut() = message.into();
+        self.relayout();
+    }
     pub fn set_icon(&self, icon: Icon, color: Tok) {
         self.icon.set((icon, color));
     }

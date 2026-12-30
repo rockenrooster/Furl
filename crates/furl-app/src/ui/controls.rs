@@ -112,6 +112,10 @@ impl Button {
         button.texts.set(texts);
         button
     }
+    /// There is room for these as well, so that nothing moves when it says one of them.
+    pub fn may_say(&self, texts: [&'static str; 2]) {
+        self.texts.set(texts);
+    }
     pub fn on_click(&self, f: impl Fn() + 'static) {
         self.control.on_click.set(f);
     }

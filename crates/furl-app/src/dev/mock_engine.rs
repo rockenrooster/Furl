@@ -26,6 +26,7 @@
 //! links.*       has something in it that would get lost, so it cannot be changed whatever its kind
 //! *versions*    keeps 14 versions; the older ones have fewer files
 //! *lost*        with versions: there was a newer state, but nobody can read it
+//! *slow*        with versions: it takes two seconds to open one of them
 //! *quick*       jobs take 0.3 s instead of 4 s
 //! *clean*       jobs without conflicts and skipped files
 //! *again*       all of its files but one are there already, with the same contents
@@ -969,8 +970,14 @@ pub fn is_archive(path: &Path) -> bool {
     is_archive_name(&path.to_string_lossy())
         || (format_of(path) == Some(Format::SelfExtracting) && stem_of(path) != "program")
 }
-pub fn open(path: &Path, password: &str, version: Option<u32>, _: &StopToken) -> Result<Box<dyn Archive>> {
+pub fn open(path: &Path, password: &str, version: Option<u32>, stop: &StopToken) -> Result<Box<dyn Archive>> {
     let stem = stem_of(path);
+    for _ in (0..100).filter(|_| version.is_some() && says(path, "slow")) {
+        if stop.stopped() {
+            return cancelled();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     if !is_archive(path) {
         return failed(Errc::NotAnArchive, "No known signature at the start.", path, 0);
     }

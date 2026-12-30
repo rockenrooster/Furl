@@ -147,6 +147,12 @@ Root of {}
 Unfurl
 解压
 
+Unfurl all
+解压全部
+
+Unfurl {}
+解压 {} 项
+
 Add
 添加
 
@@ -1120,6 +1126,18 @@ Which files are different from the version before, or between two of them
 
 Changes in version {}
 版本 {} 中的更改
+
+Compared with version {} of {}.
+与版本 {0}（{1}）相比。
+
+Comparing these versions...
+正在比较这两个版本...
+
+All {}
+全部 {}
+
+Show
+显示
 
 Since version {} of {}: {}.
 与版本 {0}（{1}）相比：{2}。

@@ -1619,7 +1619,7 @@ impl<'a> Test<'a> {
             self.pause(0.2);
             let menu = self.everything();
             r.check(
-                explained(&rar, "Unfurl", "Extract to a folder  (Ctrl+E)")
+                explained(&rar, "Unfurl all", "Extract to a folder  (Ctrl+E)")
                     && explained(&menu, "Unfurl here", "Extract to the same folder as the archive"),
                 "and so are Unfurl and what is in its menu",
             );

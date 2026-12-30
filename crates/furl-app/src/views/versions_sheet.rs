@@ -269,8 +269,8 @@ impl Widget for VersionList {
     }
 }
 
-/// What to do with those that are selected is up to the buttons, so the list comes to them as well.
-pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) -> Rc<Dialog> {
+/// What to do with those that are selected is up to the buttons, so the list comes to them as well. `picked`: the numbers of those that are selected at first, or none for the one on screen.
+pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel, picked: &[u32]) -> Rc<Dialog> {
     let (info, name, app) = (model.info(), name_of(&session.path), &Rc::downgrade(app));
     let next = when(app, |app: &App| app.new_version());
     if info.versions.is_empty() {
@@ -292,7 +292,7 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) ->
     if !info.flaw.is_empty() {
         note += &format!(" {}", words::of_any(&info.flaw));
     }
-    let dialog = Dialog::new(t!("Versions of {}", name), note, 680.0);
+    let dialog = Dialog::new(t!("Versions of {}", name), note.clone(), 680.0);
     dialog.set_tag("versions-sheet");
     let list = dialog.set_body(VersionList::new(&info.versions, info.version));
     dialog.set_first_focus(&*list);
@@ -315,13 +315,34 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) ->
             }
         }),
     );
-    let (us, sheet) = (app.clone(), Rc::downgrade(&dialog));
-    let rows = me.clone();
-    let compare = dialog.add_staying_button(t!("Changes"), Look::Plain, move || {
-        if let (Some(app), Some((first, second))) = (us.upgrade(), rows.upgrade().and_then(|list| list.to_compare())) {
-            app.show_changes(first, second, sheet.clone());
+    let compare = dialog.add_staying_button(t!("Changes"), Look::Plain, || {});
+    compare.may_say([t!("Changes"), t!("Cancel")]);
+    // Large archives take a while. Then the line above the list says what is going on, and the button stops it.
+    let say = {
+        let (sheet, button) = (Rc::downgrade(&dialog), Rc::downgrade(&compare));
+        Rc::new(move |comparing: bool| {
+            if let (Some(sheet), Some(button)) = (sheet.upgrade(), button.upgrade()) {
+                sheet.set_message(if comparing { t!("Comparing these versions...") } else { &note[..] });
+                button.set_text(if comparing { t!("Cancel") } else { t!("Changes") });
+            }
+        })
+    };
+    let (us, rows, sheet, button) = (app.clone(), me.clone(), Rc::downgrade(&dialog), Rc::downgrade(&compare));
+    compare.on_click(move || {
+        let (Some(app), Some(list), Some(button)) = (us.upgrade(), rows.upgrade(), button.upgrade()) else { return };
+        if app.comparing() {
+            // a double click is no wish to stop
+            if button.text() == t!("Cancel") {
+                app.stop_comparing();
+                say(false);
+                list.notify();
+            }
+        } else if let Some((first, second)) = list.to_compare() {
+            let say = say.clone();
+            app.show_changes(first, second, list.chosen(), sheet.clone(), move || say(true));
         }
     });
+    dialog.on_closed.set(when(app, |app: &App| app.stop_comparing()));
     let extract = dialog.add_button(
         t!("Unfurl to..."),
         Look::Plain,
@@ -361,14 +382,14 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) ->
             }
         });
     }
-    let buttons = [&open, &compare, &extract, &delete].map(Rc::downgrade);
+    let (buttons, us) = ([&open, &compare, &extract, &delete].map(Rc::downgrade), app.clone());
     let changed = when(&me, move |list: &VersionList| {
         let [Some(open), Some(compare), Some(extract), Some(delete)] = [0, 1, 2, 3].map(|i| buttons[i].upgrade())
         else {
             return;
         };
         open.enable(list.wanted().is_some());
-        compare.enable(list.to_compare().is_some());
+        compare.enable(list.to_compare().is_some() || us.upgrade().is_some_and(|app| app.comparing()));
         extract.enable(list.wanted().is_some());
         delete.enable(list.can_delete());
         let all = list.chosen().len() == list.count();
@@ -379,9 +400,13 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) ->
         });
     });
     list.list.on_selection.set(changed);
+    let wanted: Vec<usize> = (0..list.count()).filter(|&row| picked.contains(&list.rows[row].number)).collect();
     let shown = list.rows.iter().position(|v| v.number == list.shown).unwrap_or(0);
-    list.select_only(shown);
-    list.set_focus_row(Some(shown), false);
+    let ends = [wanted.first(), wanted.last()].map(|row| row.copied().unwrap_or(shown));
+    list.select_only(ends[0]);
+    wanted.iter().for_each(|&row| list.picked.borrow_mut()[row] = true);
+    // Shift goes on from there, as if they had just been selected
+    ends.iter().for_each(|&row| list.set_focus_row(Some(row), false));
     list.notify();
     dialog
 }
