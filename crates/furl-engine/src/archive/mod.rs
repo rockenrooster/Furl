@@ -80,11 +80,21 @@ fn not_proven(path: &Path) -> Fault {
 
 /// Reads the list of what is in an archive of any kind.
 pub fn open(path: &Path, password: &str, stop: &StopToken) -> Result<Box<dyn Archive>> {
+    open_any(path, password, stop, other::open)
+}
+/// The same without a password, too, if the archive only encrypts its files and not their names. Then everything can be seen, but not read: `ArchiveInfo::locked`.
+pub fn look_into(path: &Path, password: &str, stop: &StopToken) -> Result<Box<dyn Archive>> {
+    open_any(path, password, stop, other::look_into)
+}
+fn open_any(
+    path: &Path, password: &str, stop: &StopToken,
+    other: fn(&Path, &str, &StopToken) -> Res<contents::Contents<other::Other>>,
+) -> Result<Box<dyn Archive>> {
     open_with(path, stop, || match read::open(path, password, None, Some(&VERSIONS), stop) {
-        Err(Fault::Error(e)) if e.code == Errc::NotAnArchive => Ok(Box::new(other::open(path, password, stop)?)),
+        Err(Fault::Error(e)) if e.code == Errc::NotAnArchive => Ok(Box::new(other(path, password, stop)?)),
         // The disk cannot read how it begins, and many other kinds do not need that. But one of Furl's own must not pass for what happens to lie at its end.
         Err(Fault::Error(e)) if io::is_about_refused(&e) && format_of(path) != Some(Format::Furl) => {
-            match other::open(path, password, stop) {
+            match other(path, password, stop) {
                 Err(Fault::Error(x)) if !matches!(x.code, Errc::PasswordRequired | Errc::WrongPassword) => {
                     Err(Fault::Error(e))
                 }

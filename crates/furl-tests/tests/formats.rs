@@ -551,6 +551,29 @@ fn entries_that_mean_something_else_without_others() {
     let bytes = tar(&[of_all(), entry("b", "2"), holes, hard(""), entry("c", "3")]);
     update(&bytes, "a", &[("b", b"2"), ("hard", b"2"), ("c", b"3")], "a link without contents");
 }
+/// What can be seen of an archive without its password: everything but the contents, if the `names` are not encrypted as well.
+fn look_without(s: &Scratch, path: &Path, password: &str, want: &Files, names: bool, what: &str) {
+    let what = &format!("{what}: a look inside");
+    let a = look_into(path, "", &never());
+    if !names {
+        fails(a, Errc::PasswordRequired, what);
+        return;
+    }
+    let (a, open) = (good(a, what), good(look_into(path, password, &never()), what));
+    assert_eq!((a.info().locked, a.info().encrypted), (true, true), "{what}");
+    assert_eq!((open.info().locked, open.info().encrypted), (false, true), "{what}");
+    let list =
+        |a: &dyn Archive| -> Vec<(String, u64)> { a.entries().iter().map(|e| (e.path.clone(), e.size)).collect() };
+    assert_eq!(list(&*a), list(&*open), "{what}: every file has the same place in the list");
+    let files = a.entries().iter().filter(|e| !e.is_folder());
+    let sizes: std::collections::BTreeMap<_, _> = files.map(|e| (e.path.clone(), e.size as usize)).collect();
+    assert_eq!(sizes, want.iter().map(|(name, data)| (name.clone(), data.len())).collect(), "{what}");
+    let to = s.fresh();
+    fails(a.extract_all(&to), Errc::PasswordRequired, what);
+    fails(a.check(), Errc::PasswordRequired, what);
+    fails(a.whole(0), Errc::PasswordRequired, what);
+    assert!(files_in(&to).is_empty(), "{what}: something came out");
+}
 
 #[test]
 fn passwords() {
@@ -572,6 +595,7 @@ fn passwords() {
                 let what = format!("{name}, {level:?}, \"{password}\"");
                 good(pack(&archive, &folder, &options), &what);
                 fails(open_with(&archive, ""), Errc::PasswordRequired, &format!("{what}: without the password"));
+                look_without(&s, &archive, password, &want, format == Format::Zip, &what);
                 fails(open_with(&archive, "wrong"), Errc::WrongPassword, &format!("{what}: with a wrong password"));
                 let a = expect(&s, &archive, Expected { password, ..of(&want, format) }, &what);
                 assert!(a.info().encrypted, "{what}: it does not say that it is encrypted");
@@ -1004,7 +1028,10 @@ fn damaged_7z_files_with_a_password() {
     save(&path, &sound);
     let a = good(open_with(&path, "secret"), "as it is");
     assert_eq!((a.entries().len(), files_of(&*a)), (4, vec![true; 4]));
+    let to = s.fresh();
+    good(a.extract_all(&to), "as it is");
     drop(a);
+    look_without(&s, &path, "secret", &files_in(&to), true, "7z with names that can be read");
     // the first block has 176 bytes, the second one 208
     for (at, left) in [
         (32 + 3, [false, false, true, true]),

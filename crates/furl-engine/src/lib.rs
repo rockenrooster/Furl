@@ -23,7 +23,7 @@ pub use archive::io::{key_of, pattern_for, shown_path, wildcard_match as matches
 pub use archive::other::can_make;
 pub use archive::same::Same;
 pub use archive::versions::snapshot;
-pub use archive::{open, open_version};
+pub use archive::{look_into, open, open_version};
 pub use base::system::{load_nothing_from_current_folder, run_in_background, stay_awake};
 pub use card::{Program as ProgramWithCard, allow as allow_card};
 pub use image::{disk_of, image};

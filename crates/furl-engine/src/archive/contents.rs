@@ -227,16 +227,18 @@ impl<K: Kind> Archive for Contents<K> {
         stop: &StopToken,
     ) -> Result<Stats> {
         let status = Status::new(Phase::Extracting, stop);
-        let work = || attempt(|| self.extract_files(which, destination, options, &status, stop));
+        let work =
+            || attempt(|| self.is_open().and_then(|()| self.extract_files(which, destination, options, &status, stop)));
         reporting(&status, progress, work).map_err(|e| e.into_error(&self.list.path))
     }
     fn test_with_threads(&self, threads: u32, progress: Option<ProgressFn<'_>>, stop: &StopToken) -> Result<Stats> {
         let status = Status::new(Phase::Testing, stop);
-        let work = || attempt(|| self.test_files(threads, &status, stop));
+        let work = || attempt(|| self.is_open().and_then(|()| self.test_files(threads, &status, stop)));
         reporting(&status, progress, work).map_err(|e| e.into_error(&self.list.path))
     }
     fn read(&self, entry: u32, limit: u64) -> Result<Vec<u8>> {
-        attempt(|| self.read_file(entry, limit)).map_err(|e| e.into_error(&self.list.path))
+        let work = || self.is_open().and_then(|()| self.read_file(entry, limit));
+        attempt(work).map_err(|e| e.into_error(&self.list.path))
     }
     fn same(&self, files: &[&Entry], stop: &StopToken) -> Result<Same> {
         let files = files.iter().map(|x| Content { size: x.size, checksum: x.checksum, start: x.start });
@@ -245,6 +247,11 @@ impl<K: Kind> Archive for Contents<K> {
 }
 
 impl<K: Kind> Contents<K> {
+    /// Nobody can read anything before somebody gives the password.
+    fn is_open(&self) -> Res {
+        let missing = || Error::new(Errc::PasswordRequired, "", &self.list.path);
+        if self.list.info.locked { Err(missing().into()) } else { Ok(()) }
+    }
     /// A folder brings everything below it.
     fn choose(&self, which: &[u32]) -> Res<Vec<u32>> {
         let entries = &self.list.entries;

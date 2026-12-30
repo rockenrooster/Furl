@@ -776,6 +776,8 @@ pub struct ArchiveInfo {
     pub program: String,
     pub level: Level,
     pub encrypted: bool,
+    /// Only what `look_into()` opens: there is no password yet, so everything can be seen and nothing can be read.
+    pub locked: bool,
     /// FILETIME, UTC
     pub created: u64,
     pub comment: String,
@@ -805,6 +807,7 @@ impl Default for ArchiveInfo {
             program: String::new(),
             level: Level::Balanced,
             encrypted: false,
+            locked: false,
             created: 0,
             comment: String::new(),
             methods: Vec::new(),

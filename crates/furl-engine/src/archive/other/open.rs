@@ -88,6 +88,11 @@ fn other<K>(c: Contents<K>, which: fn(K) -> Other) -> Contents<Other> {
 }
 
 pub fn open(path: &Path, password: &str, stop: &StopToken) -> Res<Contents<Other>> {
+    let a = look_into(path, password, stop)?;
+    if a.list.info.locked { Err(Error::new(Errc::PasswordRequired, "", path).into()) } else { Ok(a) }
+}
+/// The same without a password, too, if the archive only encrypts its files and not their names. See `ArchiveInfo::locked`.
+pub fn look_into(path: &Path, password: &str, stop: &StopToken) -> Res<Contents<Other>> {
     open_what_is_there(path, password, stop).map_err(|fault| match fault {
         // without one of its parts an archive looks damaged, which it is not
         Fault::Error(e) if matches!(e.code, Errc::Corrupt | Errc::NotAnArchive) => match volumes::missing(path) {

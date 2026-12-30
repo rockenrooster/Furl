@@ -765,9 +765,15 @@ fn extract(o: &Options) -> Code {
 }
 
 fn list(o: &Options) -> Code {
-    let a = match o.open() {
-        Ok(a) => a,
-        Err(e) => return fail(e),
+    // nobody needs a password for that, unless the names are encrypted as well
+    let look = || look_into(o.archive(), &o.create.password, stop());
+    let a = match o.version.is_none().then(look) {
+        Some(Ok(a)) => a,
+        Some(Err(e)) if e.code != Errc::PasswordRequired => return fail(e),
+        _ => match o.open() {
+            Ok(a) => a,
+            Err(e) => return fail(e),
+        },
     };
     let mut out = format!("{:16}  {:>14}  {:>14}  Name\n", "Modified", "Size", "Packed");
     for e in a.entries() {
@@ -784,6 +790,9 @@ fn list(o: &Options) -> Code {
     let (before, after) = (bytes(i.bytes_unpacked), bytes(i.bytes_packed));
     let gain = gain(i.bytes_unpacked, i.bytes_packed);
     say!("{out}{} files, {} folders, {before} -> {after} ({gain})", i.files, i.folders);
+    if i.locked {
+        say!("The files are protected with a password.");
+    }
     tell_damage(i)
 }
 

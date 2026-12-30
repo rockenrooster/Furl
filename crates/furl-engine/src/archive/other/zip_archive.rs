@@ -32,7 +32,6 @@ pub struct ZipArchive {
 pub fn open(
     path: &Path, file: Volumes, directory: ZipDirectory, password: &str, known: &Arc<Known>, stop: &StopToken,
 ) -> Res<Contents<ZipArchive>> {
-    let error = |code| Fault::from(Error::new(code, "", path));
     let mut info = ArchiveInfo {
         format: Format::Zip,
         format_name: "ZIP".into(),
@@ -63,9 +62,7 @@ pub fn open(
         m.bytes_packed += e.packed;
     }
     info.methods = shares.into_iter().filter(|m| m.bytes_in != 0).collect();
-    if info.encrypted && password.is_empty() {
-        return Err(error(Errc::PasswordRequired));
-    }
+    info.locked = info.encrypted && password.is_empty();
     catalog.finish();
     let entry_of = catalog.entries();
     let mut list = Listing::new(path.to_path_buf(), core::mem::take(&mut catalog.items), info)?;
@@ -74,7 +71,7 @@ pub fn open(
     }
     let (path, password, known) = (path.to_path_buf(), password.into(), known.clone());
     let kind = ZipArchive { catalog, path, password, known, file, directory, facts, entry_of };
-    if list.info.encrypted {
+    if list.info.encrypted && !list.info.locked {
         kind.check_password(stop)?;
     }
     Ok(Contents { list, kind })

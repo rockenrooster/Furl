@@ -179,6 +179,9 @@ Replacing something in the archive asks first, whatever the case of the letters 
 has been read again (for 7z and TAR that takes as long as reading all of it) the old contents stay, the buttons are off
 and the thin busy line runs under the table header.
 
+A ZIP, 7z or RAR archive with a password often encrypts only its files and not their names. Then the page opens right away, and its facts end with "protected". Furl asks for the password when something needs what is in the files: `Unfurl`,
+`Test`, `Add`, `Delete`, opening a file or dragging it out. With the right one that goes on by itself (dragging has to begin once more), and after Cancel everything is as it was.
+
 Some archives can only be read. `Add` and `Delete` are off then, in the toolbar and in the menus, and their tooltip says
 why: "RAR 5 archives are read-only", or "This TAR.GZ archive is read-only" when it is only this one. A short message
 says the same when the Delete key is pressed or files are held over the window, which does not accept them.

@@ -1221,8 +1221,12 @@ fn formats(r: &Report) {
     let protected = s.app.working() && s.app.last_work.borrow().options.password == "Slack water";
     r.check(protected && finished(&s).starts_with("Furled in"), "a ZIP archive gets its password");
     s.click("open");
+    s.wait_for(|| s.app.model().is_some());
+    let locked = s.app.model().is_some_and(|m| m.info().locked);
+    r.check(locked && !s.app.ui.modal(), "and shows what is in it without asking");
+    s.app.test_archive();
     s.wait_for(|| s.app.ui.modal());
-    r.check(s.find("password").is_some(), "and asks for it");
+    r.check(s.find("password").is_some(), "but not what is in the files");
     s.key(key::ESCAPE);
 
     // What Windows 10 cannot make
@@ -2260,12 +2264,32 @@ fn other_archives(r: &Report) {
     );
     s.key(key::ESCAPE);
     s.app.open_archive(Path::new("D:\\Backups\\locked.zip"));
-    s.wait_for(|| s.app.ui.modal());
-    s.type_in("furl");
-    s.key(key::ENTER);
     s.wait_for(|| session_path(&s).ends_with("locked.zip") && s.app.model().is_some());
     s.advance(0.3);
-    r.check(facts().ends_with(", protected"), "a ZIP archive with a password opens with it");
+    let is_locked = || s.app.model().is_some_and(|m| m.info().locked);
+    r.check(
+        !s.app.ui.modal() && is_locked() && facts().ends_with(", protected"),
+        "a ZIP archive with a password shows what is in it without asking",
+    );
+    s.app.test_archive();
+    s.wait_for(|| s.app.ui.modal());
+    s.key(key::ESCAPE);
+    s.advance(0.3);
+    r.check(!s.app.working() && is_locked(), "whoever does not know the password can still look around");
+    s.app.test_archive();
+    s.wait_for(|| s.app.ui.modal());
+    s.type_in("wrong");
+    s.key(key::ENTER);
+    s.advance(0.3);
+    s.wait_for(|| s.app.ui.modal());
+    r.check(!s.app.working() && is_locked(), "a wrong password is asked for again");
+    s.type_in("furl");
+    s.key(key::ENTER);
+    s.wait_for(|| s.app.working());
+    r.check(!is_locked(), "and after the right one, the test goes on by itself");
+    s.wait_for(|| !s.app.working());
+    s.app.open_archive(Path::new("D:\\Backups\\locked.zip"));
+    s.wait_for(|| s.app.model().is_some());
 
     for path in ["D:\\x\\a.txt", "D:\\x\\b.zip"] {
         s.app.show_home();

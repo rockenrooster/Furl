@@ -142,6 +142,8 @@ Furl chooses the archive format from the file extension. For example, `photos.zi
 | RAR, ISO, CAB, LZH, WIM, DEB, RPM, MSI, DMG, VHD and others | Yes | No | Open encrypted archives where supported |
 | Individual gzip, bzip2, xz, zstd and lz4 files | Yes | No | No |
 
+If an archive with a password only encrypts the files and not their names, as ZIP files do, Furl shows what's inside right away. It asks for the password when you extract, open or test something. `furl l` lists such archives without a password as well.
+
 For formats such as TAR and ISO that lack checksums for file contents, **Test** can tell you whether Furl could read the files. It can't verify that every file is intact.
 
 Furl reads ordinary ZIP files directly. On Windows, it uses system libraries and the bundled [7-Zip](https://www.7-zip.org) library for other formats. Keep `7z.dll` in the same folder as Furl. Furl can also open 7z archives compressed with Zstandard.

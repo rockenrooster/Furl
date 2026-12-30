@@ -1232,9 +1232,6 @@ impl SevenZip {
         // headers, encrypted ones, no beginning, no end, data, checksum
         const DAMAGE: u64 = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 5 | 1 << 9 | 1 << 10;
         let is_damaged = of_archive(FLAWS).number().unwrap_or(0) & DAMAGE != 0;
-        if password.is_empty() && items.iter().any(|x| x.encrypted) {
-            return Err(error(Errc::PasswordRequired).into());
-        }
         opened.items = items;
         opened.comment = comment;
         opened.is_damaged = is_damaged;

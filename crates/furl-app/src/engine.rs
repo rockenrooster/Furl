@@ -2,7 +2,7 @@
 //! extractor only knows Furl's own kind, and only how to read it.
 #[cfg(feature = "mock")]
 pub use crate::dev::mock_engine::{
-    can_make, create, forget, is_archive, keeps_versions, open, settings_of, snapshot, update,
+    can_make, create, forget, is_archive, keeps_versions, look_into, open, settings_of, snapshot, update,
 };
 #[cfg(all(feature = "extractor", not(feature = "mock")))]
 pub use furl_engine::{archive::program::settings_of, is_archive};
@@ -12,7 +12,7 @@ pub use furl_engine::{
     can_make, create, forget, is_archive, snapshot, update,
 };
 #[cfg(all(feature = "extractor", not(feature = "mock")))]
-pub use nothing::{can_make, create, forget, keeps_versions, open, snapshot, update};
+pub use nothing::{can_make, create, forget, keeps_versions, open, open as look_into, snapshot, update};
 
 /// `version`: one of those that it keeps, if not the latest one.
 #[cfg(not(any(feature = "mock", feature = "extractor")))]
@@ -23,6 +23,13 @@ pub fn open(
         None => furl_engine::open(path, password, stop),
         Some(number) => furl_engine::open_version(path, password, number, stop),
     }
+}
+/// The same without a password, too, if the names in the archive can be read.
+#[cfg(not(any(feature = "mock", feature = "extractor")))]
+pub fn look_into(
+    path: &std::path::Path, password: &str, _version: Option<u32>, stop: &furl_engine::StopToken,
+) -> furl_engine::Result<Box<dyn furl_engine::Archive>> {
+    furl_engine::look_into(path, password, stop)
 }
 
 #[cfg(all(feature = "extractor", not(feature = "mock")))]

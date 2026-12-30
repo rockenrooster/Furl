@@ -971,6 +971,17 @@ pub fn is_archive(path: &Path) -> bool {
         || (format_of(path) == Some(Format::SelfExtracting) && stem_of(path) != "program")
 }
 pub fn open(path: &Path, password: &str, version: Option<u32>, stop: &StopToken) -> Result<Box<dyn Archive>> {
+    open_as(path, password, version, stop, false)
+}
+/// The same without a password, too, if the names in the archive can be read. Furl's own archives encrypt these as well.
+pub fn look_into(path: &Path, password: &str, version: Option<u32>, stop: &StopToken) -> Result<Box<dyn Archive>> {
+    let nature = nature_of(path);
+    let locked = password.is_empty() && !nature.password.is_empty() && nature.format != Format::Furl;
+    open_as(path, if locked { &nature.password } else { password }, version, stop, locked)
+}
+fn open_as(
+    path: &Path, password: &str, version: Option<u32>, stop: &StopToken, locked: bool,
+) -> Result<Box<dyn Archive>> {
     let stem = stem_of(path);
     for _ in (0..100).filter(|_| version.is_some() && says(path, "slow")) {
         if stop.stopped() {
@@ -1009,7 +1020,9 @@ pub fn open(path: &Path, password: &str, version: Option<u32>, stop: &StopToken)
     let (versions, encrypted) = (versions_of(path), !nature.password.is_empty());
     let Some(last) = versions.last() else {
         apply_edits(path, &mut entries);
-        return Ok(Box::new(MockArchive::new(path, entries, nature.format, encrypted)));
+        let mut archive = MockArchive::new(path, entries, nature.format, encrypted);
+        archive.info.locked = locked;
+        return Ok(Box::new(archive));
     };
     let shown = version.unwrap_or(last.number);
     let Some(v) = versions.iter().find(|v| v.number == shown) else {
