@@ -82,6 +82,7 @@ We build everything for x86-64 twice: once for CPUs with AVX2 and BMI2, and once
 - **The programs check the CPU before any other code runs** (`base/processor.rs`, `look_at_processor` in `base/system`). Without AVX2, `furl.exe` and `FurlApp.exe` load `FurlNoAVX2.dll` into their own process and call its only function. On Linux, `furl`
   replaces itself with `furl-no-avx2`. That file has to be in the same folder and from the same version. The check only uses instructions that every x64 CPU has, so nothing may run before it: no constructors, no `static` that needs a function.
 - Ask the CPU what it can do, never Windows, because older versions don't know: up to 1.6.1, Furl didn't start on Windows 10 1809 to 1909.
+- **`Furl.sfx` and `FurlMenu.dll` have no other files to fall back on,** so we only ship the second build of them.
 - **A single newer instruction crashes the program on such a CPU, and we wouldn't notice.** Kernels can't use one by accident, because `base/simd/own/sse.rs` lists every intrinsic they may use and anything else doesn't compile. If you use `core::arch` directly, or add a
   library that does, check the CPU first (see `sha256.rs`) and add it to `tools/no_avx2.py`, which checks every instruction in the finished programs.
 - Icons, manifest, command line and `current_exe()` come from the program that was started, even when the library does the work. `main()` of the app and the command line tool is in `lib.rs`, so both builds share it.

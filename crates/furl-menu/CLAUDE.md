@@ -23,6 +23,7 @@ off in the settings is gone here as well. The test `the_menu_of_windows_11_has_t
 - **The app is started by Explorer, not from here** (`explorer.rs`). What this process starts itself belongs to the package. Windows then may keep its files below AppData in another folder that nobody else sees, which for a program that unpacks files
   would be a disaster. The manifest forbids that, for the case that Explorer cannot be asked.
 - **Nothing may panic through COM:** `guarded` around everything that does more than return a number.
+- **It runs inside Windows processes, on every CPU that Windows 11 supports.** So it's built without AVX2 (`.cargo/no-avx2.toml`), and `build.ps1` checks that.
 - **The library stays loaded** after a right click, for five seconds, on 22000 for minutes. So the installer gives it another name before it copies a new one, and the app ends the process that has it before the package goes: Windows
   itself would wait for 40 seconds.
 - **Whoever changes the manifest** raises its version, there and in `package.rs`.

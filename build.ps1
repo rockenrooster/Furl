@@ -26,14 +26,14 @@ $version = $matches[1]
 # nobody's business.
 $hide = "target.x86_64-pc-windows-msvc.rustflags=['--remap-path-prefix=$HOME=~', '--remap-path-prefix=$root=.']"
 # FurlNoAVX2.dll is both of them once more, for processors without AVX2: see crates\furl-no-avx2. Furl.sfx, which self-extracting archives begin with, is the app with next to nothing in it: see
-# crates\furl-app\src\extractor.rs. Like FurlMenu.dll for the right-click menu of Windows 11 it has to be small.
+# crates\furl-app\src\extractor.rs. Like FurlMenu.dll for the right-click menu of Windows 11 it has to be small, and to work on every processor, as nothing lies beside it.
 # All of them are made at the same time, in folders of their own. The linker writes down where every function has come to lie (NAME.map).
 $noAvx2 = '.cargo\no-avx2.toml'
 $map = "target.x86_64-pc-windows-msvc.rustflags=['-C', 'link-arg=/MAP']"
 $builds = @(
     , @('build', '--release', '--locked', '--config', $hide, '--config', $map, '-p', 'furl-app', '-p', 'furl-cli')
     , @('build', '--release', '--locked', '--config', $hide, '--config', $noAvx2, '-p', 'furl-no-avx2', '--target-dir', 'target\no-avx2')
-    , @('build', '--profile', 'small', '--locked', '--config', $hide, '-p', 'furl-app', '--features', 'furl-app/extractor', '-p', 'furl-menu', '--target-dir', 'target\extractor')
+    , @('build', '--profile', 'small', '--locked', '--config', $hide, '--config', $noAvx2, '-p', 'furl-app', '--features', 'furl-app/extractor', '-p', 'furl-menu', '--target-dir', 'target\extractor')
 )
 $codes = $builds | ForEach-Object -Parallel {
     Set-Location $using:root
@@ -61,7 +61,7 @@ foreach ($program in $programs + $library) {
 # A single instruction that a processor without AVX2 lacks would end Furl there, and nobody here would notice.
 $python = Get-Command python -ErrorAction SilentlyContinue
 if ($python) {
-    Run $python.Source "$root\tools\no_avx2.py" check "$root\target\no-avx2\release\deps\FurlNoAVX2.dll"
+    Run $python.Source "$root\tools\no_avx2.py" check "$root\target\no-avx2\release\deps\FurlNoAVX2.dll" "$root\target\extractor\small\deps\FurlApp.exe" "$root\target\extractor\small\deps\FurlMenu.dll"
     Run $python.Source "$root\tools\no_avx2.py" begins "$root\target\release\deps\furl.exe" "$root\target\release\deps\FurlApp.exe"
 } else {
     Write-Warning 'Python is not there, so nobody has looked for instructions that processors without AVX2 lack.'

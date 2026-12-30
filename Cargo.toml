@@ -42,14 +42,14 @@ panic = "unwind"
 strip = true
 debug = false
 
-# `Furl.sfx`, see furl-app's feature `extractor`: size counts, because every self-extracting archive has it inside. The engine unpacks
-# up to 6 % slower that way.
+# `Furl.sfx`, see furl-app's feature `extractor`: size counts, because every self-extracting archive has it inside. It is built for processors without AVX2, and there the engine at "s" takes up to
+# half as much time again, for 200 KB less.
 [profile.small]
 inherits = "release"
 opt-level = "z"
 
 [profile.small.package.furl-engine]
-opt-level = "s"
+opt-level = 2
 
 # The same without the long wait for the linker, for tests and measurements.
 [profile.quick]

@@ -79,6 +79,6 @@ takes the settings of whoever uses this PC.
 - What one does on somebody's PC is decided by whoever starts it, never by the archive: it can suggest to open a file, and that is all.
 - `Furl.sfx` is started among downloads, so it must not take libraries from its own folder (`resources.rs` and the first line of `main()`). A new dependency on a library of
   Windows other than kernel32, user32 and the like goes into the list there.
-- It is built with the feature `extractor` and the profile `small`. There `EXTRACTOR` is true, a constant, and cuts off every way to the rest of the app where it branches, so
+- It is built with the feature `extractor` and the profile `small`, without AVX2 (`.cargo/no-avx2.toml`), because it has no other files to fall back on. There `EXTRACTOR` is true, a constant, and cuts off every way to the rest of the app where it branches, so
   that the compiler leaves it out. `extractor.rs` starts it, `views/unfurl_view.rs` is its page. The app has that page as well (`App::unpack_itself`), for tests and pictures.
-- Anything new in the app that the extractor can reach makes every such archive larger: look at the size of `Furl.sfx` (2.1 MB; 1.9 before the decoders of version 5 of the format).
+- Anything new in the app that the extractor can reach makes every such archive larger: look at the size of `Furl.sfx` (2.6 MB; 2.2 while it needed AVX2, 1.9 before the decoders of version 5 of the format).
