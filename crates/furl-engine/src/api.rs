@@ -345,7 +345,7 @@ pub fn find_format(format: Format) -> Option<&'static FormatInfo> {
 
 /// Extensions of all archives that can be opened, in lower case, Furl's own first. Two at once come before the
 /// single ones they end with.
-pub static ARCHIVE_EXTENSIONS: [(&str, Format); 43] = {
+pub static ARCHIVE_EXTENSIONS: [(&str, Format); 44] = {
     use Format::*;
     [
         (".furl", Furl),
@@ -387,6 +387,7 @@ pub static ARCHIVE_EXTENSIONS: [(&str, Format); 43] = {
         (".zipx", Other),
         (".wim", Other),
         (".arj", Other),
+        (".zpaq", Other),
         (".7z.001", Other),
         (".zip.001", Other),
         (".nupkg", Zip),

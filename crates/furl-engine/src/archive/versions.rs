@@ -813,7 +813,7 @@ impl Work<'_> {
     /// The archive, if it is there, and which file that is. From here on nobody else can add a version.
     fn open(&self) -> Res<(Option<Container>, Original)> {
         let target = self.target;
-        let only_own = "Only .furl archives support version history.";
+        let only_own = "Furl can only save versions in .furl archives.";
         let file = match File::open_to_change(target, false) {
             Ok(file) => file,
             Err(e) if e.code == Errc::NotFound && !matches!(self.what, What::Changes(_)) => {

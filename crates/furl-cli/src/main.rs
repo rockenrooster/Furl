@@ -644,7 +644,12 @@ fn versions(o: &Options) -> Code {
     };
     let i = a.info();
     if i.versions.is_empty() && i.flaw.is_empty() {
-        complain!("furl: this archive has no versions yet. Use furl s to save one");
+        let hint = if i.format == Format::Furl {
+            "has no versions yet. Use furl s to save one"
+        } else {
+            "doesn't keep versions"
+        };
+        complain!("furl: this archive {hint}");
         return 1;
     }
     if o.names.len() > 1 {

@@ -139,6 +139,7 @@ Furl chooses the archive format from the file extension. For example, `photos.zi
 | 7z | Yes | Yes | Yes, including file names |
 | TAR, TAR.GZ, TAR.BZ2, TAR.XZ | Yes | Yes | No |
 | TAR.ZST | Yes | Windows 11 and Linux | No |
+| ZPAQ | Yes, including all versions | No | Open encrypted archives, including file names |
 | RAR, ISO, CAB, LZH, WIM, DEB, RPM, MSI, DMG, VHD and others | Yes | No | Open encrypted archives where supported |
 | Individual gzip, bzip2, xz, zstd and lz4 files | Yes | No | No |
 
@@ -146,7 +147,9 @@ If an archive with a password only encrypts the files and not their names, as ZI
 
 For formats such as TAR and ISO that lack checksums for file contents, **Test** can tell you whether Furl could read the files. It can't verify that every file is intact.
 
-Furl reads ordinary ZIP files directly. On Windows, it uses system libraries and the bundled [7-Zip](https://www.7-zip.org) library for other formats. Keep `7z.dll` in the same folder as Furl. Furl can also open 7z archives compressed with Zstandard.
+**ZPAQ archives can store versions too.** Browse, compare and extract them the same way as [versions in a `.furl` archive](#version-history). If a ZPAQ archive consists of several files, such as `backup_0001.zpaq` and `backup_0002.zpaq`, keep them in the same folder and open any one of them. Archives made with zpaqfranz work as well, except those encrypted with its `-franzen` option. JPEG files packed with its `-jpg` option come out right, but extracting them takes more than a minute per megabyte.
+
+Furl reads ordinary ZIP files and ZPAQ archives directly. On Windows, it uses system libraries and the bundled [7-Zip](https://www.7-zip.org) library for other formats. Keep `7z.dll` in the same folder as Furl. Furl can also open 7z archives compressed with Zstandard.
 
 ## Links
 

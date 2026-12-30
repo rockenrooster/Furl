@@ -1486,6 +1486,41 @@ fn a_copy_beside_a_locked_file() {
     assert_eq!(files_in(&s.join("out")), furl_tests::files([("src/first", &bytes), ("src/second", &bytes)]));
 }
 
+/// Archives of zpaq have versions as well, and all that only looks at them works.
+#[test]
+fn versions_of_zpaq() {
+    let s = Scratch::new("cli-zpaq");
+    std::fs::copy("../furl-tests/tests/others/versions.zpaq", s.join("a.zpaq")).unwrap();
+    let run = |args: &[&str]| furl(s.path(), args);
+    let (code, out, _) = run(&["v", "a.zpaq"]);
+    let rows: Vec<Vec<&str>> = out.lines().map(|l| l.split_whitespace().collect()).collect();
+    assert!(code == 0 && rows.len() == 4 && rows[0][0] == "Version" && rows[3][0] == "3", "{out}");
+    let (code, out, _) = run(&["v", "a.zpaq", "2"]);
+    assert!(code == 0 && out.starts_with("From version 1 to version 2: ") && out.contains("Moved"), "{out}");
+    let (code, out, _) = run(&["i", "a.zpaq"]);
+    assert!(code == 0 && out.contains("Format     ZPAQ") && out.contains("Versions   3, this is number 3"), "{out}");
+    for version in ["1", "3"] {
+        let to = format!("version {version}");
+        let (code, _, err) = run(&["x", "a.zpaq", "-v", version, "-o", &to]);
+        assert!(code == 0 && err.is_empty(), "{err}");
+        assert_eq!(s.join(&to).join("f/moved/b.bin").exists(), version == "3");
+    }
+    let (code, _, err) = run(&["x", "a.zpaq", "-v", "4"]);
+    assert!(code == 1 && err.contains("There is no version 4"), "{err}");
+    for (args, text) in [
+        (["f", "a.zpaq", "1"], "Furl can only delete versions from .furl archives."),
+        (["s", "a.zpaq", "version 1"], "Furl can only save versions in .furl archives."),
+        (["d", "a.zpaq", "f/a.txt"], "read-only"),
+    ] {
+        let (code, _, err) = run(&args);
+        assert!(code == 1 && err.contains(text), "{args:?}: {err}");
+    }
+    // most other kinds have none, and never will
+    save(s.join("b.zip"), zip(&[member("a", "1")]));
+    let (code, _, err) = run(&["v", "b.zip"]);
+    assert!(code == 1 && err.contains("doesn't keep versions"), "{err}");
+}
+
 /// Names from an old version say nothing about the latest one, which is what deleting changes.
 #[test]
 fn versions_can_only_be_read() {

@@ -14,6 +14,9 @@ use furl_tests::packers::{Packer, Wrap};
 use furl_tests::system::{add_peculiar_files, make_sparse, odd_names, set_attributes, write_at};
 use furl_tests::*;
 
+#[path = "formats/zpaq.rs"]
+mod zpaq_files;
+
 // ---- looking at them
 
 /// Opens an archive, compares what it lists, reads single files, extracts everything, tests it.
@@ -845,7 +848,10 @@ fn hostile_names() {
     save(s.join("a.zip"), zip(&names.iter().map(|(name, data)| member(name, data)).collect::<Vec<_>>()));
     save(s.join("a.tar"), &in_tar);
     save(s.join("a.tar.gz"), gzip(&in_tar));
-    for name in ["a.zip", "a.tar", "a.tar.gz"] {
+    let all: Vec<(&str, &[u8])> = names.iter().map(|(name, data)| (*name, data.as_bytes())).collect();
+    save(s.join("a.zpaq"), zpaq::one_version(&all));
+    save(s.join("older.zpaq"), zpaq::one_by_one(&all));
+    for name in ["a.zip", "a.tar", "a.tar.gz", "a.zpaq", "older.zpaq"] {
         let a = good(open_with(s.join(name), ""), name);
         for e in a.entries() {
             let fine = !e.path.is_empty()
@@ -1985,6 +1991,9 @@ fn archives_on_a_disk_with_bad_sectors() {
     all.push(("a.tar.lz4".into(), "", lz4(&tar(&members), Lz4 { flags: 0x3c, blocks: 4 }), want.clone()));
     all.push(("a.rar".into(), "", rar(&list), want.clone()));
     all.push(("a.txt.gz".into(), "", gzip(&text), one("a.txt", &text)));
+    all.push(("a.zpaq".into(), "", zpaq::one_version(&list), want.clone()));
+    all.push(("a.zpaq".into(), "secret", zpaq::encrypted(&zpaq::one_version(&list), "secret"), want.clone()));
+    all.push(("older.zpaq".into(), "", zpaq::one_by_one(&list), want.clone()));
     if with_library() {
         all.push(("a.iso".into(), "", iso(&list), want.clone()));
         all.push(("a.cpio".into(), "", cpio(&list), want.clone()));
@@ -2563,12 +2572,14 @@ fn devices() {
     }
 }
 
+/// How a block of ZPAQ begins, up to where it says how long its head is.
+const SIGNATURE_OF_ZPAQ: &[u8] = b"7kSt\xa0\x31\x83\xd3\x8c\xb2\x28\xb0\xd3zPQ\x02\x01";
 /// Files that are no archives at all, or only look like some.
 #[test]
 fn strangers() {
     let s = Scratch::new("strangers");
     let mut content = Content::new("strangers");
-    let cases: [(&str, Vec<u8>); 14] = [
+    let cases: [(&str, Vec<u8>); 15] = [
         ("empty.zip", b"".into()),
         ("text.zip", b"This is not an archive.".into()),
         ("random.7z", content.make(Kind::Random, 5000)),
@@ -2583,6 +2594,7 @@ fn strangers() {
         ("head.gz", b"\x1f\x8b\x08".into()),
         ("head.xz", b"\xfd7zXZ\0\0\x04".into()),
         ("head.zst", b"\x28\xb5\x2f\xfd".into()),
+        ("head.zpaq", SIGNATURE_OF_ZPAQ.into()),
         ("picture.iso", content.make(Kind::Dense, 60_000)),
     ];
     for (name, bytes) in cases {
@@ -2600,7 +2612,8 @@ fn strangers() {
     save(s.join("nothing.zip"), zip(&[]));
     expect(&s, &s.join("nothing.zip"), of(&Files::new(), Format::Zip), "ZIP without files");
     // anything at all
-    let heads: [&[u8]; 12] = [
+    let heads: [&[u8]; 13] = [
+        SIGNATURE_OF_ZPAQ,
         b"PK\x03\x04",
         b"PK\x05\x06",
         b"7z\xbc\xaf\x27\x1c\0\x04",
@@ -2644,6 +2657,7 @@ fn behind_a_program() {
         ("7z with settings", ";!@Install@!UTF-8!\nTitle=\"x\"\n;!@InstallEnd@!", handmade::seven_zip(&members)),
         ("RAR", "", handmade::rar(&stored)),
         ("ZIP", "", handmade::zip(&members)),
+        ("ZPAQ", "", zpaq::one_version(&stored)),
     ] {
         let file = s.join(format!("{name}.exe"));
         let all = [&program[..], between.as_bytes(), &archive].concat();

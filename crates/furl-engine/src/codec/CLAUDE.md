@@ -17,6 +17,7 @@ that they cannot drift apart. `cdf.rs` holds the shared models, mixing and the r
 | `exe` | takes the operands of instructions out of programs for x86, and tables out of those for Windows |
 | `targets` | programs for ARM64: calls say whom they call, not how far away that is |
 | `jpeg` | photographs, at `-3` |
+| `zpaq`, `zstd` | nothing in Furl's own archives: they unpack what is in those of ZPAQ |
 | `replay`, `deflate` | streams of DEFLATE in files, pictures of GIF files, and bytes that stand there as letters, which are opened and made again |
 
 ## What must never change
@@ -63,6 +64,16 @@ that letter would be left. A run may have more symbols than bytes, and many betw
 
 **`columns`.** `mod.rs` codes, `plan.rs` finds out what a table consists of. Nothing depends on what `plan.rs` says but the size, so it may change at any time; it runs the real models with an `Io` that only adds up what everything would cost (`Price`). `Unit::value()` is part of the format: only IEEE operations. What does
 not fit goes out bit by bit, so any layout is right for any data.
+
+**`zpaq`.** Every block says in its head how its model is put together, and brings programs along: one finds the contexts, another one undoes what was done to the data before the model saw them. `machine.rs` runs them, without ever making machine code of them.
+- They are hostile. Both memories are a `Ring`, in which every address counts modulo the size, so nothing has to be compared. A program may never end: every jump back counts how far, and asks now and then whether somebody has cancelled. There is no limit for the time, as nobody knows
+  what a valid program needs.
+- Instructions that often follow each other are one step (`TOGETHER`), under numbers that no instruction has. Whoever adds some sees in `several_at_once` whether they do the same as one by one. Programs with tens of thousands of instructions still take 20 to 50 times as long as in zpaq, which makes machine code of them:
+  the one that zpaqfranz writes for `-jpg` needs minutes for a few megabytes.
+- `model.rs` learns one bit and foretells the next one in a single pass over the parts, as each of them has everything at hand then. It has to give the very numbers of the specification, to the bit. The checksums in `tests/others/models.zpaq` and `tests/others/programs.zpaq` tell.
+- `known.rs` does itself what the usual programs do, 5 to 50 times as quickly. It knows them by the checksum of all of their code. If it cannot say for certain that it does the same, as with damaged data, it says `false` before anything has been put out, and the program runs.
+  `shortcuts_do_what_programs_do` and the fuzzer's stage `codecs` compare both. A new program is added there together with a sample that has it.
+- `pack.rs` packs with any model. So far that is only for tests.
 
 ## After a change
 

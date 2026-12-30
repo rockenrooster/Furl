@@ -390,7 +390,7 @@ fn all_was_read(old: &Contents<Other>, done: Res) -> Res {
 
 /// Whether a new archive has so many files for whoever opens it, and these are among them (sizes and dates).
 fn has_all(new: &Path, mut these: Vec<(u64, u64)>, files: u32, stop: &StopToken) -> Res<bool> {
-    let list = match super::open(new, "", stop) {
+    let list = match super::open(new, "", None, stop) {
         Ok(there) => there.list,
         Err(Fault::Damaged) => return Ok(false),
         Err(Fault::Error(e)) if matches!(e.code, Errc::Corrupt | Errc::NotAnArchive | Errc::Unsupported) => {

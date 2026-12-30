@@ -23,7 +23,7 @@ pub use windows::*;
 mod tests {
     use core::sync::atomic::{AtomicU32, Ordering};
 
-    use super::crypto::{Cbc, Gcm, Sha256, random, stretch};
+    use super::crypto::{Cbc, Ecb, Gcm, Sha256, random, stretch};
     use super::*;
 
     fn bytes(hex: &str) -> Vec<u8> {
@@ -57,6 +57,13 @@ mod tests {
         cbc.encrypt(&mut vector, first).unwrap();
         cbc.encrypt(&mut vector, second).unwrap();
         assert_eq!(data, bytes("f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d"));
+
+        let key = bytes("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4");
+        let ecb = Ecb::new(&key.try_into().unwrap()).unwrap();
+        let data = bytes("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51");
+        let mut blocks = data.as_chunks().0.to_vec();
+        ecb.encrypt(&mut blocks).unwrap();
+        assert_eq!(blocks.as_flattened(), bytes("f3eed1bdb5d2a03c064b5a7e3db181f8591ccb10d410ed26dc5ba74a31362870"));
 
         let mut key = [0; 32];
         stretch(b"password", b"salt", 1, &mut key).unwrap();

@@ -21,7 +21,7 @@ pub use claim::{Claim, Turn};
 pub use mapping::{Mapping, View, load_soon};
 pub use names::{
     CASE_MATTERS, Name, archive_name, disk_name, key_of, key_of_path, name_for, name_for_others, name_from_outside,
-    name_length, pattern_for, shown_path, usual_path, without_case,
+    name_length, pattern_for, shown_path, text_from_outside, usual_path, without_case,
 };
 
 use super::scan::Facts;
@@ -322,6 +322,17 @@ impl File {
 // Bytes that are locked. Whatever stands there can still be read and written.
 const WRITER: i64 = 0;
 const READERS: i64 = 1;
+
+/// Most systems let a program have 1024 open files if it does not ask for more, and an archive can have more parts than that.
+pub fn allow_many_files() {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < limit.rlim_max {
+            limit.rlim_cur = limit.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
 
 fn no_file(path: &Path) -> Error {
     Error::new(Errc::Unsupported, "This is neither a file nor a folder.", path)

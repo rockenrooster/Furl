@@ -22,6 +22,7 @@ use furl_tests::{
 use crate::damage::{below, odd_number, spoil_bytes};
 use crate::model::{Bytes, odd_sequences, with_slack, write_sequences};
 use crate::watch::{begin_case, check, count, die, end_case, note, options, print_tally, run_cases};
+use crate::zpaq;
 
 /// Memory between two pages that nobody may touch. It is handed out so that it lies directly at one of them: then the
 /// smallest step too far ends the process.
@@ -171,6 +172,8 @@ impl Codecs {
             Self::letters,
             Self::replay,
             Self::replay,
+            Self::zpaq,
+            Self::zpaq,
         ];
         unsafe { rng.pick(&cases)(self, rng) };
     }
@@ -797,6 +800,11 @@ impl Codecs {
         let to = std::slice::from_raw_parts_mut(self.target.place(size, rng), size);
         let ok = replay::play(self.source.exactly(&notes, rng), self.second.exactly(&content, rng), 0, to);
         judge("letters", ok, bad, to, &text[..run.size]);
+    }
+
+    unsafe fn zpaq(&mut self, rng: &mut Rng) {
+        let data = self.some_data(rng, 20_000);
+        zpaq::one(rng, &data);
     }
 
     unsafe fn small(&mut self, rng: &mut Rng) {

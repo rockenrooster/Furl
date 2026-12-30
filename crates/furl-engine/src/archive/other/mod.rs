@@ -3,7 +3,7 @@
 //! ZIP files are read, written and changed here (`zip`, `zip_writer`), like 7z and TAR archives when they are made
 //! (`seven_zip_writer`, `tar_writer`). For all else there is the library of the system (`library`, `reader`) and that of
 //! 7-Zip (`seven_zip`), which comes first for 7z and RAR. The system's library also packs (`pack`), and where it cannot,
-//! that of 7-Zip does.
+//! that of 7-Zip does. ZPAQ archives are only read, and only here (`zpaq`).
 mod borrowed;
 mod catalog;
 mod library;
@@ -22,6 +22,7 @@ mod write;
 mod zip;
 mod zip_archive;
 mod zip_writer;
+mod zpaq;
 
 pub use library::pretend_old;
 pub use open::{Other, look_into, open, open_to_change};
