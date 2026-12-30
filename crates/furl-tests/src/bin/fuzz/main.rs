@@ -50,7 +50,7 @@ use furl_engine::archive::read::KEEP_AT_MOST;
 use furl_engine::base::{Buffer, SLACK, guard, memory};
 use furl_engine::card::Program;
 use furl_tests::handmade::program;
-use furl_tests::{Content, Kind, Mistake, Packer, Pretended, Rng, SmallGroups, Wrap};
+use furl_tests::{Content, Kind, Mistake, Packer, Pretended, Rng, SmallGroups, Wrap, pretended};
 
 use desk::{Desk, Expected};
 use model::{Base, NewFile, honestly, make_base, unlikely, write};
@@ -217,6 +217,8 @@ fn archives(seconds: f64) {
             desk.try_everything(&write(&mut m, &mut honestly), &m.password, &mut rng, all);
         }
     }
+    // still longer than the processors take for a block
+    pretended::PAUSE.store(50, Relaxed);
     run_cases("archives", seconds, |rng| {
         // what later groups need is kept, or restored again
         KEEP_AT_MOST.store(if rng.one_in(2) { 0 } else { u64::MAX }, Relaxed);

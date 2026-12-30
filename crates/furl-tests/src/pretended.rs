@@ -1,6 +1,6 @@
 //! A graphics card that makes mistakes when it is told to.
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use furl_engine::base::Buffer;
@@ -48,6 +48,8 @@ pub struct Pretended {
 }
 static HOW: Mutex<Mistake> = Mutex::new(Mistake::None);
 static DONE: AtomicU32 = AtomicU32::new(0);
+/// Milliseconds that a slow card takes for its first block. Long enough for a test to do something meanwhile; the fuzzer, which waits for hundreds of them, takes less.
+pub static PAUSE: AtomicU64 = AtomicU64::new(400);
 /// Cards that are open, and blocks that somebody waits for right now.
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 static WAITING: AtomicUsize = AtomicUsize::new(0);
@@ -140,7 +142,7 @@ impl Helper for Pretended {
     fn finish(&self, _: usize) -> bool {
         if matches!(self.how, Mistake::Slow | Mistake::Hangs) && self.begun.load(Relaxed) == 1 {
             WAITING.fetch_add(1, Relaxed);
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(PAUSE.load(Relaxed)));
             WAITING.fetch_sub(1, Relaxed);
             return self.how == Mistake::Slow;
         }
