@@ -207,6 +207,12 @@ no files
 . This archive is damaged. Some files may be missing
 。已损坏，内容可能不完整
 
+. The end of this archive is missing, so some files may be missing as well
+。压缩包末尾缺失，内容可能不完整
+
+The end of the archive is missing. Download or copy it again.
+压缩包的末尾缺失，请重新下载或复制。
+
 {} selected, {}
 已选择 {} 项，{}
 

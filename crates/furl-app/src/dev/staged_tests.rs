@@ -7,8 +7,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use furl_engine::{
-    CREATABLE_FORMATS, DISK_FAILS, Errc, Error, Format, Level, MEMORY_FAILS, NOTHING_RECOVERED, OFFERS_ULTRA,
-    OLDER_ONES_STAY,
+    CREATABLE_FORMATS, DISK_FAILS, END_IS_MISSING, Errc, Error, Format, Level, MEMORY_FAILS, NOTHING_RECOVERED,
+    OFFERS_ULTRA, OLDER_ONES_STAY,
 };
 
 use super::mock_engine;
@@ -2199,6 +2199,13 @@ fn other_archives(r: &Report) {
     );
     s.click("done");
     s.advance(0.3);
+    let cut = unfurl("D:\\Backups\\quick clean torn hopeless cut.zip");
+    r.check(
+        cut.label().contains(END_IS_MISSING) && cut.label().ends_with(NOTHING_RECOVERED),
+        "if the end is missing, people hear that they have to fetch it again",
+    );
+    s.click("done");
+    s.advance(0.3);
     r.check(s.app.view_as::<ArchiveView>().is_some() && !enabled(&s, "add"), "and leads back to it");
     let damaged = unfurl("D:\\Backups\\quick clean damaged.furl");
     r.check(
@@ -2292,6 +2299,10 @@ fn other_archives(r: &Report) {
             && dialog.value() == "Furl doesn't support this archive's compression method.",
         "something that nobody can read is explained",
     );
+    s.key(key::ESCAPE);
+    open(&s, "D:\\Backups\\broken cut.furl");
+    let said = top(&s).unwrap().value();
+    r.check(said.ends_with(&format!("is damaged. {END_IS_MISSING}")), format!("and what can be done about it: {said}"));
     s.key(key::ESCAPE);
     s.app.open_archive(Path::new("D:\\Backups\\locked.zip"));
     s.wait_for(|| session_path(&s).ends_with("locked.zip") && s.app.model().is_some());

@@ -656,7 +656,8 @@ impl App {
         let open: fn(&Path, &str, Option<u32>, &StopToken) -> Result<Box<dyn Archive>> =
             if is_a_look { engine::look_into } else { engine::open };
         let work = move |stop: &StopToken| -> Option<Opened> {
-            let build = || Ok(ArchiveModel::build(open(&file, &secret, version, stop)?, &folder, sort, stop));
+            let open = || open(&file, &secret, version, stop).map_err(|e| engine::with_reason(e, &file, stop));
+            let build = || Ok(ArchiveModel::build(open()?, &folder, sort, stop));
             or_error(build).transpose()
         };
         let (me, file, secret, toast) = (self.me.clone(), path.to_path_buf(), password.to_string(), toast.to_string());

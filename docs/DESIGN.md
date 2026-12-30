@@ -179,6 +179,8 @@ Replacing something in the archive asks first, whatever the case of the letters 
 has been read again (for 7z and TAR that takes as long as reading all of it) the old contents stay, the buttons are off
 and the thin busy line runs under the table header.
 
+If an archive is damaged because its end is missing, as after an interrupted download, the facts, the message when it can't be opened and the results say so, with what people can do: "Download or copy it again."
+
 A ZIP, 7z or RAR archive with a password often encrypts only its files and not their names. Then the page opens right away, and its facts end with "protected". Furl asks for the password when something needs what is in the files: `Unfurl`,
 `Test`, `Add`, `Delete`, opening a file or dragging it out. With the right one that goes on by itself (dragging has to begin once more), and after Cancel everything is as it was.
 

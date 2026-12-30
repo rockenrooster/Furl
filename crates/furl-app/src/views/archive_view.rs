@@ -382,6 +382,8 @@ impl ArchiveView {
         }
         if !info.flaw.is_empty() {
             facts += t!(". Furl couldn't read the latest changes"); // why stands with the versions, and in the results
+        } else if model.ends_early {
+            facts += t!(". The end of this archive is missing, so some files may be missing as well");
         } else if info.damaged {
             facts += t!(". This archive is damaged. Some files may be missing");
         }

@@ -10,6 +10,7 @@ use furl_engine::{Archive, ArchiveInfo, Entry, StopToken, key_of};
 
 use super::names::{Query, compare_names, name_key};
 use crate::base::kinds::{KINDS, Kind, KindTotals, kind_of, type_name};
+use crate::engine::ends_early;
 use crate::gfx::roll::Stripe;
 
 pub type NodeId = u32;
@@ -67,6 +68,8 @@ enum Source {
 pub struct ArchiveModel {
     source: Source,
     info: ArchiveInfo,
+    /// It is damaged, and that is how: the rest of it is missing.
+    pub ends_early: bool,
     nodes: Vec<Node>,
     child_ids: Vec<NodeId>,
     /// Position of each node in the order of all names. Only made when somebody needs it, see `ranks()`.
@@ -95,6 +98,7 @@ impl ArchiveModel {
     /// None when stopped. `folder` and `sort` are what somebody sees first.
     pub fn build(archive: Box<dyn Archive>, folder: &str, sort: Sort, stop: &StopToken) -> Option<Arc<Self>> {
         let mut model = Self {
+            ends_early: archive.info().damaged && ends_early(archive.path(), stop),
             info: archive.info().clone(),
             source: Source::Open(archive),
             nodes: Vec::new(),
@@ -129,6 +133,7 @@ impl ArchiveModel {
         Arc::new(Self {
             source: Source::Detached(names),
             info: self.info.clone(),
+            ends_early: self.ends_early,
             nodes: self.nodes.clone(),
             child_ids: self.child_ids.clone(),
             rank: self.rank.clone(),

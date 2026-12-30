@@ -7,7 +7,7 @@ use furl_engine::*;
 
 use super::archive_model::ArchiveModel;
 use super::worker::{Inbox, Sender, or_error};
-use crate::engine::{create, forget, snapshot, update};
+use crate::engine::{create, forget, snapshot, update, with_reason};
 use crate::gfx::roll::Stripe;
 use crate::ui::host::Host;
 
@@ -335,7 +335,9 @@ impl Runner {
                 let request = UpdateRequest { add: w.inputs.clone(), remove: w.remove.clone(), comment: None };
                 update(&w.archive, &request, &options, progress, stop)
             }
-            JobKind::Test => archive()?.test_with_threads(w.options.threads, progress, stop),
+            JobKind::Test => archive()?
+                .test_with_threads(w.options.threads, progress, stop)
+                .map_err(|e| with_reason(e, &w.archive, stop)),
             JobKind::Extract => {
                 let ask = |c: &ConflictInfo| self.ask(c);
                 let options = ExtractOptions {
@@ -344,7 +346,8 @@ impl Runner {
                     on_conflict: Some(&ask),
                     ..Default::default()
                 };
-                archive()?.extract(&w.which, &w.destination, &options, progress, stop)
+                let r = archive()?.extract(&w.which, &w.destination, &options, progress, stop);
+                r.map_err(|e| with_reason(e, &w.archive, stop))
             }
         }
     }

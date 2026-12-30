@@ -974,6 +974,9 @@ pub fn is_archive(path: &Path) -> bool {
 pub fn open(path: &Path, password: &str, version: Option<u32>, stop: &StopToken) -> Result<Box<dyn Archive>> {
     open_as(path, password, version, stop, false)
 }
+pub fn ends_early(path: &Path, _: &StopToken) -> bool {
+    says(path, "cut")
+}
 /// The same without a password, too, if the names in the archive can be read. Furl's own archives encrypt these as well.
 pub fn look_into(path: &Path, password: &str, version: Option<u32>, stop: &StopToken) -> Result<Box<dyn Archive>> {
     let nature = nature_of(path);
@@ -996,7 +999,7 @@ fn open_as(
     match &stem[..] {
         "mistaken" => slip(path),
         "missing" => return failed(Errc::NotFound, "The system cannot find the file specified.", path, 2),
-        "broken" => {
+        "broken" | "broken cut" => {
             let why = "The index does not match its checksum (expected 9F2C 11D0, found 0000 0000).";
             return failed(Errc::Corrupt, why, path, 0);
         }
