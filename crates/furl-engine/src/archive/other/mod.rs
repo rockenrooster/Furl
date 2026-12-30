@@ -25,8 +25,10 @@ mod zip_writer;
 mod zpaq;
 
 pub use library::pretend_old;
+pub use lz4::skipped_in_front;
 pub use open::{Other, look_into, open, open_to_change};
 pub use pack::can_make;
+pub use reader::gzip_ends_early;
 pub use seven_zip::SevenZip;
 pub use volumes::other_parts;
 pub use write::{Task, Written, write};

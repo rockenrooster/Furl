@@ -158,6 +158,9 @@ fn stop() -> &'static StopToken {
 type Code = i32;
 fn fail(e: Error) -> Code {
     complain!("furl: {}", plain(&e.to_string()));
+    if e.code == Errc::Corrupt && ends_early(&e.path, stop()) {
+        complain!("furl: {END_IS_MISSING}");
+    }
     if e.code == Errc::OutOfMemory {
         complain!("furl: fewer threads need less memory, for example -t 4, and -1 needs the least");
     }
@@ -635,7 +638,7 @@ fn changes(o: &Options, a: &dyn Archive) -> Code {
         }
     }
     show!("{out}");
-    tell_damage(a.info())
+    tell_damage(o, a.info())
 }
 fn versions(o: &Options) -> Code {
     let a = match o.open() {
@@ -669,14 +672,17 @@ fn versions(o: &Options) -> Code {
         out.push('\n');
     }
     show!("{out}");
-    tell_damage(i)
+    tell_damage(o, i)
 }
 /// Whoever reads a list, or a script that does, has to know that something may be missing in it.
-fn tell_damage(i: &ArchiveInfo) -> Code {
+fn tell_damage(o: &Options, i: &ArchiveInfo) -> Code {
     match (i.damaged, &i.flaw[..]) {
         (false, _) => return 0,
         (_, "") => complain!("furl: this archive is damaged, so files may be missing from this list"),
         (_, flaw) => complain!("furl: {flaw}"),
+    }
+    if ends_early(o.archive(), stop()) {
+        complain!("furl: {END_IS_MISSING}");
     }
     1
 }
@@ -798,7 +804,7 @@ fn list(o: &Options) -> Code {
     if i.locked {
         say!("The files are protected with a password.");
     }
-    tell_damage(i)
+    tell_damage(o, i)
 }
 
 fn test(o: &Options) -> Code {

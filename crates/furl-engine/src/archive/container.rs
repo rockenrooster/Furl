@@ -336,7 +336,7 @@ fn halves_of(packed: &[u8], version: u8) -> Option<(&[u8], &[u8])> {
     r.ok().then(|| (groups, r.rest()))
 }
 /// Whether the index can lie where the header says, in an archive of so many bytes. There is no other limit for its size: a large archive has a large one, and whoever claims that has to have a file as large as that.
-fn has_room_for_index(header: &Header, archive_size: u64) -> bool {
+pub fn has_room_for_index(header: &Header, archive_size: u64) -> bool {
     let (at, size) = (header.index_at, header.index_size);
     at >= HEADER_SIZE as u64 && at <= archive_size && size <= archive_size - at
 }

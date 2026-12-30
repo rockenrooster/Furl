@@ -1597,6 +1597,64 @@ fn archives_behind_something_to_skip() {
         }
     }
 }
+/// Interrupted downloads and copies: people hear that the end is missing, and not just that the archive is damaged. That is not said if it is only damaged.
+#[test]
+fn archives_that_end_early() {
+    let s = Scratch::new("ends-early");
+    let mut c = Content::new("ends-early");
+    let folder = s.join("in");
+    for (name, kind, size) in
+        [("text", Kind::Text, 90_000), ("noise", Kind::Random, 70_000), ("small", Kind::Text, 100)]
+    {
+        save(folder.join(name), c.make(kind, size));
+    }
+    let secret = CreateOptions { password: "secret".into(), ..Default::default() };
+    let mut all: Vec<(String, Vec<u8>)> = Vec::new();
+    for name in ["a.furl", "a.zip", "a.7z", "a.tar", "a.tar.gz", "a.tar.bz2", "a.tar.xz", "a.tar.zst"] {
+        if can_be_made(name) {
+            good(pack(s.join(name), &folder, &CreateOptions::default()), name);
+            all.push((name.into(), load(s.join(name))));
+        }
+    }
+    good(pack(s.join("secret.furl"), &folder, &secret), "with a password");
+    all.push(("secret.furl".into(), load(s.join("secret.furl"))));
+    for i in 0..3 {
+        save(folder.join("changes"), c.make(Kind::Text, 3000 + i));
+        good(
+            snapshot(
+                &s.join("v.furl"),
+                &[Input::from(folder.clone())],
+                &CreateOptions::default(),
+                NO_PROGRESS,
+                &never(),
+            ),
+            "a version",
+        );
+    }
+    all.push(("v.furl".into(), load(s.join("v.furl"))));
+    all.push(("a.tar.lz4".into(), lz4(&load(s.join("a.tar")), Lz4 { flags: 0x3c, blocks: 4 })));
+    let ends = |name: &str, bytes: &[u8]| {
+        let path = s.join("cut").join(name);
+        save(&path, bytes);
+        ends_early(&path, &never())
+    };
+    for (name, whole) in &all {
+        assert!(!ends(name, whole), "{name} is all there");
+        // a TAR archive has nothing but zeros at its end, and nobody misses these
+        let last = if name == "a.tar" { whole.iter().rposition(|b| *b != 0).unwrap() } else { whole.len() - 1 };
+        for part in
+            (1..40).map(|i| whole.len() * i / 40).chain([last - 9, last - 1, last]).filter(|n| *n > 600 && *n <= last)
+        {
+            let at_a_border = name == "a.tar" && part % 512 == 0;
+            assert!(ends(name, &whole[..part]) || at_a_border, "{name}: {part} of {} bytes", whole.len());
+        }
+        for part in 1..20 {
+            let mut bad = whole.clone();
+            bad[whole.len() * part / 20] ^= 0x41;
+            assert!(!ends(name, &bad), "{name}: only byte {} is wrong", whole.len() * part / 20);
+        }
+    }
+}
 /// With one thread: many of these tests run side by side, and the archives are small.
 fn check_alone(a: &dyn Archive) -> Result<()> {
     a.test_with_threads(1, NO_PROGRESS, &never())?.skipped.pop().map_or(Ok(()), |s| Err(s.reason))

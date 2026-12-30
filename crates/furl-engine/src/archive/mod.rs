@@ -21,6 +21,7 @@ pub mod decode;
 pub mod direct;
 pub mod earlier;
 pub mod encode;
+pub mod ends;
 pub mod forget;
 pub mod group;
 pub mod index;
