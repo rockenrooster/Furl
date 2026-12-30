@@ -1,6 +1,9 @@
 # Furl
 
-Furl is a file archiver for Windows and Linux. In the Windows app, **Furl** packs your files into an archive and **Unfurl** extracts them to a folder. You can also use both commands from the right-click menu in File Explorer.
+**Small archives in seconds.** Furl packs files about as small as 7-Zip Ultra, or smaller, while being much faster. An app for Windows, an entry in the right-click menu and a command line tool, for Linux a command line tool.
+It opens ZIP, 7z, RAR, TAR and many other archives as well.
+
+In the Windows app, **Furl** packs your files into an archive and **Unfurl** extracts them to a folder. You can also use both commands from the right-click menu in File Explorer.
 
 **[Download Furl](https://github.com/rockenrooster/Furl/releases/latest)**
 
