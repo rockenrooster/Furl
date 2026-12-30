@@ -159,7 +159,7 @@ Header: roll, name, one line of facts ("4,498 files, 105.6 MB, packed to 14.2 MB
 composition bar with a legend on hover. For archives of other kinds the facts begin with the kind ("RAR 5: 4,498
 files, ..."); for Furl's own it goes without saying. Toolbar: `Unfurl all`, or `Unfurl 3` with a selection, so that nobody has to guess what comes out (accent, with a menu: Unfurl to..., Unfurl
 here, Unfurl to "name\"; with a selection "Unfurl selected to...", "Unfurl 3 selected to..."), `Add`, `Delete`, `Test`,
-`Info`, for Furl's own archives `Versions`, then a search field (Ctrl+F) on the right. The folder in the last entry of that menu is the name without all of
+`Info`, for Furl's own archives and those of ZPAQ `Versions`, then a search field (Ctrl+F) on the right. The folder in the last entry of that menu is the name without all of
 its extension: "a.tar.gz" goes to "a\".
 Under it an up arrow and a breadcrumb that starts with an icon (the name is right above), then the list: Name (with
 icon), Size, Packed, Saved (thin bar plus number), Modified, Type. A narrow window drops Type, then Modified, Packed.
@@ -200,6 +200,7 @@ contents had changed. The one on screen says so. A comment and the number of fil
 Buttons: `Open` (Enter, double-click) shows what was in it, `Changes` which files are different from the version before it, or between two that are selected, `Unfurl to...` extracts it, `Delete` (Del) asks first and gives back the space that no other version needs, and on the left `New version...`.
 "Keep at least one version", so `Delete` is off when all are selected. An archive that keeps no versions explains what they are and has `New version...` as its main button: what is in
 it then becomes the first one. If comparing two versions takes longer than 0.3 s, the line above the list says "Comparing these versions..." and `Changes` becomes `Cancel`.
+Versions of a ZPAQ archive can be opened, compared and unfurled, but there is no `Delete` and no `New version...`: Furl only reads these archives.
 
 Images of drives are for the command line only so far (`furl m`). In the app such an archive has a single file per version, "C.vhdx". Extracted, Explorer opens it like a drive.
 
@@ -374,7 +375,7 @@ For all this the installer calls the app without a window: "--register" writes t
 there are, "--leave-old-copy" does what is said above, and "--clean-up" is for the uninstaller, which takes back everything that was written.
 
 ### Dialogs
-Password; file exists (Replace, Skip, Keep both, Cancel; "Do this for all remaining files"); errors in one plain sentence
+Password (if it may have been right, the question says what else can be the reason: "The password is not correct, or "backup_1.zpaq" is missing"); file exists (Replace, Skip, Keep both, Cancel; "Do this for all remaining files"); errors in one plain sentence
 with a `Details` expander; delete confirmation. Enter and Esc always work.
 
 ## 7. Words

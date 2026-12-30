@@ -690,6 +690,11 @@ const SCENES: &[(&str, Scene)] = &[
         s.wait_for(|| s.app.ui.find("changes-sheet").is_some());
         s.advance(0.6);
     }),
+    ("versions-zpaq", |s| {
+        open(s, "D:\\Backups\\Harbour versions.zpaq");
+        s.click("versions");
+        s.advance(0.5);
+    }),
     ("versions-lost", |s| {
         open(s, "D:\\Backups\\Harbour lost versions.furl");
         s.click("versions");
@@ -1008,7 +1013,8 @@ const SCENES: &[(&str, Scene)] = &[
         s.advance(0.1);
         s.app.ui.close(&*s.app.ui.top().unwrap());
         s.advance(0.3);
-        s.app.ui.open(password_dialog("locked.furl", true, |_| {}, || {}));
+        let wrong = furl_engine::Error::new(furl_engine::Errc::WrongPassword, "", "locked.furl");
+        s.app.ui.open(password_dialog("locked.furl", &wrong, |_| {}, || {}));
         s.advance(0.6);
     }),
     ("error", |s| home_opening(s, "D:\\Backups\\broken.furl")),

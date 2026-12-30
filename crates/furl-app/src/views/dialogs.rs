@@ -84,12 +84,18 @@ impl Widget for PasswordBody {
         }
     }
 }
+/// `why`: what somebody who tried to open it was told.
 pub fn password_dialog(
-    archive: &str, wrong: bool, ok: impl Fn(String) + 'static, cancel: impl Fn() + 'static,
+    archive: &str, why: &Error, ok: impl Fn(String) + 'static, cancel: impl Fn() + 'static,
 ) -> Rc<Dialog> {
-    let dialog = Dialog::new(t!("Password needed"), t!("Type the password for {}.", archive), 420.0);
+    let mut note = t!("Type the password for {}.", archive);
+    if !why.detail.is_empty() {
+        // it may have been the right one, and something else is in the way
+        note += &format!(" {}", words::of_any(&why.detail));
+    }
+    let dialog = Dialog::new(t!("Password needed"), note, 420.0);
     dialog.set_icon(Icon::Lock, Tok::Accent);
-    let field = dialog.set_body(PasswordBody::new(wrong)).field.clone();
+    let field = dialog.set_body(PasswordBody::new(why.code == Errc::WrongPassword)).field.clone();
     dialog.set_first_focus(&*field);
     let field = Rc::downgrade(&field);
     let open = move || {

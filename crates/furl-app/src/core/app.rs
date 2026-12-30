@@ -759,7 +759,8 @@ impl App {
                 app.load(&path, &password, None, Then::GoOn, "");
             }
         };
-        self.ui.open(password_dialog(&name, false, open, when(&self.me, |app: &Self| app.forget_what_waits())));
+        let why = Errc::PasswordRequired.into();
+        self.ui.open(password_dialog(&name, &why, open, when(&self.me, |app: &Self| app.forget_what_waits())));
     }
     fn forget_what_waits(&self) {
         self.waits_for_password.take();
@@ -784,7 +785,7 @@ impl App {
                     app.load(&path, &password, version, then, "");
                 }
             };
-            self.ui.open(password_dialog(&name, e.code == Errc::WrongPassword, again, give_up));
+            self.ui.open(password_dialog(&name, e, again, give_up));
             return;
         }
         if !self.one_task.get() {

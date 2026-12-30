@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 
-use furl_engine::Version;
+use furl_engine::{Format, Version};
 
 use super::dialogs::confirm;
 use crate::base::format;
@@ -61,6 +61,8 @@ pub struct VersionList {
     band_base: RefCell<Vec<bool>>,
     /// The number of the one whose files are on screen.
     shown: u32,
+    /// Archives of other kinds stay as they are.
+    can_change: bool,
     /// It has a place, so that rows can be brought into view.
     placed: Cell<bool>,
     open: Handler,
@@ -69,7 +71,7 @@ pub struct VersionList {
     delete: Handler,
 }
 impl VersionList {
-    fn new(versions: &[Version], shown: u32) -> Rc<Self> {
+    fn new(versions: &[Version], shown: u32, can_change: bool) -> Rc<Self> {
         let list = Rc::new_cyclic(|me: &Weak<Self>| Self {
             me: me.clone(),
             base: Base::new(me),
@@ -78,6 +80,7 @@ impl VersionList {
             picked: RefCell::new(vec![false; versions.len()]),
             band_base: RefCell::default(),
             shown,
+            can_change,
             placed: Cell::default(),
             open: Handler::default(),
             compare: Handler::default(),
@@ -94,7 +97,7 @@ impl VersionList {
         self.rows.iter().zip(&*picked).filter(|x| *x.1).map(|x| x.0.number).collect()
     }
     fn can_delete(&self) -> bool {
-        (1..self.rows.len()).contains(&self.chosen().len())
+        self.can_change && (1..self.rows.len()).contains(&self.chosen().len())
     }
     /// Two versions to compare: those that are selected, or the one that is and what was there before it.
     fn to_compare(&self) -> Option<(u32, u32)> {
@@ -174,19 +177,23 @@ impl List for VersionList {
         }
         let one = self.wanted().is_some();
         let run = |what: fn(&Self) -> &Handler| when(&self.me, move |list: &Self| what(list).call());
-        let entries = vec![
+        let mut entries = vec![
             MenuItem::new(t!("Open"), Icon::OpenFile, run(|list| &list.open)).shortcut("Enter").enabled(one),
             MenuItem::new(t!("What has changed"), Icon::Edit, run(|list| &list.compare))
                 .enabled(self.to_compare().is_some()),
             MenuItem::new(t!("Unfurl to..."), Icon::Extract, run(|list| &list.extract))
                 .help(t!("Extract to a folder"))
                 .enabled(one),
-            MenuItem::line(),
-            MenuItem::new(t!("Delete"), Icon::Delete, run(|list| &list.delete))
-                .shortcut("Del")
-                .enabled(self.can_delete())
-                .danger(),
         ];
+        if self.can_change {
+            entries.push(MenuItem::line());
+            entries.push(
+                MenuItem::new(t!("Delete"), Icon::Delete, run(|list| &list.delete))
+                    .shortcut("Del")
+                    .enabled(self.can_delete())
+                    .danger(),
+            );
+        }
         open_menu(&self.ui(), at, entries);
     }
 
@@ -294,7 +301,9 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel, pi
     }
     let dialog = Dialog::new(t!("Versions of {}", name), note.clone(), 680.0);
     dialog.set_tag("versions-sheet");
-    let list = dialog.set_body(VersionList::new(&info.versions, info.version));
+    // an older one that is open cannot be changed, but all of them can still come and go
+    let can_change = info.format == Format::Furl;
+    let list = dialog.set_body(VersionList::new(&info.versions, info.version, can_change));
     dialog.set_first_focus(&*list);
 
     let me = Rc::downgrade(&list);
@@ -353,8 +362,10 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel, pi
         }),
     );
     let delete = dialog.add_button(t!("Delete"), Look::Plain, with(|app, list| ask_to_delete(app, list.chosen())));
+    delete.show(can_change);
     dialog.add_button(t!("Close"), Look::Plain, || {}).set_tag("cancel");
     let new = dialog.set_corner(Button::plain(t!("New version...")));
+    new.show(can_change);
     let sheet = Rc::downgrade(&dialog);
     new.on_click(move || {
         if let Some(sheet) = sheet.upgrade() {

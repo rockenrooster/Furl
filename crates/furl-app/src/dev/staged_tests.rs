@@ -7,7 +7,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use furl_engine::{
-    CREATABLE_FORMATS, DISK_FAILS, Format, Level, MEMORY_FAILS, NOTHING_RECOVERED, OFFERS_ULTRA, OLDER_ONES_STAY,
+    CREATABLE_FORMATS, DISK_FAILS, Errc, Error, Format, Level, MEMORY_FAILS, NOTHING_RECOVERED, OFFERS_ULTRA,
+    OLDER_ONES_STAY,
 };
 
 use super::mock_engine;
@@ -36,6 +37,7 @@ use crate::views::archive_list::ArchiveList;
 use crate::views::archive_view::ArchiveView;
 use crate::views::changes_sheet::ChangeList;
 use crate::views::create_view::CreateView;
+use crate::views::dialogs::password_dialog;
 use crate::views::home_view::{HomeView, RecentList};
 use crate::views::job_view::JobView;
 use crate::views::opening_view::OpeningView;
@@ -1536,7 +1538,35 @@ fn versions(r: &Report) {
     };
 
     open(&s, "D:\\Backups\\Harbour.zip");
-    r.check(!shows(&s, "versions"), "archives of other kinds have none");
+    r.check(!shows(&s, "versions"), "archives of most other kinds have none");
+    open(&s, "D:\\Backups\\quick clean versions.zpaq");
+    r.check(
+        facts().starts_with("ZPAQ: ") && facts().contains(", 14 versions packed to "),
+        "those of ZPAQ do, and say how many",
+    );
+    sheet();
+    r.check(
+        count() == 14 && enabled(&s, "open-version") && enabled(&s, "compare-versions"),
+        "they can be opened and compared",
+    );
+    r.check(!shows(&s, "new-version") && !shows(&s, "delete-versions"), "but none can be added or deleted");
+    s.key(key::DELETE);
+    r.check(!s.app.working() && shows(&s, "versions-sheet"), "also not with a key");
+    s.key(key::DOWN);
+    s.key(key::ENTER);
+    settle(13);
+    r.check(facts().starts_with("Version 13 from ") && !enabled(&s, "add"), "an older one opens");
+    r.check(s.find("add").unwrap().tooltip() == "ZPAQ archives are read-only", "and says that nothing can be added");
+    escape(&s);
+    settle(14);
+    let doubt = "The password is not correct, or \"a_1.zpaq\" is missing.";
+    let why = Error::new(Errc::WrongPassword, doubt, "a_2.zpaq");
+    s.app.ui.open(password_dialog("a_2.zpaq", &why, |_| {}, || {}));
+    r.check(
+        top(&s).is_some_and(|w| w.value().contains(doubt)),
+        "a question for the password says what else can be wrong",
+    );
+    escape(&s);
     open(&s, "D:\\Backups\\Harbour.furl");
     sheet();
     r.check(

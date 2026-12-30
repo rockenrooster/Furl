@@ -339,7 +339,8 @@ impl ArchiveView {
         self.search.enable(something);
         self.add.enable(info.can_change && ready);
         self.info.enable(true);
-        self.versions.show(info.format == Format::Furl);
+        // Furl's own can always begin to keep some. Others have them or not.
+        self.versions.show(info.format == Format::Furl || !info.versions.is_empty());
         self.versions.enable(ready);
         let only_read = self.only_read();
         self.add.set_tooltip(if info.can_change { "" } else { &only_read });
@@ -348,7 +349,8 @@ impl ArchiveView {
         // What kind of archive it is goes without saying for Furl's own.
         let own = info.format == Format::Furl;
         let mut facts = if own { String::new() } else { format!("{}: ", info.format_name) };
-        if let Some(old) = self.old_version(&model) {
+        let old = self.old_version(&model);
+        if let Some(old) = &old {
             facts = t!("Version {} from {}: ", old.number, format::date(old.created));
         }
         if something {
@@ -362,7 +364,7 @@ impl ArchiveView {
                     facts += &t!(", packed to {}", format::size(after));
                     format::saved_text(before, after)
                 }
-                _ if !info.can_change => String::new(),
+                _ if old.is_some() || (own && !info.can_change) => String::new(),
                 _ => t!("{} packed to {}", versions, format::size(after)),
             };
             if !saved.is_empty() {
@@ -778,11 +780,11 @@ impl ArchiveView {
     fn only_read(&self) -> String {
         let Some(model) = self.model() else { return String::new() };
         let info = model.info();
-        if self.old_version(&model).is_some() {
-            return t!("Only the latest version can be changed").into();
-        }
         if info.format == Format::Other {
             return t!("{} archives are read-only", info.format_name);
+        }
+        if self.old_version(&model).is_some() {
+            return t!("Only the latest version can be changed").into();
         }
         // Others of its kind can be changed. This one has something in it that would get lost.
         t!("This {} archive is read-only", info.format_name)

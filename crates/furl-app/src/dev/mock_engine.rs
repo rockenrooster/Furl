@@ -24,7 +24,7 @@
 //! any.exe       the same, but for
 //! program.exe   a program without anything in it
 //! links.*       has something in it that would get lost, so it cannot be changed whatever its kind
-//! *versions*    keeps 14 versions; the older ones have fewer files
+//! *versions*    keeps 14 versions; the older ones have fewer files. Only .furl and .zpaq can do that
 //! *lost*        with versions: there was a newer state, but nobody can read it
 //! *slow*        with versions: it takes two seconds to open one of them
 //! *quick*       jobs take 0.3 s instead of 4 s
@@ -626,7 +626,8 @@ fn make_versions() -> Vec<Version> {
 }
 /// Empty if it keeps none.
 fn versions_of(path: &Path) -> Vec<Version> {
-    let named = says(path, "versions") && format_of(path) == Some(Format::Furl);
+    let is_zpaq = path.extension().is_some_and(|e| e == "zpaq");
+    let named = says(path, "versions") && (is_zpaq || format_of(path) == Some(Format::Furl));
     let mut memory = memory();
     match memory.versions.get(&lower(path)) {
         Some(known) => known.clone(),
@@ -772,7 +773,7 @@ impl MockArchive {
         let last = versions.last().unwrap().number;
         self.info.format_version = 4;
         self.info.comment.clear();
-        self.info.can_change = shown == last;
+        self.info.can_change &= shown == last;
         self.info.damaged = says(&self.path, "lost");
         if self.info.damaged {
             self.info.flaw = Lost::Unreadable.text(last);
