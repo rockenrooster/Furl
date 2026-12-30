@@ -24,7 +24,7 @@ AT_ONCE = 16  # and no more than there are processors: some tests need two or th
 # What takes long everywhere, for the first time on a PC: if one of these came last, everybody would wait for it.
 LONG = ("ultra", "highest", "big_files", "any_number_of_threads", "without_mappings", "whatever_block", "pausing", "long_streams", "bad_sectors", "graphics_card", "released_archives")
 ON_GITHUB = "GITHUB_ACTIONS" in os.environ
-NAMES = {"furl_engine": "unit", "FurlApp": "app", "furl-app": "app", "FurlMenu": "menu"}
+NAMES = {"furl_engine": "unit", "furl_app": "app", "furl_cli": "furl", "FurlMenu": "menu"}
 # with LLVM's linker, as `cargo sizes`
 FAST = ["--profile", "sizes", *(["--config", "target.x86_64-pc-windows-msvc.linker='rust-lld'"] if os.name == "nt" else [])]
 

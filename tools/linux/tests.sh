@@ -2,7 +2,7 @@
 # Runs the tests on Linux from a PC with Windows, in Git Bash, without a compiler or anything else on the Linux side: builds them here, against the
 # stand-ins that build-linux.sh makes, and runs them in WSL, each test in a process of its own, twelve at once, in memory. Three to four minutes.
 #
-#   tools/linux/tests.sh [NAME of a test program...]          furl_engine furl cli archives codecs formats windows10 images inside versions
+#   tools/linux/tests.sh [NAME of a test program...]          furl_engine furl_cli cli archives codecs formats windows10 images inside versions
 #
 # CPUS=0-15 keeps it on these processors of the Linux side: which ones of the PC they are is up to Windows, but it leaves half of a PC with 32 to others.
 # LINUX=name says which system of WSL does it. It is not ended afterwards: wsl --terminate NAME. Tests of archives of other kinds need libarchive.so.13
@@ -34,7 +34,7 @@ exit
 # ---- on Linux: tests.sh SOURCES PATH-ON-WINDOWS [NAME...]
 exec 2>&1 # wsl.exe writes both kinds of output from the same place on if they go to one file, so errors would stand where the results have been
 here=$1 windows=${2//\//\\}; shift 2 # wsl.exe takes backslashes away
-all=(furl_engine furl cli archives codecs formats windows10 images inside versions)
+all=(furl_engine furl_cli cli archives codecs formats windows10 images inside versions)
 [ $# = 0 ] || all=("$@")
 # never below /dev: Furl makes no images of anything there
 export room=$(mktemp -d /tmp/furl-tests-XXXXXX)
@@ -56,7 +56,7 @@ export PATH=$room/bin:$PATH
 # Furl looks for 7z.so beside itself first
 [ -z "${LIBRARIES:-}" ] || { cp "$LIBRARIES"/*.so* "$room/bin/"; export LD_LIBRARY_PATH=$room/bin; }
 for b in "${all[@]}"; do
-    case $b in furl_engine) d=furl-engine ;; cli | furl) d=furl-cli ;; *) d=furl-tests ;; esac
+    case $b in furl_engine) d=furl-engine ;; cli | furl_cli) d=furl-cli ;; *) d=furl-tests ;; esac
     # one that cannot say which tests it has must not pass for one whose tests are all good
     if ! listed=$(cd "$room/crates/$d" && "$room/bin/$b" --list 2>&1) ||
         [ "$(grep -c ': test$' <<< "$listed")" != "$(sed -n 's/^\([0-9]*\) tests*, .*/\1/p' <<< "$listed")" ]; then
