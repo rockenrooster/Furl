@@ -491,6 +491,47 @@ fn changing_archives_of_others() {
     good(change(&archive, &gone, &CreateOptions::default()), "headers for one");
     assert!(load(&archive) == [&for_all[..], &for_one, &end].concat(), "headers for one: something else has gone");
 }
+/// Files can be called "." or nothing at all in an archive, and Furl shows them as "unnamed". Whoever puts a file of that name into the archive replaces the one that is really called that, and no other
+/// one, in whatever order they come and also when they are changed a second time.
+#[test]
+fn replacing_a_file_that_is_called_unnamed() {
+    let s = Scratch::new("unnamed");
+    let (options, stop) = (at_level(Level::Store), StopToken::new());
+    let contents = |archive: &Path| -> Vec<String> {
+        let a = open(archive, "", &stop).unwrap();
+        let read = |i: usize| String::from_utf8(a.read(i as u32, 100).unwrap()).unwrap();
+        let mut all: Vec<String> = (0..a.entries().len()).map(read).collect();
+        all.sort_unstable();
+        all
+    };
+    let names = ["unnamed", ".", "unnamed (2)", ""];
+    let orders = [[0, 1, 2, 3], [1, 0, 2, 3], [1, 2, 0, 3], [3, 1, 2, 0], [2, 3, 0, 1], [3, 2, 1, 0]];
+    for (kind, extension) in ["zip", "7z", "tar"].iter().enumerate() {
+        for order in orders {
+            let what = format!("{extension} {order:?}");
+            // the library leaves out what has no name at all in a TAR archive
+            let all: Vec<&str> = order.iter().map(|&i| names[i]).filter(|x| kind != 2 || !x.is_empty()).collect();
+            let old = |name: &str| format!("old {name:?}");
+            let members: Vec<Member> = all.iter().map(|x| member(x, old(x))).collect();
+            let entries: Vec<TarMember> = all.iter().map(|x| entry(x, old(x))).collect();
+            let archive = s.join(format!("a.{extension}"));
+            save(&archive, [zip(&members), seven_zip(&members), tar(&entries)][kind].as_slice());
+            let mut want: Vec<String> = all.iter().map(|x| old(x)).collect();
+            want.sort_unstable();
+            assert_eq!(contents(&archive), want, "{what}: before");
+            for (file, name) in [("other", "other"), ("1", "unnamed"), ("2", "unnamed (2)"), ("3", "unnamed")] {
+                save(s.join(file), format!("new {file}"));
+                let u = UpdateRequest { add: vec![input(s.join(file), name)], ..Default::default() };
+                good(change(&archive, &u, &options), &what);
+                let gone = if file == "3" { "new 1".into() } else { old(name) };
+                want.retain(|x| *x != gone);
+                want.push(format!("new {file}"));
+                want.sort_unstable();
+                assert_eq!(contents(&archive), want, "{what}: after {file}");
+            }
+        }
+    }
+}
 /// What the library makes of some entries depends on those in front of them. When one of these goes, all others are what they were, or nothing has been changed.
 #[test]
 fn entries_that_mean_something_else_without_others() {

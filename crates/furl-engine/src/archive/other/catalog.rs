@@ -48,7 +48,8 @@ pub struct Catalog {
     /// Bytes of all files.
     total: u64,
 }
-/// Stands for a name that is missing. No tidy name begins like this, so what does is no name of any file.
+/// What the name of a file begins with that has none anybody could use, such as "" or ".", or one that nobody can read. No tidy name begins like this. What stands in the archive follows, or a
+/// number, as two of these are two files.
 const NO_NAME: &str = "/";
 impl Catalog {
     /// Entries have to be added in their order. An error if there is more in them than anybody can have.
@@ -67,7 +68,7 @@ impl Catalog {
             item.path = "unnamed".into();
         }
         if tidy.is_empty() {
-            tidy = NO_NAME.into();
+            tidy = format!("{NO_NAME}{name}");
         } else if item.path == tidy {
             tidy.clear();
         }
@@ -92,7 +93,7 @@ impl Catalog {
 
     /// Settles which of them stay and what they are called.
     pub fn finish(&mut self) {
-        let (items, names) = (core::mem::take(&mut self.items), core::mem::take(&mut self.originals.names));
+        let (mut items, names) = (core::mem::take(&mut self.items), core::mem::take(&mut self.originals.names));
         let (attributes, packed) = (core::mem::take(&mut self.originals.attributes), core::mem::take(&mut self.packed));
         let n = items.len();
         // Of files with the very same name the last one counts: that is how archives on tapes are kept up to date. Names that
@@ -131,6 +132,28 @@ impl Catalog {
         }
         let mut listed: HashMap<String, u32> = HashMap::new(); // folders
         let mut files: HashMap<String, u32> = HashMap::new(); // with the number that the next one like it may get
+        // A file without a name gets one that no other file has, wherever that comes. From then on it is called that: if it had the name of another one, whoever replaces that would replace both.
+        let nameless = |i: &usize| later[*i].is_none() && names[*i].starts_with(NO_NAME);
+        if (0..n).any(|i| nameless(&i)) {
+            let mut taken: HashSet<String> = HashSet::new();
+            for i in (0..n).filter(|i| later[*i].is_none() && !items[*i].folder && !nameless(i)) {
+                taken.make_room();
+                taken.insert(io::key_of(&items[i].path));
+            }
+            let mut next = 2;
+            for i in (0..n).filter(nameless) {
+                let shown = items[i].path.clone();
+                while taken.contains(&io::key_of(&items[i].path))
+                    || files.contains_key(&io::key_of(&items[i].path))
+                    || folders.contains(&number(&io::key_of(&items[i].path), None))
+                {
+                    items[i].path = io::numbered(&shown, next);
+                    next += 1;
+                }
+                files.make_room();
+                files.insert(io::key_of(&items[i].path), 2);
+            }
+        }
         let mut moved = heap::filled(0u32, n);
         for (i, ((mut item, mut name), (attributes, packed))) in
             items.into_iter().zip(names).zip(attributes.into_iter().zip(packed)).enumerate()
@@ -151,12 +174,12 @@ impl Catalog {
                     Entry::Vacant(x) => _ = x.insert(k),
                 }
             } else {
-                let mut fresh = false;
+                let mut fresh = name.starts_with(NO_NAME);
                 files.entry(key.clone()).or_insert_with(|| {
                     fresh = true;
                     2
                 });
-                if !fresh || folders.contains(&number(&key, None)) {
+                if !fresh || (!name.starts_with(NO_NAME) && folders.contains(&number(&key, None))) {
                     let other = loop {
                         let next = files.get_mut(&key).unwrap();
                         let other = io::numbered(&item.path, *next);
@@ -439,12 +462,33 @@ mod tests {
         let paths: Vec<&str> = c.items.iter().map(|i| &i.path[..]).collect();
         let (d_e, again) = (format!("__/{}", io::name_from_outside("d:e")), io::CASE_MATTERS);
         let x = if again { "a/x.txt" } else { "a/x (2).txt" };
-        assert_eq!(paths, ["A/X.TXT", "a", "b (2)", "b/c", &d_e, x, "unnamed", "unnamed (2)"]);
-        let names = ["", "", "b", "", "../d:e", if again { "" } else { "a/x.txt" }, "", "unnamed"];
+        assert_eq!(paths, ["A/X.TXT", "a", "b (2)", "b/c", &d_e, x, "unnamed (2)", "unnamed"]);
+        let names = ["", "", "b", "", "../d:e", if again { "" } else { "a/x.txt" }, "", ""];
         assert_eq!(c.originals.names, names);
         use Belongs::*;
         let belongs = [ReplacedBy(5), Nowhere, To(0), To(1), To(1), To(2), To(3), To(4), To(5), To(6), To(7)];
         assert_eq!(c.belongs, belongs);
+    }
+
+    /// A file that is shown under a name of ours never has that of another one, wherever that comes.
+    #[test]
+    fn a_name_of_its_own() {
+        for order in [[0, 1, 2], [1, 0, 2], [2, 1, 0], [0, 2, 1]] {
+            let mut c = Catalog::default();
+            for i in order {
+                let item = Item { size: i + 1, ..Default::default() };
+                // the first one is shown like the second one, which really has that name
+                match i {
+                    0 => c.add_unreadable("a.txt", item, 0).unwrap(),
+                    1 => c.add("a.txt", true, item, 0).unwrap(),
+                    _ => c.add("a (2).txt", true, item, 0).unwrap(),
+                }
+            }
+            c.finish();
+            let shown = |size: u64| &c.items.iter().find(|x| x.size == size).unwrap().path[..];
+            assert_eq!([shown(1), shown(2), shown(3)], ["a (3).txt", "a.txt", "a (2).txt"], "{order:?}");
+            assert!(c.originals.names.iter().all(String::is_empty));
+        }
     }
 
     #[test]
