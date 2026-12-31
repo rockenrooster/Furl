@@ -138,8 +138,17 @@ try {
     # Of these two the first is always as far as the second or one ahead, but only at any one moment.
     $counting = Begin { for ($i = 1; $true; $i++) { foreach ($x in 'a', 'z') { [IO.File]::WriteAllText("$($args[0])\$x\busy.log", "$i") } } } $folder
     $archive = "$folder\itself.furl"
-    foreach ($version in 1..3) {
+    foreach ($version in 1..4) {
         if ($version -eq 2) { Change "$folder\deep"; Get-ChildItem "$folder\deep" -Recurse -File | Select-Object -Last 1 | Remove-Item -Force }
+        if ($version -eq 4) {
+            # Somebody has changed where a link leads. That was before the backup and not during it, so nothing is skipped, and there is what it leads to now: a file that is called like one before, and a new one.
+            $before = $links['link']; $links['link'] = "${drive}other"
+            $file = (Get-ChildItem -LiteralPath $before -Recurse -File | Select-Object -First 1).FullName.Substring($before.Length)
+            New-Item -ItemType Directory -Force (Split-Path "${drive}other$file") | Out-Null
+            'where the link leads now' | Out-File -LiteralPath "${drive}other$file"; 'new' | Out-File "${drive}other\new.txt"
+            [IO.Directory]::Delete("$folder\link") # only the link
+            New-Item -ItemType Junction "$folder\link" -Target $links['link'] | Out-Null
+        }
         $want = Look $folder
         foreach ($name in $links.Keys) { $more = Look $links[$name]; foreach ($x in $more.Keys) { $want["\$name$x"] = $more[$x] } }
         $want.Remove('\itself.furl')
@@ -151,7 +160,7 @@ try {
         if ($said -notmatch [regex]::Escape("shadow copy of $far")) { throw "Nobody hears that a drive has no shadow copy: $said" }
         Test-NoCopies
         # the counters go on, but nothing else has to be read
-        if ($version -eq 3 -and $said -notmatch 'New or changed: \d+ bytes') { throw "Files are read again that have not changed: $said" }
+        if ($version -ge 3 -and $said -notmatch 'New or changed: \d+ bytes') { throw "Files are read again that have not changed: $said" }
         [void](Run x $archive -y -q -o "$Work\folder $version")
         $out = "$Work\folder $version\folder"
         Compare-Files $want (Look $out) "Version $version of the folder"
@@ -159,7 +168,7 @@ try {
         $counts = 'a', 'z' | ForEach-Object { [IO.File]::ReadAllText("$out\$_\busy.log") }
         # one of them may just have been emptied to be written
         if ('' -notin $counts -and ([int]$counts[0] - [int]$counts[1]) -notin 0, 1) { throw "The files are not from the same moment: $counts" }
-        "version ${version} of the folder: all $($want.Count) files and the locked one are what they were at one moment ($counts), {0:0.0} s" -f $seconds
+        "version ${version} of the folder$(if ($version -eq 4) { ', where a link leads somewhere else now' }): all $($want.Count) files and the locked one are what they were at one moment ($counts), {0:0.0} s" -f $seconds
     }
     # from the drive itself nobody can read the locked file, and the version before still has it. It has not changed, so Furl only tries if it has to
     $said = Say s $archive $folder --read-all
