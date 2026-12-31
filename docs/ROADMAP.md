@@ -19,8 +19,8 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 - **Open more:** ZPAQ archives with all their versions, and [virtual disks and images of drives](GUIDE.md#open-disk-images), with a folder for each partition. Furl also shows what's inside an archive before you type its password.
 - **Smaller archives** for small folders, tables, backups of PostgreSQL and more kinds of sound files: over 309 kinds of files, 0.35% at Balanced and 0.7% at Maximum. Maximum is larger than 7-Zip Ultra for 27 of them, down from 44.
-- **Get more back** from damaged CAB and XAR archives, and from downloads whose end is missing.
-- **Backups:** a filter for the changes between two versions, and right dates for files with several names.
+- **Get more back** from damaged CAB and XAR archives, and from downloads whose end is missing. Disks that are failing give back more files, too.
+- **Backups:** a filter for the changes between two versions, and right dates for files with several names. Large files that hardly change are saved up to 9x faster.
 - **The app** says when there's an update, without slowing down.
 
 Still to come, these first:
@@ -67,12 +67,12 @@ Still to come, these first:
 
 **Backups**
 
-- [ ] New versions of large files, such as drive images, and archives on a network share. Furl recognizes unchanged parts of a file by their fingerprints. Parts that repeat something from elsewhere in the archive have none, so Furl reads and unpacks their old contents every time, just to find that nothing has changed. In a file of 2.5 GB that was 14% of it, and half of the archive had to be read back. Up to 2 GB, Furl also reads every new version back as a check, which takes twice as long as packing it
+- [x] New versions of large files, such as drive images: Furl now recognizes every unchanged piece, also if part of it is elsewhere in the archive. If nothing has changed in a 2.4 GB file, another version takes 1.5 s instead of 13, and one of a complete Windows 11 disk 27 s instead of two minutes
 - [ ] Notes about which file it was with more than 9 or 12 bits, in the next version of the format. A swapped file that lies all alone is missed once in 511 or 4,096 times
 
 **Tests** (from the last audit of 30 December)
 
-- [ ] The fuzzer also spoils what is inside of packed sounds, photos and tables, and tries `.tar.bz2`, `.tar.xz` and `.tar.zst`
+- [x] The fuzzer also spoils what is inside of packed sounds, photos and tables, and tries `.tar.bz2`, `.tar.xz` and `.tar.zst`
 
 **The app** (from the audit of 30 December)
 
@@ -87,7 +87,7 @@ Still to come, these first:
 - [ ] Files in such images that Windows has compressed in its own way (XPRESS and LZX, as `compact /exe` does it). Furl names them today. In a fresh Windows 11 they are about 500 of 150,000
 - [ ] More codecs in 7z archives: Zstandard works since 1.6. Brotli, LZ4, LZ5, Lizard and Density are not known yet
 - [ ] [#13](https://github.com/rockenrooster/Furl/issues/13): somebody who speaks Chinese reads the translation, also the texts that changed in 1.7
-- [ ] A full editing pass of [How Furl works](HOW-IT-WORKS.md), [the format](FORMAT.md) and [the development guide](DEVELOPMENT.md)
+- [ ] A full editing pass of [the development guide](DEVELOPMENT.md). [How Furl works](HOW-IT-WORKS.md) and [the format](FORMAT.md) are done
 
 **Numbers that people believe.** Done: data that Furl was not made with, 14 public collections, 13 programs, memory, processor time, few cores.
 
@@ -101,7 +101,7 @@ Still to come, these first:
 **Backups with several folders of the same name**
 
 - If one of them is away while files of the same name change again and again in the other one, at most twice as many old copies stay in the newest version as there are folders. The others are in earlier versions, which `--keep` leaves alone as long as that lasts.
-- Since 1.7.1, each version notes which file on the drive it saw, so Furl notices if another file with the same name, size and date has taken its place. There are two exceptions: the first version that you add to an archive from an older Furl, and drives that don't number their files reliably, such as FAT, exFAT, ReFS, network drives and drive pools. If you swap a folder for another one there, use `--read-all` once to read every file again. The note is short, so if you swap a single file, or a folder with only one file in it, Furl misses that about once in 4,000 times (once in 500 on Linux, if the file has unusual permissions).
+- Since 1.7.1, each version notes which file on the drive it saw, so Furl notices if another file with the same name, size and date has taken its place. There are two exceptions: the first version that you add to an archive from an older Furl, and drives that don't number their files reliably, such as FAT, exFAT, ReFS, network drives and drive pools. If you swap a folder for another one there, use `--read-all` once to read every file again. On Linux, this also goes for drives with the old version 4 of XFS (from before 2015), and for all but ext4 and F2FS drives if Linux is older than 4.11, because nothing tells two such drives apart there. The note is short, so if you swap a single file, or a folder with only one file in it, Furl misses that about once in 4,000 times (once in 500 on Linux, if the file has unusual permissions).
 - On FAT, exFAT, network drives and drive pools, Furl can also miss a change to a file if its size and date stay the same. `--read-all` finds it.
 
 **Other programs that change something at just the wrong moment**
