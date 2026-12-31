@@ -161,8 +161,8 @@ try {
         if ('' -notin $counts -and ([int]$counts[0] - [int]$counts[1]) -notin 0, 1) { throw "The files are not from the same moment: $counts" }
         "version ${version} of the folder: all $($want.Count) files and the locked one are what they were at one moment ($counts), {0:0.0} s" -f $seconds
     }
-    # from the drive itself nobody can read the locked file, and the version before still has it
-    $said = Say s $archive $folder
+    # from the drive itself nobody can read the locked file, and the version before still has it. It has not changed, so Furl only tries if it has to
+    $said = Say s $archive $folder --read-all
     if ($LASTEXITCODE -ne 1 -or $said -notmatch 'locked\.dat" is open in another program\. The new version has the copy from last time\.') { throw "Without a shadow copy: $LASTEXITCODE, $said" }
     'without a shadow copy the locked file is named, and its last copy stays'
     Finish $counting; $counting = $null; $held.Close(); $held = $null
