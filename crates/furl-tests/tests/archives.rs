@@ -4786,26 +4786,34 @@ fn what_was_read_is_counted() {
     let contents = [("small", "", c.make(Kind::Random, 26)), ("large", "old", c.make(Kind::Random, 5_000_000))];
     let year_2020 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_800);
     const WITH_VERSIONS: &str = "versions.furl";
-    for name in names_of_kinds().into_iter().chain([WITH_VERSIONS]) {
+    let kinds = names_of_kinds().into_iter().map(|name| (name, false));
+    // `again`: there is a version already with what was in the files before, and all of them are to be read once more
+    for (name, again) in kinds.chain([(WITH_VERSIONS, false), (WITH_VERSIONS, true)]) {
         for password in ["", "secret"] {
             if name.contains(".tar") && !password.is_empty() {
                 continue;
             }
-            let (what, archive) = (format!("{name}, password {password:?}"), s.join(name));
+            let (what, archive) = (format!("{name}, password {password:?}, again: {again}"), s.join(name));
             let _ = fs::remove_file(&archive);
             // Each time anew: as soon as anybody opens a file under this name, its folder knows better.
             remove_all(&folder).unwrap();
             save(folder.join("before"), "0123456789");
-            for (file, old, now) in &contents {
-                let _ = fs::remove_file(s.join(file));
+            for (file, old, _) in &contents {
                 save(folder.join(file), old);
                 fs::File::options().write(true).open(folder.join(file)).unwrap().set_modified(year_2020).unwrap();
+            }
+            let options = CreateOptions { password: password.into(), read_all: again, ..Fast.options() };
+            let pack = if name == WITH_VERSIONS { snapshot } else { create };
+            let pack = || good(pack(&archive, &[folder.clone().into()], &options, NO_PROGRESS, &never()), &what);
+            if again {
+                assert_eq!(pack().bytes_in, 13, "{what}");
+            }
+            for (file, _, now) in &contents {
+                let _ = fs::remove_file(s.join(file));
                 fs::hard_link(folder.join(file), s.join(file)).unwrap();
                 save(s.join(file), now);
             }
-            let options = CreateOptions { password: password.into(), ..Fast.options() };
-            let pack = if name == WITH_VERSIONS { snapshot } else { create };
-            let r = good(pack(&archive, &[folder.clone().into()], &options, NO_PROGRESS, &never()), &what);
+            let r = pack();
             assert_eq!((r.files, r.bytes_in), (3, 5_000_036), "{what}");
             let to = s.fresh();
             good(open_with(&archive, password).and_then(|a| a.extract_all(&to)), &what);
