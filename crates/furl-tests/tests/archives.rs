@@ -2457,6 +2457,36 @@ fn stored_files_do_not_need_each_other() {
     }
 }
 
+/// Blocks of memory are used again, with everything that stands in them. No archive may depend on what that was.
+#[test]
+fn memory_with_words_of_others() {
+    let _alone = alone();
+    let (s, mut c) = (Scratch::new("used-memory"), Content::new("used-memory"));
+    let folder = s.join("in");
+    // Nobody can foretell what this packer does, so its streams stay closed. Their contents have a place in the group all the same, beside those of streams that are opened.
+    let strange = Packer { surprise: Some(2), cuts: Some(2), odd_codes: true, ..Packer::usual(5) };
+    for i in 0..6 {
+        let text = c.make(Kind::Text, 400_000);
+        let stream = if i % 3 == 0 { Packer::usual(5) } else { strange.clone() }.pack(&text, &mut c.rng);
+        save(folder.join(format!("{i}.gz")), Wrap::Gzip.around(&stream, &text, &mut c.rng));
+        save(folder.join(format!("{i}.txt")), c.make(Kind::Text, 200_000));
+    }
+    // or a group gets a block of its own that is so large that nobody has used it yet
+    let _small = SmallGroups::of(2);
+    let archive = s.join("a.furl");
+    for way in [Balanced, Little, Much, Folder, Maximum, Ultra] {
+        let after = |words: &str| {
+            leave_in_memory(words);
+            good(pack(&archive, &folder, &way.options()), &format!("{way:?} after \"{words}\""));
+            let opened = good(open_with(&archive, ""), "open").info().bytes_opened;
+            assert!((1..6 * 400_000).contains(&opened), "{way:?}: {opened} bytes opened, so this says nothing");
+            contents_of(&archive)
+        };
+        let (one, other) = (after("somebody wrote these words before "), after("and others left something different "));
+        assert!(one == other, "{way:?}: another archive because of what stood in memory");
+    }
+}
+
 const SECTOR: u64 = 4096;
 
 /// A PC whose memory is not good: one bit of what has been unpacked is another one, wherever that happens. Every file comes out right in spite of it, and people hear what may be wrong with their PC. A test says the same.
@@ -4838,13 +4868,6 @@ fn a_file_that_somebody_wants_to_change() {
         assert!(was_refused || way != Ultra || !LOCKS_FILES, "{way:?}: nobody was refused, so this says nothing");
         good(good(open_with(&archive, ""), "open").check(), &format!("{way:?}: test"));
     }
-}
-
-/// Without its header and index, which hold random numbers and the time of creation.
-fn contents_of(archive: &Path) -> Vec<u8> {
-    let all = load(archive);
-    let index_at = u64::from_le_bytes(all[16..24].try_into().unwrap()) as usize;
-    all[64..index_at].to_vec()
 }
 
 /// On disks that are not run by one of Microsoft's file systems nothing is mapped into memory. Everything has to come out the

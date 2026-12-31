@@ -5,6 +5,7 @@
 //! than the one of Windows 10, as always in the tests of `windows10.rs`.
 pub mod content;
 pub mod disks;
+pub mod fingerprints;
 pub mod folders;
 pub mod gifs;
 pub mod guarded;
@@ -21,6 +22,7 @@ pub mod typists;
 pub mod zpaq;
 
 pub use content::*;
+pub use fingerprints::fingerprints;
 pub use folders::*;
 pub use gifs::{GifPacker, any_dots, any_gif};
 pub use guarded::Guarded;

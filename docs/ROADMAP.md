@@ -13,7 +13,7 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 ## Now
 
-**1.7 is out** since 30 December 2026: smaller archives for many kinds of files, backups that notice more changes, and more intact files from damaged archives and failing disks. The format is still version 5. **1.7.1** followed on 31 December with one correction: a backup now notices if you swap a folder for another one that looks the same.
+**1.7 is out** since 30 December 2026: smaller archives for many kinds of files, backups that notice more changes, and more intact files from damaged archives and failing disks. The format is still version 5. **1.7.1** followed on 31 December with one correction: a backup now notices if you swap a folder for another one that looks the same. **1.7.2** came the same day: files in a backup could be damaged after old versions had been deleted, and that's fixed.
 
 **1.8 is being made.** Ready so far:
 

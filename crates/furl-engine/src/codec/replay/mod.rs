@@ -605,13 +605,14 @@ pub fn recognise(data: &[u8], unit: &Unit, guess: usize, effort: Effort) -> Opti
     })
 }
 
-/// Notes for a unit, after trying them. Its content goes to `content`. `manner`: that of the stream, if it is known already, and if
+/// Notes for a unit, after trying them. Its content goes to `content`, or zeros if there is none. `manner`: that of the stream, if it is known already, and if
 /// not a guess, which is replaced. None if this packer is too strange: then the unit stays as it is.
 pub fn note(
     data: &[u8], unit: &Unit, content: &mut [u8], manner: &mut usize, is_known: bool, effort: Effort,
 ) -> Option<Vec<u8>> {
     PerThread::with(&SPACE, |space| {
         if !space.take(data, unit, true) {
+            content.fill(0);
             return None;
         }
         let window = unit.window.len();

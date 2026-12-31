@@ -295,7 +295,8 @@ pub fn decode(c: &Container, items: &[Item], chained: bool, request: Request) ->
         let again = watch.judge(&damage, items)?;
         files.retain(is_open);
         let k = at.load(Ordering::Relaxed);
-        if unexplained.take().is_some_and(|before| before != k) {
+        // A file that has come out wrong instead is no better than the mistake before: what is made again from the wrong contents ends one pass, and in the next one it is made as far as that goes.
+        if unexplained.take().is_some_and(|before| before != k) && again.is_empty() {
             watch.memory_fails(); // it was right this time
         }
         if k == c.index.groups.len() {

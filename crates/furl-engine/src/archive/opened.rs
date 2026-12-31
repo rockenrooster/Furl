@@ -1211,9 +1211,6 @@ impl Found {
             let (s, u) = (&streams[i], &streams[i].units[k]);
             let data = s.data(file(s.file));
             let mut manner = manner_of(i).load(Ordering::Relaxed);
-            if manner == STRANGE || u.size > MOST_CONTENT {
-                return; // the content is of no use then
-            }
             if matches!(s.kind, Kind::Letters(_)) {
                 return; // that depends on what is packed in there
             }
@@ -1222,6 +1219,10 @@ impl Found {
                 unsafe { to.part(s.content as usize, s.before.len()) }.copy_from_slice(&s.before);
             }
             let content = unsafe { to.part((s.content + u.at) as usize, u.size as usize) };
+            if manner == STRANGE || u.size > MOST_CONTENT {
+                // The content is of no use then. But everybody who looks at the group sees its place, and nobody knows what stands there now.
+                return content.fill(0);
+            }
             *unsafe { results.at(n) } = match s.kind {
                 Kind::Gif => gif::note(data, u, content),
                 _ => replay::note(data, u, content, &mut manner, is_known, effort),

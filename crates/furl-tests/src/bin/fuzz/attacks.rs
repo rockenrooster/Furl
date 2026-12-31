@@ -782,6 +782,22 @@ fn wrong_from_the_start(desk: &Desk, rng: &mut Rng) {
         m.payloads.push(vec![content]);
         start += size;
     }
+    check(!wrong.is_empty(), "nothing was wrong");
+    are_named(desk, m, &wrong);
+    // or something else has been put in place of the contents that a packed file is made of again: a single bit, or all of it
+    let content = pattern(5000);
+    for is_little in [true, false] {
+        let mut m = made_again(&content, 0);
+        let there = &mut m.payloads[0][0][100..][..content.len()];
+        if is_little {
+            there[rng.below(content.len())] ^= 1 << rng.below(8);
+        } else {
+            there.reverse();
+        }
+        are_named(desk, m, &["stream".into()]);
+    }
+}
+fn are_named(desk: &Desk, mut m: Model, wrong: &[String]) {
     save_file(&desk.archive, &write(&mut m, &mut honestly));
     begin_case();
     let to = desk.out.join("wrong");
@@ -800,7 +816,6 @@ fn wrong_from_the_start(desk: &Desk, rng: &mut Rng) {
         let is_said = r.skipped.iter().all(|x| x.reason.detail.contains("already damaged when the archive was made"));
         check(is_said && !r.memory_fails, format!("{way}: {:?}, {}", r.skipped, r.memory_fails));
     }
-    check(!wrong.is_empty(), "nothing was wrong");
     end_case();
 }
 

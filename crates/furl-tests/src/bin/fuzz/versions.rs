@@ -15,7 +15,7 @@ use furl_engine::base::bytes::ByteReader;
 use furl_engine::base::hash::hash_leaf;
 use furl_engine::base::memory;
 use furl_engine::*;
-use furl_tests::{Content, Kind, Quietly, Rng, SmallGroups, inputs_in, open_with, save};
+use furl_tests::{Content, Kind, Packer, Quietly, Rng, SmallGroups, Wrap, fingerprints, inputs_in, open_with, save};
 
 use crate::damage::{odd_number, spoil_bytes};
 use crate::desk::{Desk, Expected, Unmapped};
@@ -155,7 +155,11 @@ fn is_whole(archive: &Path, before: &Known, after: Option<&Known>, gone: &[u32])
 }
 fn check_versions(archive: &Path) -> Option<Known> {
     let there = versions_in(archive);
-    check(there.is_ok(), format!("an archive is damaged: {}", there.as_ref().err().map_or(String::new(), full)));
+    if check(there.is_ok(), format!("an archive is damaged: {}", there.as_ref().err().map_or(String::new(), full))) {
+        // or the next version has something else in place of what it is looking for
+        let wrong = fingerprints(archive, "").map(|x| x.1.len());
+        check(wrong == Some(0), format!("fingerprints do not say what is there: {wrong:?}"));
+    }
     there.ok()
 }
 
@@ -554,6 +558,9 @@ pub fn run(seconds: f64) {
         bases.push(fs::read(&diary.archive).unwrap());
     }
     run_cases("versions", seconds, |rng| {
+        if rng.one_in(8) {
+            return come_and_go(&desk, rng);
+        }
         let k = rng.below(bases.len());
         note(format!("archive {k}"));
         let mut file = bases[k].clone();
@@ -572,6 +579,64 @@ pub fn run(seconds: f64) {
         use_versions(&desk, &file, &diary, rng, honest, parts.prints_lie);
     });
     print_tally();
+}
+/// Packed files come and go with their contents, and so do versions. What had gone comes back, packed in another way or as it is. One file stays that takes many notes, and these can take the place of contents that have gone: nobody must take one for the other.
+fn come_and_go(desk: &Desk, rng: &mut Rng) {
+    note("packed files come and go");
+    let folder = desk.more.join("packed");
+    clear(&folder);
+    _ = fs::remove_file(&desk.archive);
+    let mut c = Content::new("packed");
+    c.rng = Rng::from(rng.number());
+    // the others are hardly longer than a piece that has a fingerprint
+    let sizes: Vec<usize> = [800_000].into_iter().chain((0..3 + rng.below(4)).map(|_| 66_000)).collect();
+    let mut make = |least: usize| {
+        let (kind, size) = (*c.rng.pick(&[Kind::Text, Kind::Code, Kind::Table]), least + c.rng.size(least / 2));
+        c.make(kind, size)
+    };
+    let all: Vec<Vec<u8>> = sizes.into_iter().map(&mut make).collect();
+    let pack = |i: usize, rng: &mut Rng| {
+        let packer = Packer { surprise: Some(if i == 0 { 3 } else { 3 + rng.below(100) }), ..Packer::any(rng) };
+        save(folder.join(format!("{i}.z")), Wrap::Zlib.around(&packer.pack(&all[i], rng), &all[i], rng));
+    };
+    pack(0, rng);
+    let level = *rng.pick(&[Level::Balanced, Level::Maximum]);
+    let o = CreateOptions { threads: options().threads, level, ..Default::default() };
+    let mut known = Known::new();
+    begin_case();
+    for _ in 0..3 + rng.below(4) {
+        for (i, data) in all.iter().enumerate().skip(1) {
+            match rng.below(6) {
+                0 | 1 => ["txt", "z"].iter().for_each(|x| _ = fs::remove_file(folder.join(format!("{i}.{x}")))),
+                2 => save(folder.join(format!("{i}.txt")), data),
+                3 => pack(i, rng),
+                _ => {}
+            }
+        }
+        // a group is only packed again if enough of it has gone
+        let noise: Vec<u8> = (0..rng.size(300_000)).map(|_| rng.number() as u8).collect();
+        save(folder.join("noise"), noise);
+        let r = snapshot(&desk.archive, &inputs_in(&folder), &o, NO_PROGRESS, &StopToken::new());
+        judge("snapshot", &r);
+        check(r.is_ok(), "another version cannot be made");
+        let Some(there) = check_versions(&desk.archive).filter(|_| r.is_ok()) else { break };
+        let is_as_before = known.iter().all(|(n, x)| there.get(n) == Some(x)) && there.len() == known.len() + 1;
+        check(is_as_before, "other versions are not what they were");
+        known = there;
+        let mut gone: Vec<u32> = known.keys().copied().filter(|_| rng.one_in(2)).collect();
+        gone.truncate(known.len() - 1);
+        if gone.is_empty() {
+            continue;
+        }
+        note(format!("without {gone:?}"));
+        let r = forget(&desk.archive, &gone, &o, NO_PROGRESS, &StopToken::new());
+        judge("forget", &r);
+        check(r.is_ok(), "versions cannot go");
+        known.retain(|n, _| !gone.contains(n));
+        let Some(there) = check_versions(&desk.archive).filter(|_| r.is_ok()) else { break };
+        check(there == known, "versions that stay are not what they were");
+    }
+    end_case();
 }
 /// Looks into every version, adds one and takes some out. `prints_lie`: what is copied from older versions comes from the wrong places.
 fn use_versions(desk: &Desk, file: &[u8], diary: &Diary, rng: &mut Rng, good: bool, prints_lie: bool) {

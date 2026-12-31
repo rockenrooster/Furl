@@ -235,10 +235,14 @@ pub fn unpack(data: &[u8], unit: &Unit, dots: &mut [u8]) -> bool {
     PerThread::with(&SPACE, |space| read(whole(data, unit), space, Some(dots))).is_some_and(|x| x.dots == n)
 }
 
-/// Notes for a unit, after trying them. Its dots go to `dots`. None if its packer goes other ways: then it stays as it is.
+/// Notes for a unit, after trying them. Its dots go to `dots`, or zeros if there are none. None if its packer goes other ways: then it stays as it is.
 pub fn note(data: &[u8], unit: &Unit, dots: &mut [u8]) -> Option<Vec<u8>> {
     let (data, n) = (whole(data, unit), dots.len());
-    let story = PerThread::with(&SPACE, |space| read(data, space, Some(dots))).filter(|x| x.dots == n)?;
+    let story = PerThread::with(&SPACE, |space| read(data, space, Some(&mut *dots))).filter(|x| x.dots == n);
+    let Some(story) = story else {
+        dots.fill(0);
+        return None;
+    };
     let mut again = heap::filled(0, data.len() - 1);
     // All tables but the last one are as long as each other, usually. If not, those that are named end where the others begin.
     let usual = *story.tables.last().unwrap_or(&0);

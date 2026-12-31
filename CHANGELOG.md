@@ -2,6 +2,17 @@
 
 What's new in each version. The app shows these lines when it offers an update.
 
+## 1.7.2
+
+### Important
+
+- Important if you keep backups in an archive and have deleted old versions, by hand or with `--keep`: in rare cases, every later backup failed, or a file in it was damaged without an error. That's fixed. Save a new version now: Furl reads the files that may be affected again from your disk. Test the archive to see whether older versions are damaged.
+- Important if you share archives: an archive could contain single words from a job that you had cancelled, or that had failed, just before in the same window. That's fixed. Your files always came out right.
+
+### Fixed
+
+- If a file was already damaged when its archive was made, Furl no longer says that your PC's memory may be faulty.
+
 ## 1.7.1
 
 ### Important

@@ -13,7 +13,8 @@ use super::contents::{Family, thread_count};
 use super::create::{
     Going, kind_of_new, leave_out_itself, leave_out_names, look_again, look_around, make_unique, refuse_password,
 };
-use super::index::{Group, Item};
+use super::decode::Ranges;
+use super::index::{Group, Item, any_between};
 use super::io::{self, File, Found, Original, Refused, Scanned, There};
 use super::ledger::{Book, Edition, FIRST_DATA, Fresh, Scribe, Undo, begin, put_in_order, settle, turn_page};
 use super::older::{Older, Prints, write_prints};
@@ -38,6 +39,8 @@ const FEW_FILES: usize = 1000;
 const FEW_BYTES: u64 = 64 << 20;
 /// From this Furl on, 1.7.0, the time of a version says whether somebody has looked at the disk for it, see `has_looked`.
 const SAYS_WHO_LOOKED: u32 = 0x1_07_00;
+/// From this Furl on, 1.7.2, nobody relies on what `Group::unsure` tells of.
+const COMPARES_CONTENTS: u32 = 0x1_07_02;
 /// The times of some disks are no more exact than that, in ticks of 100 ns.
 const TWO_SECONDS: u64 = 20_000_000;
 
@@ -55,6 +58,31 @@ enum What<'a> {
 /// Reads the beginning of a file: whether it is an archive that keeps versions. None: it is none of Furl's own kind at all.
 pub fn keeps_versions(path: &Path) -> Option<bool> {
     Some(Header::read(&File::open(path).ok()?, 0, &Refused::together()).ok()?.keeps_versions)
+}
+/// Where in the stream files lie that up to 1.7.1 can have got other contents, because of the places of `Group::unsure`: those that have something copied from there, and packed files that are made again with notes from there. With more than 2 GB of new files nobody noticed, and the
+/// archive does not say which of them that are. As long as they are on the disk, reading them once more puts it right.
+fn made_of_unsure(groups: &[Group]) -> Ranges {
+    let places: Vec<(u64, u64)> = heap::gather(groups.iter().filter_map(Group::unsure));
+    let mut out = Ranges::default();
+    if places.is_empty() {
+        return out;
+    }
+    for g in groups {
+        // what comes from there, and all of its own contents and notes as well if it is one of these groups
+        let mut here = Ranges::default();
+        let of_others = g.far_copies().filter(|c| any_between(&places, g.source_of(c), g.source_of(c) + c.size));
+        of_others.for_each(|c| here.add(c.to, c.size));
+        if g.unsure().is_some() {
+            here.add(g.raw_size, g.opened);
+        }
+        here.each(0, g.raw_size, |at, size| out.add(g.start + at, size));
+        for m in &g.remakes {
+            if m.needs().iter().any(|&(at, size)| here.touches(at, size)) {
+                out.add(g.start + m.to, m.end() - m.to);
+            }
+        }
+    }
+    out
 }
 /// Whether a file that is not found any more has been deleted since its folder was listed. If nobody finds the folder either, or what a link leads to, that may be because of a drive: then nobody knows.
 fn is_deleted(path: &Path) -> bool {
@@ -1050,6 +1078,7 @@ impl Work<'_> {
         let mut most = 0;
         // An archive can have versions of different folders. But a file that the last few do not have is most likely a new one.
         let mut in_vain = 0;
+        let unsure = c.map_or_else(Ranges::default, |c| made_of_unsure(&c.index.groups));
         let mut twins = Twins::default();
         let mut each: Option<HashMap<u64, u64>> = None;
         // files of the last version that nobody had looked at for it, by their names, and where they lie in the stream: the version before it takes its place for them
@@ -1089,6 +1118,7 @@ impl Work<'_> {
                 _ => created,
             };
             let in_doubt = proven && !edition.proven;
+            let compares = editions[looker.unwrap_or(0)..].iter().all(|x| x.by >= COMPARES_CONTENTS);
             let mut by_path: HashMap<String, usize> = HashMap::new();
             for (i, x) in list.iter().enumerate().filter(|(_, x)| !x.folder) {
                 by_path.make_room();
@@ -1199,7 +1229,8 @@ impl Work<'_> {
                     && x.modified.saturating_add(TWO_SECONDS) < seen(&f, x)
                     && f.since < seen(&f, x)
                     && shared.is_certain(&key, x, &looks, lacks, in_doubt)
-                    && !may_be_another(&key, x, is_latest);
+                    && !may_be_another(&key, x, is_latest)
+                    && (compares || !unsure.touches(x.start, x.size));
                 if looks_as_before && is_certain && !self.options.read_all {
                     self.status.bytes_done.fetch_add(x.size, Ordering::Relaxed);
                     self.status.files_done.fetch_add(1, Ordering::Relaxed);

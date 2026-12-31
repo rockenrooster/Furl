@@ -239,6 +239,9 @@ What old ZIP files are written in, and passwords for them, is ANSI and OEM (`old
   be read again later ends the job (`Works::lost`), because other groups may rely on it.
 - Those that are kept for later versions (`older.rs`) are of pieces that are their group's own from the first byte to the last. How `cut_by()` cuts must not change: old
   ones would find nothing any more.
+- What lies behind the files of a group doesn't always stay there. When a group is packed again, the notes about packed files move to where contents were that nobody needs any more. Up to 1.7.1 the fingerprints of these contents stayed, and a file in the next version could get the
+  notes instead of its contents. There are archives with such fingerprints and such files, and nothing in them says so. That's why `leave_out_wrong` compares what a fingerprint tells of in such places (`Group::unsure`) before anybody relies on it, and `made_of_unsure` has files from
+  there read once more. The fuzzer looks at every fingerprint (`fingerprints.rs`).
 
 - **Never treat two files as identical because size and checksum match.** In files full of numbers, the checksum misses 1-6% of small edits (`hash_leaf()`). For files in an archive use `same.rs`, which mostly gets by with the index. Compare files on the
   disk with the unpacked data (`There` in `contents.rs`). `lookalikes()` makes test data for this.

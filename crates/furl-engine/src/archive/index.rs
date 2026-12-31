@@ -227,7 +227,7 @@ impl Remake {
 }
 
 /// Where a list that is sorted and does not overlap has something in [begin, end).
-fn any_between(all: &[(u64, u64)], begin: u64, end: u64) -> bool {
+pub fn any_between(all: &[(u64, u64)], begin: u64, end: u64) -> bool {
     let first = all.partition_point(|x| x.1 <= begin);
     all.get(first).is_some_and(|x| x.0 < end)
 }
@@ -385,6 +385,13 @@ impl Group {
     /// Where its files and contents end. Notes about packers follow, if there are any.
     pub fn notes_begin(&self) -> u64 {
         self.remakes.first().map_or(self.whole(), |m| m.notes)
+    }
+    /// Where its contents and notes lie among all that groups have, if it may have been packed once more. Up to Furl 1.7.1, notes could take the place of contents then while a fingerprint still told of these, and one could be written over another. Deleted files leave a hole, as do
+    /// those that an earlier version has already and what is made again, so without any more holes than these last ones nothing has moved.
+    pub fn unsure(&self) -> Option<(u64, u64)> {
+        let made_again: usize = self.remakes.iter().map(|m| m.holes().count()).sum();
+        let is_unsure = self.opened != 0 && self.repeats.iter().filter(|r| r.is_hole()).count() > made_again;
+        is_unsure.then(|| (self.held + self.raw_size, self.held_end()))
     }
     pub fn far_copies(&self) -> impl Iterator<Item = &Repeat> {
         self.repeats.iter().filter(|r| r.is_far())

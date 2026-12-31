@@ -6,7 +6,10 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use furl_engine::archive::group::PATIENCE;
 use furl_engine::*;
-use furl_tests::{Content, Files, Quietly, Rng, SmallGroups, a_folder, files_in, inputs_in, make, open_with, save};
+use furl_tests::{
+    Content, Files, Quietly, Rng, SmallGroups, a_folder, contents_of, files_in, inputs_in, leave_in_memory, make,
+    open_with, save,
+};
 
 use crate::desk::{Desk, Unmapped};
 use crate::watch::{begin_case, check, clear, count, end_case, full, note, options, print_tally, run_cases};
@@ -77,6 +80,15 @@ pub fn run(seconds: f64) {
         if check(made.is_ok(), format!("cannot be packed: {}", full(&made.err()))) {
             count(format!("{level:?}{}", if versions { ", versions" } else { "" }));
             open_and_look(&desk, password, &files, rng, "new");
+            // the same once more, after others have left something in memory
+            if password.is_empty() && !versions && rng.one_in(3) {
+                count("twice");
+                let again = desk.more.join("again.furl");
+                leave_in_memory(rng.pick(&["somebody wrote these words before ", "0123456789 ", "\0\x01"]));
+                let made = pack(&again).is_ok();
+                check(made && contents_of(&again) == contents_of(&desk.archive), "another archive than the first time");
+                _ = fs::remove_file(&again);
+            }
             // and something is added, which may have much in common with what is there
             if rng.one_in(3) {
                 let first = files.clone();

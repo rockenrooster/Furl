@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use furl_engine::archive::io::archive_name;
+use furl_engine::base::Buffer;
 use furl_engine::*;
 
 use crate::system::{Opened, attributes_of, modified, unlock};
@@ -238,6 +239,20 @@ pub fn fails<T>(r: Result<T>, code: Errc, what: &str) -> Error {
             e
         }
     }
+}
+/// Without its header and index, which hold random numbers and the time of creation.
+pub fn contents_of(archive: &Path) -> Vec<u8> {
+    let all = load(archive);
+    let index_at = u64::from_le_bytes(all[16..24].try_into().unwrap()) as usize;
+    all[64..index_at].to_vec()
+}
+/// Leaves these words in blocks of memory of many sizes, which whoever comes next gets as they are.
+pub fn leave_in_memory(words: &str) {
+    let text = words.repeat((16 << 20) / words.len()).into_bytes();
+    let sizes = std::iter::successors(Some(64 << 10), |n| Some(n + n / 4)).take_while(|n| *n < text.len());
+    // they come back once all of them are there
+    let blocks: Vec<Buffer<u8>> = sizes.flat_map(|n| [n; 2]).map(|n| Buffer::copy_of(&text[..n])).collect();
+    drop(blocks);
 }
 /// Packs, tests and unpacks.
 #[track_caller]

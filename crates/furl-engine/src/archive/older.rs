@@ -14,7 +14,7 @@ use super::crypto::random;
 use super::decode::Ranges;
 use super::earlier::{Knife, Known, Piece, cut_by};
 use super::group::{FilePart, Job, RawBytes};
-use super::index::{Group, Item, MOST_RAW, Repeat, group_at};
+use super::index::{Group, Item, MOST_RAW, Repeat, any_between, group_at};
 use super::ledger::Sheet;
 use super::progress::Status;
 use super::read::{Kept, decode_items, restore};
@@ -96,6 +96,8 @@ pub struct Prints {
     /// Numbers plus 1; 0 is free. Nobody who makes an archive knows in which order it is filled.
     table: Vec<u32>,
     key: [u64; 2],
+    /// Beginnings and ends of the places where they can be wrong, see `Group::unsure`.
+    unsure: Vec<(u64, u64)>,
 }
 impl Prints {
     pub fn load(c: &Container) -> Res<Self> {
@@ -117,24 +119,23 @@ impl Prints {
         x.key = key.as_chunks().0.iter().map(|k| u64::from_le_bytes(*k)).collect::<Vec<_>>().try_into().unwrap();
         x.table = heap::zeros((2 * x.all.len()).next_power_of_two());
         for (i, p) in x.all.iter().enumerate() {
-            if let Err(slot) = x.look_up(&p.digest) {
-                x.table[slot] = i as u32 + 1;
-            }
+            // the last one counts, so that a wrong one does not hide the right one that has come later
+            let slot = x.slot_of(&p.digest);
+            x.table[slot] = i as u32 + 1;
         }
+        x.unsure = heap::gather(c.index.groups.iter().filter_map(Group::unsure));
         Ok(x)
     }
-    /// The first one with this digest, or else the place in the table where it would be.
-    fn look_up(&self, digest: &Digest) -> core::result::Result<&Print, usize> {
+    /// The place in the table of the one with this digest, or where it would be.
+    fn slot_of(&self, digest: &Digest) -> usize {
         let mask = self.table.len() - 1;
         let mut slot = fold_multiply(digest[0] ^ self.key[0], digest[1] ^ self.key[1]) as usize & mask;
-        while let Some(i) = self.table[slot].checked_sub(1) {
-            let p = &self.all[i as usize];
-            if p.digest == *digest {
-                return Ok(p);
-            }
+        while let Some(i) = self.table[slot].checked_sub(1)
+            && self.all[i as usize].digest != *digest
+        {
             slot = (slot + 1) & mask;
         }
-        Err(slot)
+        slot
     }
     fn load_sheet(&mut self, c: &Container, sheet: &Sheet) -> Res {
         let data = c.read_sheet(sheet)?;
@@ -169,7 +170,8 @@ impl Prints {
         if self.table.is_empty() {
             return None;
         }
-        self.look_up(digest).ok().filter(|p| p.size == size).map(|p| p.at)
+        let found = self.table[self.slot_of(digest)].checked_sub(1).map(|i| &self.all[i as usize]);
+        found.filter(|p| p.size == size).map(|p| p.at)
     }
 }
 
@@ -190,6 +192,8 @@ pub struct NewPrint {
     pub at: u64,
     pub size: u32,
 }
+/// A piece of a file, and where the archive has it among all that groups have.
+type Found = (NewPrint, Option<u64>);
 /// A stretch of the group whose content lies elsewhere already.
 struct Run {
     at: u64,
@@ -394,18 +398,8 @@ impl<'a> Older<'a> {
                 open.add(OldFile { new: p, size, runs: mine, segments });
             }
         }
-        let mut kept: Vec<Option<Kept>> = heap::list(wanted.len());
-        for (g, which) in &wanted {
-            let not_counted = AtomicU64::new(0);
-            let job = Job { pool: hands.pool, stop: hands.stop, bytes_done: &not_counted };
-            kept.push(match restore(self.c.unwrap(), &groups[*g], which, job, false) {
-                Ok(x) => Some(x),
-                Err(e @ (Fault::Cancelled | Fault::NoMemory)) => return Err(e),
-                // Nobody should copy from there. The new files are stored as a whole, as if they were the first ones.
-                Err(_) => None,
-            });
-        }
-        let old = Restored { groups, wanted: &wanted, kept: &kept };
+        // Where there is damage nobody should copy from. The new files are stored as a whole, as if they were the first ones.
+        let old = Restored::new(self.c.unwrap(), wanted, hands)?;
         let pieces: Vec<&Piece> = heap::gather(pieces.iter().flatten());
         let mut found: Vec<Vec<Repeat>> = heap::gather(open.iter().map(|_| Vec::new()));
         hands.pool.each_of(&mut found, hands.priority, |i, found| {
@@ -461,7 +455,6 @@ impl<'a> Older<'a> {
             return Ok(Default::default());
         }
         let prints = self.prints()?;
-        type Found = (NewPrint, Option<u64>);
         let mut found: Vec<Vec<Found>> = heap::gather(slices.iter().map(|_| Vec::new()));
         hands.pool.each_of(&mut found, hands.priority, |i, found| {
             let _span = trace::span("large fingerprints");
@@ -473,6 +466,7 @@ impl<'a> Older<'a> {
             });
             Ok(())
         })?;
+        self.leave_out_wrong(&mut found, raw, hands)?;
         let (mut runs, mut new) = (Vec::<Run>::new(), Vec::new());
         let starts = |place: u64| self.groups().binary_search_by_key(&place, |g| g.held).is_ok();
         let is_file = |at: u64| parts.binary_search_by_key(&at, |p| p.at.offset).is_ok();
@@ -490,6 +484,32 @@ impl<'a> Older<'a> {
             }
         }
         Ok((runs, new))
+    }
+
+    /// Up to Furl 1.7.1 a fingerprint could stay although the place that it tells of had got other contents, see `Group::unsure`. Nothing about it says so. So where that is possible, what the archive has there is compared before anybody relies on it.
+    fn leave_out_wrong(&self, found: &mut [Vec<Found>], raw: RawBytes, hands: Hands) -> Res {
+        let (groups, unsure) = (self.groups(), &self.prints()?.unsure);
+        let look = |p: &NewPrint, place: &Option<u64>| -> Option<Segment> {
+            let place = place.filter(|at| any_between(unsure, *at, at + u64::from(p.size)))?;
+            let group = group_at(groups, place)?;
+            Some(Segment { at: p.at, size: p.size.into(), group, from: place - groups[group].held })
+        };
+        let mut wanted: Vec<(usize, Ranges)> = Vec::new();
+        for s in found.iter().flatten().filter_map(|(p, place)| look(p, place)) {
+            note(&mut wanted, s.group, s.from, s.size);
+        }
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let there = Restored::new(self.c.unwrap(), wanted, hands)?;
+        for (p, place) in found.iter_mut().flatten() {
+            if let Some(s) = look(p, place)
+                && there.bytes(&s) != Some(unsafe { raw.part(p.at as usize, p.size as usize) })
+            {
+                *place = None;
+            }
+        }
+        Ok(())
     }
 
     /// Calls f(segment, whether it is a content) for what some group has of an older file between two places in it. `start`: where the
@@ -593,11 +613,25 @@ fn each_own(groups: &[Group], g: usize, from: u64, to: u64, f: &mut impl FnMut(S
 /// Stretches of older groups, in memory once more.
 struct Restored<'a> {
     groups: &'a [Group],
-    wanted: &'a [(usize, Ranges)],
+    wanted: Vec<(usize, Ranges)>,
     /// None where there is damage.
-    kept: &'a [Option<Kept>],
+    kept: Vec<Option<Kept>>,
 }
-impl Restored<'_> {
+impl<'a> Restored<'a> {
+    fn new(c: &'a Container, wanted: Vec<(usize, Ranges)>, hands: Hands) -> Res<Self> {
+        let groups = &c.index.groups[..];
+        let mut kept = heap::list(wanted.len());
+        for (g, which) in &wanted {
+            let not_counted = AtomicU64::new(0);
+            let job = Job { pool: hands.pool, stop: hands.stop, bytes_done: &not_counted };
+            kept.push(match restore(c, &groups[*g], which, job, false) {
+                Ok(x) => Some(x),
+                Err(e @ (Fault::Cancelled | Fault::NoMemory)) => return Err(e),
+                Err(_) => None,
+            });
+        }
+        Ok(Self { groups, wanted, kept })
+    }
     fn bytes(&self, s: &Segment) -> Option<&[u8]> {
         let i = self.wanted.binary_search_by_key(&s.group, |x| x.0).ok()?;
         self.kept[i].as_ref()?.bytes(self.groups[s.group].held + s.from, s.size as usize)

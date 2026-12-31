@@ -286,7 +286,7 @@ impl Work<'_> {
         Ok(files)
     }
 
-    /// Packs what is needed of a group once more. None if that cannot be done.
+    /// Packs what is needed of a group once more. None if that cannot be done. Also returns what has its own contents at the same place as before.
     fn renew(
         &self, c: &Container, i: usize, live: &Live, files: &BTreeMap<u64, u64>, position: u64, pool: &Pool,
     ) -> Res<Option<(Group, Ranges)>> {
@@ -360,14 +360,14 @@ impl Work<'_> {
             decode_group(old, &stretches, ends, job, false, None)?;
         }
         drop(kept);
-        let mut at = contents_end;
+        // If somebody wants what was there, they go further back than they were. So all of them are picked up before the first one is put down.
+        let mut all_notes = heap::list(notes as usize);
         let mut moved = heap::list(remakes.len());
         for m in &remakes {
-            let from = m.notes as usize;
-            memory.copy_within(from..from + m.notes_size as usize, at as usize);
-            moved.push(Remake { notes: at, ..(*m).clone() });
-            at += m.notes_size;
+            moved.push(Remake { notes: contents_end + all_notes.len() as u64, ..(*m).clone() });
+            all_notes.add_all(&memory[m.notes as usize..(m.notes + m.notes_size) as usize]);
         }
+        memory[contents_end as usize..whole as usize].copy_from_slice(&all_notes);
         memory.resize(whole as usize);
         memory.clear_slack();
 
@@ -479,7 +479,14 @@ impl Work<'_> {
             sums(pool, all, |at, n| &k.data[at..at + n])
         });
         match after {
-            Ok(after) if after == before => Ok(Some((new, own))),
+            Ok(after) if after == before => {
+                // The notes lie somewhere else now, where there may have been contents.
+                let mut stays = Ranges::default();
+                for s in own.iter().filter(|s| s.offset < contents_end) {
+                    stays.add(s.offset, s.size.min(contents_end - s.offset));
+                }
+                Ok(Some((new, stays)))
+            }
             Ok(_) | Err(Fault::Damaged) => Err(mistake(c.file.path())),
             Err(e) => Err(e),
         }

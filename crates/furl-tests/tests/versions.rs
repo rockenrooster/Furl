@@ -11,8 +11,10 @@ use furl_engine::archive::attributes::with_mark;
 use furl_engine::archive::container::{Container, HEADER_SIZE};
 use furl_engine::archive::crypto::Cipher;
 use furl_engine::archive::group::PATIENCE;
+use furl_engine::archive::index::{Group, Repeat};
 use furl_engine::archive::io::{self, BadDisk, Found, HAS_LINKS, IN_USE, never_map, pretend_bad, repair};
-use furl_engine::archive::ledger::{Book, Ledger, PAGE, Scribe, VERSIONS};
+use furl_engine::archive::ledger::{Book, Edition, Ledger, PAGE, Scribe, VERSIONS};
+use furl_engine::archive::older::{Print, Prints, write_prints};
 use furl_engine::archive::versions::keeps_versions;
 use furl_engine::base::hash::hash_leaf;
 use furl_engine::base::pool::Pool;
@@ -1474,6 +1476,159 @@ fn a_list_that_is_wrong_about_a_packed_file() {
         let e = fails(drop_versions(&archive, &[1], &options), Errc::Corrupt, &format!("{less} of {size} bytes"));
         assert!(!e.is_internal() && there() == 2, "{less} of {size} bytes: {e}");
     }
+}
+
+/// Contents of packed files go with the last version that has them, and notes about other packed files can take their place. No fingerprint may tell of these contents any more then. Up to 1.7.1 they stayed, and when such contents came back the next version failed. With
+/// more than 2 GB of new files, which nobody reads back, a file was damaged in it without a word. There are archives with such fingerprints and with such files, and if versions are deleted once more, the wrong place looks like any other. So here is, by hand, what 1.7.1 has made
+/// of an archive, and the next version has to be right in spite of all that.
+#[test]
+fn contents_that_come_back() {
+    let _alone = alone();
+    let s = Scratch::new("come-back");
+    let (archive, folder) = (s.join("a.furl"), s.join("in"));
+    let (mut desk, o) = (Desk::new(folder.clone(), "come-back"), at_level(Level::Balanced));
+    let next = |desk: &mut Desk, o: &CreateOptions, what: &str| {
+        let tree = desk.settle();
+        let v = good(keep(&archive, &folder, o), what).version.unwrap();
+        is_as_it_was(&s, &archive, v.number, "", &tree, what);
+        v
+    };
+    let by_hand = |change: &dyn Fn(&mut Vec<Group>, &mut Vec<Print>)| {
+        let file = io::File::open_to_change(&archive, true).unwrap_or_else(|_| panic!("open"));
+        let mut c = Container::of(file, "", None, Some(&VERSIONS), &never()).unwrap_or_else(|_| panic!("open"));
+        let mut prints = Prints::load(&c).unwrap_or_else(|_| panic!("fingerprints")).all;
+        let mut groups = std::mem::take(&mut c.index.groups);
+        change(&mut groups, &mut prints);
+        let old = c.book.as_deref().unwrap();
+        let mut new = Book::new();
+        new.ledger = Ledger { versions: Vec::new(), groups: Vec::new(), ..old.ledger.clone() };
+        let (file, pool) = (c.file.clone(), Pool::new(2).unwrap_or_else(|_| panic!("threads")));
+        let write = |at: u64, data: &[u8]| Ok(file.write_at(at, data)?);
+        let (at, serial) = (old.ledger.end, old.ledger.next_serial);
+        let mut scribe = Scribe { write: &write, cipher: None, pool: &pool, at, serial };
+        c.index.groups = groups.iter().map(Group::copy).collect();
+        for (k, v) in old.versions.iter().enumerate() {
+            let items = c.items_of(k).unwrap_or_else(|_| panic!("a list"));
+            let v = Edition { by: 0x1_07_01, ..v.clone() };
+            new.add(v, &items, None, &[], &mut scribe).unwrap_or_else(|_| panic!("a list"));
+        }
+        prints.sort_unstable_by_key(|p| p.at);
+        new.ledger.prints = vec![scribe.put(&write_prints(&prints)).unwrap_or_else(|_| panic!("fingerprints"))];
+        new.ledger.next_serial = scribe.serial;
+        new.rewrite(scribe.at, &groups, &file, &None, &pool).unwrap_or_else(|_| panic!("a page"));
+    };
+
+    let said = |archive: &Path| fingerprints(archive, "").expect("fingerprints");
+
+    // Packed in a way that takes many notes. The first one stays, the second one goes later, and some small ones go now.
+    let packer = Packer { surprise: Some(12), ..Packer::usual(3) };
+    let pack = |desk: &mut Desk, name: &str, data: &[u8]| {
+        let stream = packer.pack(data, &mut desk.c.rng);
+        let packed = Wrap::Zlib.around(&stream, data, &mut desk.c.rng);
+        desk.write(&folder.join(name), packed);
+    };
+    for name in ["1 stays.z", "2 goes later.z"] {
+        let data = desk.c.make(Kind::Text, 3_200_000);
+        pack(&mut desk, name, &data);
+    }
+    let goes: Vec<Vec<u8>> = (0..10).map(|_| desk.c.make(Kind::Text, 66_000)).collect();
+    for (i, data) in goes.iter().enumerate() {
+        pack(&mut desk, &format!("3 goes {i}.z"), data);
+    }
+    let plain = desk.c.make(Kind::Text, 900_000);
+    desk.write(&folder.join("plain.txt"), &plain);
+    for (name, size) in [("goes later", 500_000), ("goes", 400_000)] {
+        let noise = desk.c.make(Kind::Random, size);
+        desk.write(&folder.join(name), noise);
+    }
+    next(&mut desk, &o, "all of them");
+    let (before, wrong) = said(&archive);
+    assert!(wrong.is_empty(), "{wrong:?}");
+    (0..10).for_each(|i| fs::remove_file(folder.join(format!("3 goes {i}.z"))).unwrap());
+    fs::remove_file(folder.join("goes")).unwrap();
+    next(&mut desk, &o, "without the small ones");
+    good(drop_versions(&archive, &[1], &o), "they go");
+    let notes = || {
+        let c = Container::open(&archive, "", &never()).unwrap_or_else(|_| panic!("open"));
+        let g = c.index.groups.iter().find(|g| !g.remakes.is_empty()).expect("nothing has been opened");
+        (g.held + g.notes_begin(), g.held_end())
+    };
+    let (from, to) = notes();
+    // of the first of the small ones, which takes less than the notes of each of the large ones
+    let size = goes[0].len() as u64;
+    let old: Vec<Print> = before.into_iter().filter(|p| from <= p.at && p.end() <= from + size).collect();
+    let sizes: u64 = old.iter().map(|p| u64::from(p.size)).sum();
+    assert!(
+        sizes == size && 2 * size < to - from,
+        "its contents did not lie where the notes are now, so this says nothing"
+    );
+    let (all, wrong) = said(&archive);
+    assert!(wrong.is_empty() && old.iter().all(|p| !all.contains(p)), "{wrong:?}");
+
+    // 1.7.1 has kept them. And now all of that comes back, packed and as it is, together with parts of another file.
+    by_hand(&|_, prints| prints.extend(&old));
+    assert_eq!(said(&archive).1.len(), old.len());
+    ["2 goes later.z", "goes later"].iter().for_each(|name| fs::remove_file(folder.join(name)).unwrap());
+    desk.write(&folder.join("again.txt"), goes.concat());
+    pack(&mut desk, "again.z", &goes.concat());
+    let part = [&plain[20_000..], b"and something new"].concat();
+    desk.write(&folder.join("part.txt"), &part);
+    pack(&mut desk, "part.z", &part);
+    let v = next(&mut desk, &o, "all of that comes back");
+    assert_eq!(v.number, 3);
+
+    // More than 2 GB, and it was not noticed: a file has the notes in it, and so have the contents of another one.
+    by_hand(&|groups, _| {
+        let place = groups.iter().find(|g| g.start == 0).unwrap().held..groups[1].held;
+        let g = groups.last_mut().unwrap();
+        let (held, end) = (g.held as i64, g.raw_size);
+        let is_large = |c: &Repeat| c.is_far() && c.size > size && place.contains(&((held + c.from) as u64));
+        for is_content in [false, true] {
+            let i = g.repeats.iter().position(|c| is_large(c) && (c.to >= end) == is_content);
+            let c = g.repeats[i.expect("nothing is copied, so this says nothing")];
+            g.repeats[i.unwrap()] = Repeat { from: from as i64 - held, size, ..c };
+            let rest = Repeat { to: c.to + size, from: c.from + size as i64, size: c.size - size };
+            g.repeats.insert(i.unwrap() + 1, rest);
+        }
+    });
+    let damaged = || -> Vec<String> {
+        let (a, there) = (good(open_at(&archive, 3, ""), "damaged"), files_in(&folder));
+        let files = a.entries().iter().enumerate().filter(|(_, x)| !x.is_folder());
+        let is_wrong = |i: usize, x: &Entry| a.read(i as u32, u64::MAX).ok().as_ref() != there.get(&x.path);
+        files.filter(|(i, x)| is_wrong(*i, x)).map(|(_, x)| x.path.clone()).collect()
+    };
+    assert_eq!(damaged(), ["part.txt", "part.z"]);
+    // Whoever deletes versions now takes that place for contents, because these files want it. The notes go further back, and up to 1.7.1 the first of them were written over others on that way.
+    good(drop_versions(&archive, &[2], &o), "the second version goes");
+    assert!(notes().0 >= from + size, "that group is not packed again, so this says nothing");
+    assert_eq!(said(&archive).1, old);
+    assert_eq!(damaged(), ["part.txt", "part.z"]);
+
+    // As it was then: notes that do not fit any more, although every checksum is right.
+    by_hand(&|groups, _| {
+        let [first, second, ..] = &mut groups[0].remakes[..] else { panic!("one packed stream is not enough") };
+        first.notes_size += 1;
+        (second.notes, second.notes_size) = (second.notes + 1, second.notes_size - 1);
+    });
+    assert_eq!(damaged(), ["1 stays.z", "part.txt", "part.z"]);
+
+    // The next one reads these again, although they have not changed, with everything else or without. One more could be damaged, as far as anybody can tell.
+    let all = ["1 stays.z", "again.z", "part.txt", "part.z"];
+    let (as_it_was, sizes) = (load(&archive), all.map(|x| load(folder.join(x)).len() as u64));
+    next(&mut desk, &CreateOptions { read_all: true, ..o.clone() }, "all is read");
+    save(&archive, &as_it_was);
+    assert_eq!(next(&mut desk, &o, "only what may be damaged").read, sizes.iter().sum::<u64>());
+    // The wrong fingerprints are still there. They do not hide the right ones that have come since, or the same would be stored again each time.
+    assert!(old.iter().all(|p| said(&archive).0.contains(p)));
+    desk.write(&folder.join("once more.txt"), [&goes[0][..], b"!"].concat());
+    let v = next(&mut desk, &o, "the same once more");
+    assert!(v.added < 5000, "{} bytes for what is there", v.added);
+    // Two of them have the same name, size and date in an older version, but other contents. So they are read each time (`Twins`), until the last version with the damaged contents goes. The third one doesn't come out of that version at all, so it is only read once, like all others.
+    let size_of = |names: &[&str]| names.iter().map(|x| load(folder.join(x)).len() as u64).sum::<u64>();
+    assert_eq!(v.read, size_of(&["part.txt", "part.z", "once more.txt"]));
+    good(drop_versions(&archive, &[3, 4], &o), "those with damaged files go");
+    next(&mut desk, &o, "one that is only right");
+    assert_eq!(next(&mut desk, &o, "nothing is damaged any more").read, 0);
 }
 
 /// Pages on which one number is as large as it can be, or nearly. What is added is there afterwards, or nothing has changed: no version may be made that nobody can read.
