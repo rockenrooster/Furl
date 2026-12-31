@@ -50,7 +50,7 @@ After certain changes, and before a release:
 | `.\installer\test.ps1 [-Only NAME]` | After changes to the installer, the updater or the entries in Explorer. Installs, updates and removes "Furl Test", which has its own registry keys and package. Needs administrator rights and the output of `build.ps1` |
 | `.\tools\windows-test.ps1 -Iso FILE [-WithoutAvx] [-Before FILE]` | Before every release, with the oldest Windows that Furl supports, and once without AVX. Installs Furl in a virtual PC over an earlier version, uses it, updates it while it's open and removes it. Ten minutes, and nobody has to do anything. Needs administrator rights, Hyper-V and the output of `build.ps1` |
 | `.\tools\image-test.ps1` | After changes to drive images. Makes an image of a drive that is in use (a virtual disk as drive X:) and lets Windows mount the result. Needs administrator rights |
-| `.\tools\boot-test.ps1` | The same for a whole disk with a small Windows on it. Virtual PCs start from every version that comes out, with EFI and with BIOS. Needs administrator rights and Hyper-V |
+| `.\tools\boot-test.ps1` | The same for a whole disk with a small Windows on it. Virtual PCs start from every version that comes out, with EFI and with BIOS. Run it inside a virtual PC that may have virtual PCs of its own. Needs administrator rights, PowerShell 7 and Hyper-V there |
 
 GitHub runs `suite.py`, the lints and the fuzzer for every pull request. Every Sunday it also runs the long tests on `experimental`: the fuzzer for 20 minutes, then with guard pages and with the build for CPUs without AVX2, and the codecs under AddressSanitizer (`weekly.yml`).
 

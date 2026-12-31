@@ -4,6 +4,9 @@
 #
 #   .\tools\boot-test.ps1 [-Furl target\quick\furl.exe] [-Work FOLDER] [-Letters XY] [-Kinds EFI,BIOS] [-Wim FILE] [-Log FILE]
 #
+# On a real PC it refuses to run: when virtual disks come and go, a mistake in any driver for disks can crash the whole PC. Whoever wants it all the same says -EvenOnARealPC.
+# The virtual PC that it runs in has to be allowed to have virtual PCs of its own: Set-VMProcessor NAME -ExposeVirtualizationExtensions $true.
+#
 # The system is Windows PE, which every PC has for repairs (Winre.wim); only that file is read from a real disk. It writes down on a second virtual disk that it has started, and
 # as which version, and shuts down. The virtual PCs have no network.
 #
@@ -11,9 +14,11 @@
 # work with a disk by its number alone. In the end the virtual PCs and the folder are gone, whatever has happened; the log stays.
 param(
     [string]$Furl, [string]$Work = (Join-Path ([IO.Path]::GetTempPath()) "furl-boot-test-$PID"), [string]$Letters = 'XY', [string[]]$Kinds = @('EFI', 'BIOS'), [string]$Wim,
-    [string]$Log
+    [string]$Log, [switch]$EvenOnARealPC
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\virtual-pc.ps1"
+if (!$EvenOnARealPC) { Assert-InVirtualPc }
 $root = Split-Path $PSScriptRoot
 if (!$Furl) { $Furl = Join-Path $root 'target\quick\furl.exe' }
 $Furl = (Resolve-Path $Furl).Path
