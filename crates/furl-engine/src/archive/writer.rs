@@ -648,6 +648,7 @@ impl<'a> Writer<'a> {
                 sources,
                 thorough,
                 much,
+                few,
                 several,
                 check_sizes,
                 priority,
@@ -910,6 +911,8 @@ struct Reading<'a> {
     // see `RawGroup`
     thorough: bool,
     much: bool,
+    /// There is so little that nobody notices how long it takes.
+    few: bool,
     /// Whether there are other groups, which may have the same contents.
     several: bool,
     /// Files that turn out larger than expected are left out and marked as such.
@@ -1246,7 +1249,8 @@ impl Reading<'_> {
     fn thrift(&self, bytes: u64, begins: bool) -> Option<Thrift> {
         let of = |limit: &AtomicU64| limit.load(Ordering::Relaxed);
         let more = if begins && self.is_first { of(&PATIENCE.content) } else { 0 };
-        let thrift = Thrift { content: more + bytes / of(&PATIENCE.share).max(1), ratio: of(&PATIENCE.ratio) };
+        let content = more + bytes / of(&PATIENCE.share).max(1);
+        let thrift = Thrift { content, ratio: of(&PATIENCE.ratio), hurry: !self.few };
         (self.works.options.level < Level::Maximum).then_some(thrift)
     }
     fn hands<'x>(&'x self, check: &'x (dyn Fn() -> Res + Sync)) -> Hands<'x> {

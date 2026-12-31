@@ -80,7 +80,7 @@ Notes may take a third of the packed bytes. If they take more than a twelfth, a 
 bytes after every 4 KB of a stream, and DEFLATE finds its way back after each of them: the content is nearly right then, but takes more than the packed bytes did. With a table of 512 bytes after every 64 KB, as in compound files, it still takes far less.
 
 `-2` only opens what is worth its time (`the_best_of`, `Thrift`; the limits are in `group::PATIENCE`): streams with the least content for a packed byte come first, their sizes
-come from headers, and contents go right behind the files. A group has two sizes then: `raw_size` is what belongs to files, `whole()` all it has in memory; `start`
+come from headers, and contents go right behind the files. If there is little in all (`few`), it looks as long as `-3` for what has packed a stream. A group has two sizes then: `raw_size` is what belongs to files, `whole()` all it has in memory; `start`
 counts the first, `held` the second, and far copies count in `held`.
 
 **Letters** (base64, hexadecimal numbers) become bytes first (`read_letters`), and what is packed in these is looked for as if every `Text` was one more file, behind the others: a `Stream` whose `file` is no smaller than the number of files lies in a text. All packers are found out together. Then `Text::join` puts

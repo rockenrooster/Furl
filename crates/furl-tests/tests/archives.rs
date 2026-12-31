@@ -1025,6 +1025,25 @@ fn halves_of_a_file() {
         }
     }
 }
+/// Balanced gives up soon if nobody can tell what has packed a file. As long as there is little in all, it takes its time like Maximum. This packer cuts every fourth match short.
+#[test]
+fn a_few_packed_files_at_balanced() {
+    let _alone = alone();
+    let (s, mut c) = (Scratch::new("few-packed"), Content::new("few-packed"));
+    let (folder, archive) = (s.join("in"), s.join("a.furl"));
+    let text = c.make(Kind::Text, 1 << 20);
+    let packer = Packer { cuts: Some(4), ..Packer::usual(5) };
+    save(folder.join("text.gz"), Wrap::Gzip.around(&packer.pack(&text, &mut c.rng), &text, &mut c.rng));
+    let mut packed = |limit: u64| {
+        let options = Balanced.options();
+        PATIENCE.few.store(limit, Relaxed);
+        round_trip(&s, &folder, &options, &format!("{limit}"));
+        good(pack(&archive, &folder, &options), "few").bytes_packed
+    };
+    let [closed, opened] = [0, 8 << 20].map(&mut packed);
+    assert!(opened * 10 < closed * 9, "{opened} and {closed}");
+    Balanced.options();
+}
 /// Furl replaces frequent words in text by shorter ones. In a table of numbers with a few words that only cuts the repeats short. So little text also goes the other way, and if that is shorter, nobody needs the list of words.
 #[test]
 fn numbers_with_a_few_words() {

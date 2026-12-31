@@ -215,7 +215,7 @@ The hard part is getting back exactly the same file, because there are many ways
 
 **PNG** images go through a filter, line by line, before they are compressed. Maximum undoes that too where it helps, and applies it again when you extract the image.
 
-**How much Furl opens.** Redoing another program's work takes a long time, also when extracting. That's why Balanced only opens the files where it gains the most, up to 16 MB of contents plus an eighth of the size of all files. Maximum opens everything it can.
+**How much Furl opens.** Redoing another program's work takes a long time, also when extracting. That's why Balanced only opens the files where it gains the most, up to 16 MB of contents plus an eighth of the size of all files. It also gives up sooner if it can't tell which program compressed a file, unless there are no more than 8 MB of files in total. Maximum opens everything it can.
 
 <!-- evidence: how-packed -->
 For example, Balanced packs 260 MB of software packages into 220 MB in 0.50 s, and Maximum into 109 MB in 5.58 s. 7-Zip Ultra gets to 228 MB in 19.8 s.
