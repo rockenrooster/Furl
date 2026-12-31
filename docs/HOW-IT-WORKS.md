@@ -213,9 +213,9 @@ The hard part is getting back exactly the same file, because there are many ways
 
 **Base64 and hex.** In base64, every letter stands for six bits, in hexadecimal numbers for four. Furl looks for long lines of nothing else. It notes how long they are and what's between them, which takes about ten bytes for an email attachment. Words without spaces between them look much the same, but they can repeat at any distance. In base64, repeated data only gives the same letters after a multiple of four.
 
-**PNG** images go through a filter, line by line, before they are compressed. Maximum undoes that too where it helps, and applies it again when you extract the image.
+**PNG** images go through a filter, line by line, before they are compressed. Maximum undoes that too where it helps, and applies it again when you extract the image. Balanced does the same if there are no more than 8 MB of files in total.
 
-**How much Furl opens.** Redoing another program's work takes a long time, also when extracting. That's why Balanced only opens the files where it gains the most, up to 16 MB of contents plus an eighth of the size of all files. It also gives up sooner if it can't tell which program compressed a file, unless there are no more than 8 MB of files in total. Maximum opens everything it can.
+**How much Furl opens.** Redoing another program's work takes a long time, also when extracting. That's why Balanced only opens the files where it gains the most, up to 16 MB of contents plus an eighth of the size of all files. It also tries only a few of the programs that could have compressed a file, unless there are no more than 8 MB of files in total. Maximum opens everything it can.
 
 <!-- evidence: how-packed -->
 For example, Balanced packs 260 MB of software packages into 220 MB in 0.50 s, and Maximum into 109 MB in 5.58 s. 7-Zip Ultra gets to 228 MB in 19.8 s.

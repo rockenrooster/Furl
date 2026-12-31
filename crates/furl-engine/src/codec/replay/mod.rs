@@ -88,6 +88,17 @@ impl Default for Workspace {
 }
 thread_local!(static SPACE: PerThread<Workspace> = const { PerThread::new() });
 
+/// How much is done to find out about a packer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Effort {
+    /// If many manners are alike in the beginning, only a few of them have a go at the rest.
+    Quick,
+    /// All of them have.
+    Normal,
+    /// Rather strange packers get a try as well, and if no manner suits all of a stream, those that suit its beginning have a go at it.
+    Thorough,
+}
+
 /// All manners, those first that are most likely: what most programs use for files and for pictures.
 static LIKELY: [u8; MANNERS.len()] = {
     const FIRST: [u8; 12] = [0, 1, 44, 45, 2, 3, 9, 4, 6, 5, 52, 53];
@@ -350,10 +361,10 @@ impl Workspace {
     }
     /// Whether it is plain that no manner explains it, without trying any. All of them take a match for as long as it goes. Packers that look for the shortest way (Zopfli, 7-Zip, those that make
     /// pictures smaller) cut a tenth to a half of them short, and the notes would take as much as they save.
-    fn is_strange(&self, unit: &Unit, in_a_hurry: bool) -> bool {
+    fn is_strange(&self, unit: &Unit, effort: Effort) -> bool {
         const SOME: usize = 2000;
         let (matches, short) = self.cut_short(unit, SOME);
-        matches >= 32 && short * if in_a_hurry { 6 } else { 3 } > matches
+        matches >= 32 && short * if effort == Effort::Thorough { 3 } else { 6 } > matches
     }
     /// Of the first matches: how many there are, and how many could have been longer.
     fn cut_short(&self, unit: &Unit, most: usize) -> (usize, usize) {
@@ -385,9 +396,8 @@ impl Workspace {
     fn enough_tokens(&self) -> usize {
         self.tokens_in(200 << 10).clamp(2000, 24_000).min(self.log.tokens.len())
     }
-    /// The manner that explains most of what has been taken apart. None if none does so. `in_a_hurry`: takes the best of a few if many are
-    /// alike in the beginning.
-    fn best_manner(&mut self, unit: &Unit, in_a_hurry: bool) -> Option<usize> {
+    /// The manner that explains most of what has been taken apart. None if none does so.
+    fn best_manner(&mut self, unit: &Unit, effort: Effort) -> Option<usize> {
         // Everybody has a go at the first tokens, the better ones at four times as many, and the best of these at all it takes.
         let first = self.tokens_in(24 << 10).clamp(200, 1500).min(self.log.tokens.len());
         let more = self.enough_tokens();
@@ -405,7 +415,7 @@ impl Workspace {
             left.retain(|x| x.0 < least + least / 4 + 3);
             left.sort_by_key(|x| x.0);
             // Many can be as good as each other in the beginning. If all of them are bad, a few of those will do.
-            if least > tokens / 50 || in_a_hurry {
+            if least > tokens / 50 || effort == Effort::Quick {
                 left.truncate(6);
             }
         }
@@ -576,12 +586,12 @@ pub fn unpack(data: &[u8], unit: &Unit, content: &mut [u8]) -> bool {
 }
 
 /// The manner of whoever packed a unit. `guess` is tried before all others. None if this packer is too strange.
-pub fn recognise(data: &[u8], unit: &Unit, guess: usize, in_a_hurry: bool) -> Option<usize> {
+pub fn recognise(data: &[u8], unit: &Unit, guess: usize, effort: Effort) -> Option<usize> {
     PerThread::with(&SPACE, |space| {
         if !space.take(data, unit, true) {
             return None;
         }
-        if space.is_strange(unit, in_a_hurry) {
+        if space.is_strange(unit, effort) {
             return None;
         }
         let tokens = space.enough_tokens();
@@ -591,14 +601,14 @@ pub fn recognise(data: &[u8], unit: &Unit, guess: usize, in_a_hurry: bool) -> Op
         }
         // there it gives up
         let wrong = space.misses(guess, unit, tokens, enough);
-        if wrong < enough { Some(guess) } else { space.best_manner(unit, in_a_hurry) }
+        if wrong < enough { Some(guess) } else { space.best_manner(unit, effort) }
     })
 }
 
 /// Notes for a unit, after trying them. Its content goes to `content`. `manner`: that of the stream, if it is known already, and if
 /// not a guess, which is replaced. None if this packer is too strange: then the unit stays as it is.
 pub fn note(
-    data: &[u8], unit: &Unit, content: &mut [u8], manner: &mut usize, is_known: bool, in_a_hurry: bool,
+    data: &[u8], unit: &Unit, content: &mut [u8], manner: &mut usize, is_known: bool, effort: Effort,
 ) -> Option<Vec<u8>> {
     PerThread::with(&SPACE, |space| {
         if !space.take(data, unit, true) {
@@ -610,7 +620,7 @@ pub fn note(
         let packed = &data[bytes.start as usize..bytes.end as usize];
         let most = packed.len() / 3;
         let fits = |notes: &Vec<u8>| notes.len() <= most;
-        if !is_known && space.is_strange(unit, in_a_hurry) {
+        if !is_known && space.is_strange(unit, effort) {
             return None;
         }
         let (notes, others) = space.note(data, unit, *manner, !is_known, most);
@@ -618,14 +628,14 @@ pub fn note(
         let gave_up = notes.is_none();
         let mut notes = notes.filter(fits);
         if notes.is_none() || !(is_known || is_good) {
-            let better = space.best_manner(unit, in_a_hurry)?;
+            let better = space.best_manner(unit, effort)?;
             if better != *manner || gave_up {
                 *manner = better;
                 notes = space.note(data, unit, better, false, most).0.filter(fits);
             }
         }
         if notes.is_none()
-            && !in_a_hurry
+            && effort == Effort::Thorough
             && let Some(other) = space.manner_for_all(unit).filter(|m| m != manner)
         {
             *manner = other;

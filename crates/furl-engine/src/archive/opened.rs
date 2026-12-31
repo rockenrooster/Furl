@@ -20,7 +20,7 @@ use crate::base::pool::{Pool, Priority, lock};
 use crate::base::{Apart, Buffer, Res, load, trace};
 use crate::codec::lines::{self, Lines, MOST_STEP};
 use crate::codec::replay::letters::{self, Inner, Run};
-use crate::codec::replay::{self, Rest, Unit, gif};
+use crate::codec::replay::{self, Effort, Rest, Unit, gif};
 
 /// Content that is made and unmade at a time. Larger units take fewer notes, smaller ones more threads.
 const UNIT: u64 = 1 << 20;
@@ -448,8 +448,8 @@ pub struct Thrift {
     pub content: u64,
     /// Of a stream, for every packed byte.
     pub ratio: u64,
-    /// Not everything is tried to find out about a packer, and the lines of pictures stay as they are.
-    pub hurry: bool,
+    /// For finding out about packers. With the quick one, the lines of pictures stay as they are as well.
+    pub effort: Effort,
 }
 impl Thrift {
     /// Room for that much content, for notes and for what headers do not tell.
@@ -728,7 +728,7 @@ pub struct Found {
     outer: usize,
     texts: Vec<Text>,
     /// Not everything is tried to recognise a packer.
-    in_a_hurry: bool,
+    effort: Effort,
     /// Bytes in all of them.
     pub content: u64,
     /// For contents and notes together.
@@ -742,7 +742,7 @@ impl Found {
     /// When nobody has looked.
     pub fn nothing() -> Self {
         let (streams, texts) = (Vec::new(), Vec::new());
-        Self { streams, outer: 0, texts, in_a_hurry: false, content: 0, room: 0, enough: true, unfinished: None }
+        Self { streams, outer: 0, texts, effort: Effort::Thorough, content: 0, room: 0, enough: true, unfinished: None }
     }
 }
 /// Looks for what is packed in some files of a group. `room`: for contents and notes together. Streams are taken in the order in which
@@ -972,7 +972,8 @@ pub fn find(
         .map(|x| x.1);
     let outer = streams.len();
     streams.add_each(inner);
-    Ok(Found { streams, outer, texts, in_a_hurry: thrift.is_some_and(|x| x.hurry), content, room, enough, unfinished })
+    let effort = thrift.map_or(Effort::Thorough, |x| x.effort);
+    Ok(Found { streams, outer, texts, effort, content, room, enough, unfinished })
 }
 /// So far before a slice of a file a run may begin that shows itself only there.
 const BEFORE: usize = 4096;
@@ -1187,7 +1188,7 @@ impl Found {
         }
         let _span = trace::span("(open)");
         let Hands { pool, priority, check } = *hands;
-        let Self { streams, outer, texts, content, room, in_a_hurry, .. } = self;
+        let Self { streams, outer, texts, content, room, effort, .. } = self;
         let file = |i: usize| Self::file(&texts, raw, files, i);
 
         let mut own = Buffer::<u8>::new();
@@ -1223,7 +1224,7 @@ impl Found {
             let content = unsafe { to.part((s.content + u.at) as usize, u.size as usize) };
             *unsafe { results.at(n) } = match s.kind {
                 Kind::Gif => gif::note(data, u, content),
-                _ => replay::note(data, u, content, &mut manner, is_known, in_a_hurry),
+                _ => replay::note(data, u, content, &mut manner, is_known, effort),
             };
         };
         // The packers of those that tell something about others, and of streams with several units: if the beginning is as nobody can foretell, so
@@ -1245,7 +1246,7 @@ impl Found {
             if streams[leader].has_packer() {
                 let _span = trace::span("recognise");
                 let s = &streams[leader];
-                let manner = replay::recognise(s.data(file(s.file)), &s.units[0], 0, in_a_hurry).unwrap_or(STRANGE);
+                let manner = replay::recognise(s.data(file(s.file)), &s.units[0], 0, effort).unwrap_or(STRANGE);
                 s.manner.store(manner, Ordering::Relaxed);
                 let guess = if manner == STRANGE { 0 } else { manner };
                 for i in tasks.iter().map(|n| all[*n].0).filter(|i| *i != leader) {
@@ -1367,7 +1368,7 @@ impl Found {
         let mut pictures: Vec<(usize, Option<Lines>)> = Vec::new();
         for (mine, opened) in all.chunk_by(|a, b| a.0 == b.0).zip(by_stream(all, &is_opened)) {
             let i = mine[0].0;
-            if !in_a_hurry && opened.iter().all(|x| *x) {
+            if effort != Effort::Quick && opened.iter().all(|x| *x) {
                 pictures.add((i, streams[i].picture(file(streams[i].file))));
             }
         }
@@ -1650,7 +1651,8 @@ mod tests {
         let block = |last: u8| [&[last, 0, 0x80, 0xff, 0x7f][..], &[7; 1 << 15]].concat();
         let blocks = [vec![block(0); 9].concat(), block(1)].concat();
         let gzip = |size: u32| [&b"\x1f\x8b\x08\0\0\0\0\0\0\x0b"[..], &blocks, b"sum!", &long(size)].concat();
-        let (thrift, packed) = (Thrift { content: 1 << 20, ratio: 10, hurry: true }, 10 * (5 + (1 << 15)) + 8);
+        let (thrift, packed) =
+            (Thrift { content: 1 << 20, ratio: 10, effort: Effort::Quick }, 10 * (5 + (1 << 15)) + 8);
         for (told, right) in [(10 << 15, true), (1 << 30, false), (5, false)] {
             let found = sizes_by_looking(&gzip(told), 0, 10, thrift).unwrap();
             assert_eq!(found.0, packed);

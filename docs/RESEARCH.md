@@ -709,7 +709,17 @@ little data. Now up to 8 MB go the thorough way, like folders of small files. Si
   0.24 seconds longer for 3.5%.
 - **Smaller parts.** One sample decided for up to 4 MB of neighbouring data. That way PLY models would have come out 62% larger at Balanced, sound banks 7%. Now up to 16 MB of binary data in a group are divided into parts of 512 KB with a sample each, at Maximum and Ultra as well: PLY models are
   38% smaller there, sound banks and brain scans 17%. Neighbouring parts with the same answer are joined again before they are packed. When blocks ended at the parts instead, textures got 3% larger. For larger groups this only costs time (Silesia at Maximum: 0.2% larger, 12% slower).
-- **Looking longer for packers** (30 December). Balanced gives up soon if a stream comes from a packer that it does not know at once. With so little data it now looks as long as Maximum: archives of 309 kinds get 0.25% smaller on average, NetCDF files 19%, icons 7.5%, PNG files 7%, old PowerPoint files 6%. Map tiles get 1.5% larger. Folders with such files take up to 60 ms longer to pack, and no longer to unpack. To open everything as well, up to 32 MB of contents, would save another 0.5%, but unpacking takes 7 to 37 ms longer then, and is slower than with zstd for seven kinds of files where it is not now.
+- **More care for what is packed** (30 December). There are four things that Balanced leaves to Maximum when it opens files. With so little data, two of them pay. For the 44 of 309 kinds of files where anything changes:
+
+  | | Size | Time to pack |
+  |---|---:|---:|
+  | **The lines of PNG pictures lose their filters** | −1.09% | +9.7 ms |
+  | **All packers that are alike in the beginning have a go at the rest, not just six** | −0.61% | +2.3 ms |
+  | A second attempt if none of these suits | nothing more | +1.1 ms |
+  | Packers that cut up to a third of their matches short, not just a sixth | −0.02% | +4.9 ms |
+
+  With the first two, NetCDF files get 19% smaller, icons 7.5%, PNG files 7%, old PowerPoint files 6%, MSIX packages 3.5%, and map tiles 1.5% larger. The last one took 94 ms more for Android packages and brought nothing there. To open everything as well, up to 32 MB of contents, would save another 0.5%, but unpacking takes 7 to 37 ms longer then, and is slower than with zstd for seven
+  kinds of files where it is not now.
 - **Better samples.** With so little data, Maximum and Ultra can try each part as a whole. That goes wrong for lists of random keys, where a quick search gives up early (42% larger), so data that looks random still gets a small sample. Balanced takes its 128 KB from four places instead of the middle, and looks closer if sorting comes near LZ: a database got 2% smaller. Samples of 64 KB are too small (Android programs +27%).
 - **What did not help.** The quick search for 8 to 16 MB (text up to 36% larger). Counting on what the survey finds elsewhere when numbers compete with LZ (elevation data +42%, a brain scan +33%). A minimum gain before a part may leave its neighbours. A clearer lead before Ultra sorts anything (0.05% smaller on average, but a database 8% larger). And choices are close to perfect already:
   the best of every way for every folder would only save another 0.2% at Balanced and 0.1% at Maximum.

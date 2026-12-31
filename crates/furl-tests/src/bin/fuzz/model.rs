@@ -442,7 +442,7 @@ pub mod unlikely {
     use furl_engine::archive::index::{BETWEEN, Picture, REPEATS, REVERSED, Remake, Repeat};
     use furl_engine::codec::lines::{Lines, MOST_STEP, redo};
     use furl_engine::codec::quick::odd::odd_block;
-    use furl_engine::codec::replay::{follow, note as take_notes};
+    use furl_engine::codec::replay::{Effort, follow, note as take_notes};
     use furl_engine::codec::text::lzp;
     use furl_tests::{Content, Packer};
 
@@ -701,7 +701,8 @@ pub mod unlikely {
                 let bytes = u.bytes();
                 let bytes = &stream[bytes.start as usize..bytes.end as usize];
                 let mut same = vec![0; u.size as usize];
-                let made = take_notes(&stream, u, &mut same, &mut 0, i % 2 != 0, false).filter(|_| !bytes.is_empty());
+                let made = take_notes(&stream, u, &mut same, &mut 0, i % 2 != 0, Effort::Thorough)
+                    .filter(|_| !bytes.is_empty());
                 let to = raw.len() as u64;
                 let Some(made) = made else {
                     raw.extend(bytes);

@@ -318,8 +318,8 @@ fn made_again(content: &[u8], manner: usize) -> Model {
     let stream = Packer::usual(manner).pack(content, &mut rng);
     let (units, _) = replay::follow([&stream, &[]], 0, &[], u64::MAX, u64::MAX);
     let mut same = vec![0; content.len()];
-    let notes =
-        replay::note(&stream, &units[0], &mut same, &mut { manner }, true, false).expect("a usual stream stays closed");
+    let notes = replay::note(&stream, &units[0], &mut same, &mut { manner }, true, replay::Effort::Thorough)
+        .expect("a usual stream stays closed");
     let more = pattern(100);
     let (size, raw_size) = (stream.len() as u64, stream.len() as u64 + 100);
     let whole = [&more[..], content, &notes].concat();

@@ -31,6 +31,7 @@ use crate::base::memory::{Arena, Stock, goodbye};
 use crate::base::per_thread::PerThread;
 use crate::base::pool::{Pool, Priority, attempt, lock, wait};
 use crate::base::{Apart, Buffer, Fault, Res, trace};
+use crate::codec::replay::Effort;
 use crate::codec::text::words::WordCounter;
 use crate::*;
 
@@ -1250,7 +1251,8 @@ impl Reading<'_> {
         let of = |limit: &AtomicU64| limit.load(Ordering::Relaxed);
         let more = if begins && self.is_first { of(&PATIENCE.content) } else { 0 };
         let content = more + bytes / of(&PATIENCE.share).max(1);
-        let thrift = Thrift { content, ratio: of(&PATIENCE.ratio), hurry: !self.few };
+        let effort = if self.few { Effort::Normal } else { Effort::Quick };
+        let thrift = Thrift { content, ratio: of(&PATIENCE.ratio), effort };
         (self.works.options.level < Level::Maximum).then_some(thrift)
     }
     fn hands<'x>(&'x self, check: &'x (dyn Fn() -> Res + Sync)) -> Hands<'x> {

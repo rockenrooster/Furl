@@ -1,6 +1,6 @@
 //! Bytes set in letters as other programs do it: base64 and hexadecimal numbers. Written bit by bit, so that it has nothing in common with how Furl does it.
 use furl_engine::codec::replay::letters::{self, Inner, Run};
-use furl_engine::codec::replay::{follow, note, recognise};
+use furl_engine::codec::replay::{Effort, follow, note, recognise};
 
 use super::{Content, Kind, Packer, Rng, Wrap};
 
@@ -93,10 +93,10 @@ pub fn opened_in(bytes: &[u8], streams: &[usize], cut: u64) -> (Vec<Inner>, Vec<
     let (mut inner, mut contents) = (Vec::new(), Vec::new());
     for &at in streams {
         let (units, _) = follow([&bytes[at..], &[]], 0, &[], cut, u64::MAX);
-        let mut manner = recognise(&bytes[at..], &units[0], 0, true).expect("a strange packer");
+        let mut manner = recognise(&bytes[at..], &units[0], 0, Effort::Quick).expect("a strange packer");
         for u in &units {
             let mut content = vec![0; u.size as usize];
-            let notes = note(&bytes[at..], u, &mut content, &mut manner, true, true).expect("strange");
+            let notes = note(&bytes[at..], u, &mut content, &mut manner, true, Effort::Quick).expect("strange");
             let place = u.bytes();
             inner.push(Inner {
                 at: at + place.start as usize,

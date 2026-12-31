@@ -1025,24 +1025,35 @@ fn halves_of_a_file() {
         }
     }
 }
-/// Balanced gives up soon if nobody can tell what has packed a file. As long as there is little in all, it takes its time like Maximum. This packer cuts every fourth match short.
+/// With little in all, Balanced also tries every packer that a stream could come from, and not only a few of them, and the lines of pictures lose their filters.
 #[test]
 fn a_few_packed_files_at_balanced() {
     let _alone = alone();
     let (s, mut c) = (Scratch::new("few-packed"), Content::new("few-packed"));
-    let (folder, archive) = (s.join("in"), s.join("a.furl"));
-    let text = c.make(Kind::Text, 1 << 20);
-    let packer = Packer { cuts: Some(4), ..Packer::usual(5) };
-    save(folder.join("text.gz"), Wrap::Gzip.around(&packer.pack(&text, &mut c.rng), &text, &mut c.rng));
-    let mut packed = |limit: u64| {
-        let options = Balanced.options();
-        PATIENCE.few.store(limit, Relaxed);
-        round_trip(&s, &folder, &options, &format!("{limit}"));
-        good(pack(&archive, &folder, &options), "few").bytes_packed
-    };
-    let [closed, opened] = [0, 8 << 20].map(&mut packed);
-    assert!(opened * 10 < closed * 9, "{opened} and {closed}");
-    Balanced.options();
+    let archive = s.join("a.furl");
+    // Nothing comes again in the beginning, so all packers do the same there. The one that made this stream is not among the most likely.
+    let bytes = [c.make(Kind::Random, 3000), c.make(Kind::Code, 300_000)].concat();
+    let mut files: Vec<(String, Vec<u8>)> = [17, 33, 60]
+        .map(|manner| {
+            let stream = Packer::usual(manner).pack(&bytes, &mut c.rng);
+            (format!("{manner}.gz"), Wrap::Gzip.around(&stream, &bytes, &mut c.rng))
+        })
+        .into();
+    // tiles, which look different every time that their lines have other filters
+    let (tile, mut filters) = (c.make(Kind::Random, 32 * 128), Rng::from(4));
+    let mut dots = |y: usize, x: usize| tile[y % 32 * 128 + x % 128];
+    let drawing = Drawing::new((300, 400, 8, 6), &mut dots, &mut |_| 1 + filters.below(4) as u8);
+    let stream = Packer::usual(2).pack(&drawing.content, &mut c.rng);
+    files.push(("tiles.png".into(), drawing.file(&stream, &mut c.rng)));
+    for (name, file) in files {
+        let folder = s.fresh();
+        save(folder.join(&name), &file);
+        let [balanced, maximum] = [Balanced, Maximum].map(|way| {
+            round_trip(&s, &folder, &way.options(), &format!("{name}, {way:?}"));
+            good(pack(&archive, &folder, &way.options()), &name).bytes_packed
+        });
+        assert!(balanced * 10 < maximum * 11, "{name}: {balanced} and {maximum}");
+    }
 }
 /// Furl replaces frequent words in text by shorter ones. In a table of numbers with a few words that only cuts the repeats short. So little text also goes the other way, and if that is shorter, nobody needs the list of words.
 #[test]

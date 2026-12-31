@@ -2,7 +2,7 @@
 use furl_engine::base::hash::hash_bytes;
 use furl_engine::codec::replay::codes::BitWriter;
 use furl_engine::codec::replay::foresight::{Chains, Foresight, MANNERS, Parse, Token, WINDOW};
-use furl_engine::codec::replay::{Unit, note, play, recognise, unpack};
+use furl_engine::codec::replay::{Effort, Unit, note, play, recognise, unpack};
 use furl_tests::*;
 
 /// A stream from its beginning on.
@@ -37,7 +37,7 @@ fn check(bytes: &[u8], packed: &[u8], unit: u64, known: Option<usize>) -> Vec<(u
         assert_eq!(all.len() as u64, u.at);
         assert_eq!(u.window, all[all.len().saturating_sub(WINDOW)..]);
         let mut content = vec![0; u.size as usize];
-        let n = note(&data, u, &mut content, &mut manner, i != 0 || known.is_some(), false);
+        let n = note(&data, u, &mut content, &mut manner, i != 0 || known.is_some(), Effort::Thorough);
         let mut same = vec![1; u.size as usize];
         assert!(unpack(&data, u, &mut same) && same == content);
         all.extend(&content);
@@ -196,9 +196,9 @@ fn packers_that_look_for_the_shortest_way() {
             let mut data = packed.clone();
             data.extend([0; 64]);
             let units = follow(&data, u64::MAX, u64::MAX);
-            for in_a_hurry in [false, true] {
-                let found = recognise(&data, &units[0], 0, in_a_hurry);
-                assert_eq!(found.is_some(), is_known, "manner {manner}, cuts {cuts:?}, in a hurry: {in_a_hurry}");
+            for effort in [Effort::Quick, Effort::Normal, Effort::Thorough] {
+                let found = recognise(&data, &units[0], 0, effort);
+                assert_eq!(found.is_some(), is_known, "manner {manner}, cuts {cuts:?}, {effort:?}");
             }
         }
     }
@@ -212,7 +212,7 @@ fn notes_that_make_no_sense() {
     let packed = packer.pack(&bytes, &mut c.rng);
     let units = follow(&packed, u64::MAX, u64::MAX);
     let mut content = vec![0; bytes.len()];
-    let notes = note(&packed, &units[0], &mut content, &mut 0, false, false).expect("not that strange");
+    let notes = note(&packed, &units[0], &mut content, &mut 0, false, Effort::Thorough).expect("not that strange");
     let mut to = vec![0; packed.len()];
     assert!(play(&notes, &bytes, 0, &mut to) && to == packed);
     let mut same = 0;
@@ -339,7 +339,9 @@ fn freeze() {
         let (mut count, first) = (0u32, numbers.len());
         for u in follow(&stream, 20_000, u64::MAX) {
             let mut content = vec![0; u.size as usize];
-            let Some(notes) = note(&stream, &u, &mut content, &mut { manner }, true, false) else { continue };
+            let Some(notes) = note(&stream, &u, &mut content, &mut { manner }, true, Effort::Thorough) else {
+                continue;
+            };
             let packed = &stream[u.bytes().start as usize..u.bytes().end as usize];
             let sizes = [u.at as usize, u.size as usize, u.window.len(), notes.len(), packed.len()];
             numbers.extend(sizes.map(|x| x as u32).into_iter().chain([hash_bytes(packed) as u32]));
