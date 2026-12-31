@@ -23,7 +23,7 @@ def main():
     a.add_argument("--sizes")
     a.add_argument("--only")
     o = a.parse_args()
-    bad, start = [], time.perf_counter()
+    bad, twice, start = [], [], time.perf_counter()
 
     def step(name, *commands, **env):
         begin = time.perf_counter()
@@ -39,6 +39,7 @@ def main():
             print(f"{name:8}{time.perf_counter() - begin:6.0f} s   {last}", flush=True)
             if "went well alone" in p.stdout:  # good in the end, but somebody has to look for the reason
                 print(p.stdout[-6000:], flush=True)
+                twice.append(name)
 
     python = lambda tool, *more: [sys.executable, os.path.join(ROOT, "tools", tool), *more]
     step("format", ["cargo", "fmt", "--all", "--", "--check"])
@@ -64,7 +65,8 @@ def main():
         import suite
         new = os.path.join(ROOT, "target", "sizes", "furl.exe" if WINDOWS else "furl")
         step("sizes", ["cargo", "build", "-q", *suite.FAST, "-p", "furl-cli"], python("benchlock.py", "--limit", "300", "--", sys.executable, "tools/sizes.py", new, o.sizes, "--levels", "1,2,3"))
-    print(("WRONG: " + ", ".join(bad) if bad else "all good") + f", {time.perf_counter() - start:.0f} s")
+    good = "good, but something needed a second try: " + ", ".join(twice) if twice else "all good"
+    print(("WRONG: " + ", ".join(bad) if bad else good) + f", {time.perf_counter() - start:.0f} s")
     sys.exit(bool(bad))
 
 

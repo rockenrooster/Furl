@@ -1,0 +1,62 @@
+name: Long tests
+
+# What takes too long for every push: the fuzzer for twenty minutes, then with a guard behind every block of memory, and the codecs under
+# AddressSanitizer. Every Sunday for the version that is being made, whenever somebody starts it, and when this file changes.
+on:
+  schedule:
+    - cron: '17 4 * * 0'
+  workflow_dispatch:
+  push:
+    branches: [experimental]
+    paths: [.github/workflows/weekly.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  long:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: windows-latest, python: python }
+          - { system: ubuntu-latest, python: python3 }
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 150
+    env:
+      # another one every time, and the output says which
+      SEED: ${{ github.run_number }}
+    steps:
+      # pinned to the commit of its major tag
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'experimental' || github.ref }}
+          persist-credentials: false
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+
+      # Furl opens the archives of others with them.
+      - name: Install libarchive and 7-Zip
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libarchive13t64 7zip
+
+      - name: Fuzzer
+        shell: bash
+        run: ${{ matrix.python }} tools/fuzz.py --seconds 1200 --seed "$SEED"
+
+      # whatever fails, the others have to say what they have found as well
+      - name: Fuzzer with a guard behind every block of memory
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: ${{ matrix.python }} tools/fuzz.py --seconds 600 --seed "$SEED" --guard
+
+      - name: Codecs under AddressSanitizer
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: ${{ matrix.python }} tools/sanitize.py --seconds 300

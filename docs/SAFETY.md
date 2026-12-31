@@ -33,7 +33,7 @@ This page explains what a malicious archive can try, how Furl protects you, and 
 
 Furl is written in Rust, which rules out many of the bugs that make archivers dangerous. Not all of them, though: for speed, the innermost loops use code where Rust doesn't check every access (`unsafe`). A clever archive would aim there, so most of the tests do too.
 
-- **A fuzzer** creates archives that are wrong on purpose but have valid checksums, so that they get as far as possible. It changes every kind of number in an archive, damages files of other formats, refuses memory at any moment, lets disks fail and cancels jobs halfway. It runs for every change on GitHub, on Windows and Linux, and longer before a release.
+- **A fuzzer** creates archives that are wrong on purpose but have valid checksums, so that they get as far as possible. It changes every kind of number in an archive, damages files of other formats, refuses memory at any moment, lets disks fail and cancels jobs halfway. It runs for every change on GitHub, on Windows and Linux, and longer once a week and before a release.
 - **Guard pages:** with `--guard`, every block of memory ends at a page that nothing may touch. One byte too far ends the program.
 - **AddressSanitizer** watches every access while Furl compresses, extracts and opens damaged archives (`tools/sanitize.py`).
 - These tools are tested too: they get bugs planted on purpose and have to find them.

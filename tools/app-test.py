@@ -59,7 +59,8 @@ def run_all(only):
         if len(bad) < len(again):
             print("went well alone:", ", ".join(x[0] for x in again if x[1]))
         good = sum(x[2] for x in done if x[1]) + sum(x[2] for x in again if x[1])
-        print(f"{len(names) - len(bad)} of {len(names)} parts, {good} checks passed, {time.perf_counter() - start:.0f} s" + (", FAILED" if bad else ""))
+        twice = "".join(f", {x[0]} only at the second try" for x in again if x[1])
+        print(f"{len(names) - len(bad)} of {len(names)} parts, {good} checks passed{twice}, {time.perf_counter() - start:.0f} s" + (", FAILED" if bad else ""))
         return 1 if bad else 0
     finally:
         shutil.rmtree(temp, ignore_errors=True)

@@ -51,7 +51,7 @@ After certain changes, and before a release:
 | `.\tools\image-test.ps1` | After changes to drive images. Makes an image of a drive that is in use (a virtual disk as drive X:) and lets Windows mount the result. Needs administrator rights |
 | `.\tools\boot-test.ps1` | The same for a whole disk with a small Windows on it. Virtual PCs start from every version that comes out, with EFI and with BIOS. Needs administrator rights and Hyper-V |
 
-Without Python, these four do nearly the same as `check.py`. GitHub runs them for every pull request, and a little more:
+Without Python, these four do nearly the same as `check.py`. GitHub runs them for every pull request, and a little more. Every Sunday it also runs the long tests on `experimental`: the fuzzer for 20 minutes, then with guard pages, and the codecs under AddressSanitizer (`weekly.yml`).
 
 ```
 cargo fmt --all --check

@@ -142,7 +142,7 @@ def run_all(programs, only, seeds):
         print(f"{name:10}{sum(x[1] for x in list_):4} passed" + (f", longest {longest[0]:5.1f} s: {longest[2]}" if len(list_) > 1 else f", {longest[0]:13.1f} s"))
     with open(TIMES, "w", encoding="utf-8") as f:
         json.dump(known, f, indent=1)
-    really = 0
+    really, alone = 0, []
     for name, exe, folder, failed, is_complete, seed, text in bad:
         # one that is good now says nothing about those that have never run
         again = [run_one((name, exe, folder, [t], seed, os.path.join(temp, "again"))) for t in failed if is_complete]
@@ -150,11 +150,14 @@ def run_all(programs, only, seeds):
         if again and all(r[4] == 0 and r[5] == 1 for r in again):  # one that has not run at all is not good either
             print(f"---- {name}, the first time\n{text[-4000:]}")  # all there is to go by when somebody looks for the reason
             print(f"{name}: {', '.join(failed)} went well alone")
+            alone += failed
             continue
         really += 1
         print(f"---- {name}\n{(next(r for r in again if r[4] or r[5] != 1)[-1] if again else text)[-6000:]}")
     shutil.rmtree(temp, ignore_errors=True)
-    print(f"{count} passed, {time.perf_counter() - start:.0f} s" + (", FAILED" if really else ""))
+    # in the last line as well, which is all that some people read: somebody has to look for the reason
+    twice = f", but only at the second try: {', '.join(alone)}" if alone else ""
+    print(f"{count} passed{twice}, {time.perf_counter() - start:.0f} s" + (", FAILED" if really else ""))
     return 1 if really else 0
 
 
