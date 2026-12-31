@@ -9,6 +9,9 @@ use furl_engine::codec::{Vintage, quick};
 use furl_tests::{Content, Guarded, Kind, Rng, hard_content, or_long};
 
 const EFFORTS: [Effort; 4] = [Effort::Quick, Effort::Fast, Effort::Normal, Effort::Thorough];
+type Pack = unsafe fn(*const u8, usize, usize, Contents, &[FarMatch], Effort, *mut u8, &mut Workspace) -> usize;
+/// Through every block once or twice.
+const GOES: [Pack; 2] = [encode, encode_twice];
 
 /// Pieces copied from anywhere before, with bytes in between: what a match finder has to work at.
 fn copies(n: usize, rng: &mut Rng) -> Vec<u8> {
@@ -58,11 +61,12 @@ fn round_trip(
         (!alone).then(|| unsafe { FarIndex::new(&input[..n], &borders, effort, pool, Priority::Normal) }.unwrap());
     let (mut total, mut packed, mut hints) = (0, Vec::new(), Buffer::new());
     let of = if rng.one_in(3) { Contents::Text } else { Contents::Other };
+    let pack = *rng.pick(&GOES);
     for (i, (begin, end)) in blocks.iter().enumerate() {
         let most = bound(end - begin);
         let mut out = Guarded::new(most, 0);
         let hints = far.as_ref().map_or(&[][..], |f| f.matches(i, &mut hints));
-        let size = unsafe { encode(input.as_ptr(), *begin, *end, of, hints, effort, out.mut_ptr(), space) };
+        let size = unsafe { pack(input.as_ptr(), *begin, *end, of, hints, effort, out.mut_ptr(), space) };
         assert!(size <= most, "{what}");
         total += if size == 0 { end - begin } else { size };
         packed.push(out.intact(&what)[..size].to_vec());
@@ -226,7 +230,7 @@ fn always_the_same() {
         let same = n.min(3 + x.rng.below(5));
         let places: Vec<usize> = (0..n - same).filter(|i| b[*i..*i + same] == b[n - same..]).collect();
         let place = if places.is_empty() { 0 } else { *x.rng.pick(&places) + same };
-        for effort in EFFORTS {
+        for (effort, pack) in EFFORTS.into_iter().flat_map(|e| GOES.map(|x| (e, x))) {
             let mut first = None;
             // zeros, random bytes, or what followed the last time
             for variant in 0..3 {
@@ -244,7 +248,7 @@ fn always_the_same() {
                     let mut out = Guarded::new(bound(w[1] - w[0]), 0);
                     let hints = if effort == Effort::Quick { &[] } else { far.matches(k, &mut hints) };
                     let of = if i % 3 == 0 { Contents::Text } else { Contents::Other };
-                    let size = unsafe { encode(input.as_ptr(), w[0], w[1], of, hints, effort, out.mut_ptr(), space) };
+                    let size = unsafe { pack(input.as_ptr(), w[0], w[1], of, hints, effort, out.mut_ptr(), space) };
                     all.push(out.intact("encoder")[..size].to_vec());
                 }
                 assert!(*first.get_or_insert_with(|| all.clone()) == all, "round {i}, {n} bytes, {effort:?}");
@@ -256,10 +260,17 @@ fn always_the_same() {
 /// Of a single block, without what lies far away.
 #[track_caller]
 fn size_alone(b: &[u8], of: Contents, effort: Effort) -> usize {
+    size_with(encode, b, of, effort)
+}
+#[track_caller]
+fn size_with(pack: Pack, b: &[u8], of: Contents, effort: Effort) -> usize {
     let mut input = Buffer::copy_of(b);
     input.clear_slack();
     let mut out = Buffer::<u8>::with_size(bound(b.len()));
-    let size = unsafe { encode(input.ptr(), 0, b.len(), of, &[], effort, out.mut_ptr(), &mut Workspace::default()) };
+    let size = unsafe { pack(input.ptr(), 0, b.len(), of, &[], effort, out.mut_ptr(), &mut Workspace::default()) };
+    if size == 0 {
+        return b.len(); // it does not shrink, and goes out as it is
+    }
     let (mut back, mut copies, mut open) = (Buffer::<u8>::with_size(b.len()), Vec::new(), false);
     let to = back.mut_ptr();
     let good = unsafe {
@@ -278,6 +289,41 @@ fn places_in_records() {
         let b: Vec<u8> = (0..1_200_000).map(|i| base[i % length].wrapping_add(x.rng.below(9) as u8)).collect();
         let [text, other] = [Contents::Text, Contents::Other].map(|of| size(&b, of));
         assert!(length == 3 || other * 100 < text * 99, "{length} bytes: {other}, and {text} as text");
+    }
+}
+
+/// Whoever goes through a block a second time knows from the first one what everything costs. That may never make it larger, and where the first guess is far off, as for digits, it gets a good deal smaller.
+#[test]
+fn two_goes() {
+    let mut x = Bench::new("two goes");
+    let track = |x: &mut Bench, n: usize| -> Vec<u8> {
+        let (mut all, mut at) = (String::new(), [481_213_000u32, 115_172_000]);
+        while all.len() < n {
+            at.iter_mut().for_each(|v| *v = v.wrapping_add(x.rng.below(900) as u32));
+            all += &format!(
+                "<trkpt lat=\"{}.{:06}\" lon=\"{}.{:06}\"><ele>{}.{}</ele></trkpt>\n",
+                at[0] / 1_000_000,
+                at[0] % 1_000_000,
+                at[1] / 1_000_000,
+                at[1] % 1_000_000,
+                400 + x.rng.below(30),
+                x.rng.below(10)
+            );
+        }
+        all.into_bytes()
+    };
+    for effort in [Effort::Normal, Effort::Thorough] {
+        for of in [Contents::Text, Contents::Other] {
+            let b = track(&mut x, 200_000);
+            let [once, twice] = GOES.map(|pack| size_with(pack, &b, of, effort));
+            assert!(twice * 100 < once * 98, "{of:?}, {effort:?}: {twice} after {once}");
+        }
+    }
+    for _ in 0..or_long(20, 300) {
+        let n = 1 + x.rng.below(120_000);
+        let b = x.any(n);
+        let [once, twice] = GOES.map(|pack| size_with(pack, &b, Contents::Other, Effort::Normal));
+        assert!(twice <= once, "{n} bytes: {twice} after {once}");
     }
 }
 

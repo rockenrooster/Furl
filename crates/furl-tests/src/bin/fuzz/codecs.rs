@@ -359,7 +359,8 @@ impl Codecs {
             use lz::Effort::*;
             let effort = *rng.pick(&[Quick, Fast, Normal, Thorough]);
             let of = *rng.pick(&[lz::Contents::Text, lz::Contents::Other]);
-            let size = lz::encode(input.ptr(), before, data.len(), of, &[], effort, out.mut_ptr(), &mut space);
+            let pack = if rng.one_in(2) { lz::encode } else { lz::encode_twice };
+            let size = pack(input.ptr(), before, data.len(), of, &[], effort, out.mut_ptr(), &mut space);
             coded = out[..size].to_vec();
             spoiled = spoil(&mut coded, rng);
         }

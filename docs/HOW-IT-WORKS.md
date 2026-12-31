@@ -107,7 +107,7 @@ This is LZ77, a method from 1977. Programs that use it differ in how far back th
 
 - **Fast** writes the notes with Huffman codes, which give common things short codes.
 - **Balanced and above** estimate before every symbol how likely each possible one is, and spend few bits on what was expected. The estimates come from several models that keep learning and are mixed. The coder is range ANS. A model has 16 probabilities, which fit into one CPU register, so all of them can be compared or changed in a single step.
-- **Maximum**, and Balanced on its thorough way, don't simply take the longest repeat at each place. They look for the cheapest way through the whole block. An index of the whole group lets a block refer to everything before it. Blocks are still unpacked side by side: each one restores what it can by itself, and what refers to earlier blocks is filled in at the end.
+- **Maximum**, and Balanced on its thorough way, don't simply take the longest repeat at each place. They look for the cheapest way through the whole block. What each step costs only shows along the way, so with up to 8 MB of data, Maximum goes through each block twice and starts the second time with the costs from the first. An index of the whole group lets a block refer to everything before it. Blocks are still unpacked side by side: each one restores what it can by itself, and what refers to earlier blocks is filled in at the end.
 
 In the source: [`codec/quick`](../crates/furl-engine/src/codec/quick), [`codec/lz`](../crates/furl-engine/src/codec/lz).
 

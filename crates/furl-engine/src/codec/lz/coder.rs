@@ -1,4 +1,6 @@
 //! Entropy coding of LZ sequences and literals.
+use core::ops::Range;
+
 use crate::base::simd::*;
 
 use super::models::before::{Mover, SCHEDULE, expected_rate, literal_rate, token_rate};
@@ -142,6 +144,58 @@ static COST: [u8; 1024] = {
     t
 };
 
+/// The models for literals, those for the upper half of a byte first.
+#[derive(Clone, Copy)]
+struct LiteralTables {
+    expected: [*mut Cdf16; 2],
+    before: [*mut Cdf16; 2],
+    above: [*mut Cdf16; 2],
+}
+impl LiteralTables {
+    #[inline(always)]
+    unsafe fn of(m: *mut LiteralModels) -> Self {
+        Self {
+            expected: [(&raw mut (*m).expected_high).cast(), (&raw mut (*m).expected_low).cast()],
+            before: [(&raw mut (*m).before_high).cast(), (&raw mut (*m).before_low).cast()],
+            above: [(&raw mut (*m).above_high).cast(), (&raw mut (*m).above_low).cast()],
+        }
+    }
+}
+/// Which of these models have a say about half a byte, and with which weights.
+#[derive(Clone, Copy)]
+struct Contexts {
+    expected: usize,
+    before: usize,
+    above: usize,
+    weights: usize,
+}
+impl Contexts {
+    /// For both halves. `place`: in the run of literals, up to 3. `expected`: what stands behind the source of the last match, `above`: one record before.
+    #[inline(always)]
+    fn of(byte: u32, place: u32, expected: u32, before: u32, above: u32, column: u32) -> [Self; 2] {
+        let (hi, first, fits) = (byte >> 4, u32::from(place == 0), expected >> 4 == byte >> 4);
+        let expected_low = if fits { 32 | (expected & 15) } else { hi };
+        let above_low = if above >> 4 == hi { 16 | (above & 15) } else { hi };
+        let of = |expected: u32, before: u32, above: u32, weights: u32| Self {
+            expected: expected as usize,
+            before: before as usize,
+            above: above as usize,
+            weights: weights as usize,
+        };
+        [
+            of(place << 4 | expected >> 4, before, column << 4 | above >> 4, first),
+            of(first << 6 | expected_low, hi << 8 | before & BEFORE_LOW, column << 5 | above_low, 2 + u32::from(fits)),
+        ]
+    }
+}
+/// The weighted sum of the borders that three models have for a symbol.
+#[inline(always)]
+unsafe fn weigh(x: __m128i, weights: __m128i) -> __m128i {
+    let y = _mm_mulhi_epu16(x, weights);
+    let y = _mm_add_epi16(y, _mm_unpackhi_epi64(y, y));
+    _mm_add_epi16(y, _mm_shuffle_epi32::<1>(y))
+}
+
 /// Codes the first `end` literals of the list. `count` is the number of the first one in the block. The prices of the
 /// parser move towards what the literals really cost, if it has any.
 #[inline(never)]
@@ -149,32 +203,25 @@ unsafe fn code_literals<const PRICED: bool>(
     m: *mut LiteralModels, weights: &mut [EncoderWeights; 4], known: *const u8, list: LiteralList, end: usize,
     mut count: u32, (stride, period): (usize, Period), events: *mut Coded, prices: *mut u8,
 ) {
-    let (expected_high, expected_low): (*mut Cdf16, *mut Cdf16) =
-        ((&raw mut (*m).expected_high).cast(), (&raw mut (*m).expected_low).cast());
-    let (before_high, before_low): (*mut Cdf16, *mut Cdf16) =
-        ((&raw mut (*m).before_high).cast(), (&raw mut (*m).before_low).cast());
-    let (above_high, above_low): (*mut Cdf16, *mut Cdf16) =
-        ((&raw mut (*m).above_high).cast(), (&raw mut (*m).above_low).cast());
+    let m = LiteralTables::of(m);
     let weights = weights.as_mut_ptr();
     for i in 0..end {
         let at = *list.at.add(i);
         let (place, at) = (at >> 24, at & 0xff_ffff);
-        let column = period.place(at);
         let p = known.add(at as usize);
         let byte = u32::from(*p);
         let before = u32::from(*p.sub(1));
         let above = u32::from(*p.sub(stride));
         let expected = u32::from(*list.expected.add(i));
-        let (hi, lo) = (byte >> 4, byte & 15);
         let to = events.add(usize::from(*list.event.add(i)));
         count = count.wrapping_add(1);
         let learn = count % WEIGHT_EVERY == 0;
-        let nibble = |state: usize, a: *mut Cdf16, b: *mut Cdf16, c: *mut Cdf16, w: *mut EncoderWeights, s: u32| {
+        let nibble = |state: usize, half: usize, of: Contexts, s: u32| {
+            let (a, b, c) =
+                (m.expected[half].add(of.expected), m.before[half].add(of.before), m.above[half].add(of.above));
+            let w = weights.add(of.weights);
             let x = borders(a, b, c, s);
-            let mut y = _mm_mulhi_epu16(x, (*w).w);
-            y = _mm_add_epi16(y, _mm_unpackhi_epi64(y, y));
-            y = _mm_add_epi16(y, _mm_shuffle_epi32::<1>(y));
-            let (start, freq) = interval(y, s);
+            let (start, freq) = interval(weigh(x, (*w).w), s);
             *to.add(state) = Coded::new(start, freq, state);
             if unlikely(learn) {
                 *w = EncoderWeights::new(learned((*w).f, x, s));
@@ -184,27 +231,8 @@ unsafe fn code_literals<const PRICED: bool>(
             LITERALS.learn(c, s);
             if PRICED { i32::from(*COST.get_unchecked((freq >> 5) as usize)) } else { 0 }
         };
-        let first = u32::from(place == 0);
-        let upper = nibble(
-            HIGH,
-            expected_high.add((place << 4 | expected >> 4) as usize),
-            before_high.add(before as usize),
-            above_high.add((column << 4 | above >> 4) as usize),
-            weights.add(first as usize),
-            hi,
-        );
-        let fits = expected >> 4 == hi;
-        let expected_context = if fits { 32 | (expected & 15) } else { hi };
-        let above_context = if above >> 4 == hi { 16 | (above & 15) } else { hi };
-        let cost = upper
-            + nibble(
-                LOW,
-                expected_low.add((first << 6 | expected_context) as usize),
-                before_low.add((hi << 8 | before & BEFORE_LOW) as usize),
-                above_low.add((column << 5 | above_context) as usize),
-                weights.add(2 + usize::from(fits)),
-                lo,
-            );
+        let [upper, lower] = Contexts::of(byte, place, expected, before, above, period.place(at));
+        let cost = nibble(HIGH, 0, upper, byte >> 4) + nibble(LOW, 1, lower, byte & 15);
         if PRICED {
             let price = prices.add((before | byte << 8) as usize);
             *price = (i32::from(*price) + ((cost - i32::from(*price)) >> 2)) as u8;
@@ -273,6 +301,11 @@ struct BlockEncoder {
     hist: History,
     literal_count: u32,
     is_text: bool,
+    /// For the next go through the block, or null: what every byte would cost as a literal. Up to `priced` that is so, and from there to `pos` it is how far a byte is from the end of the match before
+    /// it, up to 3; `foreseen` has what the last distance lets expect there.
+    costs: *mut u8,
+    foreseen: *mut u8,
+    priced: usize,
     /// Of the sequences in this segment, and whether that is a record.
     period: Period,
     by_record: bool,
@@ -289,9 +322,7 @@ impl SequenceSink for BlockEncoder {
                     break;
                 }
                 let tail = if left > SEGMENT_EVENTS / 8 { left.min(room / 2) } else { 0 };
-                if tail != 0 {
-                    self.add_literals(tail);
-                }
+                self.add_tail(tail);
                 left -= tail;
                 self.close(tail);
             }
@@ -308,9 +339,7 @@ impl BlockEncoder {
     unsafe fn finish(&mut self, mut left: usize) -> *mut u8 {
         while left != 0 || self.next != self.events {
             let tail = left.min(self.room() / 2);
-            if tail != 0 {
-                self.add_literals(tail);
-            }
+            self.add_tail(tail);
             left -= tail;
             self.close(tail);
         }
@@ -328,6 +357,29 @@ impl BlockEncoder {
         }
     }
 
+    /// Literals at the end of a segment.
+    unsafe fn add_tail(&mut self, tail: usize) {
+        if tail != 0 {
+            if !self.costs.is_null() {
+                self.note_places(tail);
+            }
+            self.add_literals(tail);
+        }
+    }
+    /// Notes where the next bytes stand and what to expect there, whether they become literals or a match: another way through the block may decide otherwise.
+    unsafe fn note_places(&mut self, bytes: usize) {
+        let (at, rep) = (self.pos, self.hist.rep[0] as usize);
+        let (places, expected) = (self.costs.add(at), self.foreseen.add(at));
+        places.write_bytes(3, bytes);
+        for k in 0..bytes.min(3) {
+            *places.add(k) = k as u8;
+        }
+        if rep > at {
+            expected.write_bytes(0, bytes);
+        } else {
+            core::ptr::copy_nonoverlapping(self.data.add(at - rep), expected, bytes);
+        }
+    }
     /// Lists the next literals.
     #[inline(always)]
     unsafe fn add_literals(&mut self, run: usize) {
@@ -406,6 +458,9 @@ impl BlockEncoder {
             };
         }
         let h = self.hist;
+        if unlikely(!self.costs.is_null()) {
+            self.note_places((run + len) as usize);
+        }
         let mut kind = 0;
         for k in (0..4).rev() {
             if h.rep[k] == distance {
@@ -494,6 +549,31 @@ impl BlockEncoder {
         }
     }
 
+    /// What every byte of the segment would cost as a literal, by the models as they are at its end.
+    unsafe fn price_all(&mut self, stride: usize, period: Period) {
+        let m = LiteralTables::of(&raw mut (*self.m).lit);
+        for i in self.priced..self.pos {
+            let p = self.known.add(i);
+            let byte = u32::from(*self.data.add(i));
+            let (place, expected) = (u32::from(*self.costs.add(i)), u32::from(*self.foreseen.add(i)));
+            let (before, above) = (u32::from(*p.sub(1)), u32::from(*p.sub(stride)));
+            let [upper, lower] = Contexts::of(byte, place, expected, before, above, period.place(i as u32));
+            let cost = |half: usize, c: Contexts, s: u32| {
+                let x = borders(
+                    m.expected[half].add(c.expected),
+                    m.before[half].add(c.before),
+                    m.above[half].add(c.above),
+                    s,
+                );
+                let (_, freq) = interval(weigh(x, self.weights[c.weights].w), s);
+                u32::from(COST[(freq >> 5) as usize])
+            };
+            let all = cost(0, upper, byte >> 4) + cost(1, lower, byte & 15);
+            *self.costs.add(i) = all.min(255) as u8;
+        }
+        self.priced = self.pos;
+    }
+
     /// Codes the literals of the segment, writes it and begins the next one. `tail` literals follow its last sequence.
     unsafe fn close(&mut self, tail: usize) {
         let (stride, lead) = choose_stride(self.known, self.lit_at, self.literals);
@@ -527,6 +607,9 @@ impl BlockEncoder {
             self.events,
             self.prices,
         );
+        if !self.costs.is_null() {
+            self.price_all(stride as usize, period);
+        }
         self.literal_count += self.literals as u32;
         let first = Collector::<STATES>::write(self.events, self.next, self.stream_end);
         let size = self.stream_end.offset_from(first) as usize;
@@ -932,11 +1015,47 @@ pub unsafe fn encode(
     stream: *const u8, begin: usize, end: usize, of: Contents, far: &[FarMatch], effort: Effort, out: *mut u8,
     ws: &mut Workspace,
 ) -> usize {
-    let (block, n) = (stream.add(begin), end - begin);
-    let size = encode_with(block, n, of, effort, out, ws, |encoder, prices, room| {
-        parse(block, n as u32, begin, far, effort, encoder, prices, room)
+    go_through(stream, begin..end, of, far, effort, out, ws, Go::Only)
+}
+#[allow(clippy::too_many_arguments)]
+unsafe fn go_through(
+    stream: *const u8, part: Range<usize>, of: Contents, far: &[FarMatch], effort: Effort, out: *mut u8,
+    ws: &mut Workspace, go: Go,
+) -> usize {
+    let (block, n) = (stream.add(part.start), part.len());
+    let size = encode_with(block, n, of, effort, out, ws, go, |encoder, prices, room| {
+        parse(block, n as u32, part.start, far, effort, encoder, prices, room)
     });
     if size < n { size } else { 0 }
+}
+/// Which one this is through a block.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Go {
+    Only,
+    First,
+    Second,
+}
+/// The same in two goes. What literals and matches cost shows only while they are coded, and in a small block that is late. So a quicker first go finds out what every byte would cost as a literal
+/// and how often each kind of match comes, and the search for the cheapest way begins with that. The shorter one of both counts.
+///
+/// # Safety
+/// As for `encode()`.
+pub unsafe fn encode_twice(
+    stream: *const u8, begin: usize, end: usize, of: Contents, far: &[FarMatch], effort: Effort, out: *mut u8,
+    ws: &mut Workspace,
+) -> usize {
+    if effort < Effort::Normal {
+        return encode(stream, begin, end, of, far, effort, out, ws);
+    }
+    let first = go_through(stream, begin..end, of, far, Effort::Normal, out, ws, Go::First);
+    ws.first.resize(first);
+    ws.first.copy_from_slice(core::slice::from_raw_parts(out, first));
+    let second = go_through(stream, begin..end, of, far, effort, out, ws, Go::Second);
+    if second != 0 && (first == 0 || second < first) {
+        return second;
+    }
+    core::ptr::copy_nonoverlapping(ws.first.ptr(), out, first);
+    first
 }
 
 /// Codes a block as the sequences say, however senseless they are: the last one has the length 0. For tests: spoiled bits
@@ -949,7 +1068,7 @@ pub unsafe fn encode_sequences(
     block: *const u8, n: usize, of: Contents, list: &[Sequence], out: *mut u8, ws: &mut Workspace,
 ) -> usize {
     let (last, list) = list.split_last().unwrap();
-    encode_with(block, n, of, Effort::Fast, out, ws, |encoder, _, _| {
+    encode_with(block, n, of, Effort::Fast, out, ws, Go::Only, |encoder, _, _| {
         encoder.take(list);
         last.literals
     })
@@ -957,12 +1076,20 @@ pub unsafe fn encode_sequences(
 
 /// `parse` hands the sequences to the encoder and returns how many literals are left behind them.
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
 unsafe fn encode_with(
-    block: *const u8, n: usize, of: Contents, effort: Effort, out: *mut u8, ws: &mut Workspace,
+    block: *const u8, n: usize, of: Contents, effort: Effort, out: *mut u8, ws: &mut Workspace, go: Go,
     parse: impl FnOnce(&mut BlockEncoder, *mut u8, &mut Parsing) -> u32,
 ) -> usize {
     if n == 0 {
         return 0;
+    }
+    ws.parsing.knows_costs = go == Go::Second;
+    let mut costs = core::ptr::null_mut();
+    if go == Go::First {
+        ws.parsing.costs.resize(n);
+        ws.expected.resize(n);
+        costs = ws.parsing.costs.mut_ptr();
     }
     // two symbols for every literal, and for a sequence, which may cover just two bytes, whatever it can take
     let events = SEGMENT_EVENTS.min(n * SEQUENCE_EVENTS / MIN_MATCH as usize) + SEQUENCE_EVENTS;
@@ -973,7 +1100,7 @@ unsafe fn encode_with(
     ws.lit_event.resize(listed);
     ws.lit_expected.resize(listed);
     let mut prices = core::ptr::null_mut();
-    if effort >= Effort::Normal {
+    if effort >= Effort::Normal && go != Go::Second {
         ws.literal_prices.resize(65536);
         prices = ws.literal_prices.mut_ptr();
     }
@@ -999,6 +1126,9 @@ unsafe fn encode_with(
         holes: false,
         hist: History::new(),
         literal_count: 0,
+        costs,
+        foreseen: ws.expected.mut_ptr(),
+        priced: 0,
         is_text: of == Contents::Text,
         period: if of == Contents::Text { Period::NONE } else { Period::FOUR },
         by_record: false,

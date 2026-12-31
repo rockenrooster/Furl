@@ -248,6 +248,8 @@ A table of 65,536 random values of 16 bytes, a million times one of them: `-3` l
 - A long match is best followed back to where it begins, and one of 17 to 63 bytes also offered to the position where it
   ends (`Finder`, `optimal.cpp`): together 2.3% at `-2` and 1.6% at `-3`.
 - Several ways per position in the search: 0.26% at most.
+- **Two goes for little data** (30 December). What literals and matches cost shows only while they are coded. In a large block that does not matter, in a small one it does: the first guess for a digit is 4.6 bits, where 3.4 are right, so the search took short matches instead of literals. Now a quicker first go finds out how often each kind of match
+  comes, and what every byte would cost as a literal at its place, also those that became part of a match. The second go begins with that, and the shorter one counts. Over 309 kinds of files that makes archives 0.5% smaller at Maximum: 220 kinds get smaller, GPS tracks 7.8% and 3D Studio models 4%, and eleven larger, by 0.5% at most. Folders of a megabyte or two take 15 to 90 ms longer to pack, about half as long again, and nothing more to unpack. Large sets would only gain 0.0 to 0.4% (Freedoom 1.1%) for 6 to 64% more processor time, so it is only done up to 8 MB in all.
 - Not worth it: a second pass (0.07%, and almost half of the encoder's time, so since 1.1.0 there is only one at `-3`, too), a
   fourth candidate (0.07% for 6% of the time), a table for 16 bytes (0.07%), prices for the low bits of distances (0.25% for a
   single kind of file).

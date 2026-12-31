@@ -808,6 +808,8 @@ struct OptimalParser<'a, R> {
     n: u32,
     out: &'a mut Vec<Sequence>,
     literal: *const u8,
+    /// Of every byte by itself, or null if only `literal` tells.
+    costs: *const u8,
     stage: *mut Stage,
     finder: Finder<'a, R>,
     // what was decided so far: literals, a match that may still grow, literals after it
@@ -955,7 +957,11 @@ impl<R: Rules> OptimalParser<'_, R> {
             }
 
             // a literal: no match covers a single byte, so the first lane is NEVER up to now
-            let literal = scaled(u32::from(*literals.add(usize::from(load::<u16>(p.sub(1))))));
+            let price = match self.costs.is_null() {
+                true => *literals.add(usize::from(load::<u16>(p.sub(1)))),
+                false => *self.costs.add(place as usize + i as usize),
+            };
+            let literal = scaled(price.into());
             let less = _mm_cvtsi32_si128((*head).literal.wrapping_sub(literal) as i32);
             best = _mm256_sub_epi16(best, _mm256_zextsi128_si256(less));
 
@@ -1173,13 +1179,17 @@ unsafe fn parse_with<R: Rules>(
 ) -> u32 {
     ws.search.resize(size_of::<Stage>());
     let stage: *mut Stage = ws.search.mut_ptr().cast();
-    (&raw mut (*stage).prices).write(Prices::new());
+    if !ws.knows_costs {
+        (&raw mut (*stage).prices).write(Prices::new());
+    }
+    (*stage).prices.seen = 0;
     (*stage).prices.update::<R>();
     let mut parser = OptimalParser::<R> {
         base,
         n,
         out: &mut ws.sequences,
         literal: prices,
+        costs: if ws.knows_costs { ws.costs.ptr() } else { core::ptr::null() },
         stage,
         finder: Finder::new(base, n, before, hints, stage, &mut ws.tables),
         run: 0,
@@ -1196,7 +1206,9 @@ pub(super) unsafe fn parse(
     base: *const u8, n: u32, before: usize, hints: &[FarMatch], effort: Effort, sink: &mut dyn SequenceSink,
     prices: *mut u8, ws: &mut Parsing,
 ) -> u32 {
-    estimate_literal_prices(base, n as usize, prices, &mut ws.pairs);
+    if !ws.knows_costs {
+        estimate_literal_prices(base, n as usize, prices, &mut ws.pairs);
+    }
     let reach = before.min(MAX_DISTANCE as usize) as u32;
     if effort == Effort::Thorough {
         parse_with::<Thorough>(base, n, reach, hints, sink, prices, ws)

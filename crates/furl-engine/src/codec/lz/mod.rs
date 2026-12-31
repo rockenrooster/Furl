@@ -15,7 +15,7 @@ mod parse;
 
 #[cfg(feature = "testing")]
 pub use coder::encode_sequences;
-pub use coder::{decode, encode, resolve};
+pub use coder::{decode, encode, encode_twice, resolve};
 pub use far::{FarIndex, MOST_SAMPLES};
 pub use models::{ALL_BY_RECORD, BY_FOUR, BY_NOTHING, BY_RECORD, SEGMENT_HEAD}; // for tests
 pub use parse::log2_16;
@@ -76,6 +76,9 @@ pub struct Workspace {
     /// For `FarIndex::matches()`.
     pub hints: Buffer<FarMatch>,
     literal_prices: Buffer<u8>, // what it costs to code a byte after another one
+    // of the first go in `encode_twice()`: what it has made, and for every byte what the last distance lets expect there
+    first: Buffer<u8>,
+    expected: Buffer<u8>,
     parsing: Parsing,
 }
 #[derive(Default)]
@@ -84,6 +87,9 @@ struct Parsing {
     tables: Buffer<u32>, // of the match finder
     search: Buffer<u8>,  // for the cheapest way through the block, or what the quick search finds
     pairs: Buffer<u32>,  // how often a byte follows another one
+    /// What every byte of the block would cost as a literal, from the first go through it. `knows_costs`: the search uses these, and begins with the prices that are left in its memory.
+    costs: Buffer<u8>,
+    knows_costs: bool,
 }
 
 /// Worst case size of `encode()` output for n input bytes.

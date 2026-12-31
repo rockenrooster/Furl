@@ -52,6 +52,9 @@ bytes and floats become numbers of 24 bits with some noise below (`wide.rs`); `S
 
 **`lz`.** The models of the latest `Vintage` count how much they have seen, in lane 0 (`Rates`), and learn accordingly; `models::before` has what older blocks need. `keep()` leaves lane 0 out where borders are read. `far.rs` searches the whole stream, a long one in several passes (`MOST_SAMPLES`) that find the same as one.
 
+`encode_twice` goes through a block twice: what the first go has learned about prices, and what every byte would cost as a literal at its place (`price_all`), is what the search of the second one begins with. That is only worth it for a few megabytes: in large
+blocks the prices are right soon enough.
+
 **`mix`.** `model.rs` is written once for both directions, by whole numbers alone. What a table remembers may be older than it could be: both directions look things up a byte early, so the order of looking and learning is part of the format. `costs()` says how long a text is going to take.
 
 **`foretell`.** Like `mix`, but only what is likely is asked for, and all other bytes are decided bit by bit, with rows of logarithms and sets of weights. A block lies in the stream of LZ blocks, where other threads write before it and behind it: it may

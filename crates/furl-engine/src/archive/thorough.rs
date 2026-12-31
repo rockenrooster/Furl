@@ -60,6 +60,8 @@ struct Tuning {
     /// Of the blocks for LZ, and how thoroughly the whole stream of them is searched for repeats that are far apart.
     search: lz::Effort,
     index: lz::Effort,
+    /// If there is little in all, LZ goes through each block twice.
+    twice: bool,
     /// So many neighbouring bytes of a kind that is neither text nor table are coded in the same way.
     together: u64,
     /// Up to this much binary data is divided into small parts to find the best way for each. For more, this takes time and gains nothing.
@@ -87,6 +89,7 @@ const MAXIMUM: Tuning = Tuning {
     table_repeat: 64,
     search: lz::Effort::Thorough,
     index: lz::Effort::Thorough,
+    twice: true,
     together: 4 * M as u64,
     few: 16 * M as u64,
     text_trial: M / 8,
@@ -112,6 +115,7 @@ const STANDARD: Tuning = Tuning {
     table_repeat: 64,
     search: lz::Effort::Normal,
     index: lz::Effort::Normal,
+    twice: false,
     together: 4 * M as u64,
     few: 16 * M as u64,
     text_trial: M / 16,
@@ -1133,8 +1137,9 @@ impl<'a> Coder<'a> {
             coded.resize(lz::bound(end - begin) + SLACK);
             let mut room = core::mem::take(&mut space.hints);
             let hints = far.matches(b, &mut room);
+            let encode = if self.t.twice && self.p.has_little() { lz::encode_twice } else { lz::encode };
             let mut packed =
-                unsafe { lz::encode(stream.ptr(), begin, end, of, hints, search, coded.mut_ptr(), &mut space) };
+                unsafe { encode(stream.ptr(), begin, end, of, hints, search, coded.mut_ptr(), &mut space) };
             space.hints = room;
             if capture::wanted() {
                 sizes[b].store(if packed == 0 { end - begin } else { packed } as u32, Ordering::Relaxed);
