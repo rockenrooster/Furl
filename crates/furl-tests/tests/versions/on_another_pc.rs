@@ -231,6 +231,32 @@ fn a_line_that_breaks_while_somebody_reads() {
     });
 }
 
+/// As soon as the connection is lost, whatever else the job does is of no use. So it ends, and does not pack all the rest first.
+#[test]
+fn nobody_goes_on_for_nothing() {
+    if is_done_already() {
+        return;
+    }
+    let _alone = alone();
+    let (s, mut c) = (Scratch::new("for-nothing"), Content::new("for-nothing"));
+    let (folder, there, far) = (s.join("in"), s.join("there.furl"), s.join("far.furl"));
+    save(folder.join("large.txt"), c.make(Kind::Text, 32_000_000));
+    for level in [Level::Balanced, Level::Maximum] {
+        save(&there, b"");
+        // the first request is the header, and the second one brings the first block
+        let at = Mounted::to_change(&far, &there, |line| line.breaks(1, Gets::Nowhere, false));
+        let last = Mutex::new([0; 2]);
+        let seen = |p: &Progress| *last.lock().unwrap() = [p.bytes_done, p.bytes_total];
+        let o = CreateOptions { threads: 2, ..at_level(level) };
+        let r = snapshot(&far, &inputs_in(&folder), &o, Some(&seen), &never());
+        drop(at);
+        assert_eq!(r.unwrap_err().detail, DEAD, "{level:?}");
+        let [done, total] = last.into_inner().unwrap();
+        println!("{level:?}: {done} of {total} bytes were packed");
+        assert!(total == 32_000_000 && done < total / 2, "{level:?}: {done} of {total} bytes were packed");
+    }
+}
+
 /// Over there comes the same as here, bit for bit, but for what says when it was made. That goes for the first version, and for those behind it.
 #[test]
 fn the_same_as_on_this_pc() {

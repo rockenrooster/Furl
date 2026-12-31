@@ -1852,7 +1852,11 @@ impl Filling<'_> {
 
 impl Works<'_> {
     fn check(&self) -> Res {
-        if self.stop.stopped() { Err(Fault::Cancelled) } else { Ok(()) }
+        if self.stop.stopped() { Err(Fault::Cancelled) } else { self.pool.check() }
+    }
+    /// If that fails there will be no archive, and other tasks need not go on to their ends.
+    fn put(&self, at: u64, data: &[u8]) -> Res {
+        self.out.put_early(at, data).inspect_err(|why| self.pool.give_up(why))
     }
     /// About how much content there is in files that are packed, judging by their names and by what they say about themselves.
     fn packed_contents(&self, sources: &[Source]) -> Res<u64> {
@@ -1976,7 +1980,7 @@ impl Works<'_> {
                 }
             }
         }
-        self.out.put_early(at, sealed.as_deref().unwrap_or(payload))
+        self.put(at, sealed.as_deref().unwrap_or(payload))
     }
     /// From here on the blocks of a group go to their places.
     fn place(&self, f: &Flight, begin: u64) -> Res {
@@ -1988,7 +1992,7 @@ impl Works<'_> {
         // These can be most blocks of the group, and the next one only starts when they are written.
         self.pool.each_of(&mut waiting, Priority::Urgent, |_, (at, data)| {
             let _span = trace::span("write");
-            self.out.put_early(begin + *at, data)?;
+            self.put(begin + *at, data)?;
             data.release();
             Ok(())
         })

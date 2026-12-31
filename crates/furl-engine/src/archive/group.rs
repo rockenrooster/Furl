@@ -34,7 +34,7 @@ impl Job<'_> {
     /// Also tells the codecs that this thread calls afterwards when to stop.
     pub fn check(&self) -> Res {
         works_for(self.stop);
-        if self.stop.stopped() { Err(Fault::Cancelled) } else { Ok(()) }
+        if self.stop.stopped() { Err(Fault::Cancelled) } else { self.pool.check() }
     }
     pub fn done(&self, bytes: u64) {
         self.bytes_done.add(bytes);

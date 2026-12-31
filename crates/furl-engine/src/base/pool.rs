@@ -7,7 +7,7 @@ use core::ptr::null;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 
 use super::disk::{DiskFailed, with_disk};
@@ -244,11 +244,13 @@ impl Drop for SomeFree<'_> {
 pub struct Pool {
     inner: Arc<Inner>,
     workers: Vec<JoinHandle<()>>,
+    /// See `give_up()`.
+    useless: OnceLock<Fault>,
 }
 impl Pool {
     pub fn new(threads: u32) -> Res<Self> {
         heap::lay_in()?;
-        let mut pool = Self { inner: Arc::default(), workers: Vec::new() };
+        let mut pool = Self { inner: Arc::default(), workers: Vec::new(), useless: OnceLock::new() };
         for _ in 0..threads.max(1) {
             let inner = pool.inner.clone();
             let worker = std::thread::Builder::new().name("furl".into()).spawn(move || inner.work());
@@ -266,6 +268,14 @@ impl Pool {
     }
     pub fn size(&self) -> usize {
         self.workers.len()
+    }
+    /// Nothing that is still to be done here is of any use, because of that: the archive cannot be written any more, for example. Long tasks hear it as soon as they ask whether to go on, see `Job::check`.
+    pub fn give_up(&self, why: &Fault) {
+        let _ = self.useless.set(why.clone());
+    }
+    /// The reason if somebody has given up.
+    pub fn check(&self) -> Res {
+        self.useless.get().map_or(Ok(()), |why| Err(why.clone()))
     }
     fn on_worker(&self) -> bool {
         POOL.get() == Arc::as_ptr(&self.inner)
@@ -582,6 +592,18 @@ mod tests {
                     assert!(all == other, "{n} with {threads} threads");
                 }
             }
+        }
+    }
+    /// Whoever asks hears the first reason to give up.
+    #[test]
+    fn giving_up() {
+        let pool = Pool::new(2).unwrap();
+        assert!(pool.check().is_ok());
+        pool.give_up(&Error::new(Errc::DiskFull, "first", "").into());
+        pool.give_up(&Fault::NoMemory);
+        let of_task = pool.each(5, Priority::Normal, |_| pool.check());
+        for r in [pool.check(), of_task] {
+            assert!(matches!(r, Err(Fault::Error(e)) if e.detail == "first"));
         }
     }
     /// If one of the threads cannot go on, nothing of what is there already stays behind.
