@@ -2190,6 +2190,12 @@ fn damage() {
                     continue;
                 }
                 if sound {
+                    // once on GitHub a damaged 7z archive was something else all of a sudden, with a single file in it
+                    let i = a.info();
+                    let what = format!(
+                        "{what}, opened as {} with {} files, {} bytes",
+                        i.format_name, i.files, i.bytes_unpacked
+                    );
                     same_files(&have, &want, &what);
                     assert!(!complaint, "{what}: extracting fails, the test does not");
                 }
