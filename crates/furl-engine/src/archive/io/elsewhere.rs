@@ -7,7 +7,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use super::{File, IN_USE, MadeUp, error_of, is_refusal};
 use crate::base::pool::lock;
@@ -59,6 +59,20 @@ struct Place {
     users: Arc<Mutex<Users>>,
 }
 static PLACES: Mutex<Vec<Place>> = Mutex::new(Vec::new());
+/// Who has which file open, whatever path it was opened by. Only for as long as it is mounted, or somebody still has it.
+static KNOWN: Mutex<Vec<(Weak<dyn MadeUp>, Weak<Mutex<Users>>)>> = Mutex::new(Vec::new());
+/// Those of this file: the same ones if it is mounted once more, or in another place.
+fn users_of(made: &Arc<dyn MadeUp>) -> Arc<Mutex<Users>> {
+    let mut known = lock(&KNOWN);
+    known.retain(|(_, users)| users.strong_count() != 0);
+    let is_it = |x: &&(Weak<dyn MadeUp>, Weak<Mutex<Users>>)| core::ptr::addr_eq(x.0.as_ptr(), Arc::as_ptr(made));
+    if let Some(users) = known.iter().find(is_it).and_then(|x| x.1.upgrade()) {
+        return users;
+    }
+    let users = Arc::default();
+    known.push((Arc::downgrade(made), Arc::downgrade(&users)));
+    users
+}
 /// For tests, see `pretend_elsewhere`.
 static AROUND: Mutex<Option<Around>> = Mutex::new(None);
 /// Whether there is anything at all in the two above. Hardly ever, and then nobody has to wait for a lock.
@@ -69,9 +83,10 @@ fn note_any(places: &[Place]) {
 
 /// From now on this path leads to that file, whatever the disk may have there. What has been mounted at the same path before is replaced, but stays for those who have it open.
 pub fn mount(path: &Path, made: Arc<dyn MadeUp>) {
+    let users = users_of(&made);
     let mut all = lock(&PLACES);
     all.retain(|x| x.path != path);
-    all.push(Place { path: path.to_path_buf(), made, users: Arc::default() });
+    all.push(Place { path: path.to_path_buf(), made, users });
     note_any(&all);
 }
 /// Nobody finds it there any more. Whoever has it open can go on.
@@ -329,6 +344,30 @@ mod tests {
         // another one at the same place has nothing to do with it
         mount(&at.0, There::new(vec![1; 5], Error::default()));
         assert_eq!((change(true).unwrap().size().unwrap(), file.size().unwrap()), (5, 100));
+    }
+
+    /// The same file mounted once more, there or in another place, also after it was unmounted: whoever has it open still counts.
+    #[test]
+    fn mounted_twice() {
+        let there = There::new(vec![7; 100], Error::default());
+        let (at, other) = (Mounted::new("twice", &there), Mounted::new("twice-2", &there));
+        let alone = File::open_to_change(&at.0, true).unwrap();
+        for again in [false, true] {
+            if again {
+                unmount(&at.0);
+                unmount(&other.0);
+            }
+            mount(&at.0, there.clone());
+            mount(&other.0, there.clone());
+            for path in [&at.0, &other.0] {
+                assert!(File::open_to_change(path, true).is_err() && File::open(path).is_err());
+            }
+        }
+        // another file at the same place has nothing to do with it
+        mount(&at.0, There::new(vec![7; 100], Error::default()));
+        assert!(File::open_to_change(&at.0, true).is_ok() && File::open(&other.0).is_err());
+        drop(alone);
+        assert!(File::open_to_change(&other.0, true).is_ok());
     }
 
     /// Nothing can take its place, and nothing is made beside it on the disk of this PC.
