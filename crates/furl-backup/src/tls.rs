@@ -445,6 +445,29 @@ pub(crate) mod tests {
         }
     }
 
+    /// A certificate is nothing secret, everybody whom a PC has ever talked to has it. Whoever shows one without having the key for it gets nowhere, on either side. And it is the other side that notices, so it doesn't matter what he does with his own.
+    #[test]
+    fn a_certificate_without_its_key() {
+        let [pc, server, thief] = ["robbed-pc", "robbed-server", "thief"].map(Somebody::new);
+        let [as_pc, as_server] = [&pc, &server].map(|robbed| Identity::open(&thief.1, robbed.certificate()).unwrap());
+        assert_eq!((as_pc.fingerprint(), as_server.fingerprint()), (pc.fingerprint(), server.fingerprint()));
+        let newest = shake_hands(Some(&pc), &server, [TLS_1_2 | TLS_1_3; 2]).0.unwrap().version();
+        for versions in [TLS_1_2, TLS_1_3].into_iter().take(if newest == "1.3" { 2 } else { 1 }) {
+            let noticed = |x: io::Result<Tls<TcpStream>>, who: &str| {
+                let e = x.err().unwrap_or_else(|| panic!("{versions:#x}: the {who} takes him for somebody else"));
+                assert!(
+                    e.raw_os_error().is_some_and(|e| e < 0),
+                    "{versions:#x}: it wasn't the {who} who noticed: {e:?}"
+                );
+            };
+            noticed(shake_hands(Some(&as_pc), &server, [versions; 2]).1, "server");
+            noticed(shake_hands(Some(&pc), &as_server, [versions; 2]).0, "PC");
+            // with his own certificate he is somebody, but not one of them
+            let (one, other) = shake_hands(Some(&thief), &server, [versions; 2]);
+            assert!(one.is_ok() && *other.unwrap().peer() == thief.fingerprint());
+        }
+    }
+
     /// Lets this byte arrive as another one, or not at all.
     struct Meddler {
         socket: TcpStream,

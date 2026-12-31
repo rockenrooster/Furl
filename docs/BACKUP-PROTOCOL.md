@@ -12,7 +12,7 @@ So whoever takes over your PC can read its backups and add junk to them. The ver
 
 ## The connection
 
-TCP and TLS 1.3 or 1.2, as Windows provides it. Each side makes a key for itself (ECDSA, P-256) and a certificate for that key. The key stays in Windows' key store and can't be copied out of it. Nobody else signs these certificates, and the names and dates in them mean nothing. All that counts is the fingerprint, the SHA-256 of the whole certificate.
+TCP and TLS 1.3 or 1.2, as Windows provides it. Each side makes a key for itself (ECDSA, P-256) and a certificate for that key. The key stays in Windows' key store and can't be copied out of it. A certificate alone is worth nothing: TLS makes both sides prove that they have the key for it. Nobody else signs these certificates, and the names and dates in them mean nothing. All that counts is the fingerprint, the SHA-256 of the whole certificate.
 
 - If the server's fingerprint isn't the one that the PC remembers, the PC says nothing and ends the connection.
 - If the server doesn't know the PC's fingerprint, the PC can send a code, and nothing else.

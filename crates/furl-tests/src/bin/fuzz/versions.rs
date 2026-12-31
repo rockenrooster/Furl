@@ -328,6 +328,11 @@ fn power_of(desk: &Desk, rng: &mut Rng, is_served: bool) {
                     _ = fs::remove_file(pages_of(&diary.archive));
                     count("the server goes on");
                 }
+                // by then whoever has asked for it has heard that it is done
+                if until == ops.len() {
+                    let is_there = versions_in(&diary.archive).is_ok_and(|now| now == after);
+                    check(is_there, "it was done, and is gone after a power failure");
+                }
                 let flawed = is_flawed(&diary.archive);
                 // Whoever adds a version always hears that it is lost. If some are forgotten, the lists go to the front in the end. Then nothing lies behind what the page before knows of, and if the
                 // first sector of the new page has not come to the disk, it looks like the older one. Nothing is lost by that: the versions are the same.

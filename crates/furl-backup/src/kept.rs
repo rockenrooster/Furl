@@ -17,7 +17,7 @@ use furl_engine::base::{Fault, Res};
 use furl_engine::{Errc, Error};
 
 use crate::check::book_of;
-use crate::{check, no};
+use crate::{check, in_use, no};
 
 /// As long as this is there, nobody else can change the archive: the system sees to that.
 pub struct Kept {
@@ -141,9 +141,16 @@ pub(crate) fn size_of(archive: &Path) -> Option<u64> {
         Err(_) => Some(0),
     }
 }
-pub(crate) fn is_there(archive: &Path) -> Res {
+fn is_there(archive: &Path) -> Res {
     let why = "The backup server doesn't have this backup, or not any more.";
     size_of(archive).map(|_| ()).ok_or_else(|| Error::new(Errc::NotFound, why, archive).into())
+}
+/// An archive that somebody only reads. As long as this is open, nobody takes versions out of it.
+pub(crate) fn open(archive: &Path) -> Res<File> {
+    is_there(archive)?;
+    let file = File::open(archive)?;
+    // on Linux nobody would know of it otherwise
+    if file.held() { Ok(file) } else { Err(in_use(archive).into()) }
 }
 
 /// Beside every archive lies a file with all pages from PCs that have ever counted there. As long as nobody has taken versions out, each of them still leads to what the archive was then.

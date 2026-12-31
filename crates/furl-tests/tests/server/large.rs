@@ -1,10 +1,10 @@
 //! How long the server takes with a large archive. Only by hand, and twice: the first time it makes the archive, 200 MB, and the second time it measures.
 //!
 //! ```text
-//! FURL_LARGE=R:/large.furl server-*.exe --ignored --nocapture large
+//! FURL_LARGE=large.furl server-*.exe --ignored --nocapture large
 //! ```
 use furl_engine::archive::index::{Index, Item, LATEST_VERSION};
-use furl_engine::archive::ledger::{Book, Edition, begin};
+use furl_engine::archive::ledger::{Book, begin};
 use furl_engine::base::pool::Pool;
 
 use super::*;
@@ -210,5 +210,11 @@ fn make(path: &Path) {
     save(path.with_extension("sent"), [&page_of(&ledger)[..], &data].concat());
     pen.file.set_size(end).unwrap();
     pen.file.flush().unwrap();
-    println!("{} groups, {} MB", groups.len(), end >> 20);
+    let unpacked: u64 = ledger.groups.iter().chain(&ledger.versions).map(|s| s.plain).sum();
+    println!(
+        "{} groups, {} MB, and {} MB on the sheets that have to be opened",
+        groups.len(),
+        end >> 20,
+        unpacked >> 20
+    );
 }

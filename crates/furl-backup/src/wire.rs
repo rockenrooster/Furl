@@ -145,7 +145,9 @@ impl Said {
             }
             Errc::AlreadyExists => plain(Self::IsThere, "The backup server has a backup with this name already."),
             Errc::DiskFull => plain(Self::DiskFull, "The backup server's disk is full."),
-            Errc::OutOfMemory => plain(Self::No, "The backup server doesn't have enough memory for this."),
+            Errc::OutOfMemory if e.detail.is_empty() => {
+                plain(Self::No, "The backup server doesn't have enough memory for this.")
+            }
             Errc::Io if is_refusal(e.os_code) => plain(Self::BadPlace, "The backup server's disk can't read this."),
             Errc::Corrupt => plain(Self::Damaged, "This archive is damaged on the backup server."),
             _ => {

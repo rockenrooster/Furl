@@ -10,7 +10,7 @@ use furl_engine::base::pool::attempt;
 use furl_engine::base::{Fault, Res};
 use furl_engine::{EXTENSION, Errc};
 
-use crate::kept::{is_there, size_of};
+use crate::kept::{self, size_of};
 use crate::pairing::PROOF;
 use crate::wire::{Ask, HEAD, Hello, MOST_DATA, MOST_NAME, Message, Said};
 use crate::{Fingerprint, Kept, News, Pc, Visit, no};
@@ -91,9 +91,7 @@ impl Session<'_> {
                 }
             }
             Ask::Open => {
-                let path = self.go_to(body)?;
-                is_there(&path)?;
-                let file = File::open(&path)?;
+                let file = kept::open(&self.go_to(body)?)?;
                 answer.add(&file.size()?.to_le_bytes());
                 self.open = Open::Reading(file);
             }

@@ -141,6 +141,34 @@ fn a_connection_that_is_ended_from_here() {
     assert!(soon(|| link().begin("A").is_ok()));
 }
 
+/// Somebody has the certificate of a PC that the server knows, and even the code that it shows, but not the key. For the server he is nobody, so he gets neither the backups nor another chance to connect that PC, and it costs nobody a try.
+#[test]
+fn a_stolen_certificate() {
+    let s = Scratch::new("stolen");
+    let b = base(&s, "stolen", 1, &[]);
+    let root = s.join("root");
+    let (server, me) = (Server::new(&root), Somebody::new("not-fooled"));
+    let address = listens(&server, &me);
+    let (pc, folder) = known(&root, "robbed");
+    save(folder.join("A.furl"), load(&b.before));
+    let was = files_in(&root);
+    let thief = Somebody::new("network-thief");
+    let his = good(Identity::open(&thief.name, pc.identity.certificate()), "his key, and the certificate of the PC");
+    assert_eq!(his.fingerprint(), pc.identity.fingerprint(), "it looks like that PC");
+    let (own, code) = (me.identity.fingerprint(), server.invite().unwrap());
+    for _ in 0..6 {
+        assert!(connect(address, &his, &own).and_then(|mut link| link.list()).is_err());
+        assert!(connect(address, &his, &own).and_then(|link| link.begin("A")).is_err());
+        assert!(pair(address, &his, &code, "robbed").is_err());
+    }
+    assert!(server.is_inviting() && server.news().is_empty() && files_in(&root) == was);
+    // The PC itself has lost nothing. With a certificate of his own he is another PC, and has an empty folder, whatever he calls himself.
+    assert_eq!(good(connect(address, &pc.identity, &own), "connect").list().unwrap().len(), 1);
+    good(pair(address, &thief.identity, &code, "robbed"), "he knows the code");
+    assert_eq!(server.who_is(&thief.identity.fingerprint()).unwrap().unwrap().folder, root.join("robbed (2)"));
+    assert!(good(connect(address, &thief.identity, &own), "connect").list().unwrap().is_empty());
+}
+
 /// Nobody can take so many connections that there are none left for others.
 #[test]
 fn more_connections_than_there_can_be() {

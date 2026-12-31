@@ -12,7 +12,7 @@ use furl_engine::archive::container::{Container, HEADER_SIZE, Header};
 use furl_engine::archive::group::{IN_PARTS, most_in_parts, pack_small};
 use furl_engine::archive::index::{Block, Codec, Group, Lane, Piece, Vintage};
 use furl_engine::archive::io::{self, IN_USE};
-use furl_engine::archive::ledger::{FIRST_DATA, LONGEST_CHAIN, Ledger, PAGE, Sheet};
+use furl_engine::archive::ledger::{Edition, FIRST_DATA, LONGEST_CHAIN, Ledger, PAGE, Sheet};
 use furl_engine::base::bytes::ByteWriter;
 use furl_engine::base::hash::hash_leaf;
 use furl_engine::base::memory;
@@ -121,7 +121,7 @@ const NOT_THE_NEXT: &str = "it isn't the next one";
 const VERSIONS_DONT_GO_ON: &str = "the numbers of versions don't go on";
 const ENDS_ELSEWHERE: &str = "it doesn't end where the data ends that was sent";
 const GOES_BACK: &str = "it goes back behind earlier versions";
-const NO_MEMORY: &str = "the server doesn't have enough memory to check it";
+const NO_MEMORY: &str = "The backup server doesn't have enough memory to check the new version.";
 const UNREADABLE: &str = "it can't be read";
 const OVERLAPS: &str = "something in it lies where something else is";
 const NO_VERSIONS: &str = "it has no versions";
@@ -137,6 +137,7 @@ struct Victim {
     server: PathBuf,
     archive: PathBuf,
     was: Vec<u8>,
+    versions: Vec<Edition>,
     honest: Forged,
 }
 impl Victim {
@@ -146,8 +147,24 @@ impl Victim {
             archive: server.join("Documents.furl"),
             server,
             was: load(&b.before),
+            versions: open_strictly(&b.before).book.unwrap().versions,
             honest: Forged::new(&b.before, &b.after),
         }
+    }
+    /// As if the power had failed at the worst moment: all data has come to the disk, but only a part of the page. The whole page stands beside the archive, where the server takes it from. Returns what it says when the PC comes again.
+    fn after_a_power_failure(&self, parcel: &Parcel, page: &[u8]) -> std::result::Result<u64, String> {
+        let place = self.honest.put_together().ledger.place() as usize;
+        let mut torn = [&self.was[..], &parcel.data].concat();
+        torn[place..][..PAGE].copy_from_slice(page);
+        torn[place + PAGE - 1] ^= 1;
+        save(&self.archive, &torn);
+        save(pages_of(&self.archive), [&[0; 8], page].concat());
+        let mut rogue = Rogue::new(&self.server);
+        let r = rogue.try_to(Ask::Begin, b"Documents").map(|end| u64::from_le_bytes(end.try_into().unwrap()));
+        _ = rogue.hang_up();
+        fs::remove_file(pages_of(&self.archive)).unwrap();
+        assert!(r.is_ok() || load(&self.archive) == torn, "the server doesn't take it, but it has changed something");
+        r
     }
     /// `because`: why it has to be refused. If it was another reason, nobody would notice that the rule is missing that this is about. Afterwards the archive is what it was, to the last byte.
     fn refuses(&self, what: &str, because: &str, forge: &dyn Fn(&mut Forged), spoil: &dyn Fn(&mut Parcel)) {
@@ -163,6 +180,17 @@ impl Victim {
         assert!(said.contains(because) && said.contains("All earlier versions are unchanged."), "{what}: {said}");
         assert!(load(&self.archive) == self.was, "{what}: the archive is not what it was");
         assert!(!pages_of(&self.archive).exists(), "{what}: this page never counted");
+        // So the server can never take it from there. But even then it would not count.
+        match self.after_a_power_failure(parcel, page) {
+            Err(said) => {
+                assert!(said.contains(if because == NO_MEMORY { NO_MEMORY } else { "damaged" }), "{what}: {said}")
+            }
+            // it claims to be older than what counts, so it is none that the server had begun to write
+            Ok(end) => {
+                let now = open_strictly(&self.archive).book.unwrap();
+                assert!(end == self.was.len() as u64 && now.lost.is_none() && now.versions == self.versions, "{what}");
+            }
+        }
     }
 }
 fn as_it_is(_: &mut Forged) {}
@@ -311,6 +339,8 @@ fn what_a_hacked_pc_sends() {
     refuses("two that are too large together", NO_MEMORY, &|p| {
         (p.ledger.prints[0].plain, p.ledger.groups[0].plain) = (u64::MAX, u64::MAX);
     });
+    // these are there twice, and take many times as much memory as on their sheet
+    refuses("groups that would be too large", NO_MEMORY, &|p| p.ledger.groups[0].plain = memory::available() / 16);
     refuses("one that would be large", NO_MEMORY, &|p| {
         // Somebody says so before anybody asks for the memory. That goes for what stands on the page, and a sheet cannot claim to have more on it than that.
         let packed = 64 << 20;
@@ -404,6 +434,10 @@ fn what_a_hacked_pc_sends() {
         forge(&mut forged);
         let mut parcel = forged.put_together();
         parcel.header = header(&|h| h.program = by);
+        // what the server takes, it also takes from there
+        assert_eq!(v.after_a_power_failure(&parcel, &parcel.page()), Ok(parcel.ledger.end), "{what}");
+        assert_eq!(numbers_in(&v.archive), [1, 2, 3, 4, 5, 6], "{what}");
+        save(&v.archive, &v.was);
         assert_eq!(send(&v.server, "Documents", &parcel, &parcel.page()), Ok(()), "{what}");
         assert_eq!(load(pages_of(&v.archive))[8..], parcel.page(), "{what}");
         let now = versions_of(&s, &v.archive);
@@ -412,6 +446,83 @@ fn what_a_hacked_pc_sends() {
         // and Furl goes on from there
         good(keep_there(&v.server, "Documents", &b.folder), what);
         assert!(versions_of(&s, &v.archive).iter().take(6).eq(&now), "{what}");
+    }
+}
+
+/// A PC that adds a little more each time until nobody can open its archive any more, for want of memory: what is there already counts as well.
+#[test]
+fn an_archive_that_would_take_too_much_memory() {
+    let s = Scratch::new("too-much");
+    let b = base(&s, "too-much", 2, &[]);
+    let v = Victim::new(&s, &b);
+    let some = || memory::available() / 40;
+    let mut first = v.honest.put_together();
+    first.ledger.groups[0].plain = some();
+    save(&v.archive, &v.was);
+    assert_eq!(send(&v.server, "Documents", &first, &first.page()), Ok(()), "that is not too much yet");
+    let [before, after] = ["now", "next"].map(|x| s.join(format!("too-much/{x}.furl")));
+    fs::copy(&v.archive, &before).unwrap();
+    fs::copy(&v.archive, &after).unwrap();
+    keep(&after, &b.folder);
+    let v = Victim::new(&s, &Base { folder: b.folder, before, after });
+    v.refuses("as much once more", NO_MEMORY, &as_it_is, &|p| {
+        p.ledger.groups[0].plain = some();
+        p.ledger.groups.insert(0, first.ledger.groups[0]);
+    });
+    let parcel = v.honest.put_together();
+    save(&v.archive, &v.was);
+    assert_eq!(
+        send(&v.server, "Documents", &parcel, &parcel.page()),
+        Ok(()),
+        "without the first one it is not too much"
+    );
+}
+
+/// Whoever has taken over a PC can hang up whenever he likes, also in the middle of a page that the server would refuse, or before he has heard that. The server writes nothing of a page before all of it has come and the check is over. So nothing is
+/// there that it could take for a page of its own after a power failure.
+#[test]
+fn hanging_up_at_the_right_moment() {
+    let s = Scratch::new("hangs-up");
+    let b = base(&s, "hangs-up", 2, &[]);
+    let v = Victim::new(&s, &b);
+    let mut forged = v.honest.copy();
+    forged.versions.remove(0);
+    forged.versions[0].back = 0;
+    for (parcel, is_honest) in [(forged.put_together(), false), (v.honest.put_together(), true)] {
+        let message = |ask: Ask, body: &[u8]| [&[ask as u8][..], &(body.len() as u32).to_le_bytes(), body].concat();
+        let add = message(Ask::Add, &[&parcel.from.to_le_bytes()[..], &parcel.data].concat());
+        let commit = message(Ask::Commit, &parcel.page());
+        let (all, page) = (add.len(), commit.len());
+        for (data, some) in [
+            (0, 0),
+            (3, 0),
+            (HEAD + 8, 0),
+            (all / 2, 0),
+            (all - 1, 0),
+            (all, 0),
+            (all, 1),
+            (all, HEAD),
+            (all, HEAD + 1),
+            (all, HEAD + PAGE / 2),
+            (all, page - 1),
+            (all, page),
+        ] {
+            let what = format!("honest: {is_honest}, {data} of {all} bytes, {some} of the page");
+            save(&v.archive, &v.was);
+            let mut rogue = Rogue::new(&v.server);
+            rogue.try_to(Ask::Begin, b"Documents").unwrap();
+            rogue.send(&add[..data]).unwrap();
+            if data == all {
+                assert_eq!(rogue.hear().unwrap().0, Said::Done as u8, "{what}");
+            }
+            rogue.send(&commit[..some]).unwrap();
+            _ = rogue.hang_up();
+            // it counts if all of it has come and is right, also if nobody has waited for the answer
+            let counts = is_honest && some == page;
+            assert_eq!(load(&v.archive) == v.was, !counts, "{what}");
+            assert_eq!(pages_of(&v.archive).exists(), counts, "{what}");
+            assert_eq!(numbers_in(&v.archive).len(), 2 + usize::from(counts), "{what}");
+        }
     }
 }
 
@@ -595,7 +706,7 @@ fn what_else_somebody_can_say() {
     served.join().unwrap().unwrap();
     // names that lead somewhere else, or are none
     let long = "x".repeat(MOST_NAME);
-    let names: Vec<&[u8]> = vec![
+    let mut names: Vec<&[u8]> = vec![
         b"",
         b".",
         b"..",
@@ -612,12 +723,6 @@ fn what_else_somebody_can_say() {
         b"\\\\.\\C:",
         b"Documents:x",
         b"Documents.furl::$DATA",
-        b"nul",
-        b"CON",
-        b"com1",
-        b"lpt9",
-        b"a.",
-        b"a ",
         b"*",
         b"a?",
         b"a\"b",
@@ -631,6 +736,10 @@ fn what_else_somebody_can_say() {
         b"\xc2\x9b",
         b"\x7f",
     ];
+    // these only mean something else to Windows
+    if cfg!(windows) {
+        names.extend([&b"nul"[..], b"CON", b"com1", b"lpt9", b"a.", b"a "]);
+    }
     for name in names {
         for ask in [Ask::Open, Ask::Begin, Ask::New] {
             let mut rogue = Rogue::new(&mine);
@@ -1310,7 +1419,18 @@ fn what_the_owner_hears() {
     rogue.try_to(Ask::Begin, b"none").unwrap_err();
     rogue.try_to(Ask::New, b"A").unwrap_err();
     rogue.try_to(Ask::Add, b"").unwrap_err();
+    // nor is it if a backup is too large for a small server
+    let mut large = parcel.clone();
+    large.ledger.groups[0].plain = 1 << 50;
+    rogue.try_to(Ask::Begin, b"A").unwrap();
+    rogue.add(large.from, &large.data).unwrap();
+    assert!(rogue.try_to(Ask::Commit, &large.page()).unwrap_err().contains(NO_MEMORY));
     assert!(server.news().is_empty());
+    // while somebody takes versions out nobody can look, but nothing is wrong
+    let busy = io::File::open_to_change(&archive, true).unwrap();
+    assert!(good(server.stuck(), "look").is_empty());
+    assert_eq!(rogue.ask(Ask::Open, b"A").unwrap().0, Said::InUse as u8);
+    drop(busy);
     // the newest version cannot be read
     let mut bytes = load(&b.before);
     let end = bytes.len();
@@ -1380,7 +1500,8 @@ fn names_of_pcs() {
     assert_eq!(server.pcs().unwrap().len(), 3);
     // names that lead somewhere else cost no try, as nobody can guess with them
     server.invite().unwrap();
-    for name in ["", "..", "a/b", "a\\b", "nul", "x:y", "a.", "\u{7f}", "\u{0}"] {
+    let only_there: &[&str] = if cfg!(windows) { &["nul", "a."] } else { &[] };
+    for name in ["", "..", "a/b", "a\\b", "x:y", "\u{7f}", "\u{0}"].iter().chain(only_there) {
         let (mut here, met) = meet_with(&server, [4; 32], OWN);
         Hello::send(&mut here).unwrap();
         Hello::receive(&mut here).unwrap();

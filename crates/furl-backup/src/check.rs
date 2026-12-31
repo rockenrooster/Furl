@@ -7,6 +7,7 @@
 use furl_engine::archive::container::Container;
 use furl_engine::archive::ledger::{Book, LONGEST_CHAIN, Ledger, PAGE, Sheet, pieces_of};
 use furl_engine::base::{Fault, Res, memory};
+use furl_engine::{Errc, Error};
 
 use crate::no;
 
@@ -35,7 +36,9 @@ pub fn check(old: &Container, page: &[u8; PAGE], end: u64) -> Res<Container> {
     let known = sheets_of(was);
     let mut new: Vec<Sheet> = sheets_of(&now).into_iter().filter(|s| !known.contains(s)).collect();
     // nobody has unpacked these so far, and a few bytes can claim to be terabytes
-    has_room_for(&new)?;
+    has_room_for(&new, 8)?;
+    // Groups take 15 times as much memory as they have bytes, and now they are there twice. Those from before count as well, or a PC could add some more each time until nobody can open its archive any more.
+    has_room_for(now.versions.iter().chain(&now.groups), 32)?;
     let c = Container::of_ledger(&old.file, old.header.clone(), &now, &None).map_err(unreadable)?;
     let book = book_of(&c);
     // whoever opens an archive leaves out a shelf that nobody needs if something is wrong with it
@@ -60,7 +63,7 @@ pub fn check(old: &Container, page: &[u8; PAGE], end: u64) -> Res<Container> {
     // If nobody could read what is new, nobody could add to this archive or take something out of it any more. The same goes if that took hours.
     let last = book.versions.len() - 1;
     rule(book.chain(last).0 < LONGEST_CHAIN, "its list of files builds on too many others")?;
-    has_room_for(&new)?;
+    has_room_for(&new, 8)?;
     new.iter().try_for_each(|s| c.read_sheet(s).map(|_| ())).map_err(unreadable)?;
     c.items_of(last).map_err(unreadable)?;
     Ok(c)
@@ -71,10 +74,15 @@ pub(crate) fn book_of(archive: &Container) -> &Book {
 fn sheets_of(x: &Ledger) -> Vec<Sheet> {
     [&x.versions, &x.groups, &x.prints, &x.scattered].into_iter().flatten().copied().collect()
 }
-/// A list of files takes several times as much memory as it has bytes.
-fn has_room_for(sheets: &[Sheet]) -> Res {
-    let bytes = sheets.iter().fold(0, |sum: u64, s| sum.saturating_add(s.plain));
-    rule(bytes <= memory::available() / 8, "the server doesn't have enough memory to check it")
+/// Whoever makes something of what stands on these sheets takes so many times as much memory. This is no rule that a PC has broken: the backup can also be too large for a small server.
+fn has_room_for<'a>(sheets: impl IntoIterator<Item = &'a Sheet>, times: u64) -> Res {
+    let bytes = sheets.into_iter().fold(0, |sum: u64, s| sum.saturating_add(s.plain));
+    if bytes <= memory::available() / times {
+        return Ok(());
+    }
+    let why =
+        "The backup server doesn't have enough memory to check the new version. All earlier versions are unchanged.";
+    Err(Error::new(Errc::OutOfMemory, why, "").into())
 }
 /// What stands there is wrong. If the disk fails, that is another matter.
 fn unreadable(e: Fault) -> Fault {

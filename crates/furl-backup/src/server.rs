@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use furl_engine::archive::io::{File, IN_USE, error_of, key_of_path, numbered};
+use furl_engine::archive::io::{IN_USE, error_of, key_of_path, numbered};
 use furl_engine::base::Res;
 use furl_engine::base::pool::{attempt, lock};
-use furl_engine::{Errc, Error, Result};
+use furl_engine::{Error, Result};
 
 use crate::pairing::Invitation;
 use crate::serve::archives_in;
-use crate::{Fingerprint, from_text, newest, to_text};
+use crate::{Fingerprint, from_text, in_use, kept, newest, to_text};
 
 /// So many connections of somebody whom nobody knows can there be at a time, and so many of each PC that the server knows. Otherwise a single one could take all there are, and no other PC could save anything.
 const MOST_STRANGERS: usize = 32;
@@ -141,15 +141,17 @@ impl Server {
     /// All archives that nothing can be added to, and why. Mostly the newest version can't be read, and the server never writes over that. Somebody has to look after these, or there are no more backups. This looks at every archive.
     pub fn stuck(&self) -> Result<Vec<(PathBuf, Error)>> {
         let look = |path: &Path| {
-            attempt(|| {
-                let file = Arc::new(File::open(path)?);
+            let done = attempt(|| {
+                let file = Arc::new(kept::open(path)?);
                 newest(&file, file.size()?).map(|_| ())
-            })
+            });
+            // whoever takes versions out of it just now can also read it
+            done.err().map(|why| why.into_error(path)).filter(|why| !IN_USE.contains(&why.os_code))
         };
         let mut all = Vec::new();
         for pc in self.pcs()? {
             for (path, _) in archives_in(&pc.folder).map_err(|e| e.into_error(&pc.folder))? {
-                all.extend(look(&path).err().map(|why| (path.clone(), why.into_error(&path))));
+                all.extend(look(&path).map(|why| (path, why)));
             }
         }
         Ok(all)
@@ -170,11 +172,10 @@ impl Server {
     /// connection ends. What he was adding does not count, and he can begin again later.
     pub fn alone_with(&self, archive: &Path, patience: Duration) -> Result<Alone<'_>> {
         let key = key_of(archive);
-        let in_use = || Error { os_code: IN_USE[0], ..Error::new(Errc::AccessDenied, "", archive) };
         {
             let mut guests = lock(&self.guests);
             if guests.closed.contains(&key) {
-                return Err(in_use());
+                return Err(in_use(archive));
             }
             guests.closed.push(key.clone());
         }
@@ -189,7 +190,7 @@ impl Server {
             let mut left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 if until.elapsed() > LAST_WORDS {
-                    return Err(in_use());
+                    return Err(in_use(archive));
                 }
                 guests.all.iter().filter(has_it_open).for_each(|x| (x.hang_up)());
                 left = Duration::from_secs(1); // and once more, as it may have come at the wrong moment
@@ -244,7 +245,7 @@ impl Visit {
         let key = key_of(archive);
         self.change(|guests, at| {
             if guests.closed.contains(&key) {
-                return Err(Error { os_code: IN_USE[0], ..Error::new(Errc::AccessDenied, "", archive) }.into());
+                return Err(in_use(archive).into());
             }
             guests.all[at].archive = Some(key);
             Ok(())

@@ -459,7 +459,8 @@ impl Forged {
 #[cfg(windows)]
 pub struct Somebody {
     pub identity: Arc<furl_backup::Identity>,
-    name: String,
+    /// Of the key.
+    pub name: String,
 }
 #[cfg(windows)]
 impl Somebody {

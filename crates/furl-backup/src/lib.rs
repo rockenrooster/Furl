@@ -40,6 +40,9 @@ pub use server::{Alone, FINGERPRINT, News, Pc, Server, Visit};
 pub use tls::{Role, Tls};
 pub use wire::{Ask, HEAD, Hello, MOST_DATA, MOST_NAME, Message, PROTOCOL, Said};
 
+use std::path::Path;
+
+use furl_engine::archive::io::IN_USE;
 use furl_engine::base::Fault;
 use furl_engine::{Errc, Error};
 
@@ -55,6 +58,10 @@ pub fn from_text(text: &str) -> Option<Fingerprint> {
     if digits.len() == 64 { bytes.try_into().ok() } else { None }
 }
 
+/// Somebody else is at this archive.
+fn in_use(archive: &Path) -> Error {
+    Error { os_code: IN_USE[0], ..Error::new(Errc::AccessDenied, "", archive) }
+}
 /// Something that is against the rules, for people.
 fn no(why: impl Into<String>) -> Fault {
     Error::new(Errc::InvalidArgument, why, "").into()
