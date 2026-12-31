@@ -5066,6 +5066,10 @@ fn a_card_with_work_left() {
         (r, there)
     };
     let closed = |what: &str| assert_eq!(Pretended::still_open(), 0, "{what}: the card is still open");
+    // an emulated processor alone takes more than a minute
+    let begin = Instant::now();
+    good(extract(&never()).0, "without a card");
+    let patience = Duration::from_secs(60) + 3 * begin.elapsed();
     for how in [Slow, Hangs] {
         // the card may come too late now and then, so until it has been seen at work
         let (mut worked, mut cancelled) = (0, 0);
@@ -5092,7 +5096,7 @@ fn a_card_with_work_left() {
                 let begin = Instant::now();
                 let r = extract(&stop);
                 over.store(true, Relaxed);
-                assert!(begin.elapsed() < Duration::from_secs(60), "{what}: it took {:?}", begin.elapsed());
+                assert!(begin.elapsed() < patience, "{what}: it took {:?}", begin.elapsed());
                 r
             });
             closed(&what);

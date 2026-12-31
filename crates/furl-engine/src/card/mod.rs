@@ -44,8 +44,11 @@ pub struct Limits {
     pub symbols: AtomicU64,
     /// ... at least that many.
     pub block: AtomicU64,
+    /// More memory than this has to be left: what is made on the card counts as this program's as well, and the job itself needs some.
+    pub memory: AtomicU64,
 }
-pub static LIMITS: Limits = Limits { symbols: AtomicU64::new(700 << 20), block: AtomicU64::new(4 << 20) };
+pub static LIMITS: Limits =
+    Limits { symbols: AtomicU64::new(700 << 20), block: AtomicU64::new(4 << 20), memory: AtomicU64::new(4 << 30) };
 
 pub type Open = fn() -> Option<Box<dyn Helper>>;
 /// An `Open`. If nobody ever writes that, the compiler sees that `is_allowed()` is false, and leaves everything behind it out of the program.
@@ -154,8 +157,7 @@ impl Shared {
             },
             _ => None,
         };
-        // what is made on the card counts as this program's memory, too, and the job itself needs some
-        let plenty = || memory::left_to_ask_for() > 4 << 30;
+        let plenty = || memory::left_to_ask_for() > LIMITS.memory.load(Ordering::Relaxed);
         if !plenty() {
             return;
         }

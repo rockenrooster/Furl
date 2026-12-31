@@ -54,9 +54,11 @@ pub static PAUSE: AtomicU64 = AtomicU64::new(400);
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 static WAITING: AtomicUsize = AtomicUsize::new(0);
 impl Pretended {
-    /// For as long as the result lives, all blocks of so many symbols or more may go to a card: this one, or the one that the PC has indeed.
+    /// For as long as the result lives, all blocks of so many symbols or more may go to a card: this one, or the one that the PC has indeed. This one hardly takes memory, so it is there on small PCs as well.
     pub fn card(how: Option<Mistake>, least: u64, program: Program) -> Card {
-        let before = [&LIMITS.symbols, &LIMITS.block].map(|x| x.swap(least, Relaxed));
+        let memory = if how.is_some() { 0 } else { LIMITS.memory.load(Relaxed) };
+        let before = limits().map(|x| x.load(Relaxed));
+        limits().into_iter().zip([least, least, memory]).for_each(|(x, new)| x.store(new, Relaxed));
         if let Some(how) = how {
             *HOW.lock().unwrap_or_else(|e| e.into_inner()) = how;
         }
@@ -96,12 +98,15 @@ impl Drop for Pretended {
         OPEN.fetch_sub(1, Relaxed);
     }
 }
-pub struct Card([u64; 2]);
+fn limits() -> [&'static AtomicU64; 3] {
+    [&LIMITS.symbols, &LIMITS.block, &LIMITS.memory]
+}
+pub struct Card([u64; 3]);
 impl Drop for Card {
     fn drop(&mut self) {
         card::pretend(None, Program::EndsSoon);
         has_failed();
-        for (x, before) in [&LIMITS.symbols, &LIMITS.block].into_iter().zip(self.0) {
+        for (x, before) in limits().into_iter().zip(self.0) {
             x.store(before, Relaxed);
         }
     }
