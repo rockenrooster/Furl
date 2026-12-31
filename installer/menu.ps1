@@ -106,7 +106,9 @@ public static class Explorer {
         object made;
         folder.GetUIObjectOf(IntPtr.Zero, (uint)items.Count, items.ToArray(), ref menuId, IntPtr.Zero, out made);
         IntPtr menu = CreatePopupMenu();
-        ((IContextMenu2)made).QueryContextMenu(menu, 0, 1, 0x7fff, 0);
+        // As Explorer asks. Other programs leave out the second one, and then Windows 11 shows entries of packages here as well, as if this was the menu that opens first.
+        const uint ItemMenu = 0x80, AsyncVerbState = 0x400;
+        ((IContextMenu2)made).QueryContextMenu(menu, 0, 1, 0x7fff, ItemMenu | AsyncVerbState);
         var lines = new List<string>();
         List((IContextMenu2)made, menu, "", lines);
         if (!string.IsNullOrEmpty(library)) {

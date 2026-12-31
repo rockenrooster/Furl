@@ -183,9 +183,10 @@ function Picture([string]$Name) {
 function Windows-Of($Process) { [Windows.Automation.AutomationElement]::RootElement.FindAll('Children', [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty, $Process.Id)) }
 # all that a screen reader would find in its windows
 function Names-In($Process) { foreach ($w in Windows-Of $Process) { foreach ($x in $w.FindAll('Subtree', [Windows.Automation.Condition]::TrueCondition)) { if ($x.Current.Name) { $x.Current.Name } } } }
+# Until it has a window. PowerShell takes a handle of 0 for true, so it has to be compared.
 function Start-App([string]$Words) {
     $p = Start-Process "$app\FurlApp.exe" $Words -PassThru
-    for ($i = 0; $i -lt 300 -and !$p.HasExited -and !$p.MainWindowHandle; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
+    for ($i = 0; $i -lt 300 -and !$p.HasExited -and $p.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
     $p
 }
 function Stop-App { Get-Process FurlApp -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500 }
@@ -280,7 +281,7 @@ switch ($Part) {
         Picture 'an archive'
         $second = Start-App '--create "C:\furl\data\in"'
         Start-Sleep 2; $first.Refresh()
-        Check 'a second window opens beside the first' ($second.MainWindowHandle -and !$first.HasExited) $second.MainWindowTitle
+        Check 'a second window opens beside the first' ($second.MainWindowHandle -ne 0 -and !$first.HasExited) $second.MainWindowTitle
         Picture 'a new archive'
         Stop-App
         New-Item -ItemType Directory -Force C:\furl\work | Out-Null
@@ -295,9 +296,9 @@ switch ($Part) {
         Check '"Unfurl here" brings everything back' ((Look C:\furl\work\in) -ceq (Look C:\furl\work\was))
         Stop-App
         $p = Start-Process C:\furl\self.furl.exe -PassThru
-        for ($i = 0; $i -lt 200 -and !$p.HasExited -and !$p.MainWindowHandle; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
+        for ($i = 0; $i -lt 200 -and !$p.HasExited -and $p.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
         Start-Sleep 1; Picture 'an archive that unpacks itself'
-        Check 'an archive that unpacks itself has a window' ([bool]$p.MainWindowHandle) $p.MainWindowTitle
+        Check 'an archive that unpacks itself has a window' ($p.MainWindowHandle -ne 0) $p.MainWindowTitle
         $p | Stop-Process -Force -ErrorAction SilentlyContinue
         $crash = "$env:LOCALAPPDATA\Furl\crash.log"
         Check 'nothing has gone wrong inside' (!(Test-Path $crash)) (Get-Content $crash -Tail 3 -ErrorAction SilentlyContinue)
@@ -305,13 +306,17 @@ switch ($Part) {
     'the right-click menu' {
         $create, $extract = @('Furl here', 'Furl into an archive...'), @('Unfurl here', 'Unfurl to...')
         New-Item -ItemType Directory -Force C:\furl\menu\folder | Out-Null
+        # on Windows 11 also what we have for the menu that opens first
+        $new = [Environment]::OSVersion.Version.Build -ge 22000
+        $library = if ($new) { "$app\FurlMenu.dll" }
         'a.txt', 'a.zip', 'a.furl' | ForEach-Object { Set-Content "C:\furl\menu\$_" 'x' }
         foreach ($case in @('a.txt', $create), @('folder', $create), @('a.zip', ($extract + $create)), @('a.furl', ($extract + 'Test archive' + $create))) {
-            $lines = @(powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -Command "& C:\furl\menu.ps1 'HKLM:\Software\Classes' 'C:\furl\menu\$($case[0])'")
+            $lines = @(powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -Command "& C:\furl\menu.ps1 'HKLM:\Software\Classes' 'C:\furl\menu\$($case[0])' '$library'")
             # Our entry and what is set in below it. Windows itself may offer Furl once more, below "Open with".
             $ours, $within = @(), $false
-            foreach ($line in $lines) { if ($line -notlike '    *') { $within = $line -ceq 'Furl' }; if ($within) { $ours += $line } }
-            Check "one entry on $($case[0])" (($ours -join '|') -ceq ((@('Furl') + ($case[1] | ForEach-Object { "    $_" })) -join '|')) ($lines -join '|')
+            foreach ($line in $lines) { if ($line -notlike '    *') { $within = $line -cin 'Furl', 'Windows 11' }; if ($within) { $ours += $line } }
+            $entry = @('Furl') + ($case[1] | ForEach-Object { "    $_" })
+            Check "one entry on $($case[0])$(if ($new) { ', in both menus' })" (($ours -join '|') -ceq (($entry + $(if ($new) { @('Windows 11') + $entry })) -join '|')) ($lines -join '|')
         }
     }
     'an update while the app is open' {
