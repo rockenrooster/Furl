@@ -3248,8 +3248,10 @@ fn versions_that_nobody_compared_with_the_disk() {
     };
     assert_eq!((shot(), shot()), (45, 0));
     a_moment_later();
-    // a file has come before that change, so the date of its folder is older than the last version, and it is the same folder all the same
+    // A file has come before that change, so the date of its folder is older than the last version, and it is the same folder all the same. Its own date is a little in the future: with the one of now it would depend on how fast this PC is
+    // whether it counts as hardly older than the versions that follow.
     save(s.join("in/new"), "new");
+    io::set_folder_times(&s.join("in/new"), io::now() + 36_000_000_000).unwrap();
     change(UpdateRequest { add: vec![s.join("other").into()], ..Default::default() });
     change(UpdateRequest { remove: vec!["other".into()], ..Default::default() });
     assert_eq!(shot(), 3, "only the new one");
@@ -3267,8 +3269,13 @@ fn versions_that_nobody_compared_with_the_disk() {
     change(UpdateRequest { add: vec![s.join("other").into()], ..Default::default() });
     let there: Vec<u32> = good(open_with(&archive, ""), "open").info().versions.iter().map(|v| v.number).collect();
     good(drop_versions(&archive, &there[..there.len() - 1], &at_level(Level::Fast)), "forget");
-    // after that only the one of which there have been two, and the one that is hardly older than its version
+    // after that only the one of which there have been two, and the one that is not older than its version
     assert_eq!((shot(), shot()), (45 + 3, 5 + 3));
+    is_there();
+    // with an old date, that one is not read any more either
+    io::set_folder_times(&s.join("in/new"), YEAR_2020).unwrap();
+    a_moment_later();
+    assert_eq!((shot(), shot()), (5 + 3, 5));
     is_there();
 }
 /// Whoever adds a folder to a version again and again, and that is all there is in it, has looked at everything each time. So nothing is read again and again, not even if nobody knows what an older Furl has missed. Its archive has
