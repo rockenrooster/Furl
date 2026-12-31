@@ -2,13 +2,13 @@
 //!
 //! One file of an archive becomes something that can be read at any place (`MadeUp`), and gets a path of its own (`io::mount`). From then on everybody can open it who can open a file.
 use core::ops::Range;
-use core::sync::atomic::{AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use super::attributes::is_link;
 use super::container::Container;
 use super::contents::{Memory, Request, thread_count};
+use super::crypto::random;
 use super::group::Job;
 use super::index::Item;
 use super::io::{self, File, MadeUp};
@@ -240,10 +240,12 @@ pub fn open_there(
         e => e,
     })?;
     let file = Arc::new(file.ok_or(Fault::Error(nothing))?);
-    // Two versions of the same file can be open at the same time, so each has a path of its own. Messages only say the end of it.
-    static COUNT: AtomicU64 = AtomicU64::new(1);
-    let number = COUNT.fetch_add(1, Ordering::Relaxed).to_string();
-    let mount = Mount(around.join(number).join(path.file_name().unwrap_or_default()));
+    // Two versions of the same file can be open at the same time, so each has a path of its own. Nobody else may come upon it: the archive could have a file of that name, and whoever asks for that
+    // would get this one instead. Messages only say the end of it.
+    let mut number = [0; 16];
+    random(&mut number)?;
+    let hidden = format!("|{:032x}|", u128::from_le_bytes(number));
+    let mount = Mount(around.join(hidden).join(path.file_name().unwrap_or_default()));
     io::mount(&mount.0, file.clone());
     let archive = open(&mount.0, None).map_err(|e| match e {
         Fault::Error(e) => as_told(*e, &mount.0, path).into(),

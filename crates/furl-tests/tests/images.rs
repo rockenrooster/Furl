@@ -949,6 +949,29 @@ fn archives_in_an_archive() {
     let e = fails(open_with(zip.join("sub/a.zip"), ""), Errc::Unsupported, "in a ZIP file");
     assert!(e.detail.contains("Extract this one first"), "{e}");
 }
+/// Archives of the same name in different folders, one of which has a number for a name: whatever is open at the moment, each path leads to its own.
+#[test]
+fn archives_of_the_same_name() {
+    let (s, o) = (Scratch::new("same-name"), at_level(Level::Fast));
+    let folders = ["other", "1", "2", "3", "sub/1"];
+    for folder in folders {
+        fs::create_dir_all(s.join("all").join(folder)).unwrap();
+        save(s.join("in/x.txt"), folder);
+        good(pack(s.join("all").join(folder).join("a.furl"), &s.join("in"), &o), folder);
+    }
+    let around = s.join("around.furl");
+    good(pack(&around, &s.join("all"), &o), "around them");
+    let get = |folder: &str| good(open_with(around.join(folder).join("a.furl"), ""), folder);
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        for folder in folders {
+            let a = get(folder);
+            assert_eq!((a.read(0, 100).unwrap(), a.info().can_change), (folder.into(), false), "{folder}");
+            held.push((folder, a));
+        }
+    }
+    assert!(held.iter().all(|(folder, a)| a.read(0, 100).unwrap() == folder.as_bytes()));
+}
 /// Whoever has two versions of the same archive open gets out of each what belongs to it, also when one of them is closed. Some kinds are opened once more whenever something comes out.
 #[test]
 fn two_versions_of_an_archive_at_once() {
