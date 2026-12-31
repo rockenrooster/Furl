@@ -12,7 +12,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::{File, is_refusal};
-use crate::base::heap::Roomy;
+use crate::base::heap::{self, Roomy};
 use crate::base::pool::lock;
 use crate::base::{Fault, Res};
 use crate::{Errc, Error, StopToken};
@@ -138,6 +138,12 @@ impl Refused {
             self.changes.fetch_add(1, Ordering::Release);
         }
     }
+    /// What somebody has read already of this.
+    fn known_in(&self, part: Range<u64>) -> Vec<Range<u64>> {
+        let known = lock(&self.known);
+        let there = known[known.partition_point(|x| x.end <= part.start)..].iter().take_while(|x| x.start < part.end);
+        heap::gather(there.map(|x| x.start.max(part.start)..x.end.min(part.end)))
+    }
     /// Nobody looks at this any more, but for what somebody has read already. Otherwise the same place would have other contents all of a sudden.
     fn pass_over(&self, part: Range<u64>) {
         let known = lock(&self.known);
@@ -233,8 +239,16 @@ impl Refused {
             end_at(&part, one(&part, to, true)?);
         }
         if front < back {
-            self.add(front..back);
+            self.pass_over(front..back);
             to[(front - at) as usize..(back - at) as usize].fill(NOTHING);
+            // but for what somebody has read already: that is still there, now and later
+            for part in self.known_in(front..back) {
+                let to = &mut to[(part.start - at) as usize..(part.end - at) as usize];
+                if self.request(file, part.start, to, true, stop)? != Some(to.len()) {
+                    to.fill(NOTHING);
+                    self.add(part);
+                }
+            }
         }
         Ok(there)
     }
@@ -701,6 +715,38 @@ mod tests {
         repair(&path);
         std::fs::remove_file(&path).unwrap();
     }
+    /// Time runs out between two bad places. What somebody has read there before stays what it is, now and later.
+    #[test]
+    fn what_was_read_between_bad_places() {
+        const K: u64 = FINE as u64;
+        let path = std::env::temp_dir().join(format!("furl-read-between-{}", std::process::id()));
+        std::fs::write(&path, vec![1; 32 * FINE]).unwrap();
+        let (code, stop) = (if cfg!(windows) { 23 } else { 5 }, StopToken::new());
+        // as long as the disk answers at once, everything comes back; if it takes long, only what is known
+        for (takes, others) in [(0, 1), (6, NOTHING)] {
+            let (places, takes) = (Vec::from([0..11 * K, 15 * K..16 * K]), Duration::from_secs(takes));
+            pretend_bad(BadDisk { file: path.clone(), places, code, takes, ..Default::default() });
+            let (file, r) = (File::open(&path).unwrap(), Refused::default());
+            let read = |at: u64, n: u64| {
+                let mut some = vec![7; n as usize];
+                assert_eq!(r.read(&file, at, &mut some, false, &stop).ok(), Some(some.len()));
+                some
+            };
+            assert_eq!(read(13 * K, K), vec![1; FINE]);
+            let all = read(0, 16 * K);
+            let sector =
+                |i: usize| all[i * FINE..][..FINE].iter().all(|x| *x == all[i * FINE]).then_some(all[i * FINE]);
+            assert_eq!(
+                (sector(5), sector(12), sector(13), sector(15)),
+                (Some(NOTHING), Some(others), Some(1), Some(NOTHING))
+            );
+            assert_eq!((read(13 * K, K), r.touches(&(13 * K..14 * K))), (vec![1; FINE], false));
+            assert_eq!(r.touches(&(12 * K..13 * K)), others == NOTHING, "whatever nobody has read is known");
+        }
+        repair(&path);
+        std::fs::remove_file(&path).unwrap();
+    }
+
     #[test]
     fn places_are_kept_together() {
         let r = Refused::default();
