@@ -31,7 +31,7 @@ const AVERAGE: usize = 64 << 10;
 /// Smaller files have none. They are found by their size and checksum, and compared.
 const LEAST: u64 = AVERAGE as u64;
 /// Large files are cut at multiples of this as well, so that many threads can do it.
-const STEP: u64 = 4 << 20;
+pub const STEP: u64 = 4 << 20;
 /// No piece is larger. What goes on for so long without a place to cut is cut there.
 const LARGEST: usize = 16 * AVERAGE;
 /// So many parts can a piece have that lie in different groups. Each of them is a copy of its own when the piece is found again. Among a thousand that have some, two have more than 256 of them.

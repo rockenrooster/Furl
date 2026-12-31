@@ -959,6 +959,7 @@ Without versions a second archive takes another 18.1 MB, and one that has both f
 
   The 389 MB are what it takes to read back 2 GB of the new version, which larger ones like that disk go without.
   - What repeats itself for more than a megabyte has no place to cut, so nobody had a fingerprint of that either: 81 MB of the first file.
+  - Groups ended at any megabyte of a large file, so the pieces there were others in the next version, whose groups are larger because nearly all is known. That was 75 MB read for nothing. Now they end at multiples of 4 MB.
   - Several pieces that lie apart can have the same place in the archive. Old contents were left out as soon as their place was known, and with that ten small changes took 85 KB instead of 7. Now it counts how often the old file has a place, and how often the new one.
   - Of more than 10,000 such pieces two had more than 255 parts, so 512 is the limit.
   - What does not get better: 3,000 changes all over a file still take most of the archive, because LZ needs what comes before a block. So does 1% of 976 documents, with 180 to 230 of 243 MB as before. Half of that is for reading back, the other half for 3 to 22 MB of old contents.

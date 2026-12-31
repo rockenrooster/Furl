@@ -17,7 +17,7 @@ use super::group::{FilePart, GROUP_SIZES, Job, Owner, PATIENCE, RawBytes, RawGro
 use super::index::{Group, Index, Item, LATEST_VERSION, MOST_RAW, Remake, Repeat, Vintage};
 use super::io::{self, File, Found, FrontToBack, Mapping, NewFile, There, View};
 use super::ledger::FIRST_DATA;
-use super::older::{Compared, Hands as Comparing, MOST_PARTS, NewPart, NewPrint, Older, Print, SHORTEST};
+use super::older::{Compared, Hands as Comparing, MOST_PARTS, NewPart, NewPrint, Older, Print, SHORTEST, STEP};
 use super::opened::{self, Batch, Hands, Opened, Placed, Thrift, Unfinished};
 use super::other::content_of_zip;
 use super::progress::Status;
@@ -98,6 +98,8 @@ struct Cutter<'a> {
     /// The files that are still to come, and where the first of them goes on.
     order: &'a [usize],
     at: u64,
+    /// Archives with versions remember pieces of large files, and pieces end at every multiple of `STEP`. If groups end there as well, the next version finds all pieces again, however it divides the files.
+    keeps_versions: bool,
 }
 impl Cutter<'_> {
     fn is_done(&self) -> bool {
@@ -118,7 +120,16 @@ impl Cutter<'_> {
                     break;
                 }
                 // on to the end of a leaf, so that every file has one part in a group
-                let n = (most - fill).next_multiple_of(LEAF).min(size - self.at);
+                let mut end = (self.at + (most - fill).next_multiple_of(LEAF)).min(size);
+                if self.keeps_versions && end < size {
+                    let even = end / STEP * STEP;
+                    if even > self.at {
+                        end = even;
+                    } else if fill != 0 {
+                        break; // the next group has room for more of it
+                    }
+                }
+                let n = end - self.at;
                 parts.add(PartRef { source, offset: fill, size: n, file_offset: self.at });
                 self.at += n;
                 fill += n;
@@ -596,7 +607,11 @@ impl<'a> Writer<'a> {
         }
 
         let sources = &sources[..];
-        let cutter = Mutex::new((Cutter { sources, order: &order, at: 0 }, first, first_held));
+        let cutter = Mutex::new((
+            Cutter { sources, order: &order, at: 0, keeps_versions: works.older.is_some() },
+            first,
+            first_held,
+        ));
         let (index, position, held_end) = (&mut self.index, &mut self.position, &mut self.held);
         let prints = &mut self.prints;
         let encrypted = works.cipher.is_some();
@@ -1999,6 +2014,43 @@ mod tests {
             index.groups[0].raw_size += 1;
         }
         index
+    }
+
+    /// However groups divide large files, all of them get there, in order and without gaps. In archives with versions they go on at a multiple of `STEP`, whatever comes before them and however much room there is.
+    #[test]
+    fn where_groups_divide_files() {
+        const M: u64 = 1 << 20;
+        let sizes = [300_000, 25 * M + 7, 5, 8 * M, 4 * M + 1, 90 * M, 1, 3 * M];
+        let source = |size: &u64| Source { found: Found { size: *size, ..Default::default() }, ..Default::default() };
+        let (sources, order): (Vec<Source>, Vec<usize>) =
+            (sizes.iter().map(source).collect(), (0..sizes.len()).collect());
+        for (most, keeps_versions) in [1, 2, 3 * M, 10 * M, 16 * M, 33 * M + 5, 1 << 40]
+            .into_iter()
+            .flat_map(|most| [(most, false), (most, true)])
+        {
+            let mut cutter = Cutter { sources: &sources, order: &order, at: 0, keeps_versions };
+            let mut there = vec![0; sizes.len()];
+            while !cutter.is_done() {
+                let (mut fill, mut count) = (0, 0);
+                // a group is filled in several steps
+                loop {
+                    let parts = cutter.take(fill, most, u64::MAX);
+                    if parts.is_empty() {
+                        break;
+                    }
+                    for p in parts {
+                        assert_eq!((p.offset, p.file_offset), (fill, there[p.source]), "groups of {most}");
+                        (fill, there[p.source], count) = (fill + p.size, there[p.source] + p.size, count + 1);
+                        let is_whole = there[p.source] == sizes[p.source];
+                        assert!(p.size != 0 && (is_whole || there[p.source] % M == 0), "groups of {most}");
+                        let is_even = is_whole || there[p.source] % STEP == 0;
+                        assert!(is_even || !keeps_versions || most < STEP, "groups of {most}: {}", there[p.source]);
+                    }
+                }
+                assert!(count != 0 && fill < most + M, "a group of {fill} bytes, and {most} would be enough");
+            }
+            assert_eq!(there, sizes, "groups of {most}");
+        }
     }
 
     /// What nobody can open again is no success, and does not cost the archive that was there.
