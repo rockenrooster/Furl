@@ -403,6 +403,14 @@ fn code_is_found() {
     assert_eq!((r.kind, r.address), (Kind::X64, r.offset + 0x5000));
     assert!((92_000..108_000).contains(&r.offset) && (280_000..312_000).contains(&r.size), "{r:?}");
 
+    // a counter and a byte that is always the same: these are no addresses of functions
+    for step in [1, 16, 4096] {
+        let counter: Vec<u8> =
+            (1000..20_000).flat_map(|i| [&u32::to_le_bytes(i * step)[..], &[0x2d]].concat()).collect();
+        find_code(&counter, 0, &mut regions);
+        assert!(regions.is_empty(), "{step}: {regions:?}");
+    }
+
     // tables between text, at an odd place of a file
     for kind in TABLES {
         let front = noise(9 + 4 * rng.below(5000), 2, &mut rng);

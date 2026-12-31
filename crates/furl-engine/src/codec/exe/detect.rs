@@ -484,6 +484,12 @@ fn find_tables(data: &[u8], mut from: usize, to: usize, align: u32, out: &mut Ve
         if (0..PROOF).any(|i| !check(p.add(place + i * stride), false)) {
             return;
         }
+        // Functions are not all of the same size. What grows by the same number every time is a counter, and tables of numbers do better with these.
+        let address = |i: usize| load::<u32>(p.add(place + i * stride));
+        let step = |i: usize| address(i + 1).wrapping_sub(address(i));
+        if (1..PROOF - 1).all(|i| step(i) == step(0)) {
+            return;
+        }
         let (begin, end) = table_around(p, from, place, to, stride, check);
         if end - begin > best.size() {
             *best = Table { begin, end, kind };
