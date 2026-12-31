@@ -57,7 +57,8 @@ def many_files(public, folder, count):
         table = disguise(copy)
         with tarfile.open(os.path.join(public, "linux-6.12.tar")) as t:
             for info in t:
-                if not info.isreg():
+                # 7-Zip gives another name to "aux.c", because Windows 10 takes that for a device, and then nothing could be compared
+                if not info.isreg() or "/aux." in info.name:
                     continue
                 path = os.path.join(folder, f"copy {copy}", *info.name.split("/")[1:])
                 os.makedirs(os.path.dirname(path), exist_ok=True)

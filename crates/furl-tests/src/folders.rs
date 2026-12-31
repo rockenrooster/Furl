@@ -193,6 +193,11 @@ pub fn change(archive: impl AsRef<Path>, request: &UpdateRequest, options: &Crea
 pub fn open_with(archive: impl AsRef<Path>, password: &str) -> Result<Box<dyn Archive>> {
     open(archive.as_ref(), password, &never())
 }
+/// What "con.txt" is called when it has been extracted here. Windows took it for a device up to version 10, and for a file like any other since.
+pub fn con_txt() -> &'static str {
+    let is_device = cfg!(windows) && std::path::absolute("C:\\con.txt").unwrap() != Path::new("C:\\con.txt");
+    if is_device { "con_.txt" } else { "con.txt" }
+}
 /// What can be done with an open archive, with nobody watching.
 pub trait Quietly {
     fn extract_all(&self, to: &Path) -> Result<Stats>;

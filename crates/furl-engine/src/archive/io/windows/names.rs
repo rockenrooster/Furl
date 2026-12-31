@@ -2,6 +2,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::archive::io::{lower, lower_wide};
 use crate::base::heap::{self, Roomy};
@@ -97,8 +98,17 @@ pub fn without_case(mut name: Name) -> Name {
     name
 }
 
+/// Whether "aux.c" stands for the same device as "aux". Up to Windows 10 it does. Windows 11 takes it for a file like any other, and there it keeps its name.
+fn endings_do_not_help() -> bool {
+    static SAYS: OnceLock<bool> = OnceLock::new();
+    // Windows itself makes "\\.\aux" of it then
+    *SAYS.get_or_init(|| !std::path::absolute(r"C:\aux.c").is_ok_and(|path| path == Path::new(r"C:\aux.c")))
+}
 /// Names Windows cannot handle well get an underscore.
 fn safe_name(part: &str) -> String {
+    safe_name_if(part, endings_do_not_help())
+}
+fn safe_name_if(part: &str, with_endings: bool) -> String {
     let mut s = part.to_string();
     if s.ends_with(['.', ' ']) {
         s.pop();
@@ -112,7 +122,7 @@ fn safe_name(part: &str) -> String {
     };
     let device = matches!(&up[..], "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
         || up.strip_prefix("COM").or(up.strip_prefix("LPT")).is_some_and(numbered);
-    if device {
+    if device && (stem.len() == s.len() || with_endings) {
         s.insert(stem.len(), '_');
     }
     s
@@ -187,21 +197,24 @@ mod tests {
 
     #[test]
     fn names_that_windows_takes() {
-        for (name, safe) in [
-            ("a.txt", "a.txt"),
-            ("a. ..", "a. ._"),
-            ("nul", "nul_"),
-            ("NUL.txt", "NUL_.txt"),
-            ("nul .txt", "nul_ .txt"),
-            ("com1", "com1_"),
-            ("com0", "com0"),
-            ("Com\u{b9}.a", "Com\u{b9}_.a"),
-            ("lpt", "lpt"),
-            ("conout$", "conout$_"),
-            ("console", "console"),
-            ("...", ".._"),
+        // what is there, up to Windows 10, and since Windows 11
+        for (name, before, now) in [
+            ("a.txt", "a.txt", "a.txt"),
+            ("a. ..", "a. ._", "a. ._"),
+            ("nul", "nul_", "nul_"),
+            ("NUL.txt", "NUL_.txt", "NUL.txt"),
+            ("nul .txt", "nul_ .txt", "nul .txt"),
+            ("aux.", "aux_", "aux_"),
+            ("aux.tar.gz", "aux_.tar.gz", "aux.tar.gz"),
+            ("com1", "com1_", "com1_"),
+            ("com0", "com0", "com0"),
+            ("Com\u{b9}.a", "Com\u{b9}_.a", "Com\u{b9}.a"),
+            ("lpt", "lpt", "lpt"),
+            ("conout$", "conout$_", "conout$_"),
+            ("console", "console", "console"),
+            ("...", ".._", ".._"),
         ] {
-            assert_eq!(safe_name(name), safe, "{name}");
+            assert_eq!([safe_name_if(name, true), safe_name_if(name, false)], [before, now], "{name}");
         }
         assert_eq!(crate::archive::io::local_path(Path::new("C:\\x"), "a/con/b."), Path::new("C:\\x\\a\\con_\\b_"));
     }

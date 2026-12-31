@@ -2077,7 +2077,7 @@ fn trees_of_another_system() {
         ("run.sh", "run.sh", "#!/bin/sh\necho hi\n"),
         ("secret", "secret", "s"),
         ("a:b*c?.txt", "a\u{f03a}b\u{f02a}c\u{f03f}.txt", "odd"),
-        ("con.txt", "con_.txt", "con"),
+        ("con.txt", con_txt(), "con"),
         ("trail. ", "trail._", "t"),
         ("back\\slash", "back\u{f05c}slash", "bs"),
         ("suid", "suid", "x"),
@@ -4647,6 +4647,27 @@ fn a_file_and_a_folder_of_one_name() {
     assert!(same_path >= 4, "some kinds have both under the very same name");
 }
 
+/// Up to Windows 10, "aux.c" is the same device as "aux". Since then it is a file like any other, the source code of Linux has several, and they keep their names.
+#[test]
+fn names_that_windows_does_not_reserve_any_more() {
+    let _alone = alone();
+    let s = Scratch::new("no-devices");
+    let folder = s.join("in");
+    if con_txt() != "con.txt" {
+        return;
+    }
+    let names = ["aux.c", "aux.h", "con.txt", "nul.tar.gz", "Folder/com1.log", "Prn.d/plain"];
+    names.iter().for_each(|name| save(folder.join(name), name));
+    let want = files_in(&folder);
+    assert_eq!(want.len(), names.len());
+    for kind in names_of_kinds() {
+        let archive = s.join(kind);
+        good(pack(&archive, &folder, &Balanced.options()), kind);
+        let (a, to) = (good(open_with(&archive, ""), kind), s.fresh());
+        good(a.extract_all(&to), kind);
+        same_files(&files_in(&to), &want, kind);
+    }
+}
 /// Names that would leave the destination or mean something else to Windows.
 #[test]
 fn hostile_names() {

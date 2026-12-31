@@ -14,7 +14,7 @@ This page explains what a malicious archive can try, how Furl protects you, and 
 | It tries to | What Furl does |
 |---|---|
 | write outside your folder, with names like `..\..\Startup\x.exe` or `C:\x` | Furl doesn't open a `.furl` archive with such a name at all. In other formats, those parts of the name lose their meaning, and the file ends up inside the folder you chose. |
-| use names that mean something to Windows, such as `CON`, `NUL` or `file.txt:hidden` | The files get ordinary names. |
+| use names that mean something to Windows, such as `CON`, `NUL` or `file.txt:hidden` | The files get ordinary names, such as `CON_`. On Windows 10, that goes for `con.txt` and `aux.c` as well. |
 | lead out of the folder through a link (Linux) | Furl creates links last, when all files are in place, and never writes through a link that's already there. On Windows, Furl doesn't create any links. |
 | replace one of your files | The app asks you first. In scripts, `furl x` skips existing files unless you add `-y`. An old file only goes when the new one is complete and its checksum is right. |
 | use up all memory, with a few bytes that claim to be huge | Furl checks every number before using it, and blocks in a `.furl` archive have a maximum size. If memory runs out anyway, the job ends with an error. |
