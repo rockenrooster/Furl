@@ -10,7 +10,7 @@ FURL_SEED=number shows it again, with the same build: a part of the contents com
 Builds with the profile `sizes`, which is there 8 seconds after a change in the engine; `quick`, with optimisation across crates, takes two minutes. It holds the
 lock of tools/benchlock.py while the tests run, not while they are built. With 16 processors or more, every program gets half of them, in turns: if all of them use all of
 them, a third of the time goes into the system, where they wait for each other (105 instead of 86 seconds). How many threads a job has if a test says so does not change. What fails is run once more by itself in the end, because a busy PC can make a test
-fail that only waited for too long. A program that ends before all of its tests have come to an end is wrong, whatever a second try says. Temporary files go to TEMP, which should lie on an ordinary disk, not in a pool.
+fail that only waited for too long. That helps to find the reason, but on GitHub all of it counts as failed then, because nobody reads there what a good run has to say. A program that ends before all of its tests have come to an end is wrong, whatever a second try says. Temporary files go to TEMP, which should lie on an ordinary disk, not in a pool.
 """
 import concurrent.futures, ctypes, itertools, json, os, re, shutil, subprocess, sys, tempfile, time
 
@@ -20,7 +20,10 @@ import benchlock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TIMES = os.path.join(ROOT, "target", "suite.json")
 ONE_BY_ONE = ("archives", "formats", "windows10", "versions", "images", "codecs", "cli")  # programs whose tests get a process each
-AT_ONCE = 16
+AT_ONCE = 16  # and no more than there are processors: some tests need two or three gigabytes, and the PCs of GitHub have 4 processors and 16 GB
+# What takes long everywhere, for the first time on a PC: if one of these came last, everybody would wait for it.
+LONG = ("ultra", "highest", "big_files", "any_number_of_threads", "without_mappings", "whatever_block", "pausing", "long_streams", "bad_sectors", "graphics_card", "released_archives")
+ON_GITHUB = "GITHUB_ACTIONS" in os.environ
 NAMES = {"furl_engine": "unit", "FurlApp": "app", "furl-app": "app", "FurlMenu": "menu"}
 # with LLVM's linker, as `cargo sizes`
 FAST = ["--profile", "sizes", *(["--config", "target.x86_64-pc-windows-msvc.linker='rust-lld'"] if os.name == "nt" else [])]
@@ -45,15 +48,19 @@ def build(extra):
     return found
 
 
+def processors():
+    """The numbers of those that this script may use."""
+    if os.name != "nt":
+        return sorted(os.sched_getaffinity(0))
+    k32, ours, all_of_them = ctypes.WinDLL("kernel32"), ctypes.c_size_t(), ctypes.c_size_t()
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    k32.GetProcessAffinityMask(ctypes.c_void_p(k32.GetCurrentProcess()), ctypes.byref(ours), ctypes.byref(all_of_them))
+    return [i for i in range(64) if ours.value >> i & 1]
+
+
 def halves():
-    """The processors that this script may use, in two halves, as the bits of a number; or nothing if there are few."""
-    if os.name == "nt":
-        k32, ours, all_of_them = ctypes.WinDLL("kernel32"), ctypes.c_size_t(), ctypes.c_size_t()
-        k32.GetCurrentProcess.restype = ctypes.c_void_p
-        k32.GetProcessAffinityMask(ctypes.c_void_p(k32.GetCurrentProcess()), ctypes.byref(ours), ctypes.byref(all_of_them))
-        there = [i for i in range(64) if ours.value >> i & 1]
-    else:
-        there = sorted(os.sched_getaffinity(0))
+    """The same in two halves, as the bits of a number; or nothing if there are few."""
+    there = processors()
     if len(there) < 16:
         return []
     middle = len(there) // 2
@@ -68,7 +75,7 @@ def run_one(job):
     os.makedirs(temp, exist_ok=True)
     start = time.perf_counter()
     p = subprocess.Popen([exe, *(["--exact", *tests] if tests else [])], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                         errors="replace", env=dict(os.environ, TMP=temp, TEMP=temp, **({"FURL_SEED": str(seed)} if seed else {})))
+                         errors="replace", env=dict(os.environ, TMP=temp, TEMP=temp, TMPDIR=temp, **({"FURL_SEED": str(seed)} if seed else {})))
     if sides := halves():
         mask = sides[next(TURN) % 2]
         # before it has asked how many there are; if it was quicker than that, it only has more threads than processors
@@ -117,12 +124,12 @@ def run_all(programs, only, seeds):
     if not jobs:
         sys.exit("there are no tests")
     key = lambda name, tests: name if tests is None or len(tests) > 1 else f"{name}: {tests[0]}"
-    jobs.sort(key=lambda j: -known.get(key(j[0], j[3]), 10.0))
+    jobs.sort(key=lambda j: -known.get(key(j[0], j[3]), 60.0 if any(x in key(j[0], j[3]) for x in LONG) else 10.0))
     jobs = [(*j, seed) for j in jobs for seed in seeds or [None]]
     temp = tempfile.mkdtemp(prefix="furl-suite-")
     jobs = [(*j, os.path.join(temp, str(i))) for i, j in enumerate(jobs)]
     start, bad, all_of = time.perf_counter(), [], {}
-    with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
+    with concurrent.futures.ThreadPoolExecutor(min(AT_ONCE, len(processors()))) as pool:
         for job, (name, exe, folder, took, code, passed, ignored, failed, text) in zip(jobs, pool.map(run_one, jobs)):
             all_of.setdefault(name, []).append((took, passed, key(name, job[3])))
             expected = counts[name] if job[3] is None else len(job[3])
@@ -140,6 +147,7 @@ def run_all(programs, only, seeds):
     for name, list_ in all_of.items():
         longest = max(list_)
         print(f"{name:10}{sum(x[1] for x in list_):4} passed" + (f", longest {longest[0]:5.1f} s: {longest[2]}" if len(list_) > 1 else f", {longest[0]:13.1f} s"))
+    os.makedirs(os.path.dirname(TIMES), exist_ok=True)  # Cargo may have been told to build somewhere else
     with open(TIMES, "w", encoding="utf-8") as f:
         json.dump(known, f, indent=1)
     really, alone = 0, []
@@ -150,6 +158,8 @@ def run_all(programs, only, seeds):
         if again and all(r[4] == 0 and r[5] == 1 for r in again):  # one that has not run at all is not good either
             print(f"---- {name}, the first time\n{text[-4000:]}")  # all there is to go by when somebody looks for the reason
             print(f"{name}: {', '.join(failed)} went well alone")
+            if ON_GITHUB:  # stands beside the result there
+                print(f"::error::{name}: {', '.join(failed)} only passed at the second try")
             alone += failed
             continue
         really += 1
@@ -157,8 +167,9 @@ def run_all(programs, only, seeds):
     shutil.rmtree(temp, ignore_errors=True)
     # in the last line as well, which is all that some people read: somebody has to look for the reason
     twice = f", but only at the second try: {', '.join(alone)}" if alone else ""
-    print(f"{count} passed{twice}, {time.perf_counter() - start:.0f} s" + (", FAILED" if really else ""))
-    return 1 if really else 0
+    fails = bool(really or alone and ON_GITHUB)
+    print(f"{count} passed{twice}, {time.perf_counter() - start:.0f} s" + (", FAILED" if fails else ""))
+    return 1 if fails else 0
 
 
 def main():

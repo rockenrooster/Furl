@@ -60,8 +60,12 @@ def suite(work):
     ]:
         r = ends(tool.run_all, programs, only, [])
         check(f"suite.py, {what}: {r}", r == right if isinstance(right, int) else right in str(r))
-    # what failed is run once more: a test counts as good if it has run then, and gone well
-    for what, again, right in [("goes well alone", "1 passed; 0 failed; 0 ignored", 0), ("is not found again", "0 passed; 0 failed; 0 ignored", 1)]:
+    # what failed is run once more: a test counts as good if it has run then, and gone well, but not on GitHub, where nobody would hear of it
+    for what, again, tool.ON_GITHUB, right in [
+        ("goes well alone", "1 passed; 0 failed; 0 ignored", False, 0),
+        ("goes well alone on GitHub", "1 passed; 0 failed; 0 ignored", True, 1),
+        ("is not found again", "0 passed; 0 failed; 0 ignored", False, 1),
+    ]:
         path, folder = program("again", "a: test\n\n1 test, 0 benchmarks", said=again)
         ran = os.path.join(work, "ran")
         with open(os.path.join(work, "again.py")) as f:
@@ -71,6 +75,7 @@ def suite(work):
         r = ends(tool.run_all, {"unit": (path, folder)}, [], [])
         check(f"suite.py, a test that fails and then {what}: {r}", r == right and os.path.exists(ran))
         os.remove(ran)
+    tool.ON_GITHUB = False
     # That only counts if all others have come to an end the first time. A program that crashes behind the first test that fails knows nothing about the second one.
     fails, result = "test a ... FAILED", "test result: FAILED. {}"
     for what, first, right in [

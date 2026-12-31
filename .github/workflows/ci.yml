@@ -41,7 +41,7 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           New-Item -ItemType Directory -Force target/sizes | Out-Null
           Copy-Item target/extractor/sizes/FurlApp.exe target/sizes/Furl.sfx
-          cargo test --locked --no-fail-fast --profile sizes
+          python tools/suite.py --limit 3000 --locked
           if ($LASTEXITCODE) { exit 1 }
         env:
           TEMP: ${{ runner.temp }}
@@ -95,7 +95,7 @@ jobs:
           sudo apt-get install -yq libarchive13t64 7zip
 
       - name: Tests
-        run: cargo test --locked --no-fail-fast --profile sizes -p furl-engine -p furl-cli -p furl-tests
+        run: python3 tools/suite.py --limit 3000 --locked -p furl-engine -p furl-cli -p furl-tests
 
       # whatever fails, the others have to say what they have found as well
       - name: Fuzzer
