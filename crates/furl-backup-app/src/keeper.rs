@@ -1,0 +1,275 @@
+//! Which backup begins now, what has become of all of them, and what people have to hear. It does nothing itself: the service asks it every minute, and does what it says.
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+
+use crate::profile::Profile;
+use crate::when::{Calendar, MINUTE, Past, Trouble};
+
+/// After the PC has started, people want to work, and drives and networks may still be missing.
+const AFTER_START: u64 = 5 * MINUTE;
+
+/// What the service sees of the PC.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Now {
+    pub time: u64,
+    /// How long the PC has been on.
+    pub on_for: u64,
+    pub on_battery: bool,
+}
+
+#[derive(Default, Debug)]
+pub struct Keeper {
+    pasts: BTreeMap<u32, Past>,
+    running: Option<u32>,
+    /// Somebody has pressed "Back up now". The one who came first is first.
+    asked: Vec<u32>,
+    /// What people have heard already, so that nobody hears the same twice.
+    told: BTreeMap<u32, Trouble>,
+}
+impl Keeper {
+    /// The one to begin, if none is running. It counts as running from then on, until `end`.
+    pub fn next(&mut self, profiles: &[Profile], now: Now, calendar: Calendar) -> Option<u32> {
+        self.follow(profiles, now.time);
+        if self.running.is_some() {
+            return None;
+        }
+        let id = match self.asked.is_empty() {
+            // whoever asks for one does not want to wait
+            false => self.asked.remove(0),
+            true if now.on_for < AFTER_START || now.on_battery => return None,
+            true => {
+                let is_due = |x: &&Profile| !x.paused && self.pasts[&x.id].is_due(&x.often, now.time, calendar);
+                // the one that has waited longest, so that one that fails again and again is in nobody's way
+                profiles.iter().filter(is_due).min_by_key(|x| self.pasts[&x.id].began)?.id
+            }
+        };
+        let often = &profiles.iter().find(|x| x.id == id)?.often;
+        self.pasts.get_mut(&id)?.begin(often, now.time, calendar);
+        self.running = Some(id);
+        Some(id)
+    }
+    /// Keeps up with profiles that people have made and removed.
+    fn follow(&mut self, profiles: &[Profile], time: u64) {
+        let is_there = |id: &u32| profiles.iter().any(|x| x.id == *id);
+        self.pasts.retain(|id, _| is_there(id));
+        self.told.retain(|id, _| is_there(id));
+        self.asked.retain(is_there);
+        for x in profiles {
+            self.pasts.entry(x.id).or_insert_with(|| Past { made: time, ..Default::default() });
+        }
+    }
+    /// The one that was running is done, or broke off. `is_good`: there is a new version.
+    pub fn end(&mut self, is_good: bool, time: u64) {
+        // somebody may have removed its profile meanwhile
+        let past = self.running.take().and_then(|id| self.pasts.get_mut(&id));
+        if let Some(past) = past {
+            if is_good { past.succeed() } else { past.fail(time) }
+        }
+    }
+    /// "Back up now", also for one that is paused.
+    pub fn ask(&mut self, id: u32) {
+        if self.running != Some(id) && !self.asked.contains(&id) {
+            self.asked.push(id);
+        }
+    }
+    pub fn running(&self) -> Option<u32> {
+        self.running
+    }
+    pub fn past(&self, id: u32) -> Option<&Past> {
+        self.pasts.get(&id)
+    }
+    /// What people have not heard yet. Each trouble once, until all was well in between.
+    pub fn news(&mut self, profiles: &[Profile], now: Now, calendar: Calendar) -> Vec<(u32, Trouble)> {
+        let mut news = Vec::new();
+        for x in profiles.iter().filter(|x| !x.paused && self.running != Some(x.id)) {
+            let Some(past) = self.pasts.get(&x.id) else { continue };
+            match past.trouble(&x.often, now.time, calendar) {
+                // It is about to be tried again. That is no news, neither good nor bad.
+                None if past.failed != 0 || past.is_due(&x.often, now.time, calendar) => {}
+                None => _ = self.told.remove(&x.id),
+                Some(trouble) if self.told.insert(x.id, trouble) != Some(trouble) => news.push((x.id, trouble)),
+                _ => {}
+            }
+        }
+        news
+    }
+
+    /// Everything that has to be there after the next start of the PC.
+    pub fn write(&self) -> String {
+        let past = |(id, x): (&u32, &Past)| {
+            let told = self.told.get(id).map(|x| match x {
+                Trouble::Failed => json!("failed"),
+                Trouble::Missing { since } => json!({ "since": since }),
+            });
+            json!({
+                "id": id, "made": x.made, "began": x.began, "failed": x.failed, "failedAt": x.failed_at, "good": x.good, "told": told,
+                "running": self.running == Some(*id),
+            })
+        };
+        format!("{:#}\n", json!({ "backups": self.pasts.iter().map(past).collect::<Vec<_>>() }))
+    }
+    /// If it cannot be read nothing is lost but the memory of it: then all backups are due, and add a version. One that was running when the PC went off has failed. `had_one` of `run::back_up`
+    /// is about what is in here, so it is None if nobody knows.
+    pub fn read(file: &str, time: u64) -> Option<Self> {
+        let v: Value = serde_json::from_str(file).ok()?;
+        let mut all = Self::default();
+        let mut broken_off = None;
+        for x in v["backups"].as_array()? {
+            let number = |name: &str| x[name].as_u64();
+            // null is an answer, and nothing at all is none
+            let maybe = |v: &Value| if v.is_null() { Some(None) } else { v.as_u64().map(Some) };
+            let id = number("id")?.try_into().ok()?;
+            let past = Past {
+                made: number("made")?,
+                began: maybe(x.get("began")?)?,
+                failed: number("failed")?.try_into().ok()?,
+                failed_at: number("failedAt")?,
+                good: maybe(x.get("good")?)?,
+            };
+            match x.get("told")? {
+                Value::Null => {}
+                v if v.as_str() == Some("failed") => _ = all.told.insert(id, Trouble::Failed),
+                v => _ = all.told.insert(id, Trouble::Missing { since: maybe(v.get("since")?)? }),
+            }
+            if x["running"].as_bool()? {
+                broken_off = Some(id);
+            }
+            if all.pasts.insert(id, past).is_some() {
+                return None;
+            }
+        }
+        all.running = broken_off;
+        all.end(false, time);
+        Some(all)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::{Target, What};
+    use crate::when::{DAY, HOUR, Often};
+
+    /// Two that run every day, and nobody knows what day it is. So one is due a day after it began.
+    fn two() -> Vec<Profile> {
+        let one = |id| Profile::new(id, "x", What::Files(vec![]), Target::Folder("".into()));
+        [1, 2].map(|id| Profile { often: Often::Hours(24), ..one(id) }).to_vec()
+    }
+    const START: u64 = 1000 * DAY;
+    fn at(time: u64) -> Now {
+        Now { time: START + time, on_for: DAY, on_battery: false }
+    }
+    fn nobody_knows(_: u64) -> Option<[u16; 5]> {
+        None
+    }
+    impl Keeper {
+        fn at(&mut self, profiles: &[Profile], time: u64) -> Option<u32> {
+            self.next(profiles, at(time), &nobody_knows)
+        }
+        fn hears(&mut self, profiles: &[Profile], time: u64) -> Vec<(u32, Trouble)> {
+            self.news(profiles, at(time), &nobody_knows)
+        }
+    }
+
+    #[test]
+    fn one_at_a_time() {
+        let (all, mut k) = (two(), Keeper::default());
+        assert_eq!((k.at(&all, 0), k.at(&all, HOUR), k.running()), (Some(1), None, Some(1)));
+        k.end(true, START + HOUR);
+        assert_eq!((k.at(&all, HOUR), k.at(&all, HOUR)), (Some(2), None));
+        k.end(true, START + HOUR);
+        assert_eq!((k.at(&all, 2 * HOUR), k.past(1).unwrap().good), (None, Some(START)));
+        assert_eq!((k.at(&all, DAY + 2 * HOUR), k.at(&all, DAY + 2 * HOUR)), (Some(1), None));
+        // whoever has waited longest comes first, although the other one stands before him
+        k.end(false, START + DAY + 3 * HOUR);
+        assert_eq!(k.at(&all, DAY + 4 * HOUR), Some(2));
+    }
+    #[test]
+    fn when_nothing_begins_by_itself() {
+        let (mut all, mut k) = (two(), Keeper::default());
+        for not_now in [Now { on_for: 4 * MINUTE, ..at(0) }, Now { on_battery: true, ..at(0) }] {
+            assert_eq!(k.next(&all, not_now, &nobody_knows), None);
+            // but somebody can want it all the same
+            k.ask(2);
+            k.ask(2);
+            assert_eq!((k.next(&all, not_now, &nobody_knows), k.running()), (Some(2), Some(2)));
+            k.ask(2);
+            k.end(true, START);
+            assert_eq!(k.next(&all, not_now, &nobody_knows), None, "only once");
+        }
+        all[0].paused = true;
+        assert_eq!(k.at(&all, 0), None);
+        assert!(k.hears(&all, 30 * DAY).iter().all(|x| x.0 != 1), "whoever has paused it knows that");
+        k.ask(1);
+        assert_eq!(k.at(&all, 0), Some(1));
+    }
+    #[test]
+    fn profiles_come_and_go() {
+        let (all, mut k) = (two(), Keeper::default());
+        k.at(&all, 0);
+        k.ask(2);
+        // both are removed, one while it runs
+        assert_eq!(k.at(&[], HOUR), None);
+        k.end(true, START + HOUR);
+        assert_eq!((k.at(&[], HOUR), k.past(1), k.past(2), k.running()), (None, None, None, None));
+        // one with the same number would be a new one
+        k.at(&all[..1], 2 * HOUR);
+        assert_eq!(k.past(1).map(|x| (x.made, x.good)), Some((START + 2 * HOUR, None)));
+    }
+    /// One message when it has failed for good, one after days without a backup, and then peace until all is well again.
+    #[test]
+    fn what_people_hear() {
+        let (all, mut k) = (two()[..1].to_vec(), Keeper::default());
+        k.at(&all, 0);
+        k.end(true, START);
+        let mut heard = Vec::new();
+        for minute in 0..20 * 24 * 60 {
+            let time = minute * MINUTE;
+            if k.at(&all, time).is_some() {
+                assert!(k.hears(&all, time).is_empty(), "it is running");
+                k.end(!(DAY..15 * DAY).contains(&time), START + time);
+            }
+            heard.extend(k.hears(&all, time).into_iter().map(|(_, x)| (time / HOUR, x)));
+            // whatever happens, it is the same after a new start of the PC
+            if minute % 97 == 0 {
+                k = Keeper::read(&k.write(), START + time).unwrap();
+            }
+        }
+        let since = Some(START);
+        assert_eq!(heard, [(25, Trouble::Failed), (96, Trouble::Missing { since })]);
+        assert!(k.told.is_empty());
+    }
+    #[test]
+    fn after_a_new_start() {
+        let (all, mut k) = (two(), Keeper::default());
+        k.at(&all, 0);
+        k.end(true, START);
+        k.at(&all, 0);
+        k.told.insert(1, Trouble::Failed);
+        k.told.insert(2, Trouble::Missing { since: None });
+        // the PC goes off while the second one is running, so that one is tried again ten minutes later
+        let mut again = Keeper::read(&k.write(), START + HOUR).unwrap();
+        assert_eq!((again.running(), again.past(2).unwrap().failed, &again.told), (None, 1, &k.told));
+        assert_eq!(again.past(1), k.past(1));
+        assert_eq!((again.at(&all, HOUR + 9 * MINUTE), again.at(&all, HOUR + 10 * MINUTE)), (None, Some(2)));
+        // whatever is missing or cut off
+        let text = k.write();
+        assert!((0..text.trim_end().len()).all(|n| Keeper::read(&text[..n], START).is_none()));
+        let good: Value = serde_json::from_str(&text).unwrap();
+        for name in ["id", "made", "began", "failed", "failedAt", "good", "told", "running"] {
+            for other in [None, Some(json!(-1)), Some(json!([]))] {
+                let mut v = good.clone();
+                let one = v["backups"][0].as_object_mut().unwrap();
+                match &other {
+                    Some(other) => _ = one.insert(name.into(), other.clone()),
+                    None => _ = one.remove(name),
+                }
+                assert!(Keeper::read(&v.to_string(), START).is_none(), "{name}: {other:?}");
+            }
+        }
+        let mut v = good;
+        v["backups"][1]["id"] = json!(1);
+        assert!(Keeper::read(&v.to_string(), START).is_none(), "two with the same number");
+    }
+}
