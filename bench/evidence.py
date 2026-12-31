@@ -401,7 +401,9 @@ python bench/public.py programs programs
 python bench/public.py measure data -- --programs programs --furl furl.exe
 ```
 
-This downloads 1.2 GB, checks every file, runs the benchmarks, compares everything it extracts with the original, and shows your sizes next to ours. Sizes are the same on every PC. The whole run takes hours, because some of the programs are slow. `python bench/public.py measure data enwik8 kodak -- ...` only measures two datasets.
+This downloads 1.2 GB, checks every file, runs the benchmarks, compares everything it extracts with the original, and shows your sizes next to ours. With the same versions, sizes are the same on every PC, apart from a few bytes for dates. The whole run takes hours, because some of the programs are slow. `python bench/public.py measure data enwik8 kodak -- ...` only measures two datasets.
+
+The same benchmark also runs on GitHub's own computers, with the Furl that everyone downloads, zstd and 7-Zip. Open [one of the runs](https://github.com/rockenrooster/Furl/actions/workflows/benchmark.yml) for the averages, and its log for every number. Those computers only have 4 threads, so times are longer there, especially for Furl, which makes use of every core.
 
 ## All numbers
 

@@ -174,7 +174,7 @@ def save(sets):
 
 
 def beside(mine):
-    """Sizes do not depend on the PC: with the same versions they are the published ones, to the byte. Times do."""
+    """Sizes do not depend on the PC, times do. A few bytes come from dates, though: when an archive was made, and when a folder was."""
     if not os.path.exists(PUBLISHED):
         return
     with open(PUBLISHED, encoding="utf-8") as f:
@@ -185,7 +185,8 @@ def beside(mine):
     for name, x in mine.items():
         for tool, t in x["tools"].items():
             if old := theirs.get(name, {}).get("tools", {}).get(tool):
-                print(f"{name + ': ' + tool:50}{t['size']:15,}{old['size']:15,}{'' if t['size'] == old['size'] else '   not the same'}")
+                more = t["size"] / old["size"] - 1
+                print(f"{name + ': ' + tool:50}{t['size']:15,}{old['size']:15,}{'' if abs(more) < .0002 else f'   not the same, {more:+.2%}'}")
 
 
 def in_short(mine):
