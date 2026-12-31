@@ -1549,7 +1549,7 @@ fn only_what_is_worth_its_time() {
     let (s, mut c) = (Scratch::new("worth"), Content::new("worth"));
     let (folder, archive) = (s.join("in"), s.join("a.furl"));
     let (_, content) = packed_and_plain(&s, &mut c);
-    save(folder.join("mail.eml"), Typist::of_mail().set(&c.make(Kind::Random, 20_000)));
+    save(folder.join("letter.mail"), Typist::of_mail().set(&c.make(Kind::Random, 20_000)));
     let options = Much.options();
     let mut before = 0;
     for part in [0, content / 5, content / 2, content] {
@@ -1564,7 +1564,7 @@ fn only_what_is_worth_its_time() {
         before = opened;
     }
     // Letters have less content than they take themselves. A program can have some as well: names that follow each other with nothing in between, and here it is another part of this program with every build.
-    fs::remove_file(folder.join("mail.eml")).unwrap();
+    fs::remove_file(folder.join("letter.mail")).unwrap();
     fs::remove_file(folder.join("plain/3.dat")).unwrap();
     for (ratio, opens) in [(1, false), (100, true)] {
         PATIENCE.ratio.store(ratio, Relaxed);
@@ -1640,16 +1640,17 @@ fn letters_for_bytes() {
         let text = typist.set(&attached);
         letters += text.len();
         save(plain.join(format!("{i}.dat")), data);
-        save(folder.join(format!("{i}.eml")), [&before[..], b"\r\n\r\n", &text, b"\r\n--\r\n", &behind].concat());
+        // not .eml: in folders that Windows indexes, its search writes a stream into such files soon after, and they have another date then
+        save(folder.join(format!("{i}.mail")), [&before[..], b"\r\n\r\n", &text, b"\r\n--\r\n", &behind].concat());
     }
-    let mail = fs::read(folder.join("3.eml")).unwrap();
+    let mail = fs::read(folder.join("3.mail")).unwrap();
     let whole = Typist::of_mail().set(&mail);
     let odd = letters + whole.len() + mail.len() / 2;
     // cut off, letters that stand for letters, and what only begins like some
-    save(folder.join("cut off.eml"), &mail[..mail.len() / 2]);
-    save(folder.join("twice.eml"), &whole);
-    save(folder.join("short.eml"), "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
-    save(folder.join("nothing.eml"), "=".repeat(5000));
+    save(folder.join("cut off.mail"), &mail[..mail.len() / 2]);
+    save(folder.join("twice.mail"), &whole);
+    save(folder.join("short.mail"), "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
+    save(folder.join("nothing.mail"), "=".repeat(5000));
     for way in [Fast, Balanced, Little, Much, Folder, Maximum, Ultra] {
         let what = format!("{way:?}");
         let least = good(pack(&archive, &plain, &way.options()), &what).bytes_packed;
@@ -1681,7 +1682,7 @@ fn attached_and_beside_it() {
         save(one.join(name), &bytes);
         save(both.join(name), &bytes);
     }
-    save(both.join("mail.eml"), mail);
+    save(both.join("letter.mail"), mail);
     for way in [Balanced, Little, Folder, Maximum, Ultra] {
         let [one, both] = [&one, &both].map(|x| good(pack(&archive, x, &way.options()), "size").bytes_packed);
         // the notes take the same, however little is left of the files
@@ -1931,7 +1932,7 @@ fn parts_with(name: &str, files: usize, most: usize, ways: &[Way]) {
         let drawing = Drawing::any(&mut c, 200_000);
         let stream = Packer::any(&mut c.rng).pack(&drawing.content, &mut c.rng);
         save(folder.join(format!("docs/{i}.png")), drawing.file(&stream, &mut c.rng));
-        save(folder.join(format!("docs/{i}.eml")), any_mail(&mut c, 200_000));
+        save(folder.join(format!("docs/{i}.mail")), any_mail(&mut c, 200_000));
         save(folder.join(format!("docs/{i}.csv")), c.make(Kind::Code, 300_000));
         save(folder.join(format!("src/{i}.dat")), c.make(Kind::Readings, 100_000));
     }
