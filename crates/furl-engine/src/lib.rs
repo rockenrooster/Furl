@@ -26,6 +26,6 @@ pub use archive::other::can_make;
 pub use archive::same::Same;
 pub use archive::versions::snapshot;
 pub use archive::{look_into, open, open_version};
-pub use base::system::{load_nothing_from_current_folder, local_date, run_in_background, stay_awake};
+pub use base::system::{load_nothing_from_current_folder, local_date, run_in_background, set_priority, stay_awake};
 pub use card::{Program as ProgramWithCard, allow as allow_card};
 pub use image::{disk_of, image};

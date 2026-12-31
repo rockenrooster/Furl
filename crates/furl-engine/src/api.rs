@@ -505,6 +505,17 @@ pub type ProgressFn<'a> = &'a (dyn Fn(&Progress) + Sync);
 /// For callers who do not want to know.
 pub const NO_PROGRESS: Option<ProgressFn<'static>> = None;
 
+/// How much something may stand in the way of everything else, see `set_priority`.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Rank {
+    /// Only what nobody else wants.
+    #[default]
+    Lowest,
+    Low,
+    /// Like any other program.
+    Normal,
+}
+
 // ---- creating
 
 #[derive(Clone, Default, Debug)]

@@ -9,6 +9,7 @@ use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetTh
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::{s, w};
 
+use crate::Rank;
 use crate::base::pool::lock;
 
 /// What Windows goes by when several processes want the same thing.
@@ -39,6 +40,22 @@ fn of_disk() -> Option<(Ask, Tell)> {
 impl Urgency {
     const LEAST: Self = Self { processor: IDLE_PRIORITY_CLASS, disk: 0, memory: MEMORY_PRIORITY_LOW };
 
+    fn of(processor: Rank, disk: Rank) -> Self {
+        Self {
+            processor: match processor {
+                Rank::Lowest => IDLE_PRIORITY_CLASS,
+                Rank::Low => BELOW_NORMAL_PRIORITY_CLASS,
+                Rank::Normal => NORMAL_PRIORITY_CLASS,
+            },
+            disk: match disk {
+                Rank::Lowest => 0,
+                Rank::Low => 1,
+                Rank::Normal => 2,
+            },
+            // what has been read must not push out what others have there, unless somebody wants the disk to hurry
+            memory: if disk == Rank::Normal { MEMORY_PRIORITY_NORMAL } else { MEMORY_PRIORITY_LOW },
+        }
+    }
     fn now() -> Self {
         unsafe {
             let me = GetCurrentProcess();
@@ -79,6 +96,11 @@ pub fn run_in_background(on: bool) {
     } else if !on && let Some(before) = before.take() {
         before.set();
     }
+}
+
+/// How much this process stands in the way of others from now on, for the processor and for the disk. For a process that is there for one job.
+pub fn set_priority(processor: Rank, disk: Rank) {
+    Urgency::of(processor, disk).set();
 }
 
 /// Whether the PC stays awake although nobody touches it. The screen may go dark all the same. It counts as long as the calling thread lives, or until that takes it back.
@@ -150,6 +172,15 @@ mod tests {
             run_in_background(false);
             assert_eq!((Urgency::now(), disk()), (before, usual));
         }
+        // each of the two by itself
+        assert_eq!(Urgency::of(Rank::Lowest, Rank::Lowest), Urgency::LEAST);
+        for processor in [Rank::Lowest, Rank::Low, Rank::Normal] {
+            for (want, rank) in [Rank::Lowest, Rank::Low, Rank::Normal].into_iter().enumerate() {
+                set_priority(processor, rank);
+                assert_eq!((Urgency::now(), disk()), (Urgency::of(processor, rank), want as u32));
+            }
+        }
+        assert_eq!(Urgency::now(), before);
         given.set();
         drop(wake);
         thread.join().unwrap();
