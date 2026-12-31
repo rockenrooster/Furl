@@ -103,6 +103,21 @@ pub fn unlock(path: &Path, m: &Metadata) {
     }
 }
 
+/// Whoever has extracted a file can always read it here. See Linux.
+pub struct Opened;
+impl Opened {
+    pub fn new(_path: &Path) -> Self {
+        Self
+    }
+    pub fn whole(_folder: &Path) -> Self {
+        Self
+    }
+}
+/// On Linux it matters when that is.
+impl Drop for Opened {
+    fn drop(&mut self) {}
+}
+
 /// How long the processors have worked for this program.
 pub fn busy_time() -> Duration {
     let [mut created, mut ended, mut kernel, mut user] = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];

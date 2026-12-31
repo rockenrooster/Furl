@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard};
 use furl_engine::archive::io::archive_name;
 use furl_engine::*;
 
-use crate::system::{attributes_of, modified, unlock};
+use crate::system::{Opened, attributes_of, modified, unlock};
 use crate::{Content, start};
 
 /// The folders of tests that are running.
@@ -63,6 +63,7 @@ pub fn remove_all(folder: &Path) -> std::io::Result<()> {
     fs::remove_dir_all(folder)
 }
 pub(crate) fn each_in(folder: &Path, f: &mut dyn FnMut(&Path, &fs::Metadata)) {
+    let _opened = Opened::new(folder);
     for e in fs::read_dir(folder).unwrap() {
         // what the listing says about folders lags behind
         let path = e.unwrap().path();
@@ -103,7 +104,10 @@ pub fn look(root: &Path) -> Tree {
         let data = match m.is_symlink() {
             true => fs::read_link(path).unwrap().into_os_string().into_encoded_bytes(),
             false if m.is_dir() => Vec::new(),
-            false => load(path),
+            false => {
+                let _opened = Opened::new(path);
+                load(path)
+            }
         };
         let seen = Seen { folder: m.is_dir(), attributes: attributes_of(m), modified: modified(m), data };
         t.insert(name, seen);

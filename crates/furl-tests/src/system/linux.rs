@@ -112,6 +112,47 @@ pub fn unlock(path: &Path, m: &Metadata) {
     }
 }
 
+/// For as long as this lives, somebody who is not root can also look into files and folders that nobody may read. Archives can say that, and Furl does what they say.
+pub struct Opened(Vec<(PathBuf, Permissions)>);
+impl Opened {
+    /// A file, or a folder without what is in there.
+    pub fn new(path: &Path) -> Self {
+        let mut all = Self(Vec::new());
+        all.add(path);
+        all
+    }
+    /// With everything below it.
+    pub fn whole(folder: &Path) -> Self {
+        let (mut all, mut next) = (Self::new(folder), vec![folder.to_path_buf()]);
+        while let Some(folder) = next.pop() {
+            for e in fs::read_dir(folder).into_iter().flatten().flatten() {
+                all.add(&e.path());
+                next.extend(e.file_type().is_ok_and(|t| t.is_dir()).then(|| e.path()));
+            }
+        }
+        all
+    }
+    fn add(&mut self, path: &Path) {
+        let Ok(m) = fs::symlink_metadata(path) else { return };
+        let needed = if m.is_dir() { 0o500 } else { 0o400 };
+        // for root there is nothing to do, and links have no rights of their own
+        if m.is_symlink() || m.mode() & needed == needed || unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        if fs::set_permissions(path, Permissions::from_mode(m.mode() | needed)).is_ok() {
+            self.0.push((path.into(), m.permissions()));
+        }
+    }
+}
+impl Drop for Opened {
+    fn drop(&mut self) {
+        // what is in a folder comes before the folder
+        while let Some((path, before)) = self.0.pop() {
+            _ = fs::set_permissions(path, before);
+        }
+    }
+}
+
 /// How long the processors have worked for this program.
 pub fn busy_time() -> Duration {
     let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };

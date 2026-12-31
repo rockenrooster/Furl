@@ -14,6 +14,7 @@ use furl_engine::archive::other::pack::{Method, pack_part};
 use furl_engine::{Archive, CreateOptions, Level, StopToken, UpdateRequest};
 use furl_tests::disks;
 use furl_tests::handmade::{self, Lz4, join};
+use furl_tests::system::Opened;
 use furl_tests::{BAD_SECTOR, Files, Quietly, Rng, change, files_in, input, open_with};
 
 use crate::desk::files_below;
@@ -747,6 +748,7 @@ fn examine(base: &Path, file: &Path, bytes: &[u8], right: &Known, cut: &Option<F
     fs::create_dir_all(&to).unwrap();
     note("extract");
     let r = a.extract_all(&to);
+    let opened = Opened::whole(&outer);
     let there = files_below(&outer);
     check(there == files_below(&to), "something was written outside of the folder");
     let told = r.as_ref().is_ok_and(|r| there + r.skipped.len() >= files);
@@ -761,6 +763,7 @@ fn examine(base: &Path, file: &Path, bytes: &[u8], right: &Known, cut: &Option<F
         check(there.len() == cut.len(), format!("{} files instead of {}", there.len(), cut.len()));
         tally("compared with one that is cut off");
     }
+    drop(opened);
     clear(&outer);
     _ = fs::remove_dir(&outer);
 

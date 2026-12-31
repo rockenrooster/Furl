@@ -17,6 +17,7 @@ use furl_engine::archive::io;
 use furl_engine::archive::program::{MARK, archive_behind};
 use furl_engine::base::hash::hash_bytes;
 use furl_engine::*;
+use furl_tests::system::Opened;
 use furl_tests::{Quietly, Rng, change, input, open_with};
 
 use crate::watch::{
@@ -216,6 +217,7 @@ impl Desk {
             }
             *users.entry(p).or_default() += if e.is_folder() { 1 } else { 100 };
         }
+        let _opened = Opened::whole(&self.out);
         let mut wanted = 0;
         let others_change = entries.iter().any(|e| !stays(&e.path));
         for (e, _) in entries.iter().zip(&on).filter(|(e, on)| **on && !e.is_folder()) {
