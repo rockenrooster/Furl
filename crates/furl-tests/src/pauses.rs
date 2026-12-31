@@ -1,4 +1,4 @@
-//! Somebody who presses the button for a pause again and again.
+//! Somebody who presses the button for a pause again and again, and what has to be over in time.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -11,6 +11,15 @@ impl Drop for LetGo<'_> {
         if std::thread::panicking() {
             self.0.stop();
         }
+    }
+}
+
+/// Something that must not take longer than this. A PC with a lot of other work can need many times as long now and then, so there are three tries. What has a mistake is too slow each time.
+pub fn in_time(limit: Duration, what: &str, once: impl Fn() -> Duration) {
+    let mut took = Vec::new();
+    while took.last().is_none_or(|t| *t >= limit) {
+        assert!(took.len() < 3, "{what}: took {took:?}, and it has to be less than {limit:?}");
+        took.push(once());
     }
 }
 

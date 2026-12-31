@@ -4461,21 +4461,26 @@ fn who_waits_keeps_others_away() {
     use furl_engine::archive::io::{NewFile, Original, There};
     let _alone = alone();
     let s = Scratch::new("waits");
-    for disk in [Disk::Pool, Disk::Poor] {
-        pretend(disk);
-        let path = s.join("a.furl");
+    let path = s.join("a.furl");
+    // It gives up after two seconds, and as soon as these are over nothing of this says anything: then the PC was too slow.
+    let in_two_seconds = |disk: Disk| {
         save(&path, "old");
         let reader = File::open(&path).unwrap();
         let original = Original::hold(&path).unwrap();
         let new = NewFile::new(&path).unwrap();
         new.file().write_at(0, b"new").unwrap();
+        let begin = Instant::now();
         std::thread::scope(|scope| {
             let waits = scope.spawn(move || new.put_in_place(b"", There::IsStill(original)));
             let (mut refused, mut let_in) = (0, 0);
             while refused + let_in < 50 {
                 // whoever asks all the time is in the way as well
                 std::thread::sleep(Duration::from_millis(1));
-                assert!(!waits.is_finished(), "{disk:?}: it did not wait for the one who reads the old one");
+                let is_over = waits.is_finished();
+                if begin.elapsed() > Duration::from_millis(1500) {
+                    return false;
+                }
+                assert!(!is_over, "{disk:?}: it did not wait for the one who reads the old one");
                 match File::open_to_replace(&path) {
                     Ok(_) => let_in += 1,
                     Err(e) => refused += u32::from(e.os_code == IN_USE[0]),
@@ -4483,9 +4488,15 @@ fn who_waits_keeps_others_away() {
             }
             assert!(let_in < 25, "{disk:?}: {let_in} of 50 times somebody else could have begun to change it");
             drop(reader);
-            waits.join().unwrap().unwrap();
-        });
-        assert_eq!(load(&path), b"new");
+            let r = waits.join().unwrap();
+            assert!(r.is_ok() || begin.elapsed() > Duration::from_secs(2), "{disk:?}: {r:?}");
+            assert!(r.is_err() || load(&path) == b"new");
+            r.is_ok()
+        })
+    };
+    for disk in [Disk::Pool, Disk::Poor] {
+        pretend(disk);
+        assert!((0..3).any(|_| in_two_seconds(disk)), "{disk:?}: three times too slow");
         pretend(Disk::AsItIs);
     }
 }

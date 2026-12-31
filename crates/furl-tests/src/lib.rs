@@ -29,7 +29,7 @@ pub use guarded::Guarded;
 pub use handmade::in_old_letters;
 pub use leftover::all_that_is_left;
 pub use packers::{Drawing, Packer, Wrap};
-pub use pauses::{LetGo, with_pauses};
+pub use pauses::{LetGo, in_time, with_pauses};
 pub use photos::{Camera, photo, with_previews};
 pub use pretended::{Mistake, Pretended};
 pub use relatives::{a_folder, with_relatives};

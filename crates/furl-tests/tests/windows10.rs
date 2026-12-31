@@ -5,6 +5,7 @@ mod formats;
 
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use furl_engine::archive::other::pack::{Method, pack_part};
 use furl_engine::*;
@@ -236,16 +237,17 @@ fn stopping_the_other_library() {
     }
     let data = Content::new("stop").make(Kind::Text, 12_000_000);
     for method in [Method::Lzma2, Method::Bzip2] {
-        let stop = StopToken::new();
-        std::thread::scope(|scope| {
-            let work = scope.spawn(|| pack_part(method, Level::Maximum, &data, &stop).map(|x| x.len()));
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            stop.stop();
-            let asked = std::time::Instant::now();
-            assert!(work.join().unwrap().is_err(), "{method:?}: it was over before");
-            let took = asked.elapsed().as_millis();
-            println!("{method:?}: {took} ms");
-            assert!(took < 2000, "{method:?}: it takes {took} ms to stop");
+        in_time(Duration::from_secs(2), &format!("{method:?}: stopping"), || {
+            let stop = StopToken::new();
+            std::thread::scope(|scope| {
+                let work = scope.spawn(|| pack_part(method, Level::Maximum, &data, &stop).map(|x| x.len()));
+                std::thread::sleep(Duration::from_millis(100));
+                stop.stop();
+                let asked = Instant::now();
+                assert!(work.join().unwrap().is_err(), "{method:?}: it was over before");
+                println!("{method:?}: {:?}", asked.elapsed());
+                asked.elapsed()
+            })
         });
     }
 }

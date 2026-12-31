@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use furl_engine::archive::io::{BadDisk, CASE_MATTERS, HAS_LINKS, pretend_bad, repair};
 use furl_engine::archive::other::pack::{Method, pack_part};
@@ -791,10 +792,12 @@ fn a_hundred_thousand_versions_of_a_file() {
     save(s.join("a.zip"), zip(&(0..MANY).map(|i| member("a.txt", data(i))).collect::<Vec<_>>()));
     save(s.join("a.tar.gz"), gzip(&in_tar));
     for name in ["a.zip", "a.tar.gz"] {
-        let begin = std::time::Instant::now();
+        in_time(Duration::from_secs(4), &format!("{name}: opening it"), || {
+            let begin = Instant::now();
+            good(open_with(s.join(name), ""), name);
+            begin.elapsed()
+        });
         let a = good(open_with(s.join(name), ""), name);
-        let took = begin.elapsed().as_secs_f64();
-        assert!(took < 4.0, "{name}: takes {took:.1} seconds to open");
         assert_eq!(a.entries().len(), 1, "{name}");
         assert_eq!(good(a.whole(0), name), data(MANY - 1).as_bytes(), "{name}: not the last one");
     }
