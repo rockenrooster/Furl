@@ -55,7 +55,9 @@ pub struct Past {
     pub made: u64,
     /// When the newest backup began for the first time, whatever has become of it.
     pub began: Option<u64>,
-    /// How many times that one has failed since then, and when it did so last.
+    /// How many times that one has failed since then.
+    pub tries: u32,
+    /// How many have failed since the last one that went well, whichever they were, and when the last of them did.
     pub failed: u32,
     pub failed_at: u64,
     /// When the newest one began that is complete.
@@ -67,23 +69,24 @@ impl Past {
         often.is_due_since(began, now, calendar) || self.is_time_to_try_again(now)
     }
     fn is_time_to_try_again(&self, now: u64) -> bool {
-        let wait = self.failed.checked_sub(1).and_then(|i| TRY_AGAIN.get(i as usize));
+        let wait = self.tries.checked_sub(1).and_then(|i| TRY_AGAIN.get(i as usize));
         wait.is_some_and(|wait| now >= self.failed_at.saturating_add(*wait) || self.failed_at > now.saturating_add(DAY))
     }
-    /// A backup begins, for the first time or once more.
-    pub fn begin(&mut self, often: &Often, now: u64, calendar: Calendar) {
+    /// A backup begins. `asked`: because somebody wants one now. That is always a new one, and never another try of one that failed.
+    pub fn begin(&mut self, often: &Often, asked: bool, now: u64, calendar: Calendar) {
         let is_another_try =
-            self.failed != 0 && self.began.is_some_and(|began| !often.is_due_since(began, now, calendar));
+            !asked && self.tries != 0 && self.began.is_some_and(|began| !often.is_due_since(began, now, calendar));
         if !is_another_try {
-            (self.began, self.failed) = (Some(now), 0);
+            (self.began, self.tries) = (Some(now), 0);
         }
     }
     pub fn succeed(&mut self) {
-        (self.good, self.failed) = (self.began, 0);
+        (self.good, self.tries, self.failed) = (self.began, 0, 0);
     }
     /// It broke off, or could not even begin. So does one that was still going on when the PC went off.
     pub fn fail(&mut self, now: u64) {
-        (self.failed, self.failed_at) = (self.failed.saturating_add(1), now);
+        (self.tries, self.failed) = (self.tries.saturating_add(1), self.failed.saturating_add(1));
+        self.failed_at = now;
     }
     /// What people should hear, if no backup is going on. The same as long as nothing changes, so whoever tells them remembers what he has said.
     pub fn trouble(&self, often: &Often, now: u64, calendar: Calendar) -> Option<Trouble> {
@@ -103,7 +106,7 @@ impl Past {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Trouble {
-    /// The newest one failed, and trying again did not help.
+    /// Several in a row have failed.
     Failed,
     /// There has been none for days. `since`: the last good one, if there ever was one.
     Missing { since: Option<u64> },
@@ -142,7 +145,7 @@ mod tests {
         let mut all = Vec::new();
         for now in (from..to).step_by(MINUTE as usize) {
             if past.is_due(often, now, calendar) {
-                past.begin(often, now, calendar);
+                past.begin(often, false, now, calendar);
                 past.succeed();
                 all.push(now);
             }
@@ -221,7 +224,7 @@ mod tests {
             assert!(!after(now + 5 * MINUTE).is_due(&often, now, &plain));
         }
         // one that failed in the future is not waited for either
-        let past = Past { failed: 1, failed_at: at(2031, 1, 1, 0, 0), ..after(at(2027, 1, 4, 21, 0)) };
+        let past = Past { tries: 1, failed: 1, failed_at: at(2031, 1, 1, 0, 0), ..after(at(2027, 1, 4, 21, 0)) };
         assert!(past.is_due(&daily(21, 0), at(2027, 1, 4, 22, 0), &plain));
         // nobody knows what day it is
         let past = after(at(2027, 1, 4, 21, 0));
@@ -237,18 +240,19 @@ mod tests {
         for now in (start..start + DAY + 2 * HOUR).step_by(MINUTE as usize) {
             if past.is_due(&often, now, &plain) {
                 assert_eq!(past.trouble(&often, now, &plain), None);
-                past.begin(&often, now, &plain);
+                past.begin(&often, false, now, &plain);
                 past.fail(now);
                 tries.push((now - start) / MINUTE);
             }
-            let want = (past.failed == 3).then_some(Trouble::Failed);
+            // from the third one on, also while the next day begins with its own tries
+            let want = (past.failed >= 3).then_some(Trouble::Failed);
             assert_eq!(past.trouble(&often, now, &plain), want, "{}", (now - start) / MINUTE);
         }
         assert_eq!(tries, [0, 10, 70, 1440, 1450, 1510]);
         assert_eq!((past.good, past.began), (Some(start - DAY), Some(start + DAY)));
         // the third one goes well
-        past.failed = 2;
-        past.begin(&often, start + DAY + 3 * HOUR, &plain);
+        past.tries = 2;
+        past.begin(&often, false, start + DAY + 3 * HOUR, &plain);
         past.succeed();
         assert_eq!((past.good, past.failed), (Some(start + DAY), 0));
         assert_eq!(past.trouble(&often, start + DAY + 3 * HOUR, &plain), None);
@@ -259,10 +263,52 @@ mod tests {
         let (often, noon) = (daily(21, 0), at(2027, 1, 4, 12, 0));
         let mut past = after(noon - 15 * HOUR);
         assert!(!past.is_due(&often, noon, &plain));
-        past.begin(&often, noon, &plain);
+        past.begin(&often, true, noon, &plain);
         past.succeed();
         assert_eq!((past.began, past.good), (Some(noon), Some(noon)));
         assert_eq!(run(&often, &mut past, noon, noon + DAY, &plain), [noon + 9 * HOUR]);
+    }
+    /// The next one is due before the last one has had all its tries. People hear of it after the third failure in a row all the same.
+    #[test]
+    fn one_that_fails_every_hour() {
+        let start = at(2027, 1, 4, 21, 0);
+        for (often, lasts, want) in [(Often::Hours(1), 0, 60), (Often::Hours(1), 55, 175), (Often::Hours(2), 0, 70)] {
+            let (mut past, mut ends, mut heard) = (after(start - 2 * HOUR), None, None);
+            for minute in 0..300 {
+                let now = start + minute * MINUTE;
+                if ends.is_none() && past.is_due(&often, now, &plain) {
+                    past.begin(&often, false, now, &plain);
+                    ends = Some(minute + lasts);
+                }
+                if ends.is_some_and(|x| x <= minute) {
+                    past.fail(now);
+                    ends = None;
+                }
+                if ends.is_none() && past.trouble(&often, now, &plain).is_some() {
+                    heard = heard.or(Some(minute));
+                }
+            }
+            assert_eq!(heard, Some(want), "{often:?}, {lasts} minutes each");
+            past.begin(&often, false, start + DAY, &plain);
+            past.succeed();
+            assert_eq!((past.failed, past.trouble(&often, start + DAY, &plain)), (0, None));
+        }
+    }
+    /// Whoever wants one now gets a new one, whether the last one still has tries left or none.
+    #[test]
+    fn one_in_between_after_failures() {
+        let (often, midnight) = (Often::Hours(24), at(2027, 1, 4, 0, 0));
+        for failures in 1..=4 {
+            let mut past = after(midnight - DAY);
+            past.begin(&often, false, midnight, &plain);
+            (0..failures).for_each(|i| past.fail(midnight + i * HOUR));
+            let noon = midnight + 12 * HOUR;
+            past.begin(&often, true, noon, &plain);
+            assert_eq!((past.began, past.tries), (Some(noon), 0));
+            past.succeed();
+            assert_eq!(past.good, Some(noon));
+            assert_eq!([noon + DAY - MINUTE, noon + DAY].map(|now| past.is_due(&often, now, &plain)), [false, true]);
+        }
     }
     /// Three days after the first one that has not come. Whoever wants one a week has not missed one after three days.
     #[test]
@@ -273,7 +319,7 @@ mod tests {
             // each one begins and fails, so there is always one that is not due
             let hears = |good: Option<u64>, hours: u64| {
                 let now = monday + hours * HOUR;
-                let past = Past { made: monday, good, began: Some(now), failed: 1, failed_at: now };
+                let past = Past { made: monday, good, began: Some(now), tries: 1, failed: 1, failed_at: now };
                 past.trouble(&often, now, &plain)
             };
             for good in [Some(monday), None] {

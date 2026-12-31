@@ -34,18 +34,19 @@ impl Keeper {
         if self.running.is_some() {
             return None;
         }
-        let id = match self.asked.is_empty() {
+        let asked = !self.asked.is_empty();
+        let id = match asked {
             // whoever asks for one does not want to wait
-            false => self.asked.remove(0),
-            true if now.on_for < AFTER_START || now.on_battery => return None,
-            true => {
+            true => self.asked.remove(0),
+            false if now.on_for < AFTER_START || now.on_battery => return None,
+            false => {
                 let is_due = |x: &&Profile| !x.paused && self.pasts[&x.id].is_due(&x.often, now.time, calendar);
                 // the one that has waited longest, so that one that fails again and again is in nobody's way
                 profiles.iter().filter(is_due).min_by_key(|x| self.pasts[&x.id].began)?.id
             }
         };
         let often = &profiles.iter().find(|x| x.id == id)?.often;
-        self.pasts.get_mut(&id)?.begin(often, now.time, calendar);
+        self.pasts.get_mut(&id)?.begin(often, asked, now.time, calendar);
         self.running = Some(id);
         Some(id)
     }
@@ -103,7 +104,7 @@ impl Keeper {
                 Trouble::Missing { since } => json!({ "since": since }),
             });
             json!({
-                "id": id, "made": x.made, "began": x.began, "failed": x.failed, "failedAt": x.failed_at, "good": x.good, "told": told,
+                "id": id, "made": x.made, "began": x.began, "tries": x.tries, "failed": x.failed, "failedAt": x.failed_at, "good": x.good, "told": told,
                 "running": self.running == Some(*id),
             })
         };
@@ -123,6 +124,7 @@ impl Keeper {
             let past = Past {
                 made: number("made")?,
                 began: maybe(x.get("began")?)?,
+                tries: number("tries")?.try_into().ok()?,
                 failed: number("failed")?.try_into().ok()?,
                 failed_at: number("failedAt")?,
                 good: maybe(x.get("good")?)?,
@@ -153,7 +155,7 @@ mod tests {
 
     /// Two that run every day, and nobody knows what day it is. So one is due a day after it began.
     fn two() -> Vec<Profile> {
-        let one = |id| Profile::new(id, "x", What::Files(vec![]), Target::Folder("".into()));
+        let one = |id| Profile::new(id, id.into(), "x", What::Files(vec![]), Target::Folder("".into()));
         [1, 2].map(|id| Profile { often: Often::Hours(24), ..one(id) }).to_vec()
     }
     const START: u64 = 1000 * DAY;
@@ -257,7 +259,7 @@ mod tests {
         let text = k.write();
         assert!((0..text.trim_end().len()).all(|n| Keeper::read(&text[..n], START).is_none()));
         let good: Value = serde_json::from_str(&text).unwrap();
-        for name in ["id", "made", "began", "failed", "failedAt", "good", "told", "running"] {
+        for name in ["id", "made", "began", "tries", "failed", "failedAt", "good", "told", "running"] {
             for other in [None, Some(json!(-1)), Some(json!([]))] {
                 let mut v = good.clone();
                 let one = v["backups"][0].as_object_mut().unwrap();

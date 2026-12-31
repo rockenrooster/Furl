@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use furl_engine::archive::keep::Keep;
 use furl_engine::{
     CreateOptions, Errc, Error, ImageInfo, Input, Level, LinkOutside, LinksOutside, ProgressFn, Result, Skipped, Stats,
-    StopToken, disk_of, forget, image, open, snapshot,
+    StopToken, Version, disk_of, forget, image, open, snapshot,
 };
 
 use crate::profile::{Profile, What};
@@ -40,17 +40,27 @@ pub enum KeptAll {
 
 /// Where the backups of a PC lie in the folder that somebody has chosen. Two PCs can have backups of the same name there.
 pub fn archive_in(folder: &Path, pc: &str, profile: &Profile) -> PathBuf {
-    folder.join(pc).join(format!("{}.furl", profile.name))
+    folder.join(pc).join(format!("{}.furl", profile.file))
+}
+/// What every version says about whose it is.
+fn mark(profile: &Profile) -> String {
+    format!("Furl Backup {:032x}", profile.owner)
 }
 /// Nobody makes a new archive in place of one that has gone: that would look as if all was well, without any of the old versions. And if a drive is missing, its folder may still be there and
 /// belong to another one.
-fn prepare(archive: &Path, had_one: bool) -> Result {
+fn prepare(archive: &Path, profile: &Profile, had_one: bool, stop: &StopToken) -> Result {
     let failed = |e: std::io::Error, path: &Path| {
         let code = if e.kind() == ErrorKind::NotFound { Errc::NotFound } else { Errc::Io };
         Error { code, os_code: e.raw_os_error().unwrap_or(0) as u32, path: path.into(), ..Default::default() }
     };
     match fs::metadata(archive) {
-        Ok(_) => Ok(()),
+        // Also if there has been no good one so far: the PC may have gone off just after the first one. And somebody may have added a version by hand.
+        Ok(_) if open(archive, "", stop)?.info().versions.iter().any(|v| v.comment == mark(profile)) => Ok(()),
+        Ok(_) => {
+            let detail =
+                "This archive belongs to another backup, so nothing was changed. Choose another name or folder.";
+            Err(Error::new(Errc::InvalidArgument, detail, archive))
+        }
         Err(e) if e.kind() != ErrorKind::NotFound => Err(failed(e, archive)),
         Err(_) if had_one => {
             let detail = "The backup isn't there any more. If it's on another drive, connect that drive.";
@@ -68,10 +78,11 @@ pub fn back_up(
     profile: &Profile, archive: &Path, had_one: bool, shadow_copy: bool, progress: Option<ProgressFn<'_>>,
     stop: &StopToken,
 ) -> Result<Done> {
-    prepare(archive, had_one)?;
+    prepare(archive, profile, had_one, stop)?;
     let options = CreateOptions {
         // at the next one it takes ten times as long to get a single file out of an image
         level: Level::Balanced,
+        comment: mark(profile),
         exclude: profile.exclude.clone(),
         shadow_copy,
         // The service can read everything. Whoever can write to one of the folders could otherwise get a copy of files that he must not see.
@@ -100,7 +111,7 @@ pub fn back_up(
     let mut done = tell(stats, &images);
     // on a server that is up to the server
     if let Some(keep) = profile.keep {
-        match clean_up(archive, &keep, &done, progress, stop) {
+        match clean_up(archive, profile, &keep, &done, progress, stop) {
             Ok(n) => done.forgotten = n,
             Err(why) => done.kept_all = Some(why),
         }
@@ -126,7 +137,7 @@ fn tell(stats: Stats, images: &[ImageInfo]) -> Done {
 }
 /// How many versions went. The backup itself is good, whatever happens here.
 fn clean_up(
-    archive: &Path, keep: &Keep, done: &Done, progress: Option<ProgressFn<'_>>, stop: &StopToken,
+    archive: &Path, profile: &Profile, keep: &Keep, done: &Done, progress: Option<ProgressFn<'_>>, stop: &StopToken,
 ) -> core::result::Result<usize, KeptAll> {
     if let Some(KeptAll::Unread(path)) = &done.kept_all {
         return Err(KeptAll::Unread(path.clone()));
@@ -137,7 +148,9 @@ fn clean_up(
         if !info.flaw.is_empty() {
             return Err(KeptAll::Flaw(info.flaw.clone()));
         }
-        keep.gone(&info.versions)
+        // whatever else is in there is none of our business
+        let ours: Vec<Version> = info.versions.iter().filter(|v| v.comment == mark(profile)).cloned().collect();
+        keep.gone(&ours)
     }; // it has to be closed for what follows
     if !gone.is_empty() {
         forget(archive, &gone, &CreateOptions::default(), progress, stop).map_err(KeptAll::Failed)?;
@@ -167,7 +180,7 @@ mod tests {
         fn profile(&self, keep: u32) -> Profile {
             let what = What::Files(vec![self.0.join("Work")]);
             let keep = Some(Keep { last: keep, ..Default::default() });
-            Profile { keep, ..Profile::new(1, "Work", what, Target::Folder(self.0.join("to"))) }
+            Profile { keep, ..Profile::new(1, 77, "Work", what, Target::Folder(self.0.join("to"))) }
         }
         fn archive(&self) -> PathBuf {
             archive_in(&self.0.join("to"), "PC", &self.profile(1))
@@ -222,6 +235,33 @@ mod tests {
         let e = room.run(&room.profile(2), true).unwrap_err();
         assert!(e.code == Errc::NotFound && e.detail.contains("isn't there any more"), "{e}");
         assert!(!room.0.join("to").exists(), "nothing is made there");
+    }
+    /// Whatever two backups are called: none adds to the archive of the other one, or deletes a version of it.
+    #[test]
+    fn an_archive_of_another_backup() {
+        let room = Room::new("another");
+        room.write("a.txt", "ours");
+        let ours = Profile { keep: None, ..room.profile(1) };
+        room.run(&ours, false).unwrap();
+        let before = fs::read(room.archive()).unwrap();
+        fs::create_dir(room.0.join("Else")).unwrap();
+        fs::write(room.0.join("Else/b.txt"), "theirs").unwrap();
+        let theirs = Profile { owner: 78, what: What::Files(vec![room.0.join("Else")]), ..room.profile(1) };
+        for had_one in [false, true] {
+            let e = room.run(&theirs, had_one).unwrap_err();
+            assert!(e.code == Errc::InvalidArgument && e.detail.contains("belongs to another backup"), "{e}");
+        }
+        assert!(fs::read(room.archive()).unwrap() == before, "nothing has changed");
+        // the PC went off right after the first one, so nobody knows that it went well
+        assert_eq!(room.run(&ours, false).unwrap().version, 2);
+        // with another name it is still the same backup
+        let renamed = Profile { name: "Something else".into(), ..ours.clone() };
+        assert_eq!(archive_in(&room.0.join("to"), "PC", &renamed), room.archive());
+        // versions that somebody has added by hand stay, whatever the rule says
+        let by_hand = CreateOptions { comment: "by hand".into(), ..Default::default() };
+        snapshot(&room.archive(), &[room.0.join("Work").into()], &by_hand, None, &StopToken::new()).unwrap();
+        let done = room.run(&Profile { keep: room.profile(1).keep, ..ours }, true).unwrap();
+        assert_eq!((done.version, done.forgotten, room.versions()), (4, 2, vec![3, 4]));
     }
     /// As long as a file cannot be read no version goes, as an old one may be the last that has it.
     #[test]
