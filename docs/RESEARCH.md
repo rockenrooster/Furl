@@ -1356,6 +1356,8 @@ program, in turns, it is 1,516 and 670 s, and the suite takes 85 s. A quarter of
   blocks and those that build on them, does not help at `-3`: they are so frequent that nearly all others build on them.
 - **Threads that only start when there is something for them to do** (29 December): each one that takes a task starts another if more are waiting. With 32 processors, 30 files with 1.4 MB are packed in 37 instead of 41 ms and tested in 11.5 instead of 14; a single small file
   gains nothing, as that is the start of the program. The tests, which make thousands of small archives, were to get a fifth quicker by that and did not (263 s against 241 and 281 for `archives`). Left out.
+- **A table that is sorted in vain** (30 December). `covertype`, 75 MB of numbers as text, takes 3.7 s to pack at Maximum with 24 threads, and 0.4 at Balanced for an archive that is 8% larger. The text is sorted in five blocks of 15 to 17 MB. The quick sort gives up on each of them after half a second, because too many rows agree for too long, and tries once more with one thread, which can
+  only end the same way. Then a slower sort that does not mind repeats takes 1.5 to 2.5 s for each block, with one thread, so most of the processors have nothing to do. To leave out the second try only saves half a second. Not tried yet: to cut such a text into smaller blocks as soon as the quick sort has given up, so that there is work for all of them.
 
 ### What the system takes (27 December)
 
