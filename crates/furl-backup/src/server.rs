@@ -1,0 +1,296 @@
+//! The PC that keeps the backups of others: whom it knows, who is connected at the moment, and what its owner should hear of.
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use furl_engine::archive::io::{File, IN_USE, error_of, key_of_path, numbered};
+use furl_engine::base::Res;
+use furl_engine::base::pool::{attempt, lock};
+use furl_engine::{Errc, Error, Result};
+
+use crate::pairing::Invitation;
+use crate::serve::archives_in;
+use crate::{Fingerprint, from_text, newest, to_text};
+
+/// So many connections of somebody whom nobody knows can there be at a time, and so many of each PC that the server knows. Otherwise a single one could take all there are, and no other PC could save anything.
+const MOST_STRANGERS: usize = 32;
+const MOST_OF_ONE: usize = 8;
+/// So many news wait for somebody who asks for them. A PC that somebody has taken over could make any number.
+const MOST_NEWS: usize = 100;
+/// After a connection was ended from here. The server may have to write a lot to the disk before it notices.
+const LAST_WORDS: Duration = Duration::from_secs(10 * 60);
+
+/// In the folder of a PC: the fingerprint of its certificate. Without this file the server doesn't know the PC any more, and the backups stay.
+pub const FINGERPRINT: &str = "fingerprint.txt";
+
+/// A PC that the server knows.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Pc {
+    pub fingerprint: Fingerprint,
+    /// Its backups are in there. The folder is called like the PC, with a number if there was one of this name already.
+    pub folder: PathBuf,
+}
+/// What the owner of the server should hear of.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum News {
+    /// Somebody has typed a wrong code. `left`: so many tries are left, and with none the code doesn't work any more. Then somebody on the network may be guessing.
+    WrongCode { left: u32 },
+    /// A PC has sent a new version that is against the rules, and the server didn't take it. Furl never does that, so somebody may have taken over this PC.
+    Refused { archive: PathBuf, why: String },
+    /// A PC wanted to add to an archive whose newest version can't be read. The server adds nothing, because that would lie over the newest version, see `Server::stuck`.
+    Stuck { archive: PathBuf },
+}
+
+/// Somebody who is connected.
+struct Guest {
+    number: u64,
+    /// None as long as nobody knows.
+    who: Option<Fingerprint>,
+    /// The archive that he has open.
+    archive: Option<OsString>,
+    hang_up: Box<dyn Fn() + Send + Sync>,
+}
+#[derive(Default)]
+struct Guests {
+    all: Vec<Guest>,
+    count: u64,
+    /// Archives that nobody can open at the moment, see `Server::alone_with`.
+    closed: Vec<OsString>,
+}
+
+/// This PC, which keeps the backups of others. Each of them has a folder of its own in here.
+pub struct Server {
+    pub(crate) folder: PathBuf,
+    pub(crate) invitation: Mutex<Option<Invitation>>,
+    guests: Mutex<Guests>,
+    somebody_has_left: Condvar,
+    news: Mutex<Vec<News>>,
+}
+impl Server {
+    pub fn new(folder: &Path) -> Arc<Self> {
+        Arc::new(Self {
+            folder: folder.to_path_buf(),
+            invitation: Mutex::default(),
+            guests: Mutex::default(),
+            somebody_has_left: Condvar::new(),
+            news: Mutex::default(),
+        })
+    }
+    /// All PCs that the server knows.
+    pub fn pcs(&self) -> Result<Vec<Pc>> {
+        Ok(self.look()?.0)
+    }
+    /// An error if that can't be said at the moment. Whoever isn't known has to be connected anew, and nobody should be asked to do that for nothing.
+    pub fn who_is(&self, fingerprint: &Fingerprint) -> Result<Option<Pc>> {
+        let (pcs, unread) = self.look()?;
+        let pc = pcs.into_iter().find(|pc| pc.fingerprint == *fingerprint);
+        if pc.is_none() { unread.map_or(Ok(None), Err) } else { Ok(pc) }
+    }
+    /// The same, and what is wrong if there is a PC whose fingerprint can't be read.
+    fn look(&self) -> Result<(Vec<Pc>, Option<Error>)> {
+        let failed = |e: std::io::Error, path: &Path| error_of(e.raw_os_error().unwrap_or(0) as u32, path);
+        let (mut all, mut unread) = (Vec::new(), None);
+        for entry in fs::read_dir(&self.folder).map_err(|e| failed(e, &self.folder))? {
+            let folder = entry.map_err(|e| failed(e, &self.folder))?.path();
+            let path = folder.join(FINGERPRINT);
+            match fs::read(&path) {
+                Ok(text) => {
+                    let fingerprint = from_text(&String::from_utf8_lossy(&text));
+                    all.extend(fingerprint.map(|fingerprint| Pc { fingerprint, folder }));
+                }
+                Err(e) if path.exists() => unread = Some(failed(e, &path)),
+                Err(_) => {} // a folder of something else
+            }
+        }
+        all.sort_by(|a, b| a.folder.cmp(&b.folder));
+        Ok((all, unread))
+    }
+    /// Knows this PC from now on.
+    pub(crate) fn add(&self, pc: &Fingerprint, name: &str) -> Res {
+        if self.who_is(pc)?.is_some() {
+            return Ok(()); // it has forgotten the server, or never heard its answer
+        }
+        for number in 1.. {
+            let name = if number == 1 { name.to_string() } else { numbered(name, number) };
+            let folder = self.folder.join(name);
+            let failed = |e: std::io::Error| error_of(e.raw_os_error().unwrap_or(0) as u32, &folder);
+            match fs::create_dir(&folder) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                done => {
+                    done.map_err(failed)?;
+                    fs::write(folder.join(FINGERPRINT), to_text(pc)).map_err(failed)?;
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What has happened since somebody last asked.
+    pub fn news(&self) -> Vec<News> {
+        std::mem::take(&mut *lock(&self.news))
+    }
+    pub(crate) fn tell(&self, news: News) {
+        let mut all = lock(&self.news);
+        if all.len() < MOST_NEWS {
+            all.push(news);
+        }
+    }
+    /// All archives that nothing can be added to, and why. Mostly the newest version can't be read, and the server never writes over that. Somebody has to look after these, or there are no more backups. This looks at every archive.
+    pub fn stuck(&self) -> Result<Vec<(PathBuf, Error)>> {
+        let look = |path: &Path| {
+            attempt(|| {
+                let file = Arc::new(File::open(path)?);
+                newest(&file, file.size()?).map(|_| ())
+            })
+        };
+        let mut all = Vec::new();
+        for pc in self.pcs()? {
+            for (path, _) in archives_in(&pc.folder).map_err(|e| e.into_error(&pc.folder))? {
+                all.extend(look(&path).err().map(|why| (path.clone(), why.into_error(&path))));
+            }
+        }
+        Ok(all)
+    }
+
+    /// Somebody is at the door. None if there are too many whom nobody knows. `hang_up`: ends the connection, so that whoever waits for something from there hears that nothing will come.
+    pub fn enter(self: &Arc<Self>, hang_up: impl Fn() + Send + Sync + 'static) -> Option<Visit> {
+        let mut guests = lock(&self.guests);
+        if guests.all.iter().filter(|x| x.who.is_none()).count() >= MOST_STRANGERS {
+            return None;
+        }
+        guests.count += 1;
+        let number = guests.count;
+        guests.all.push(Guest { number, who: None, archive: None, hang_up: Box::new(hang_up) });
+        Some(Visit { server: self.clone(), number })
+    }
+    /// For whoever takes versions out of an archive: when this comes back nobody has it open, and nobody can open it as long as the result is there. Whoever has it open by now can finish what he does within this time. Then his
+    /// connection ends. What he was adding does not count, and he can begin again later.
+    pub fn alone_with(&self, archive: &Path, patience: Duration) -> Result<Alone<'_>> {
+        let key = key_of(archive);
+        let in_use = || Error { os_code: IN_USE[0], ..Error::new(Errc::AccessDenied, "", archive) };
+        {
+            let mut guests = lock(&self.guests);
+            if guests.closed.contains(&key) {
+                return Err(in_use());
+            }
+            guests.closed.push(key.clone());
+        }
+        let alone = Alone { server: self, key };
+        let until = Instant::now() + patience;
+        let mut guests = lock(&self.guests);
+        loop {
+            let has_it_open = |x: &&Guest| x.archive.as_ref() == Some(&alone.key);
+            if !guests.all.iter().any(|x| has_it_open(&x)) {
+                break;
+            }
+            let mut left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                if until.elapsed() > LAST_WORDS {
+                    return Err(in_use());
+                }
+                guests.all.iter().filter(has_it_open).for_each(|x| (x.hang_up)());
+                left = Duration::from_secs(1); // and once more, as it may have come at the wrong moment
+            }
+            guests = self.somebody_has_left.wait_timeout(guests, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        drop(guests);
+        Ok(alone)
+    }
+}
+/// The same for all ways to write the path of an archive, but not if one of them leads through a link.
+fn key_of(archive: &Path) -> OsString {
+    key_of_path(&std::path::absolute(archive).unwrap_or_else(|_| archive.into()))
+}
+/// An archive that nobody else can open as long as this is there.
+pub struct Alone<'a> {
+    server: &'a Server,
+    key: OsString,
+}
+impl Drop for Alone<'_> {
+    fn drop(&mut self) {
+        lock(&self.server.guests).closed.retain(|x| *x != self.key);
+    }
+}
+
+/// A connection, for as long as it lasts.
+pub struct Visit {
+    server: Arc<Server>,
+    number: u64,
+}
+impl Visit {
+    pub fn server(&self) -> &Server {
+        &self.server
+    }
+    fn change<R>(&self, act: impl FnOnce(&mut Guests, usize) -> R) -> R {
+        let mut guests = lock(&self.server.guests);
+        let at = guests.all.iter().position(|x| x.number == self.number).expect("he is here");
+        act(&mut guests, at)
+    }
+    /// Now the server knows who that is. False if this PC has too many connections already.
+    pub fn is_from(&self, pc: &Fingerprint) -> bool {
+        self.change(|guests, at| {
+            let is_welcome = guests.all.iter().filter(|x| x.who.as_ref() == Some(pc)).count() < MOST_OF_ONE;
+            if is_welcome {
+                guests.all[at].who = Some(*pc);
+            }
+            is_welcome
+        })
+    }
+    /// Before he opens an archive.
+    pub(crate) fn goes_to(&self, archive: &Path) -> Res {
+        let key = key_of(archive);
+        self.change(|guests, at| {
+            if guests.closed.contains(&key) {
+                return Err(Error { os_code: IN_USE[0], ..Error::new(Errc::AccessDenied, "", archive) }.into());
+            }
+            guests.all[at].archive = Some(key);
+            Ok(())
+        })
+    }
+    /// After he has closed it.
+    pub(crate) fn leaves(&self) {
+        self.change(|guests, at| guests.all[at].archive = None);
+        self.server.somebody_has_left.notify_all();
+    }
+}
+impl Drop for Visit {
+    fn drop(&mut self) {
+        self.change(|guests, at| guests.all.swap_remove(at));
+        self.server.somebody_has_left.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nobody takes the place of anybody else.
+    #[test]
+    fn how_many_can_be_there() {
+        let server = Server::new(Path::new("nowhere"));
+        let enter = || server.enter(|| {});
+        let strangers: Vec<Visit> = (0..MOST_STRANGERS).map(|_| enter().unwrap()).collect();
+        assert!(enter().is_none());
+        // those whom the server knows are no strangers any more, and make room
+        assert!(strangers[..MOST_OF_ONE].iter().all(|x| x.is_from(&[1; 32])));
+        let more: Vec<Visit> = (0..MOST_OF_ONE).map(|_| enter().unwrap()).collect();
+        assert!(enter().is_none());
+        assert!(!more[0].is_from(&[1; 32]), "that is one too many of this PC");
+        assert!(more[1..].iter().all(|x| x.is_from(&[2; 32])), "and another one has just as many");
+        drop(strangers);
+        assert!(more[0].is_from(&[1; 32]) && enter().is_some());
+        drop(more);
+        assert!(lock(&server.guests).all.is_empty());
+    }
+
+    #[test]
+    fn not_too_many_news() {
+        let server = Server::new(Path::new("nowhere"));
+        (0..3 * MOST_NEWS as u32).for_each(|left| server.tell(News::WrongCode { left }));
+        let news = server.news();
+        assert!(news.len() == MOST_NEWS && news[0] == News::WrongCode { left: 0 } && server.news().is_empty());
+    }
+}

@@ -1,0 +1,106 @@
+# How Furl Backup talks to the backup server
+
+This page is for people who want to check how old backups stay safe, or who want to look for holes. The code is in [`crates/furl-backup`](../crates/furl-backup), and it's meant to be short enough to read.
+
+## In short
+
+- **A PC can list its own backups, read them, and add a version.** There's no request to delete, overwrite or rename anything, so nobody can send one.
+- **The server checks every new version before it counts.** If an earlier version is missing or different, the server refuses the new one, and the backup stays as it was.
+- **Both sides know exactly who they're talking to.** You type a code once, and from then on each remembers the other's certificate.
+
+So whoever takes over your PC can read its backups and add junk to them. The versions that are already there stay as they are.
+
+## The connection
+
+TCP and TLS 1.3 or 1.2, as Windows provides it. Each side makes a key for itself (ECDSA, P-256) and a certificate for that key. The key stays in Windows' key store and can't be copied out of it. Nobody else signs these certificates, and the names and dates in them mean nothing. All that counts is the fingerprint, the SHA-256 of the whole certificate.
+
+- If the server's fingerprint isn't the one that the PC remembers, the PC says nothing and ends the connection.
+- If the server doesn't know the PC's fingerprint, the PC can send a code, and nothing else.
+
+### The code
+
+1. The server shows a code of 8 letters and digits, such as `K7QF-2MXR`. It works once, for 10 minutes and 5 tries.
+2. You type it on the PC. Both sides make 32 bytes from it with PBKDF2 (HMAC-SHA-512, 1,000,000 rounds). The salt is the fingerprint of the PC, followed by the fingerprint of the server.
+3. The PC sends the first 16 bytes and its name. If they're right, the server remembers the PC and answers with the other 16. If those are right, the PC remembers the server.
+
+Someone in between has other certificates, so what they hear from one side is worth nothing on the other. They'd have to find the code from it, out of a million million, while the PC waits for an answer. It gives up after 30 seconds. Every wrong code is reported to whoever looks after the server.
+
+## Messages
+
+All numbers are little endian. First, each side sends 16 bytes, the PC before the server:
+
+| At | Size | |
+|---:|---:|---|
+| 0 | 6 | `FURLBK` |
+| 6 | 2 | the version of this protocol, 1 |
+| 8 | 2 | the oldest version that this side also speaks, 1 |
+| 10 | 2 | the latest version of the [`.furl` format](FORMAT.md) that it knows |
+| 12 | 4 | the version of Furl |
+
+These 16 bytes stay the same in every version of the protocol. If the two can't work together, both know which of them needs an update.
+
+After that, the PC asks and the server answers, one thing at a time. Every message starts with a byte for its kind and 4 bytes for the size of what follows. Whoever sends a kind that doesn't exist, or more than its limit, is disconnected before the server sets aside any memory for it.
+
+| Kind | Request | What follows | Answer |
+|---:|---|---|---|
+| 1 | connect with the code | the 16 bytes, then the name of the PC, up to 200 bytes | the other 16 bytes |
+| 2 | list | nothing | for every backup: its size (8 bytes), the length of its name (1 byte), its name |
+| 3 | open to read | the name of a backup, up to 200 bytes | its size |
+| 4 | open to add a version | the name of a backup | the end: where the next data goes |
+| 5 | start a new backup | a name that isn't used yet | the end |
+| 6 | read | a position (8 bytes) and a size (4 bytes), up to 1 MB | the data |
+| 7 | add | the end so far (8 bytes) and up to 1 MB of data | nothing |
+| 8 | let it count | a page of 4096 bytes, as [the format](FORMAT.md#versioned-archives) describes it | the new end |
+
+An answer has kind 0 if all went well. Any other kind is a no, followed by a sentence for people: 1 against the rules, 2 not there, 3 already there, 4 in use, 5 disk full, 6 bad sector, 7 damaged.
+
+Data goes to the end of the archive on the server's disk, right behind what's there, but it doesn't count yet. If the connection breaks, the server cuts it off again.
+
+## When a new version counts
+
+An archive with versions only ever grows. New data goes behind the old, and then a new page takes the place of the older one of two. That page says where everything is. So the server only has to make sure that the new page still leads to everything the old one led to. It opens the archive the way the new page describes it and accepts the page only if
+
+- it's a page exactly as Furl writes it, and the next one in the count;
+- it ends where the data ends that this connection has sent;
+- there's exactly one more version, with the next number, and **every earlier version is the same in every detail**;
+- **every group of contents that was there is the same in every detail**, including where it lies;
+- everything new lies in the data that this connection has sent, and nothing overlaps;
+- the server can read the new lists, they don't build on more than 31 others, and there's enough memory for them.
+
+Then the server writes the data to the disk, notes the new page in a file beside the archive, and replaces the older page. Each step has to be on the disk before the next one starts.
+
+**If the power fails in between,** the server puts things in order the next time a PC wants to add something. Data that doesn't count yet is cut off. If the page is only half written, the server takes it from the file beside the archive and checks it once more, as if the PC had just sent it.
+
+**If the newest version is damaged in any other way,** the server doesn't accept anything new for this backup and tells whoever looks after the server. New data would lie over the damaged version, and perhaps there's still a way to rescue it.
+
+## On the server's disk
+
+Every PC has a folder of its own, and no request leads out of it.
+
+| File | |
+|---|---|
+| `fingerprint.txt` | the fingerprint of the PC. Without this file, the server doesn't know the PC any more; its backups stay |
+| `NAME.furl` | an ordinary `.furl` archive with versions, which you can open on the server |
+| `NAME.pages` | every page that ever counted. Each has 8 bytes in front: the date and time by the server's own clock, as Windows counts it (steps of 100 ns since 1601) |
+
+## Limits
+
+| | |
+|---|---|
+| Connections from PCs that the server doesn't know | 32 at a time, 30 seconds each |
+| Connections of one PC | 8 at a time |
+| PCs that add to the same backup | 1 at a time |
+| Backups of one PC | 1,000 |
+| A connection that's dead, for example because the cable is out | noticed within half a minute |
+
+## What this can't prevent
+
+- **Someone who has taken over a PC can read that PC's backups.** The PC needs to, or it couldn't restore anything. It never sees those of other PCs.
+- **They can spoil the backups that come later**, for example by saying that a file hasn't changed when it has. So once the PC is clean again, start a new backup.
+- **They can fill the server's disk.** The old versions stay, but there's no room for new ones.
+- **Someone who has taken over the server can do anything.** The backups on it aren't encrypted by Furl, and the server refuses archives with a password, because it couldn't check them.
+- **Someone on your network can use up the tries for a code.** The server shows that it happened, and you ask it for a new code.
+
+## Check it yourself
+
+`cargo test --profile sizes -p furl-tests --test server` plays a PC that someone has taken over, with all of Furl to make its lies look right. `cargo fuzz --only server` goes on from there with random lies for as long as you like, and `cargo fuzz --only attacks` also lets the power fail on the server at any moment. If you find something, [SECURITY.md](../SECURITY.md) explains how to tell us without telling everyone else.

@@ -5,19 +5,26 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 use furl_backup::*;
 use furl_engine::archive::container::{Container, HEADER_SIZE, Header};
-use furl_engine::archive::group::{IN_PARTS, most_in_parts};
+use furl_engine::archive::group::{IN_PARTS, most_in_parts, pack_small};
 use furl_engine::archive::index::{Block, Codec, Group, Lane, Piece, Vintage};
 use furl_engine::archive::io::{self, IN_USE};
-use furl_engine::archive::ledger::{FIRST_DATA, Ledger, PAGE, Sheet};
+use furl_engine::archive::ledger::{FIRST_DATA, LONGEST_CHAIN, Ledger, PAGE, Sheet};
 use furl_engine::base::bytes::ByteWriter;
 use furl_engine::base::hash::hash_leaf;
 use furl_engine::base::memory;
 use furl_engine::*;
 use furl_tests::server::*;
 use furl_tests::*;
+
+#[path = "server/large.rs"]
+mod large;
+#[cfg(windows)]
+#[path = "server/network.rs"]
+mod network;
 
 /// Of a page in the file with all pages, with the time in front.
 const RECORD: usize = 8 + PAGE;
@@ -27,7 +34,10 @@ fn keep(archive: &Path, folder: &Path) -> Stats {
 }
 /// The same on the server.
 fn keep_there(server: &Path, name: &str, folder: &Path) -> Result<Stats> {
-    let served = Served::new(server, name, true)?;
+    let is_there = server.join(format!("{name}.furl")).exists();
+    keep_on(Served::new(server, name, if is_there { Wants::ToAdd } else { Wants::ANewOne })?, server, name, folder)
+}
+fn keep_on(served: Served, server: &Path, name: &str, folder: &Path) -> Result<Stats> {
     // nothing is there, and nobody else calls it like that at the same time
     let path = server.join(format!("over there/{name}.furl"));
     mount(&path, Arc::new(served));
@@ -43,6 +53,11 @@ fn connect(server: &Path) -> Link {
 }
 fn open_strictly(archive: &Path) -> Container {
     Container::open(archive, "", &never()).unwrap_or_else(|e| panic!("open {}: {e:?}", archive.display()))
+}
+fn open_strictly_in(s: &Scratch, bytes: &[u8]) -> Container {
+    let path = s.join("to look at.furl");
+    save(&path, bytes);
+    open_strictly(&path)
 }
 fn numbers_in(archive: &Path) -> Vec<u32> {
     good(open_with(archive, ""), "open").info().versions.iter().map(|v| v.number).collect()
@@ -259,6 +274,16 @@ fn what_a_hacked_pc_sends() {
         f.list = None;
         f.versions[5].items = Sheet { at: gap, size: 50, ..f.versions[4].items };
     });
+    let claims = |plain: u64| {
+        move |f: &mut Forged| {
+            let (list, at) = (pack_small(f.list.as_ref().unwrap()), f.from + f.payload.len() as u64);
+            let (size, check, serial) = (list.len() as u64, hash_leaf(&list, 0), f.next_serial());
+            f.versions[5].items = Sheet { at, size, check, serial, plain };
+            f.payload.extend(list);
+            f.list = None;
+        }
+    };
+    v.refuses("a list that claims to be large", NO_MEMORY, &claims(1 << 50), &|p| p.ledger.next_serial += 1);
     refuses("a list that makes no sense", UNREADABLE, &|f| f.list = Some(b"nonsense".into()));
     refuses("no list at all", UNREADABLE, &|f| f.list = Some(Vec::new()));
     refuses("a list that builds on nothing", UNREADABLE, &|f| f.versions[5].back = 0);
@@ -417,6 +442,18 @@ fn what_comes_after_versions_that_have_gone() {
         f.list = Some(vec![0, 0, 0]);
         f.versions[3].back = 0;
     });
+    let ends = honest.ends;
+    for (what, start, held) in
+        [("only in the stream", last.0, ends[1]), ("only among what groups have", ends[0], last.1)]
+    {
+        refuses(what, TAKES_PLACES, &|f| {
+            f.groups.truncate(new);
+            f.groups.push(stored(start, held, f.from, 50));
+            f.ends = ends.map(|x| x + 50);
+            f.list = Some(vec![0, 0, 0]);
+            f.versions[3].back = 0;
+        });
+    }
     refuses("the stream ends earlier", GOES_BACK, &|f| {
         f.groups.truncate(new);
         f.list = Some(vec![0, 0, 0]);
@@ -436,6 +473,33 @@ fn what_comes_after_versions_that_have_gone() {
     assert!(now.keys().eq(&[1, 2, 3, 6]) && before.iter().all(|(n, files)| now[n] == *files));
 }
 
+/// Whoever wants a version reads its list and all those that it builds on. Furl begins with a complete one again after so many, and somebody else could make the server read thousands of them each time.
+#[test]
+fn lists_that_build_on_each_other() {
+    let s = Scratch::new("chain");
+    let (folder, before, after) = (s.join("in"), s.join("before.furl"), s.join("after.furl"));
+    some_files(&folder, &mut Content::new("chain"), 5, 10_000);
+    (0..LONGEST_CHAIN).for_each(|_| _ = keep(&before, &folder));
+    fs::copy(&before, &after).unwrap();
+    keep(&after, &folder);
+    let v = Victim::new(&s, &Base { folder, before, after });
+    let last = LONGEST_CHAIN as usize;
+    let backs: Vec<u32> = v.honest.versions.iter().map(|v| v.back).collect();
+    assert!(backs[1..last].iter().all(|back| *back != 0) && backs[last] == 0, "{backs:?}");
+    v.refuses(
+        "one more",
+        "its list of files builds on too many others",
+        &|f| {
+            f.versions[last].back = 1;
+            f.list = Some(vec![0, 0, 0]);
+        },
+        &as_forged,
+    );
+    let parcel = v.honest.put_together();
+    save(&v.archive, &v.was);
+    assert_eq!(send(&v.server, "Documents", &parcel, &parcel.page()), Ok(()));
+}
+
 /// The first version of an archive goes through the same rules.
 #[test]
 fn a_first_version_that_is_forged() {
@@ -445,7 +509,7 @@ fn a_first_version_that_is_forged() {
     fs::create_dir_all(&server).unwrap();
     // the server makes the beginning
     let mut rogue = Rogue::new(&server);
-    assert_eq!(rogue.try_to(Ask::Begin, b"New"), Ok(FIRST_DATA.to_le_bytes().to_vec()));
+    assert_eq!(rogue.try_to(Ask::New, b"New"), Ok(FIRST_DATA.to_le_bytes().to_vec()));
     rogue.hang_up().unwrap_err();
     let archive = server.join("New.furl");
     let was = load(&archive);
@@ -521,6 +585,14 @@ fn what_else_somebody_can_say() {
             nothing_happens(rogue, "too long");
         }
     }
+    // a PC that the server does not understand, although that goes on as if it did
+    let (mut here, there) = line();
+    let served = serve_at(there, &mine);
+    here.write_all(&Hello { protocol: 9, oldest: 9, ..Hello::OWN }.pack()).unwrap();
+    assert_eq!(Hello::receive(&mut here).unwrap(), Hello::OWN);
+    _ = here.write_all(&[Ask::List as u8, 0, 0, 0, 0]);
+    assert_eq!(here.read(&mut [0; 10]).unwrap(), 0);
+    served.join().unwrap().unwrap();
     // names that lead somewhere else, or are none
     let long = "x".repeat(MOST_NAME);
     let names: Vec<&[u8]> = vec![
@@ -560,7 +632,7 @@ fn what_else_somebody_can_say() {
         b"\x7f",
     ];
     for name in names {
-        for ask in [Ask::Open, Ask::Begin] {
+        for ask in [Ask::Open, Ask::Begin, Ask::New] {
             let mut rogue = Rogue::new(&mine);
             let r = rogue.try_to(ask, name);
             let what = String::from_utf8_lossy(name);
@@ -569,9 +641,13 @@ fn what_else_somebody_can_say() {
         }
     }
     let mut rogue = Rogue::new(&mine);
-    assert!(rogue.try_to(Ask::Open, b"Secret").is_err_and(|e| e.contains("not found")), "that is somebody else's");
+    let e = rogue.try_to(Ask::Open, b"Secret").unwrap_err();
+    assert!(e.contains("doesn't have this backup"), "that is somebody else's: {e}");
     assert!(rogue.try_to(Ask::Open, long.as_bytes()).is_err());
-    assert!(rogue.try_to(Ask::Pair, &[0; 40]).is_err_and(|e| e.contains("already")));
+    assert!(is_a_name(&long) && !is_a_name(&format!("{long}x")) && is_a_name("Anna's laptop (2), größer + 日本.old"));
+    // whoever is known can say a code again, but it has to be the right one
+    assert!(rogue.try_to(Ask::Pair, &[0; 15]).is_err_and(|e| e.contains("didn't understand")));
+    assert!(rogue.try_to(Ask::Pair, &[b'x'; 40]).is_err_and(|e| e.contains(NO_CODE)));
     // nothing is open
     let place = |at: u64, more: &[u8]| [&at.to_le_bytes(), more].concat();
     let some = |at: u64, n: u32| place(at, &n.to_le_bytes());
@@ -745,6 +821,104 @@ fn pages_of_the_past() {
     assert_eq!(now[3 * RECORD + 8..], load(&archive)[2 * PAGE..3 * PAGE], "the fifth one");
 }
 
+/// The power fails while the server writes a page, and only some of it comes to the disk. The whole page stands beside the archive by then, so the server goes on by itself.
+#[test]
+fn half_a_page() {
+    let s = Scratch::new("half-a-page");
+    let (server, folder) = (s.join("server"), s.join("in"));
+    fs::create_dir_all(&server).unwrap();
+    let archive = server.join("A.furl");
+    let mut c = Content::new("half-a-page");
+    // the archive after each version
+    let mut then: Vec<Vec<u8>> = Vec::new();
+    for i in 1..=3 {
+        some_files(&folder, &mut c, 3, 30_000 * i);
+        good(keep_there(&server, "A", &folder), "a version");
+        then.push(load(&archive));
+    }
+    let notes = load(pages_of(&archive));
+    let nothing = Ledger::new().page(then[0].first_chunk().unwrap(), None).unwrap_or_else(|_| panic!("a page"));
+    let begin = || {
+        let mut rogue = Rogue::new(&server);
+        let r = rogue.try_to(Ask::Begin, b"A").map(|end| u64::from_le_bytes(end.try_into().unwrap()));
+        _ = rogue.hang_up();
+        r
+    };
+    let stuck = || Server::new(s.path()).stuck().unwrap().len();
+    save(server.join(FINGERPRINT), to_text(&[1; 32]));
+    // what is on the disk instead of the page: of the one that was there before, and of the new one
+    let ways: [(&str, fn(&[u8], &[u8]) -> Vec<u8>); 5] = [
+        ("the beginning", |old, new| [&new[..50], &old[50..]].concat()),
+        ("all but the beginning", |old, new| [&old[..50], &new[50..]].concat()),
+        ("all but the last byte", |_, new| [&new[..PAGE - 1], &[new[PAGE - 1] ^ 1]].concat()),
+        ("zeros", |_, _| vec![0; PAGE]),
+        ("rubbish", |_, _| b"rubbish!".repeat(PAGE / 8)),
+    ];
+    for count in 1..=3 {
+        let whole = &then[count - 1];
+        let place = PAGE * (1 + count % 2);
+        let old = if count == 1 { nothing.to_vec() } else { then[count - 2][place..][..PAGE].to_vec() };
+        for (what, tear) in &ways {
+            let what = format!("version {count}: {what}");
+            let mut torn = whole.clone();
+            torn[place..][..PAGE].copy_from_slice(&tear(&old, &whole[place..][..PAGE]));
+            assert!(torn != *whole && torn[place..][..PAGE] != old, "{what}");
+            save(&archive, &torn);
+            save(pages_of(&archive), &notes[..count * RECORD]);
+            assert_eq!(stuck(), 0, "{what}");
+            assert!(load(&archive) == torn, "{what}: whoever only looks changes nothing");
+            assert_eq!(begin(), Ok(whole.len() as u64), "{what}");
+            assert!(load(&archive) == *whole, "{what}: it is as it would have been");
+            assert_eq!(load(pages_of(&archive)), notes[..count * RECORD], "{what}");
+
+            // nobody knows what stood there, or it leads to something that is damaged, or somebody has sent something behind it: then the server leaves it alone
+            let mut other = torn.clone();
+            let last = open_strictly_in(&s, whole).book.unwrap().versions.last().unwrap().items.at as usize;
+            other[last] ^= 1;
+            let mut damaged = notes[..count * RECORD].to_vec();
+            damaged[count * RECORD - 1] ^= 1;
+            for (why, bytes, notes) in [
+                ("no notes", &torn, None),
+                ("the note is damaged", &torn, Some(&damaged[..])),
+                ("the note of another page", &torn, Some(&notes[..(count % 3 + 1) * RECORD][..])),
+                ("its list is damaged", &other, Some(&notes[..count * RECORD])),
+                ("there is something else", &[&torn[..], b"x"].concat(), Some(&notes[..count * RECORD])),
+            ] {
+                if why == "the note of another page" && count == 3 {
+                    continue; // that one is older, see below
+                }
+                save(&archive, bytes);
+                _ = fs::remove_file(pages_of(&archive));
+                notes.iter().for_each(|notes| save(pages_of(&archive), notes));
+                assert!(begin().is_err_and(|e| e.contains("damaged")) && stuck() == 1, "{what}, {why}");
+                assert!(load(&archive) == *bytes, "{what}, {why}");
+            }
+        }
+    }
+    // The server itself was taking a version out. That does not stand beside the archive, and everything that was there before is still there.
+    save(&archive, &then[2]);
+    save(pages_of(&archive), &notes);
+    good(forget(&archive, &[2], &at_level(Level::Fast), NO_PROGRESS, &never()), "without the second");
+    let less = load(&archive);
+    let last = open_strictly(&archive).book.unwrap().ledger;
+    let versions = versions_of(&s, &archive);
+    for (what, tear) in &ways {
+        let mut torn = less.clone();
+        let place = last.place() as usize;
+        torn[place..][..PAGE].copy_from_slice(&tear(&then[2][place..][..PAGE], &less[place..][..PAGE]));
+        save(&archive, &torn);
+        assert_eq!(stuck(), 0, "{what}");
+        begin().unwrap();
+        let now = open_strictly(&archive).book.unwrap();
+        // both pages have said the same
+        assert!(now.lost.is_none() && Ledger { count: last.count, ..now.ledger } == last, "{what}");
+        assert!(versions_of(&s, &archive) == versions, "{what}");
+        good(keep_there(&server, "A", &folder), "and goes on");
+        assert_eq!(numbers_in(&archive), [1, 3, 4], "{what}");
+        save(pages_of(&archive), &notes);
+    }
+}
+
 /// What the server does not go on with: it says why, and leaves everything as it is.
 #[test]
 fn archives_that_are_not_in_order() {
@@ -768,6 +942,12 @@ fn archives_that_are_not_in_order() {
         // Furl on this PC would go on from the version before, and write over the newest one
         ("the newest page is damaged", with(&|x| x[newest + 100] ^= 1), Said::Damaged),
         ("so is what it leads to", with(&|x| x[ledger.groups[0].at as usize] ^= 1), Said::Damaged),
+        ("both pages have changed places", with(&|x| x[PAGE..3 * PAGE].rotate_left(PAGE)), Said::Damaged),
+        (
+            "a page stands in the place of the other one",
+            with(&|x| x.copy_within(PAGE..2 * PAGE, 2 * PAGE)),
+            Said::Damaged,
+        ),
         ("the end is missing", with(&|x| x.truncate(was.len() - 1)), Said::Damaged),
         ("the header is damaged", with(&|x| x[20] ^= 1), Said::Damaged),
         ("zeros", vec![0; was.len()], Said::No),
@@ -793,8 +973,12 @@ fn archives_that_are_not_in_order() {
     assert_eq!(numbers_in(&archive), [1, 2, 3, 4]);
     // it had versions, and now it is gone: nobody begins it again as if there had never been any
     fs::remove_file(&archive).unwrap();
-    let e = keep_there(&server, "A", &b.folder).unwrap_err();
-    assert!(e.code == Errc::NotFound && e.detail.contains("its file is gone") && !archive.exists(), "{e:?}");
+    let ask = |wants| Served::new(&server, "A", wants).err().unwrap();
+    let e = ask(Wants::ToAdd);
+    assert!(e.code == Errc::NotFound && e.detail.contains("doesn't have this backup"), "{e:?}");
+    let e = ask(Wants::ANewOne);
+    assert!(e.code == Errc::NotFound && e.detail.contains("its archive is gone"), "{e:?}");
+    assert!(!archive.exists());
     fs::remove_file(pages_of(&archive)).unwrap();
     good(keep_there(&server, "A", &b.folder), "from the beginning");
     assert_eq!(numbers_in(&archive), [1]);
@@ -807,8 +991,15 @@ fn what_is_listed() {
     save(folder.join("a.txt"), "something");
     fs::create_dir_all(server.join("folder.furl.x")).unwrap();
     save(server.join("notes.txt"), "nothing");
+    // a folder is no backup, whatever it is called, and nobody can make one with its name
+    fs::create_dir_all(server.join("Photos.furl")).unwrap();
+    fs::create_dir_all(server.join("Videos.FURL")).unwrap();
     let link = || connect(&server);
     assert_eq!(link().list().unwrap(), []);
+    for r in [link().open("Photos"), link().begin("Photos")] {
+        assert!(r.is_err_and(|e| e.code == Errc::NotFound && e.detail.contains("doesn't have this backup")));
+    }
+    assert!(link().begin_new("Photos").is_err_and(|e| e.detail.contains("Something else")));
     for name in ["Größe 日本", "b.2026", "A"] {
         good(keep_there(&server, name, &folder), name);
     }
@@ -819,11 +1010,25 @@ fn what_is_listed() {
     assert_eq!(one.list().unwrap(), expected, "as often as somebody wants");
     let far = one.open("b.2026").ok().unwrap();
     assert_eq!(far.size(), size("b.2026"));
-    // as many as there can be, and no more
+    // Somebody has given it another name on the server. On Windows it is still the same one, whatever anybody wants to do with it, and on Linux it's none.
+    fs::rename(server.join("A.furl"), server.join("A.FURL")).unwrap();
+    let same = &expected[usize::from(cfg!(not(windows)))..];
+    assert_eq!(link().list().unwrap(), same);
+    for r in [link().open("A"), link().open("a"), link().begin("A")] {
+        assert!(r.map_or_else(|e| e.code == Errc::NotFound, |_| cfg!(windows)));
+    }
+    if cfg!(windows) {
+        assert!(link().begin_new("A").is_err_and(|e| e.code == Errc::AlreadyExists));
+        good(keep_there(&server, "A", &folder), "another version");
+        assert_eq!(numbers_in(&server.join("A.furl")), [1, 2]);
+    }
+    fs::rename(server.join("A.FURL"), server.join("A.furl")).unwrap();
+    // as many as there can be, and no more, by the same rule
     let small = load(server.join("A.furl"));
-    (0..MOST_BACKUPS - 3).for_each(|i| save(server.join(format!("{i} {}.furl", "ü".repeat(95))), &small));
+    let ending = |i: usize| if cfg!(windows) && i.is_multiple_of(2) { "FURL" } else { "furl" };
+    (0..MOST_BACKUPS - 3).for_each(|i| save(server.join(format!("{i} {}.{}", "ü".repeat(95), ending(i))), &small));
     assert_eq!(link().list().unwrap().len(), MOST_BACKUPS);
-    let e = link().begin("one more").err().unwrap();
+    let e = link().begin_new("one more").err().unwrap();
     assert!(e.detail.contains("too many different backups"), "{e:?}");
     assert!(link().begin("A").is_ok());
     // a folder that cannot be read has not lost its archives
@@ -842,7 +1047,7 @@ fn a_line_that_breaks_anywhere() {
         save(server.join("A.furl"), &was);
         let (here, there) = line();
         let sent = [here.sent(), there.sent()];
-        let served = Served::on(here.breaks_after(up), there.breaks_after(down), &server, "A", true);
+        let served = Served::on(here.breaks_after(up), serve_at(there.breaks_after(down), &server), "A", Wants::ToAdd);
         let r = served.and_then(|served| {
             let path = server.join("far.furl");
             mount(&path, Arc::new(served));
@@ -975,4 +1180,356 @@ fn a_server_that_lies() {
     }
     assert_eq!(far.set_size(5).unwrap_err().code, Errc::Unsupported);
     assert!(far.set_size(100_000).is_ok());
+}
+
+/// Nobody begins from the beginning without knowing: a backup that has to be there and one that must not be are two requests.
+#[test]
+fn a_new_one_or_one_that_is_there() {
+    let s = Scratch::new("new-or-there");
+    let b = base(&s, "new", 2, &[]);
+    let server = s.join("server");
+    save(server.join("There.furl"), load(&b.before));
+    let ask = |name: &str, wants| Served::new(&server, name, wants);
+    assert_eq!(ask("Gone", Wants::ToAdd).err().unwrap().code, Errc::NotFound);
+    assert_eq!(ask("Gone", Wants::ToRead).err().unwrap().code, Errc::NotFound);
+    assert_eq!(files_in(&server).len(), 1, "and nobody has made one because of that");
+    let e = ask("There", Wants::ANewOne).err().unwrap();
+    assert!(e.code == Errc::AlreadyExists && load(server.join("There.furl")) == load(&b.before), "{e:?}");
+    // several want to make it at the same time, and only one of them has
+    let made: Vec<_> = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..6).map(|_| scope.spawn(|| ask("New", Wants::ANewOne).map(|x| x.size()))).collect();
+        all.into_iter().map(|x| x.join().unwrap()).collect()
+    });
+    let (done, refused): (Vec<_>, Vec<_>) = made.into_iter().partition(|x| x.is_ok());
+    assert!(done.len() == 1 && done[0] == Ok(FIRST_DATA), "{done:?}");
+    assert!(refused.iter().all(|x| matches!(x, Err(e) if e.code == Errc::AlreadyExists)), "{refused:?}");
+    // if nothing came of its first version, it is there all the same
+    good(keep_there(&server, "New", &b.folder), "the first version");
+    assert_eq!(numbers_in(&server.join("New.furl")), [1]);
+}
+
+/// The server wants to take versions out of an archive, and a PC has it open: it can finish, but not for ever.
+#[test]
+fn alone_with_an_archive() {
+    let s = Scratch::new("alone-with");
+    let b = base(&s, "alone", 3, &[]);
+    let (folder, was) = (s.join("root/pc"), load(&b.before));
+    let archive = folder.join("Documents.furl");
+    save(&archive, &was);
+    save(folder.join("Other.furl"), &was);
+    let server = Server::new(&s.join("root"));
+    let less = |n: u32| forget(&archive, &[n], &at_level(Level::Fast), NO_PROGRESS, &never());
+    let is_in_use = |r: Result<()>| r.is_err_and(|e| e.code == Errc::AccessDenied && IN_USE.contains(&e.os_code));
+    let long = Duration::from_secs(60);
+
+    // nobody is there, and nobody gets in meanwhile
+    let alone = good(server.alone_with(&archive, long), "nobody is there");
+    let mut rogue = Rogue::at(&server, &folder);
+    for ask in [Ask::Open, Ask::Begin, Ask::New] {
+        let (said, words) = rogue.ask(ask, b"Documents").unwrap();
+        assert!(said == Said::InUse as u8 && String::from_utf8_lossy(&words).contains("Try again later."), "{ask:?}");
+    }
+    assert!(rogue.try_to(Ask::Open, b"Other").is_ok(), "that is another one");
+    assert!(is_in_use(server.alone_with(&archive, long).map(|_| ())), "somebody else is at it");
+    good(less(1), "without the first one");
+    drop(alone);
+    let now = load(&archive);
+    let size = now.len() as u64;
+
+    // Somebody keeps it open for ever, whatever he does with it, and however he spells it. He has some time, and then his connection ends. What he has added so far is gone.
+    let spellings: &[&[u8]] = if cfg!(windows) { &[b"Documents", b"DOCUMENTS", b"documentS"] } else { &[b"Documents"] };
+    for (i, name) in spellings.iter().enumerate() {
+        let mut reader = Rogue::at(&server, &folder);
+        reader.try_to(Ask::Open, name).unwrap();
+        let mut writer = Rogue::at(&server, &folder);
+        writer.try_to(Ask::Begin, name).unwrap();
+        writer.add(size, &[1; 100_000]).unwrap();
+        // whoever cleans up can write the path in another way as well
+        let text = archive.to_str().unwrap().replace(std::path::MAIN_SEPARATOR, "/./");
+        let same = if i == 0 { PathBuf::from(text) } else { archive.clone() };
+        let began = Instant::now();
+        let alone = good(server.alone_with(&same, Duration::from_millis(300)), "after a while");
+        assert!(began.elapsed() >= Duration::from_millis(300) && began.elapsed() < Duration::from_secs(20));
+        assert!(load(&archive) == now, "{i}");
+        assert!(reader.ask(Ask::Read, &[0; 12]).is_err() && writer.ask(Ask::List, b"").is_err());
+        // others are not disturbed by that
+        assert_eq!(rogue.try_to(Ask::Read, &[&[0; 8][..], &4u32.to_le_bytes()].concat()), Ok(b"FURL".to_vec()));
+        drop(alone);
+        // and he can begin again
+        let mut again = Rogue::at(&server, &folder);
+        assert_eq!(again.try_to(Ask::Begin, name).unwrap(), size.to_le_bytes());
+    }
+
+    // A PC that is only slow gets done. Nobody else gets in before it's the server's turn.
+    let (here, there) = line();
+    let served = Served::on(here, serve_for(&server, there, &folder), "Documents", Wants::ToAdd).unwrap();
+    std::thread::scope(|scope| {
+        let (server, archive, folder, less) = (&server, &archive, &folder, &less);
+        let clean_up = scope.spawn(move || {
+            let alone = good(server.alone_with(archive, Duration::from_secs(60)), "as soon as it is done");
+            let there = numbers_in(archive);
+            good(less(2), "without the second one");
+            drop(alone);
+            there
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!clean_up.is_finished());
+        assert!(Rogue::at(server, folder).try_to(Ask::Open, b"Documents").is_err_and(|e| e.contains("in use")));
+        good(keep_on(served, folder, "Documents", &b.folder), "a slow one");
+        assert_eq!(clean_up.join().unwrap(), [2, 3, 4], "its version is there");
+    });
+    assert_eq!(numbers_in(&archive), [3, 4]);
+    assert!(versions_of(&s, &archive)[&4] == files_in(&b.folder));
+}
+
+/// What the owner of the server hears of: somebody sends what Furl never does, and archives that nothing can be added to.
+#[test]
+fn what_the_owner_hears() {
+    let s = Scratch::new("news");
+    let b = base(&s, "news", 2, &[]);
+    let root = s.join("root");
+    let server = Server::new(&root);
+    for (pc, name) in [("one", "A"), ("one", "B"), ("two", "A"), ("nobody", "A")] {
+        save(root.join(pc).join(format!("{name}.furl")), load(&b.before));
+        if pc != "nobody" {
+            save(root.join(pc).join(FINGERPRINT), to_text(&[pc.len() as u8 + pc.as_bytes()[0]; 32]));
+        }
+    }
+    assert!(server.news().is_empty() && good(server.stuck(), "look").is_empty());
+    let (one, archive) = (root.join("one"), root.join("one/A.furl"));
+    let parcel = Forged::new(&b.before, &b.after).put_together();
+    let mut rogue = Rogue::at(&server, &one);
+    rogue.try_to(Ask::Begin, b"A").unwrap();
+    rogue.try_to(Ask::Commit, &parcel.page()).unwrap_err();
+    let news = server.news();
+    assert!(
+        matches!(&news[..], [News::Refused { archive: x, why }] if *x == archive && why.contains(ENDS_ELSEWHERE)),
+        "{news:?}"
+    );
+    // mistakes that are nobody's fault, or say nothing about the archive
+    rogue.try_to(Ask::Begin, b"none").unwrap_err();
+    rogue.try_to(Ask::New, b"A").unwrap_err();
+    rogue.try_to(Ask::Add, b"").unwrap_err();
+    assert!(server.news().is_empty());
+    // the newest version cannot be read
+    let mut bytes = load(&b.before);
+    let end = bytes.len();
+    bytes[end - 5] ^= 1;
+    save(&archive, &bytes);
+    rogue.try_to(Ask::Begin, b"A").unwrap_err();
+    assert_eq!(server.news(), [News::Stuck { archive: archive.clone() }]);
+    let stuck = good(server.stuck(), "look");
+    assert!(stuck.len() == 1 && stuck[0].0 == archive && stuck[0].1.code == Errc::Corrupt, "{stuck:?}");
+    assert!(load(&archive) == bytes);
+}
+
+/// What a stranger hears from the server, and what the server knows afterwards.
+fn meet_with(
+    server: &Arc<Server>, pc: Fingerprint, own: Fingerprint,
+) -> (End, std::thread::JoinHandle<std::io::Result<()>>) {
+    let (here, mut there) = line();
+    let visit = server.enter(there.hang_up()).unwrap();
+    (here, std::thread::spawn(move || meet(&mut there, &visit, &pc, &own, true)))
+}
+/// Somebody types a code on this PC. `own`: how it sees the server.
+fn pair_with(server: &Arc<Server>, pc: Fingerprint, own: Fingerprint, code: &Code, name: &str) -> Result<()> {
+    let (here, met) = meet_with(server, pc, own);
+    let r = Link::new(here).unwrap().pair(code, name, &pc, &own);
+    _ = met.join().unwrap();
+    r
+}
+const OWN: Fingerprint = [9; 32];
+const NO_CODE: &str = "doesn't work any more";
+/// The server shows a code, and somebody types it. After that both know each other, and the code is worth nothing.
+#[test]
+fn the_right_code() {
+    let s = Scratch::new("right-code");
+    let server = Server::new(s.path());
+    let pair = |n: u8, code: &Code, name: &str| pair_with(&server, [n; 32], OWN, code, name);
+    let e = pair(1, &Code::typed("K7QF-2MXR").unwrap(), "Laptop").unwrap_err();
+    assert!(!server.is_inviting() && e.detail.contains(NO_CODE), "nobody has asked for a code: {e:?}");
+    let code = server.invite().unwrap();
+    assert!(server.is_inviting());
+    pair(1, &code, "Laptop").unwrap();
+    assert!(!server.is_inviting());
+    assert_eq!(server.pcs().unwrap(), [Pc { fingerprint: [1; 32], folder: s.join("Laptop") }]);
+    assert!(pair(2, &code, "Another").is_err_and(|e| e.detail.contains(NO_CODE)), "it works once");
+    // a new code takes the place of the one before, and somebody can change his mind
+    let (old, new) = (server.invite().unwrap(), server.invite().unwrap());
+    assert!(pair(2, &old, "Another").is_err() && server.is_inviting());
+    pair(2, &new, "Another").unwrap();
+    let code = server.invite().unwrap();
+    server.stop_inviting();
+    assert!(!server.is_inviting() && pair(3, &code, "Three").is_err());
+    assert_eq!(server.pcs().unwrap().len(), 2);
+    assert_eq!(server.news(), [News::WrongCode { left: 4 }], "but for the old code, nobody has guessed");
+}
+/// What the PCs are called on the server.
+#[test]
+fn names_of_pcs() {
+    let s = Scratch::new("names-of-pcs");
+    let server = Server::new(s.path());
+    // one of the same name, one that has forgotten the server, and one with a long name
+    let long = "x".repeat(MOST_NAME);
+    for (n, name, folder) in
+        [(1, "Laptop", "Laptop"), (2, "Laptop", "Laptop (2)"), (1, "New name", "Laptop"), (3, &long, &long)]
+    {
+        pair_with(&server, [n; 32], OWN, &server.invite().unwrap(), name).unwrap();
+        assert_eq!(server.who_is(&[n; 32]).unwrap().unwrap().folder, s.join(folder));
+    }
+    assert_eq!(server.pcs().unwrap().len(), 3);
+    // names that lead somewhere else cost no try, as nobody can guess with them
+    server.invite().unwrap();
+    for name in ["", "..", "a/b", "a\\b", "nul", "x:y", "a.", "\u{7f}", "\u{0}"] {
+        let (mut here, met) = meet_with(&server, [4; 32], OWN);
+        Hello::send(&mut here).unwrap();
+        Hello::receive(&mut here).unwrap();
+        let mut message = Message::default();
+        message.begin(Ask::Pair as u8, 100).unwrap();
+        message.add(&[0; 16]);
+        message.add(name.as_bytes());
+        message.send(&mut here).unwrap();
+        assert_eq!(message.receive(&mut here, |_| Some(1000)).unwrap(), Said::No as u8);
+        assert!(String::from_utf8_lossy(message.body()).contains("can't use the name"), "{name:?}");
+        met.join().unwrap().unwrap();
+    }
+    let code = Code::typed("K7QF-2MXR").unwrap();
+    let e = pair_with(&server, [4; 32], OWN, &code, &format!("{long}x")).unwrap_err();
+    assert!(e.detail.contains("too long") && server.is_inviting() && server.news().is_empty());
+    // without its file the server does not know a PC any more, and the backups stay
+    save(s.join("Laptop/A.furl"), "a backup");
+    fs::remove_file(s.join("Laptop").join(FINGERPRINT)).unwrap();
+    assert!(server.who_is(&[1; 32]).unwrap().is_none() && s.join("Laptop/A.furl").exists());
+}
+
+/// Five wrong codes, one after the other or all at once: after that the right one does not work either, and the owner hears of it.
+#[test]
+fn wrong_codes() {
+    let s = Scratch::new("wrong-codes");
+    let server = Server::new(s.path());
+    let code = server.invite().unwrap();
+    let wrong = Code::typed(if code.to_string() == "AAAA-AAAA" { "BBBB-BBBB" } else { "AAAA-AAAA" }).unwrap();
+    let try_it = |n: u8, code: &Code| pair_with(&server, [n; 32], OWN, code, "Guess").map_err(|e| e.detail);
+    // eight at once, from different PCs, and three of them come too late
+    let said: Vec<_> = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..8)
+            .map(|n| {
+                scope.spawn({
+                    let (try_it, wrong) = (&try_it, &wrong);
+                    move || try_it(n, wrong)
+                })
+            })
+            .collect();
+        all.into_iter().map(|x| x.join().unwrap().unwrap_err()).collect()
+    });
+    let count = |words: &str| said.iter().filter(|x| x.contains(words)).count();
+    assert_eq!((count("isn't the code"), count(NO_CODE)), (5, 3), "{said:?}");
+    assert!(!server.is_inviting() && try_it(1, &code).unwrap_err().contains(NO_CODE));
+    let mut left: Vec<u32> =
+        server.news().into_iter().map(|x| if let News::WrongCode { left } = x { left } else { 9 }).collect();
+    left.sort_unstable();
+    assert_eq!(left, [0, 1, 2, 3, 4]);
+    assert!(server.pcs().unwrap().is_empty() && files_in(s.path()).is_empty());
+}
+
+/// Somebody is between the PC and the server, and has certificates of his own for both. What he hears from one side is worth nothing on the other, and if he says something himself, that is wrong.
+#[test]
+fn somebody_in_between() {
+    let s = Scratch::new("in-between");
+    let server = Server::new(s.path());
+    let (pc, own, his) = ([1; 32], [2; 32], [3; 32]);
+    let code = server.invite().unwrap();
+    // he hands on every byte
+    let (to_server, met) = meet_with(&server, his, own);
+    let (here, there) = line();
+    let pass = |mut from: End, mut to: End, n: usize| {
+        let mut some = [0; 1000];
+        for _ in 0..n {
+            let n = from.read(&mut some).unwrap();
+            to.write_all(&some[..n]).unwrap();
+            std::mem::swap(&mut from, &mut to);
+        }
+    };
+    let passes = std::thread::spawn(move || pass(there, to_server, 4));
+    let e = Link::new(here).unwrap().pair(&code, "Mine", &pc, &his).unwrap_err();
+    assert!(e.detail.contains("isn't the code"), "{e:?}");
+    passes.join().unwrap();
+    met.join().unwrap().unwrap();
+    assert_eq!(server.news(), [News::WrongCode { left: 4 }]);
+    assert!(server.pcs().unwrap().is_empty());
+    // he plays the server himself: gives back what he has heard, or anything else
+    for answer in [None, Some(vec![0; 16]), Some(vec![]), Some(vec![7; 15])] {
+        let (here, mut there) = line();
+        let plays = std::thread::spawn(move || {
+            Hello::receive(&mut there).unwrap();
+            Hello::send(&mut there).unwrap();
+            let mut message = Message::default();
+            message.receive(&mut there, |_| Some(1000)).unwrap();
+            let answer = answer.unwrap_or_else(|| message.body()[..16].to_vec());
+            message.begin(Said::Done as u8, 16).unwrap();
+            message.add(&answer);
+            message.send(&mut there).unwrap();
+        });
+        let e = Link::new(here).unwrap().pair(&code, "Mine", &pc, &his).unwrap_err();
+        assert!(e.code == Errc::AccessDenied && e.detail.contains("doesn't know its own code"), "{e:?}");
+        plays.join().unwrap();
+    }
+    // and the real one still works
+    pair_with(&server, pc, own, &code, "Mine").unwrap();
+}
+
+/// Whoever is not known can say a code and nothing else, and only once.
+#[test]
+fn what_a_stranger_can_say() {
+    let s = Scratch::new("stranger");
+    save(s.join("PC/A.furl"), "a backup");
+    save(s.join("PC").join(FINGERPRINT), to_text(&[1; 32]));
+    let server = Server::new(s.path());
+    let was = files_in(s.path());
+    let own = [9; 32];
+    let say = |kind: u8, body: &[u8], is_certain: bool| {
+        let (mut here, mut there) = line();
+        let visit = server.enter(there.hang_up()).unwrap();
+        let met = std::thread::spawn(move || meet(&mut there, &visit, &[2; 32], &own, is_certain));
+        Hello::send(&mut here).unwrap();
+        Hello::receive(&mut here).unwrap();
+        _ = here.write_all(&[&[kind][..], &(body.len() as u32).to_le_bytes(), body].concat());
+        let mut message = Message::default();
+        let said = message
+            .receive(&mut here, |_| Some(1000))
+            .map(|said| (said, String::from_utf8_lossy(message.body()).into_owned()));
+        // whatever that was, there is nothing after it
+        _ = here.write_all(&[Ask::List as u8, 0, 0, 0, 0]);
+        assert_eq!(here.read(&mut [0; 10]).unwrap(), 0);
+        _ = met.join().unwrap();
+        said.ok()
+    };
+    for (ask, body) in
+        [(Ask::List, &b""[..]), (Ask::Open, b"A"), (Ask::Begin, b"A"), (Ask::New, b"B"), (Ask::Read, &[0; 12])]
+    {
+        let (said, words) = say(ask as u8, body, true).unwrap();
+        assert!(said == Said::No as u8 && words.contains("doesn't know this PC"), "{ask:?}: {words}");
+    }
+    let (said, words) = say(Ask::Pair as u8, &[0; 15], true).unwrap();
+    assert!(said == Said::No as u8 && words.contains("didn't understand"), "{words}");
+    for (kind, size) in [(Ask::Add as u8, 20), (Ask::Commit as u8, PAGE), (0, 0), (99, 5), (Ask::Pair as u8, 500)] {
+        assert_eq!(say(kind, &vec![0; size], true), None, "{kind}");
+    }
+    // its disk is away: nobody has to believe that the server has forgotten him
+    for (ask, body) in [(Ask::List, &b""[..]), (Ask::Pair, &[b'x'; 20])] {
+        let (said, words) = say(ask as u8, body, false).unwrap();
+        assert!(said == Said::No as u8 && words.contains("can't read which PCs it knows"), "{ask:?}: {words}");
+    }
+    assert!(files_in(s.path()) == was && server.news().is_empty());
+    // The same if there is a fingerprint that nobody can read: it could be his. Those that it can read are known.
+    fs::create_dir_all(s.join("Damaged").join(FINGERPRINT)).unwrap();
+    assert!(server.who_is(&[2; 32]).is_err() && server.pcs().unwrap().len() == 1);
+    assert_eq!(server.who_is(&[1; 32]).unwrap().unwrap().folder, s.join("PC"));
+    fs::remove_dir_all(s.join("Damaged")).unwrap();
+    // but not if there is something else in it, or if that is no folder of a PC at all
+    save(s.join("Other").join(FINGERPRINT), "\u{fffd}something else");
+    save(s.join("a file"), "");
+    assert!(server.who_is(&[2; 32]).unwrap().is_none() && server.pcs().unwrap().len() == 1);
+    let nowhere = Server::new(&s.join("nowhere"));
+    assert!(nowhere.pcs().is_err() && nowhere.who_is(&[1; 32]).is_err() && nowhere.stuck().is_err());
 }

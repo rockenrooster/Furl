@@ -182,6 +182,7 @@ name = "furl-backup"
 version = "1.7.2"
 dependencies = [
  "furl-engine",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

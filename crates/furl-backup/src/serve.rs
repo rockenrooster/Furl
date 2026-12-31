@@ -3,15 +3,17 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use furl_engine::EXTENSION;
 use furl_engine::archive::index::path_is_plain;
-use furl_engine::archive::io::{File, disk_name};
+use furl_engine::archive::io::{File, disk_name, key_of};
 use furl_engine::archive::ledger::PAGE;
-use furl_engine::base::Res;
 use furl_engine::base::pool::attempt;
+use furl_engine::base::{Fault, Res};
+use furl_engine::{EXTENSION, Errc};
 
+use crate::kept::{is_there, size_of};
+use crate::pairing::PROOF;
 use crate::wire::{Ask, HEAD, Hello, MOST_DATA, MOST_NAME, Message, Said};
-use crate::{Kept, no};
+use crate::{Fingerprint, Kept, News, Pc, Visit, no};
 
 /// So many archives can a PC have, or it could fill the folder with empty ones. All of their names fit into one message.
 pub const MOST_BACKUPS: usize = 1000;
@@ -25,6 +27,27 @@ pub fn is_a_name(name: &str) -> bool {
         && disk_name(name) == Path::new(name)
 }
 
+/// All archives of a PC and their sizes, in order. The PC can open each of them by its name, and nothing else.
+pub(crate) fn archives_in(folder: &Path) -> Res<Vec<(PathBuf, u64)>> {
+    // whoever sees no archives must not believe that there are none if nobody could look
+    let failed = |_| no("The backup server can't look into the folder of this PC.");
+    let mut all = Vec::new();
+    for entry in fs::read_dir(folder).map_err(failed)? {
+        let path = entry.map_err(failed)?.path();
+        if name_of(&path).is_some() {
+            all.extend(size_of(&path).map(|size| (path, size)));
+        }
+    }
+    all.sort();
+    Ok(all)
+}
+/// What the PC calls it. None if that is no archive, or if no PC could ask for it. Whoever opens "Notes" on Windows gets "Notes.FURL" as well, so that has to be one here, too.
+fn name_of(archive: &Path) -> Option<&str> {
+    let name = archive.file_name()?.to_str()?;
+    let (name, ending) = name.split_at_checked(name.len().checked_sub(EXTENSION.len())?)?;
+    (key_of(ending) == EXTENSION && is_a_name(name)).then_some(name)
+}
+
 /// The archive that a connection has to do with. There is one at most.
 enum Open {
     Nothing,
@@ -33,57 +56,59 @@ enum Open {
     Adding(Kept),
 }
 struct Session<'a> {
-    folder: &'a Path,
+    visit: &'a Visit,
+    pc: &'a Pc,
+    own: &'a Fingerprint,
     open: Open,
 }
 impl Session<'_> {
-    fn path_of(&self, name: &[u8]) -> Res<PathBuf> {
+    /// The file is closed before others hear that nobody has it open any more.
+    fn close(&mut self) {
+        self.open = Open::Nothing;
+        self.visit.leaves();
+    }
+    /// Closes what was open before: whoever begins the same archive once more would be in his own way.
+    fn go_to(&mut self, name: &[u8]) -> Res<PathBuf> {
+        self.close();
         let name = str::from_utf8(name).ok().filter(|name| is_a_name(name));
         let name = name.ok_or_else(|| no("A backup can't have this name on the backup server."))?;
-        Ok(self.folder.join(format!("{name}{EXTENSION}")))
-    }
-    /// Names and sizes of all archives, in order.
-    fn list(&self) -> Res<Vec<(String, u64)>> {
-        let mut all = Vec::new();
-        // whoever sees no archives must not believe that there are none if nobody could look
-        let there =
-            fs::read_dir(self.folder).map_err(|_| no("The backup server can't look into the folder of this PC."))?;
-        for path in there.flatten().map(|x| x.path()) {
-            let name = path.file_name().and_then(|x| x.to_str()).and_then(|x| x.strip_suffix(EXTENSION));
-            if let (Some(name), Ok(facts)) = (name.filter(|x| is_a_name(x)), fs::metadata(&path)) {
-                all.push((name.to_string(), facts.len()));
-            }
-        }
-        all.sort();
-        all.truncate(MOST_BACKUPS);
-        Ok(all)
+        let path = self.pc.folder.join(format!("{name}{EXTENSION}"));
+        self.visit.goes_to(&path)?;
+        Ok(path)
     }
     /// Does what it is asked to, and adds to the answer what there is to say.
     fn answer(&mut self, ask: Ask, body: &[u8], answer: &mut Message) -> Res {
-        let makes_no_sense = || no("The backup server didn't understand this request.");
         match ask {
-            Ask::Pair => return Err(no("The backup server knows this PC already.")),
+            // it has forgotten the server, or never heard its answer the first time
+            Ask::Pair => answer.add(&pair(self.visit, &self.pc.fingerprint, self.own, body)?),
             Ask::List => {
-                for (name, size) in self.list()? {
-                    answer.add(&size.to_le_bytes());
-                    answer.add(&[name.len() as u8]);
-                    answer.add(name.as_bytes());
+                for (path, size) in archives_in(&self.pc.folder)?.iter().take(MOST_BACKUPS) {
+                    if let Some(name) = name_of(path) {
+                        answer.add(&size.to_le_bytes());
+                        answer.add(&[name.len() as u8]);
+                        answer.add(name.as_bytes());
+                    }
                 }
             }
             Ask::Open => {
-                self.open = Open::Nothing;
-                let file = File::open(&self.path_of(body)?)?;
+                let path = self.go_to(body)?;
+                is_there(&path)?;
+                let file = File::open(&path)?;
                 answer.add(&file.size()?.to_le_bytes());
                 self.open = Open::Reading(file);
             }
             Ask::Begin => {
-                // or somebody who begins the same archive once more would be in his own way
-                self.open = Open::Nothing;
-                let path = self.path_of(body)?;
-                if !path.exists() && self.list()?.len() >= MOST_BACKUPS {
+                let path = self.go_to(body)?;
+                let kept = Kept::begin(&path).inspect_err(|e| self.tell_if_stuck(&path, e))?;
+                answer.add(&kept.end().to_le_bytes());
+                self.open = Open::Adding(kept);
+            }
+            Ask::New => {
+                let path = self.go_to(body)?;
+                if archives_in(&self.pc.folder)?.len() >= MOST_BACKUPS {
                     return Err(no("This PC has too many different backups on the backup server."));
                 }
-                let kept = Kept::begin(&path)?;
+                let kept = Kept::new(&path)?;
                 answer.add(&kept.end().to_le_bytes());
                 self.open = Open::Adding(kept);
             }
@@ -107,7 +132,9 @@ impl Session<'_> {
             }
             Ask::Commit => {
                 let page: &[u8; PAGE] = body.try_into().map_err(|_| makes_no_sense())?;
-                let end = self.kept()?.commit(page)?;
+                let kept = self.kept()?;
+                let archive = kept.file().path().to_path_buf();
+                let end = kept.commit(page).inspect_err(|e| self.tell_if_refused(archive, e))?;
                 answer.add(&end.to_le_bytes());
             }
         }
@@ -119,16 +146,69 @@ impl Session<'_> {
             _ => Err(no("Nobody has asked the backup server to add to a backup.")),
         }
     }
+    fn tell_if_stuck(&self, archive: &Path, why: &Fault) {
+        if why.is_damage() {
+            self.visit.server().tell(News::Stuck { archive: archive.into() });
+        }
+    }
+    fn tell_if_refused(&self, archive: PathBuf, why: &Fault) {
+        if let Fault::Error(e) = why
+            && e.code == Errc::InvalidArgument
+        {
+            self.visit.server().tell(News::Refused { archive, why: e.detail.clone() });
+        }
+    }
 }
 
-/// Answers a PC until it ends the connection, or until that breaks. `folder`: where the backups of this PC are, and nothing of any other.
-pub fn serve(line: &mut (impl Read + Write), folder: &Path) -> io::Result<()> {
+fn makes_no_sense() -> Fault {
+    no("The backup server didn't understand this request.")
+}
+/// Somebody has typed the code. `body`: his proof, and what the server should call his PC. Returns what the server says to prove that it knows the code as well.
+fn pair(visit: &Visit, pc: &Fingerprint, own: &Fingerprint, body: &[u8]) -> Res<[u8; PROOF]> {
+    let (said, name) = body.split_at_checked(PROOF).ok_or_else(makes_no_sense)?;
+    visit.server().pair(pc, own, said, str::from_utf8(name).unwrap_or_default())
+}
+
+/// False if the two do not understand each other. The PC knows that as well by now, and tells people.
+fn greet(line: &mut (impl Read + Write)) -> io::Result<bool> {
     let pc = Hello::receive(line)?;
     Hello::send(line)?;
-    if Hello::obstacle(&pc, &Hello::OWN).is_some() {
-        return Ok(()); // the PC knows by now, and tells people
+    Ok(Hello::obstacle(&pc, &Hello::OWN).is_none())
+}
+/// Makes a no of whatever the answer was going to be.
+fn refuse(answer: &mut Message, why: Fault, folder: &Path) -> io::Result<()> {
+    let (said, words) = Said::of(&why.into_error(folder));
+    answer.begin(said as u8, words.len())?;
+    answer.add(words.as_bytes());
+    Ok(())
+}
+/// Somebody whom the server does not know can say one thing: the code. Then the connection ends, whatever came of it. `pc`, `own`: both certificates, as this side sees them. `is_certain`: the server has looked, and nobody has this one.
+pub fn meet(
+    line: &mut (impl Read + Write), visit: &Visit, pc: &Fingerprint, own: &Fingerprint, is_certain: bool,
+) -> io::Result<()> {
+    if !greet(line)? {
+        return Ok(());
     }
-    let mut session = Session { folder, open: Open::Nothing };
+    let (mut asked, mut answer) = (Message::default(), Message::default());
+    // he gets an answer to everything that is short, and nobody keeps memory for the rest
+    let kind = asked.receive(line, |kind| Ask::of(kind).map(Ask::most).filter(|most| *most <= PROOF + MOST_NAME))?;
+    answer.begin(Said::Done as u8, PROOF)?;
+    let done = match Ask::of(kind) {
+        _ if !is_certain => Err(no("The backup server can't read which PCs it knows. Check its disk.")),
+        Some(Ask::Pair) => attempt(|| pair(visit, pc, own, asked.body())).map(|proof| answer.add(&proof)),
+        _ => Err(no("The backup server doesn't know this PC. Connect it again with a new code.")),
+    };
+    if let Err(why) = done {
+        refuse(&mut answer, why, Path::new(""))?;
+    }
+    answer.send(line)
+}
+/// Answers a PC that the server knows until it ends the connection, or until that breaks. In its folder are its backups, and nothing of any other. `own`: the certificate of this server.
+pub fn serve(line: &mut (impl Read + Write), visit: &Visit, pc: &Pc, own: &Fingerprint) -> io::Result<()> {
+    if !greet(line)? {
+        return Ok(());
+    }
+    let mut session = Session { visit, pc, own, open: Open::Nothing };
     let (mut asked, mut answer) = (Message::default(), Message::default());
     loop {
         // whoever says something that makes no sense, or too much of it, is not listened to any more
@@ -136,14 +216,12 @@ pub fn serve(line: &mut (impl Read + Write), folder: &Path) -> io::Result<()> {
         let ask = Ask::of(kind).expect("nothing else is received");
         answer.begin(Said::Done as u8, MOST_DATA)?;
         let done = attempt(|| session.answer(ask, asked.body(), &mut answer));
-        if let Err(fault) = done {
+        if let Err(why) = done {
             if matches!(ask, Ask::Add | Ask::Commit) {
                 // Nobody knows what is on the disk by now. Whoever wants to go on begins anew, behind what counts.
-                session.open = Open::Nothing;
+                session.close();
             }
-            let (said, words) = Said::of(&fault.into_error(folder));
-            answer.begin(said as u8, words.len())?;
-            answer.add(words.as_bytes());
+            refuse(&mut answer, why, &pc.folder)?;
         }
         answer.send(line)?;
     }

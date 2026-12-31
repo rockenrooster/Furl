@@ -10,6 +10,8 @@ use furl_engine::archive::ledger::PAGE;
 use furl_engine::base::heap;
 use furl_engine::{Errc, Error, VERSION_NUMBER};
 
+use crate::pairing::PROOF;
+
 /// Goes up with everything that an older Furl would not understand.
 pub const PROTOCOL: u16 = 1;
 /// The oldest one that this Furl speaks as well.
@@ -86,8 +88,10 @@ pub enum Ask {
     List,
     /// To read one: its name.
     Open,
-    /// To add a version to one: its name. A new one if there is none. The answer says where everything ends that counts.
+    /// To add a version to one that is there: its name. The answer says where everything ends that counts.
     Begin,
+    /// The same for one that is not there yet. If there is one, or has been, that is a no: nobody begins from the beginning without knowing.
+    New,
     /// Where, and how much.
     Read,
     /// Where, and the data. Only right behind what this connection has added so far.
@@ -96,16 +100,17 @@ pub enum Ask {
     Commit,
 }
 impl Ask {
-    pub const ALL: [Self; 7] = [Self::Pair, Self::List, Self::Open, Self::Begin, Self::Read, Self::Add, Self::Commit];
+    pub const ALL: [Self; 8] =
+        [Self::Pair, Self::List, Self::Open, Self::Begin, Self::New, Self::Read, Self::Add, Self::Commit];
     pub fn of(kind: u8) -> Option<Self> {
         Self::ALL.into_iter().find(|x| *x as u8 == kind)
     }
     /// So many bytes can follow.
     pub fn most(self) -> usize {
         match self {
-            Self::Pair => 32 + MOST_NAME,
+            Self::Pair => PROOF + MOST_NAME,
             Self::List => 0,
-            Self::Open | Self::Begin => MOST_NAME,
+            Self::Open | Self::Begin | Self::New => MOST_NAME,
             Self::Read => 8 + 4,
             Self::Add => 8 + MOST_DATA,
             Self::Commit => PAGE,
@@ -121,7 +126,8 @@ pub enum Said {
     /// It is against the rules, or something is wrong with the server. All that has no other name.
     No,
     NotThere,
-    /// Somebody else is adding to it.
+    IsThere,
+    /// Somebody else is adding to it, or the server cleans up in there.
     InUse,
     DiskFull,
     /// The disk over there does not read this place.
@@ -135,8 +141,9 @@ impl Said {
         let plain = |kind, words: &str| (kind, words.to_string());
         match e.code {
             Errc::AccessDenied if IN_USE.contains(&e.os_code) => {
-                plain(Self::InUse, "Another backup is using this archive on the backup server. Try again later.")
+                plain(Self::InUse, "This backup is in use on the backup server. Try again later.")
             }
+            Errc::AlreadyExists => plain(Self::IsThere, "The backup server has a backup with this name already."),
             Errc::DiskFull => plain(Self::DiskFull, "The backup server's disk is full."),
             Errc::OutOfMemory => plain(Self::No, "The backup server doesn't have enough memory for this."),
             Errc::Io if is_refusal(e.os_code) => plain(Self::BadPlace, "The backup server's disk can't read this."),
@@ -152,6 +159,7 @@ impl Said {
         let is = |x: Self| x as u8 == kind;
         let (code, os_code) = match () {
             _ if is(Self::NotThere) => (Errc::NotFound, 0),
+            _ if is(Self::IsThere) => (Errc::AlreadyExists, 0),
             _ if is(Self::InUse) => (Errc::AccessDenied, IN_USE[0]),
             _ if is(Self::DiskFull) => (Errc::DiskFull, 0),
             _ if is(Self::BadPlace) => (Errc::Io, DAMAGED),
@@ -297,6 +305,7 @@ mod tests {
             (Error { os_code: DAMAGED, ..Errc::Io.into() }, Said::BadPlace),
             (Errc::Io.into(), Said::No),
             (Errc::NotFound.into(), Said::NotThere),
+            (Errc::AlreadyExists.into(), Said::IsThere),
             (Errc::Corrupt.into(), Said::Damaged),
             (Errc::OutOfMemory.into(), Said::No),
         ] {

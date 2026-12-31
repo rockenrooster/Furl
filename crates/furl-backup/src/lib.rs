@@ -4,7 +4,9 @@
 //! how that works.
 //!
 //! On the server, from the network to the disk:
+//! - `net`: who may connect, and for how long; `tls` and `identity`: who that is, and that nobody else listens (only on Windows so far);
 //! - `wire`: the messages, and how long each of them can be;
+//! - `server`: the PCs that it knows, and who is connected; `pairing`: how it comes to know another one;
 //! - `serve`: what a PC may ask for;
 //! - `kept`: an archive that somebody adds to. Nothing else writes to one;
 //! - `check`: whether what somebody has added may count. Old backups are safe as long as this and `kept` are right.
@@ -12,20 +14,65 @@
 //! On the PC, `far` makes a file of an archive on the server, and Furl's engine does with it what it does with any other (`furl_engine::mount`).
 mod check;
 mod far;
+#[cfg(windows)]
+mod identity;
 mod kept;
+#[cfg(windows)]
+mod net;
+mod pairing;
 mod serve;
+mod server;
+#[cfg(windows)]
+mod tls;
 mod wire;
 
 pub use check::check;
 pub use far::{Backup, Far, LOST, Link};
-pub use kept::{Kept, pages_of};
-pub use serve::{MOST_BACKUPS, is_a_name, serve};
+#[cfg(windows)]
+pub use identity::Identity;
+pub use kept::{Kept, newest, pages_of};
+#[cfg(windows)]
+pub use net::{connect, listen, pair};
+pub use pairing::Code;
+pub use serve::{MOST_BACKUPS, is_a_name, meet, serve};
+pub use server::{Alone, FINGERPRINT, News, Pc, Server, Visit};
+#[cfg(windows)]
+pub use tls::{Role, Tls};
 pub use wire::{Ask, HEAD, Hello, MOST_DATA, MOST_NAME, Message, PROTOCOL, Said};
 
 use furl_engine::base::Fault;
 use furl_engine::{Errc, Error};
 
+/// How others know a PC or a server: SHA-256 of its certificate.
+pub type Fingerprint = [u8; 32];
+/// For files: 64 digits, as `from_text` reads them.
+pub fn to_text(fingerprint: &Fingerprint) -> String {
+    fingerprint.iter().map(|x| format!("{x:02x}")).collect()
+}
+pub fn from_text(text: &str) -> Option<Fingerprint> {
+    let digits = text.trim().chars().map(|x| x.to_digit(16)).collect::<Option<Vec<u32>>>()?;
+    let bytes: Vec<u8> = digits.as_chunks().0.iter().map(|[a, b]| (a << 4 | b) as u8).collect();
+    if digits.len() == 64 { bytes.try_into().ok() } else { None }
+}
+
 /// Something that is against the rules, for people.
 fn no(why: impl Into<String>) -> Fault {
     Error::new(Errc::InvalidArgument, why, "").into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprints_as_text() {
+        let some: Fingerprint = std::array::from_fn(|i| (i * 9) as u8);
+        let text = to_text(&some);
+        for same in [&text[..], &text.to_uppercase(), &format!(" {text}\r\n")] {
+            assert_eq!(from_text(same), Some(some), "{same}");
+        }
+        let others =
+            [&text[1..], &text[2..], &format!("{text}00"), &text.replace('9', "g"), &text.replace('9', "+"), ""];
+        others.iter().for_each(|none| assert_eq!(from_text(none), None, "{none}"));
+    }
 }

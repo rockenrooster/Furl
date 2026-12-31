@@ -52,7 +52,7 @@ pub const MOST_SHEETS: usize = 24;
 /// On the shelf behind the others there is only room for so many.
 pub const MOST_SCATTERED: usize = 8;
 /// No version is told as a difference to one that is told as a difference to one, and so on, so many times.
-const LONGEST_CHAIN: u32 = 32;
+pub const LONGEST_CHAIN: u32 = 32;
 
 /// Something that was written once and is only read from then on.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -722,7 +722,7 @@ impl Book {
     }
     /// How many differences it takes from a complete list to that of this version, how large they are together, and how large the
     /// complete one is.
-    fn chain(&self, k: usize) -> (u32, u64, u64) {
+    pub fn chain(&self, k: usize) -> (u32, u64, u64) {
         let (mut length, mut size, mut k) = (0, 0, k);
         while self.versions[k].back != 0 {
             (length, size) = (length + 1, size + self.versions[k].items.plain);
@@ -750,9 +750,9 @@ pub static VERSIONS: Versions =
     Versions { open: Container::open_book, all_files: Container::all_files, same: same::among };
 /// For the server of Furl Backup, which has to decide what may count in the archives that other PCs send it. These have no password.
 impl Container {
-    /// The state that counts, without the files of its versions. Everybody else goes on from the page before if nobody can read the newest one. The server must not: what is added then lies over the newest version, and perhaps there
-    /// is a way to get that back. So this is an error if there is a newer state, or may have been. `size`: where the file ends, but for what somebody is adding just now.
-    pub fn newest(file: &Arc<File>, size: u64) -> Res<Self> {
+    /// The newest state that can be read, without the files of its versions, and whether there was, or may have been, a newer one. Everybody else goes on from the older one then. The server has to know: what is added next lies over the newer
+    /// one, and perhaps there is a way to get that back. `size`: where the file ends, but for what somebody is adding just now.
+    pub fn newest(file: &Arc<File>, size: u64) -> Res<(Self, bool)> {
         let (path, mut front) = (file.path(), [0; HEADER_SIZE]);
         let n = file.read_at(0, &mut front)?;
         let header = Header::unpack(&front[..n], path)?;
@@ -765,14 +765,19 @@ impl Container {
             let detail = "This archive has a password, so the backup server can't check what is added to it.";
             return Err(Error::new(Errc::Unsupported, detail, path).into());
         }
-        let ledger = if Ledger::counts(file)? == [Some(0); 2] {
-            Ledger::new()
-        } else {
-            let (mut all, is_lost) = Ledger::read(file, 0, size, &header, None, &Refused::strict())?;
-            refuse(!is_lost)?;
-            all.swap_remove(0)
+        let counts = Ledger::counts(file)?;
+        let (ledger, is_lost) = match counts {
+            [Some(0), Some(0)] => (Ledger::new(), false),
+            // somebody was writing the first version
+            [Some(0), None] | [None, Some(0)] => (Ledger::new(), true),
+            _ => {
+                let (mut all, is_lost) = Ledger::read(file, 0, size, &header, None, &Refused::strict())?;
+                (all.swap_remove(0), is_lost)
+            }
         };
-        Self::of_ledger(file, header, &ledger, &None)
+        // A page that is complete and stands in the place of the other one: that is no accident, and nobody can say what was there.
+        refuse(counts.iter().zip(0..).all(|(count, i)| count.is_none_or(|x| x == 0 || x % 2 == i)))?;
+        Ok((Self::of_ledger(file, header, &ledger, &None)?, is_lost))
     }
     /// What a page tells of, whether it stands in the file or not, and whether it may count or not. The files of its versions come later (`items_of`).
     pub fn of_ledger(file: &Arc<File>, header: Header, ledger: &Ledger, cipher: &Option<Arc<Cipher>>) -> Res<Self> {

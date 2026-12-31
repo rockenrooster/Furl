@@ -2,18 +2,21 @@
 //!
 //! - `add` writes behind everything that counts;
 //! - `commit` lets a new page count if `check` has nothing against it. As always with Furl, that page takes the place of the older one of the two;
-//! - what lies behind everything that counts is cut off, after a connection has broken in the middle (`Undo`), or the server itself has gone down (`begin`).
+//! - what lies behind everything that counts is cut off, after a connection has broken in the middle (`Undo`), or the server itself has gone down (`begin`). If it has gone down while it wrote a page, that is written once more (`newest`).
 //!
 //! So whatever comes from the network, everything in front of the end stays as it is.
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use furl_engine::archive::container::{Container, Header};
+use furl_engine::archive::container::{Container, Header, corrupt};
 use furl_engine::archive::io::{File, NewFile, Original, There, now};
-use furl_engine::archive::ledger::{PAGE, Undo, begin, mistake};
-use furl_engine::base::Res;
+use furl_engine::archive::ledger::{Ledger, PAGE, Undo, begin, mistake};
+use furl_engine::base::{Fault, Res};
 use furl_engine::{Errc, Error};
 
+use crate::check::book_of;
 use crate::{check, no};
 
 /// As long as this is there, nobody else can change the archive: the system sees to that.
@@ -27,24 +30,30 @@ pub struct Kept {
     undo: Option<Undo>,
 }
 impl Kept {
-    /// Makes the archive if there is none yet.
-    pub fn begin(path: &Path) -> Res<Self> {
-        if !path.exists() {
-            // It had versions, and what a PC sends now would hide that they are gone.
-            if pages_of(path).exists() {
-                let why = "This archive had versions, but its file is gone from the backup server. To start it again, delete its .pages file on the server too.";
-                return Err(Error::new(Errc::NotFound, why, path).into());
-            }
-            make(path)?;
+    /// A new archive. An error if there is one already, or if there has been one that is gone now.
+    pub fn new(path: &Path) -> Res<Self> {
+        if pages_of(path).exists() && !path.exists() {
+            let why = "This backup had versions, but its archive is gone from the backup server. To start again, choose another name, or delete its .pages file on the server.";
+            return Err(Error::new(Errc::NotFound, why, path).into());
         }
+        make(path)?;
+        Self::begin(path)
+    }
+    /// One that is there.
+    pub fn begin(path: &Path) -> Res<Self> {
+        is_there(path)?;
         let file = Arc::new(File::open_to_change(path, false)?);
-        let now = Container::newest(&file, file.size()?)?.book.expect("this archive keeps versions");
-        let end = now.ledger.end;
+        let (now, page) = newest(&file, file.size()?)?;
+        let book = book_of(&now);
         // the server has gone down in the middle of something
+        if let Some(page) = page {
+            turn(&file, &book.ledger, &page)?;
+        }
+        let end = book.ledger.end;
         if file.size()? > end {
             file.set_size(end)?;
         }
-        Ok(Self { undo: Undo::new(&file, &now), file, end, written: end })
+        Ok(Self { undo: Undo::new(&file, book), file, end, written: end })
     }
     pub fn file(&self) -> &File {
         &self.file
@@ -64,32 +73,80 @@ impl Kept {
     }
     /// Lets what was added count, or nothing of it. Whatever happens in between, the state before is still there until the new page is on the disk as a whole.
     pub fn commit(&mut self, page: &[u8; PAGE]) -> Res<u64> {
-        let old = Container::newest(&self.file, self.end)?;
+        let (old, None) = newest(&self.file, self.end)? else { return Err(corrupt(self.file.path())) };
         let new = check(&old, page, self.written)?;
         // Everything that the page tells of has to be on the disk before the page is.
         self.file.flush()?;
         remember(self.file.path(), page)?;
-        let place = new.ledger.place();
-        self.file.write_at(place, page)?;
-        self.file.flush()?;
-        let mut there = [0; PAGE];
-        if self.file.read_at(place, &mut there)? != PAGE || there != *page {
-            return Err(mistake(self.file.path()));
-        }
-        (self.end, self.undo) = (self.written, Undo::new(&self.file, &new));
+        turn(&self.file, &book_of(&new).ledger, page)?;
+        (self.end, self.undo) = (self.written, Undo::new(&self.file, book_of(&new)));
         Ok(self.end)
     }
 }
+/// Lets a page count that `check` has nothing against.
+fn turn(file: &File, ledger: &Ledger, page: &[u8; PAGE]) -> Res {
+    file.write_at(ledger.place(), page)?;
+    file.flush()?;
+    let mut there = [0; PAGE];
+    if file.read_at(ledger.place(), &mut there)? != PAGE || there != *page {
+        return Err(mistake(file.path()));
+    }
+    Ok(())
+}
+/// The state that counts, and a page that has to be written first if the newest one can't be read. Then the power has mostly failed while this PC was writing it. An error if nobody can say what stood there: whatever is added next would lie
+/// over that. `size`: where the file ends, but for what somebody is adding just now.
+pub fn newest(file: &Arc<File>, size: u64) -> Res<(Container, Option<[u8; PAGE]>)> {
+    let (old, is_lost) = Container::newest(file, size)?;
+    if !is_lost {
+        return Ok((old, None));
+    }
+    let (path, was) = (file.path(), &book_of(&old).ledger);
+    let page = last_page(path)?.ok_or_else(|| corrupt(path))?;
+    let last = Ledger::of_page(&page, &old.header, path)?.ok_or_else(|| corrupt(path))?;
+    if last.count > was.count {
+        // It was a new version, and here is its page. Everything that it tells of was on the disk before, so it goes through the same check as when the PC has sent it.
+        let is_refused = |e: &Fault| matches!(e, Fault::Error(e) if e.code == Errc::InvalidArgument);
+        let new = check(&old, &page, size).map_err(|e| if is_refused(&e) { corrupt(path) } else { e })?;
+        return Ok((new, Some(page)));
+    }
+    // A page from a PC would stand beside the archive, so this one wasn't from a PC. The server itself was taking versions out, and all that was there before is still there. That counts once more.
+    let count = was.count.checked_add(1).ok_or_else(|| corrupt(path))?;
+    let same = Ledger { count, ..was.clone() };
+    let page = same.page(&old.header.pack(), None)?;
+    Ok((Container::of_ledger(file, old.header.clone(), &same, &None)?, Some(page)))
+}
 /// A new archive without any version. It gets its name when it is complete, so there is never an empty file: Furl would take that for an archive that never had any versions.
 fn make(path: &Path) -> Res {
+    let is_taken = || match size_of(path) {
+        Some(_) => Error::new(Errc::AlreadyExists, "", path).into(),
+        None => no("Something else on the backup server has this name. Choose another one for the backup."),
+    };
+    if path.exists() {
+        return Err(is_taken());
+    }
     let new = NewFile::new(path)?;
     begin(new.file(), Header::default(), None)?;
     new.file().flush()?;
-    new.put_in_place(&[], There::IsStill(Original::default()))?;
+    // If somebody else has made one meanwhile, that one stays.
+    let done = new.put_in_place(&[], There::IsStill(Original::default()));
+    done.map_err(|e| if path.exists() { is_taken() } else { e.into() })?;
     Ok(())
 }
+/// Of an archive. None if there is none, also if a folder has its name.
+pub(crate) fn size_of(archive: &Path) -> Option<u64> {
+    match fs::metadata(archive) {
+        Ok(facts) => facts.is_file().then_some(facts.len()),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        // It is there, and nobody can say more about it. Whoever opens it hears why.
+        Err(_) => Some(0),
+    }
+}
+pub(crate) fn is_there(archive: &Path) -> Res {
+    let why = "The backup server doesn't have this backup, or not any more.";
+    size_of(archive).map(|_| ()).ok_or_else(|| Error::new(Errc::NotFound, why, archive).into())
+}
 
-/// Beside every archive lies a file with all pages that have ever counted there. As long as nobody has taken versions out, each of them still leads to what the archive was then.
+/// Beside every archive lies a file with all pages from PCs that have ever counted there. As long as nobody has taken versions out, each of them still leads to what the archive was then.
 ///
 /// One after the other, each with 8 bytes in front: when that was, by the clock of this PC, as FILETIME. What a version says about its time comes from the other PC, so this is the only thing that tells how old it really is. A page stands
 /// here before it counts. So if two of them have the same count, the first one never did: something has come in between.
@@ -104,7 +161,18 @@ fn remember(archive: &Path, page: &[u8; PAGE]) -> Res {
     };
     let record = [&now().to_le_bytes(), &page[..]].concat();
     // if the power has failed while somebody wrote the last one, only a part of that is there, and it never counted
-    let whole = file.size()? / record.len() as u64;
-    file.write_at(whole * record.len() as u64, &record)?;
+    let whole = file.size()? / RECORD;
+    file.write_at(whole * RECORD, &record)?;
     Ok(file.flush()?)
+}
+const RECORD: u64 = (8 + PAGE) as u64;
+/// The last one, whether it is right or not. None if there is nothing.
+fn last_page(archive: &Path) -> Res<Option<[u8; PAGE]>> {
+    let file = match File::open(&pages_of(archive)) {
+        Err(e) if e.code == Errc::NotFound => return Ok(None),
+        file => file?,
+    };
+    let (whole, mut page) = (file.size()? / RECORD, [0; PAGE]);
+    let is_there = whole != 0 && file.read_at((whole - 1) * RECORD + 8, &mut page)? == PAGE;
+    Ok(is_there.then_some(page))
 }

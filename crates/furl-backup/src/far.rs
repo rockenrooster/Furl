@@ -1,5 +1,6 @@
 //! The PC's side: a connection to the server, and an archive over there as a file that Furl's engine can work with.
 use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -7,7 +8,9 @@ use furl_engine::archive::ledger::{FIRST_DATA, PAGE};
 use furl_engine::base::pool::lock;
 use furl_engine::{Errc, Error, MadeUp, Result};
 
+use crate::pairing::{PROOF, is_same, proofs};
 use crate::wire::{Ask, Hello, MOST_DATA, MOST_NAME, Message, Said};
+use crate::{Code, Fingerprint};
 
 /// What people hear if the connection breaks.
 pub const LOST: &str = "The connection to the backup server was lost.";
@@ -69,6 +72,23 @@ impl Link {
         self.line = None;
         lost()
     }
+    /// Proves to the server that somebody has typed its code here, and finds out whether it knows the code as well. `pc`, `server`: both certificates, as this side sees them. `name`: what the PC is called there.
+    pub fn pair(&mut self, code: &Code, name: &str, pc: &Fingerprint, server: &Fingerprint) -> Result {
+        if name.len() > MOST_NAME {
+            return Err(Error::new(
+                Errc::InvalidArgument,
+                "The name of this PC is too long for the backup server.",
+                "",
+            ));
+        }
+        let [ours, theirs] = proofs(code, pc, server).map_err(|e| e.into_error(Path::new("")))?;
+        let said = self.ask(Ask::Pair, &[&ours, name.as_bytes()], PROOF)?;
+        if is_same(said, &theirs) {
+            return Ok(());
+        }
+        let detail = "This backup server doesn't know its own code, so somebody may be pretending to be yours. This PC won't use it.";
+        Err(Error::new(Errc::AccessDenied, detail, ""))
+    }
     /// All archives that the server has of this PC.
     pub fn list(&mut self) -> Result<Vec<Backup>> {
         let mut all = Vec::new();
@@ -85,9 +105,13 @@ impl Link {
     pub fn open(self, name: &str) -> Result<Far> {
         self.go_to(Ask::Open, name)
     }
-    /// One that gets another version, or its first one if there is no archive of this name so far. Nobody else can add to it as long as this is there.
+    /// One that gets another version. `Errc::NotFound` if the server doesn't have it, or not any more. Nobody else can add to it as long as this is there.
     pub fn begin(self, name: &str) -> Result<Far> {
         self.go_to(Ask::Begin, name)
+    }
+    /// The same for a backup that is made for the first time. `Errc::AlreadyExists` if the server has one with this name.
+    pub fn begin_new(self, name: &str) -> Result<Far> {
+        self.go_to(Ask::New, name)
     }
     fn go_to(mut self, ask: Ask, name: &str) -> Result<Far> {
         if name.len() > MOST_NAME {

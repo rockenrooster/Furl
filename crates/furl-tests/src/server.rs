@@ -2,15 +2,16 @@
 //!
 //! `tests/served.rs` has all tests of `versions.rs` run on archives that such a server keeps. `Rogue` and `Forged` are for whoever has taken over a PC: he says to the server what he wants, and has all of Furl to make it look right.
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-use furl_backup::{Ask, Far, HEAD, Hello, Link, MOST_DATA, Message, is_a_name, pages_of, serve};
+use furl_backup::{Ask, Far, HEAD, Hello, Link, MOST_DATA, Message, Pc, Server, is_a_name, newest, pages_of, serve};
 use furl_engine::archive::container::{Container, HEADER_SIZE, Header};
 use furl_engine::archive::group::pack_small;
 use furl_engine::archive::index::{Group, Index, LATEST_VERSION};
@@ -19,10 +20,11 @@ use furl_engine::archive::ledger::{Book, Edition, Ledger, PAGE, Sheet, pieces_of
 use furl_engine::archive::older::{Prints, write_prints};
 use furl_engine::base::bytes::ByteWriter;
 use furl_engine::base::hash::hash_leaf;
-use furl_engine::base::pool::attempt;
+use furl_engine::base::heap;
+use furl_engine::base::pool::{attempt, lock};
 use furl_engine::*;
 
-use crate::{load, never};
+use crate::{Rng, load, never};
 
 /// What goes one way.
 #[derive(Default)]
@@ -47,6 +49,10 @@ pub struct End {
     /// So many bytes still get to the other side, and then it breaks. The others are counted.
     left: usize,
     sent: Arc<AtomicUsize>,
+    /// So long it waits for something.
+    patience: Option<Duration>,
+    /// Now and then it sends something else than it is given: after so many bytes on average.
+    lies: Option<(Rng, usize)>,
 }
 pub fn line() -> (End, End) {
     let (a, b) = (Arc::new(Way::default()), Arc::new(Way::default()));
@@ -55,6 +61,8 @@ pub fn line() -> (End, End) {
         to: to.clone(),
         left: usize::MAX,
         sent: Arc::default(),
+        patience: None,
+        lies: None,
     };
     (end(&a, &b), end(&b, &a))
 }
@@ -62,6 +70,19 @@ impl End {
     pub fn breaks_after(mut self, bytes: usize) -> Self {
         self.left = bytes;
         self
+    }
+    pub fn gives_up_after(mut self, patience: Duration) -> Self {
+        self.patience = Some(patience);
+        self
+    }
+    pub fn lies(mut self, seed: u64, every: usize) -> Self {
+        self.lies = Some((Rng::from(seed), every));
+        self
+    }
+    /// Ends the connection from outside.
+    pub fn hang_up(&self) -> impl Fn() + Send + Sync + 'static {
+        let ways = [self.from.clone(), self.to.clone()];
+        move || ways.iter().for_each(|way| way.close())
     }
     /// How many bytes have gone out from here, also when it is gone itself.
     pub fn sent(&self) -> Arc<AtomicUsize> {
@@ -77,14 +98,37 @@ impl Drop for End {
 impl Read for End {
     fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
         let mut state = self.from.lock();
+        let began = Instant::now();
         while state.0.is_empty() && !state.1 && !to.is_empty() {
-            state = self.from.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+            let left = self.patience.map_or(Duration::from_secs(3600), |all| all.saturating_sub(began.elapsed()));
+            if left.is_zero() {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            state = self.from.changed.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
         }
         state.0.read(to)
     }
 }
 impl Write for End {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let mut spoiled;
+        let (data, all) = match &mut self.lies {
+            Some((rng, every)) => {
+                spoiled = heap::prepared(|| data.to_vec());
+                for _ in 0..data.len() / *every + usize::from(rng.below(*every) < data.len()) {
+                    let at = rng.below(spoiled.len().max(1));
+                    match rng.below(4) {
+                        _ if spoiled.is_empty() => {}
+                        0 => _ = spoiled.remove(at),
+                        1 => spoiled.insert(at, rng.number() as u8),
+                        2 => spoiled[at] = rng.number() as u8,
+                        _ => spoiled[at] ^= 1 << rng.below(8),
+                    }
+                }
+                (&spoiled[..], data.len())
+            }
+            None => (data, data.len()),
+        };
         let n = data.len().min(self.left);
         self.left -= n;
         self.sent.fetch_add(n, Relaxed);
@@ -92,7 +136,8 @@ impl Write for End {
         if state.1 {
             return Err(ErrorKind::BrokenPipe.into());
         }
-        state.0.extend(&data[..n]);
+        // however much that is, it is not the engine that asks for this memory
+        heap::prepared(|| state.0.extend(&data[..n]));
         drop(state);
         self.to.changed.notify_all();
         if n < data.len() {
@@ -100,7 +145,7 @@ impl Write for End {
             self.to.close();
             return Err(ErrorKind::ConnectionReset.into());
         }
-        Ok(n)
+        Ok(all)
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
@@ -109,16 +154,29 @@ impl Write for End {
 
 thread_local!(static IS_THE_SERVER: Cell<bool> = const { Cell::new(false) });
 /// What this thread opens lies where it lies.
-fn as_the_server<R>(act: impl FnOnce() -> R) -> R {
+pub fn as_the_server<R>(act: impl FnOnce() -> R) -> R {
     let before = IS_THE_SERVER.replace(true);
     let r = act();
     IS_THE_SERVER.set(before);
     r
 }
 /// A server that listens at this end. `folder`: that of the PC at the other one.
-pub fn serve_at(mut end: End, folder: &Path) -> JoinHandle<io::Result<()>> {
-    let folder = folder.to_path_buf();
-    std::thread::spawn(move || as_the_server(|| serve(&mut end, &folder)))
+pub fn serve_at(end: End, folder: &Path) -> JoinHandle<io::Result<()>> {
+    serve_for(&Server::new(folder.parent().unwrap()), end, folder)
+}
+pub fn serve_for(server: &Arc<Server>, mut end: End, folder: &Path) -> JoinHandle<io::Result<()>> {
+    let visit = server.enter(end.hang_up()).expect("there is room for one more");
+    let pc = Pc { fingerprint: [7; 32], folder: folder.to_path_buf() };
+    assert!(visit.is_from(&pc.fingerprint));
+    std::thread::spawn(move || as_the_server(|| serve(&mut end, &visit, &pc, &[8; 32])))
+}
+
+/// What a PC wants to do with an archive.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Wants {
+    ToRead,
+    ToAdd,
+    ANewOne,
 }
 
 /// An archive on a server, with all that belongs to it. When this goes, the server has closed the file.
@@ -129,14 +187,18 @@ pub struct Served {
     leaves: Option<PathBuf>,
 }
 impl Served {
-    pub fn new(folder: &Path, name: &str, adds: bool) -> Result<Self> {
+    pub fn new(folder: &Path, name: &str, wants: Wants) -> Result<Self> {
         let (here, there) = line();
-        Self::on(here, there, folder, name, adds)
+        Self::on(here, serve_at(there, folder), name, wants)
     }
-    pub fn on(here: End, there: End, folder: &Path, name: &str, adds: bool) -> Result<Self> {
-        let mut x = Self { far: None, server: Some(serve_at(there, folder)), leaves: None };
+    pub fn on(here: End, server: JoinHandle<io::Result<()>>, name: &str, wants: Wants) -> Result<Self> {
+        let mut x = Self { far: None, server: Some(server), leaves: None };
         let link = Link::new(here)?;
-        x.far = Some(if adds { link.begin(name)? } else { link.open(name)? });
+        x.far = Some(match wants {
+            Wants::ToRead => link.open(name)?,
+            Wants::ToAdd => link.begin(name)?,
+            Wants::ANewOne => link.begin_new(name)?,
+        });
         Ok(x)
     }
     fn far(&self) -> &Far {
@@ -188,10 +250,11 @@ pub(crate) fn around(file: File, how: How) -> Result<std::result::Result<Arc<dyn
     if !is_a_name(name) {
         return Ok(Err(file));
     }
-    if file.size()? == 0 {
+    let wants = if file.size()? == 0 {
         // the server makes it itself
         drop(file);
         fs::remove_file(&path).unwrap();
+        Wants::ANewOne
     } else {
         let mut front = [0; HEADER_SIZE];
         let n = file.read_at(0, &mut front).unwrap_or(0);
@@ -200,7 +263,7 @@ pub(crate) fn around(file: File, how: How) -> Result<std::result::Result<Arc<dyn
             return Ok(Err(file));
         }
         let file = Arc::new(file);
-        let newest = attempt(|| Container::newest(&file, file.size()?).map(|_| ()));
+        let newest = attempt(|| newest(&file, file.size()?).map(|_| ()));
         if let Err(e) = newest {
             // It does not take one whose newest state cannot be read. But only then.
             let c = as_the_server(|| Container::open(&path, "", &never()));
@@ -208,16 +271,17 @@ pub(crate) fn around(file: File, how: How) -> Result<std::result::Result<Arc<dyn
             assert!(is_flawed || !e.is_damage(), "{}: the server refuses a good archive", path.display());
             return Ok(Err(Arc::into_inner(file).unwrap()));
         }
-    }
-    let mut served = Served::new(folder, name, how == How::Change)?;
+        if how == How::Change { Wants::ToAdd } else { Wants::ToRead }
+    };
+    let mut served = Served::new(folder, name, wants)?;
     served.leaves = Some(pages_of(&path));
-    COUNT.fetch_add(1, Relaxed);
+    *lock(&OPENED).entry(path).or_default() += 1;
     Ok(Ok(Arc::new(served)))
 }
-static COUNT: AtomicUsize = AtomicUsize::new(0);
-/// How often a server has opened an archive for the tests of `served.rs`.
-pub fn count() -> usize {
-    COUNT.load(Relaxed)
+static OPENED: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
+/// How often a server has opened this archive for the tests of `served.rs`. Others may run in the same process.
+pub fn count(archive: &Path) -> usize {
+    lock(&OPENED).get(archive).copied().unwrap_or_default()
 }
 
 /// Somebody who says to the server what he wants.
@@ -228,11 +292,17 @@ pub struct Rogue {
 }
 impl Rogue {
     pub fn new(folder: &Path) -> Self {
-        let (mut here, there) = line();
-        let server = Some(serve_at(there, folder));
+        let (here, there) = line();
+        Self::on(here, serve_at(there, folder))
+    }
+    pub fn at(server: &Arc<Server>, folder: &Path) -> Self {
+        let (here, there) = line();
+        Self::on(here, serve_for(server, there, folder))
+    }
+    fn on(mut here: End, server: JoinHandle<io::Result<()>>) -> Self {
         Hello::send(&mut here).unwrap();
         assert_eq!(Hello::receive(&mut here).unwrap(), Hello::OWN);
-        Self { line: Some(here), message: Message::default(), server }
+        Self { line: Some(here), message: Message::default(), server: Some(server) }
     }
     /// Any bytes at all.
     pub fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -347,6 +417,10 @@ impl Forged {
         let (ends, list) = ([ledger.stream, ledger.held], Some(list));
         Self { payload, from: was.end, header, was, ends, versions, groups, list, prints }
     }
+    /// The number for a sheet that somebody adds himself, in place of the list. All others get theirs before that.
+    pub fn next_serial(&self) -> u64 {
+        self.was.next_serial + 4
+    }
     /// All sheets behind the payload, and a page that knows of them.
     pub fn put_together(&self) -> Parcel {
         let (mut data, mut serial) = (self.payload.clone(), self.was.next_serial);
@@ -378,5 +452,25 @@ impl Forged {
         ledger.next_serial = serial;
         ledger.end = self.from + data.len() as u64;
         Parcel { from: self.from, data, ledger, header: self.header }
+    }
+}
+
+/// A PC or a server with a key of its own, for a test. The key goes with it, also if the test fails.
+#[cfg(windows)]
+pub struct Somebody {
+    pub identity: Arc<furl_backup::Identity>,
+    name: String,
+}
+#[cfg(windows)]
+impl Somebody {
+    pub fn new(name: &str) -> Self {
+        let name = format!("furl-test-{}-{name}", std::process::id());
+        Self { identity: Arc::new(crate::good(furl_backup::Identity::make(&name), "a key")), name }
+    }
+}
+#[cfg(windows)]
+impl Drop for Somebody {
+    fn drop(&mut self) {
+        crate::good(furl_backup::Identity::delete(&self.name), "delete a key");
     }
 }

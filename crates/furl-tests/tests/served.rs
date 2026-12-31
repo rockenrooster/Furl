@@ -13,10 +13,9 @@ fn the_server_is_asked() {
     let o = at_level(furl_engine::Level::Fast);
     for number in 1..=3 {
         save(folder.join(format!("{number}.txt")), format!("file number {number}"));
-        let before = server::count();
         good(elsewhere::snapshot(&archive, &inputs_in(&folder), &o, None, &never()), "a version");
-        assert_eq!(server::count(), before + 1, "to add version {number}");
+        assert_eq!(server::count(&archive), 2 * number - 1, "to add version {number}");
         good(open_with(&archive, "").and_then(|a| a.check()), "open");
-        assert_eq!(server::count(), before + 2, "to read it");
+        assert_eq!(server::count(&archive), 2 * number, "to read it");
     }
 }

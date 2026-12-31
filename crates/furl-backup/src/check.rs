@@ -5,7 +5,7 @@
 //!
 //! Every number that comes from there may be a lie, although every checksum is right. What the engine looks at whenever it opens an archive (`Book::open`) goes for this one as well: nothing lies where something else is.
 use furl_engine::archive::container::Container;
-use furl_engine::archive::ledger::{Book, Ledger, PAGE, Sheet, pieces_of};
+use furl_engine::archive::ledger::{Book, LONGEST_CHAIN, Ledger, PAGE, Sheet, pieces_of};
 use furl_engine::base::{Fault, Res, memory};
 
 use crate::no;
@@ -18,8 +18,8 @@ fn refused(why: &str) -> Fault {
 }
 
 /// `old`: the state that counts now. `end`: how far this connection has written. Returns what the page leads to if that may count.
-pub fn check(old: &Container, page: &[u8; PAGE], end: u64) -> Res<Box<Book>> {
-    let before = old.book.as_ref().expect("this archive keeps versions");
+pub fn check(old: &Container, page: &[u8; PAGE], end: u64) -> Res<Container> {
+    let before = book_of(old);
     let was = &before.ledger;
     let now = Ledger::of_page(page, &old.header, old.file.path())?;
     let now = now.ok_or_else(|| refused("its page isn't one that Furl writes"))?;
@@ -36,8 +36,8 @@ pub fn check(old: &Container, page: &[u8; PAGE], end: u64) -> Res<Box<Book>> {
     let mut new: Vec<Sheet> = sheets_of(&now).into_iter().filter(|s| !known.contains(s)).collect();
     // nobody has unpacked these so far, and a few bytes can claim to be terabytes
     has_room_for(&new)?;
-    let mut c = Container::of_ledger(&old.file, old.header.clone(), &now, &None).map_err(unreadable)?;
-    let book = c.book.as_ref().expect("this archive keeps versions");
+    let c = Container::of_ledger(&old.file, old.header.clone(), &now, &None).map_err(unreadable)?;
+    let book = book_of(&c);
     // whoever opens an archive leaves out a shelf that nobody needs if something is wrong with it
     rule(book.ledger == now, "something in it lies where something else is")?;
 
@@ -49,20 +49,24 @@ pub fn check(old: &Container, page: &[u8; PAGE], end: u64) -> Res<Box<Book>> {
 
     let is_behind = added.first().is_none_or(|g| g.start >= was.stream && g.held >= was.held);
     rule(is_behind, "it uses places that belong to earlier versions")?;
-    let mut pieces = added.iter().flat_map(|g| pieces_of(g, false)).filter(|p| p.size != 0);
+    let pieces = added.iter().flat_map(|g| pieces_of(g, false)).filter(|p| p.size != 0);
     new.push(last.items);
-    let is_sent = |at: u64| at >= was.end;
-    let is_all_new = pieces.all(|p| is_sent(p.at)) && new.iter().all(|s| is_sent(s.at));
+    let is_all_new = pieces.map(|p| p.at).chain(new.iter().map(|s| s.at)).all(|at| at >= was.end);
     rule(is_all_new, "something new in it lies in front of the data that was sent")?;
     let mut numbers: Vec<u64> = new.iter().map(|s| s.serial).collect();
     numbers.sort_unstable();
     rule(numbers.into_iter().eq(was.next_serial..now.next_serial), "the numbers of its sheets don't go on")?;
 
-    // If nobody could read what is new, nobody could add to this archive or take something out of it any more.
+    // If nobody could read what is new, nobody could add to this archive or take something out of it any more. The same goes if that took hours.
+    let last = book.versions.len() - 1;
+    rule(book.chain(last).0 < LONGEST_CHAIN, "its list of files builds on too many others")?;
     has_room_for(&new)?;
     new.iter().try_for_each(|s| c.read_sheet(s).map(|_| ())).map_err(unreadable)?;
-    c.items_of(book.versions.len() - 1).map_err(unreadable)?;
-    Ok(c.book.take().expect("it was there a moment ago"))
+    c.items_of(last).map_err(unreadable)?;
+    Ok(c)
+}
+pub(crate) fn book_of(archive: &Container) -> &Book {
+    archive.book.as_ref().expect("this archive keeps versions")
 }
 fn sheets_of(x: &Ledger) -> Vec<Sheet> {
     [&x.versions, &x.groups, &x.prints, &x.scattered].into_iter().flatten().copied().collect()
