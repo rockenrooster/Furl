@@ -97,6 +97,7 @@ An image is one large file in an archive that keeps versions: a virtual disk (VH
 the `Writer` reads it (`io::MadeUp`, `Found::made`), so versions share what they have in common like those of any large file. `table.rs` finds the partitions
 of a disk, or makes a table around a single volume; `ntfs.rs` says which clusters are in use, and takes out `pagefile.sys` and the like; `vhdx.rs` has what stands in
 front of the blocks, and reads virtual disks of others. `volume.rs` and `shadow.rs` are for drives that are in use, on Windows alone: that takes administrator rights.
+`moment.rs` has nothing to do with images: it makes the shadow copies from which a version of folders reads its files (`CreateOptions::shadow_copy`), see the guide of `archive`.
 
 **A whole disk that is in use** (`of_disk_in_use`, `furl m ... --disk`) is what a PC needs to start again. All volumes on it are copied at the same moment, and `InUse` reads from the copies what lies in them. The rest comes from the disk itself: the
 tables, the partition for EFI, which Windows cannot copy, and everything it does not know. If a small partition for repairs has no room for a copy, only volumes that people see are copied. Of what belongs to no partition 16 MB are taken at either end, and everything that says where the partitions are, wherever it lies: `table::look` notes all places that it reads, and without one of them the image has other partitions, or none. But if nobody knows the table, or Windows has a volume

@@ -141,6 +141,7 @@ impl fmt::Display for Error {
             Errc::AccessDenied if IN_USE.contains(&self.os_code) => {
                 write!(f, "{name} is open in another program.")
             }
+            Errc::AccessDenied if !self.detail.is_empty() => f.write_str(&self.detail),
             Errc::AccessDenied => {
                 write!(f, "{} does not allow access to {name}.", if cfg!(windows) { "Windows" } else { "The system" })
             }
@@ -543,6 +544,9 @@ pub struct CreateOptions {
     pub only_new: bool,
     /// For archives that keep versions: reads all files, also those whose size and date are as before.
     pub read_all: bool,
+    /// For archives that keep versions: reads files from shadow copies of their drives. So all of them are as they were at one moment, and nobody is in the way who has them open. Only on Windows, where it takes administrator rights.
+    /// `Stats::without_copy` names the drives of which there are none.
+    pub shadow_copy: bool,
     /// Unpacks everything in the new archive before it takes its place, and compares the checksums. If anything is not as it should be, all stays as it was. Of another version: what it adds.
     pub prove: bool,
     pub links_outside: LinksOutside,
@@ -561,6 +565,7 @@ impl Default for CreateOptions {
             keep_existing: false,
             only_new: false,
             read_all: false,
+            shadow_copy: false,
             prove: false,
             links_outside: LinksOutside::Follow,
         }
@@ -646,6 +651,10 @@ pub struct Stats {
     /// After a snapshot: the first of what could not be read although it was named, or although the version before has it. The new one has it as it
     /// was there, but this is no time to forget earlier versions. After an image it can also be a drive that others could write to while it was read, see `ImageInfo::in_use`.
     pub stale: Option<PathBuf>,
+    /// After a snapshot, of all that is in `skipped`: what the new version has as the one before had it, folders with all that was in them.
+    pub kept: Vec<PathBuf>,
+    /// Drives whose files were read as they are, although somebody wanted them from a shadow copy, see `CreateOptions::shadow_copy`.
+    pub without_copy: Vec<PathBuf>,
 }
 
 /// Adds, replaces and removes entries. What is not touched is not compressed again, except in 7z and TAR archives.

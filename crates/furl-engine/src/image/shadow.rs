@@ -234,6 +234,10 @@ impl Functions {
     }
 }
 
+/// Whether that is said of a drive of which there are no shadow copies at all. Whatever else goes wrong is no answer to that.
+pub fn is_not_supported(e: &Error) -> bool {
+    NOT_SUPPORTED.contains(&(e.os_code as HRESULT))
+}
 /// The copies go with this.
 pub struct Shadow {
     devices: Vec<Option<PathBuf>>,
@@ -247,7 +251,7 @@ impl Shadow {
     pub fn of(volumes: &[String], drive: &Path) -> Res<Self> {
         let failed = |code: HRESULT| -> Fault {
             let what = match code {
-                ACCESS_DENIED => "Making an image of a drive takes administrator rights.",
+                ACCESS_DENIED => "Windows only lets administrators make shadow copies. Run Furl as administrator.",
                 BUSY => "Another program is making a shadow copy at the moment. Try again in a minute.",
                 NO_ROOM => "There is not enough room on the drive for a shadow copy.",
                 c if NOT_SUPPORTED.contains(&c) => "Windows cannot make shadow copies of this drive.",
@@ -526,7 +530,8 @@ mod tests {
         // Tests do not touch real drives. Without the rights there is an answer before Windows looks at the name of one.
         if is_allowed() == Ok(false) {
             let e = Shadow::of(&["?:\\".into()], Path::new("?:")).err().expect("no copy");
-            assert!(matches!(e, Fault::Error(e) if e.code == Errc::AccessDenied), "it says why");
+            let says_why = |e: &Error| e.to_string().ends_with("Run Furl as administrator.");
+            assert!(matches!(e, Fault::Error(e) if e.code == Errc::AccessDenied && says_why(&e)), "it says why");
         }
     }
 }

@@ -529,6 +529,10 @@ pub(super) fn web_mark_here(_path: &Path) -> Vec<u8> {
     Vec::new()
 }
 pub fn set_web_mark(_path: &Path, _mark: &[u8]) {}
+/// Where the drive begins on which that lies. Only Windows makes copies of drives, so here nobody has to know more.
+pub fn volume_with(_real: &Path) -> Result<PathBuf> {
+    Ok("/".into())
+}
 
 // ---- what is on the disk
 

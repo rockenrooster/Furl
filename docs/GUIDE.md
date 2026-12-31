@@ -69,10 +69,13 @@ To see what changed, select a version and click **Changes**. Furl compares it wi
 | List saved versions | `furl v work.furl` |
 | Show what changed in version 3 | `furl v work.furl 3` |
 | Show what changed between versions 1 and 3 | `furl v work.furl 1 3` |
+| Save files that are open in other programs too | `furl s work.furl D:\Work --shadow-copy` |
 | Extract version 3 | `furl x work.furl -v 3 -o D:\Old` |
 | Delete versions 1 through 9 | `furl f work.furl 1-9` |
 
 **If a drive is disconnected or a file can't be read**, Furl reports the problem and reuses the previous copy when available. It skips automatic deletion for that backup, even if you specified `--keep`. If you're backing up multiple folders with the same name, some files may be available only in [earlier versions](ROADMAP.md#known-limitations).
+
+**Files that are open in other programs**, such as an Outlook mailbox, often can't be read. Furl names each of them. On Windows, you can save them too: `furl s work.furl D:\Work --shadow-copy`. Windows then makes a shadow copy of the drive first, and Furl reads the files from there, all of them as they were at the same moment. This requires administrator privileges. Windows can't make shadow copies of some drives, such as USB sticks with FAT or exFAT and network drives. Furl reads the files there as usual and tells you which drives they are.
 
 To save time, Furl only reads files that are new or may have changed. In [rare cases](ROADMAP.md#known-limitations), it can miss a change if the size and modification date stayed the same, for example on a network drive. Use `--read-all` to have Furl reread every file.
 
@@ -117,6 +120,7 @@ Run `furl` without arguments for the full command list. The examples use Windows
 | `--background` | Let other apps use the CPU and disk first. |
 | `--test` | Test a new archive before it replaces the old one. If anything is wrong, nothing changes. |
 | `--links-outside skip` | Skip links that point outside the selected files and folders. |
+| `--shadow-copy` with `furl s` | Also save files that are [open in other programs](#version-history). |
 | `-s` with `furl x` | Skip existing files. |
 | `-y` with `furl x` | Overwrite existing files without asking. |
 

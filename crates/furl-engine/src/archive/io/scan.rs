@@ -1,13 +1,16 @@
 //! Lists what is on the disk.
 use core::ops::Bound;
 use core::sync::atomic::{AtomicBool, Ordering};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::names::{order_in_folder, wildcard_match};
-use super::{File, Fresh, HAS_LINKS, MadeUp, archive_name, error_of, facts_of, key_of_path, list_folder, usual_path};
+use super::{
+    File, Fresh, HAS_LINKS, MadeUp, archive_name, error_of, facts_of, key_of_path, list_folder, usual_path, volume_with,
+};
 use crate::archive::attributes::{HIDDEN, SYSTEM, is_link};
 use crate::base::agenda::Agenda;
 use crate::base::heap::{self, Roomy, RoomyTable};
@@ -48,6 +51,8 @@ pub struct Found {
     pub older: Option<(u64, u64)>,
     /// There is no such file: this is what is read instead.
     pub made: Option<Arc<dyn MadeUp>>,
+    /// It is read from a copy of its drive, see `Copies`.
+    pub way: Option<Arc<Way>>,
     /// Its folder says what it is like, and it could not be asked itself. Or nobody can tell whose file the version before has. Whoever wants to know has to read it.
     pub unsure: bool,
 }
@@ -55,15 +60,19 @@ pub struct Found {
 impl Found {
     fn new(source: PathBuf, name: String, facts: &Facts) -> Self {
         let Facts { size, modified, since, which, attributes, folder, .. } = *facts;
-        Self { source, name, size, modified, since, which, attributes, folder, older: None, made: None, unsure: false }
+        Self { source, name, size, modified, since, which, attributes, folder, ..Default::default() }
+    }
+    /// Where to read it.
+    pub fn here(&self) -> Cow<'_, Path> {
+        place(&self.way, &self.source)
     }
     /// The file, or where the link leads.
     pub fn open(&self) -> Result<File> {
         match &self.made {
             Some(made) => Ok(File::made_up(made.clone(), &self.source)),
-            None if is_link(self.attributes) => File::open_link(&self.source),
+            None if is_link(self.attributes) => File::open_link(&self.here()),
             // the one that was found on the disk, also if an archive elsewhere has the same path
-            None => File::open_here(&self.source),
+            None => File::open_here(&self.here()),
         }
     }
     /// Nobody else can change it while it is open. Fails if that is not certain.
@@ -72,9 +81,61 @@ impl Found {
             Some(made) if made.is_still() => self.open(),
             // what it is made of is another matter
             Some(_) => Err(Errc::AccessDenied.into()),
-            None => File::open_still(&self.source),
+            None => File::open_still(&self.here()),
         }
     }
+}
+
+/// Copies of some drives, all of them made at the same moment, see `image::Moment`. Files are read from there, so nobody is in the way who has them open. Their names, and what is said about them, are always those that they have on the drives themselves.
+#[derive(Default, Debug)]
+pub struct Copies {
+    /// What people call a drive, and where its copy is.
+    drives: Vec<(PathBuf, PathBuf)>,
+    /// Inputs, and places that links led to, on other drives.
+    others: Mutex<BTreeSet<PathBuf>>,
+}
+/// How to get from a file or folder to its copy, and to those of all that lies in there.
+#[derive(Debug)]
+pub struct Way {
+    from: PathBuf,
+    to: PathBuf,
+}
+impl Copies {
+    pub fn new(drives: Vec<(PathBuf, PathBuf)>) -> Self {
+        Self { drives, ..Default::default() }
+    }
+    /// What was read as it is, because there is no copy of its drive.
+    pub fn others(&self) -> Vec<PathBuf> {
+        lock(&self.others).iter().cloned().collect()
+    }
+    /// The drive on which that lies, and where its copy is. `own`: where the drive begins. It can be seen in a folder of another one, and have no copy although that one has.
+    fn copy_of(&self, real: &Path, own: &Path) -> Option<&(PathBuf, PathBuf)> {
+        self.drives.iter().find(|(drive, _)| real.starts_with(drive) && (own == drive || !own.starts_with(drive)))
+    }
+    /// None if there is no copy of the drive on which that really lies.
+    fn way(&self, path: &Path) -> Option<Arc<Way>> {
+        self.way_to(path, &std::fs::canonicalize(path).ok()?)
+    }
+    /// The same for a link that leads to `real`: what is behind it can lie on another drive than the link.
+    fn way_to(&self, link: &Path, real: &Path) -> Option<Arc<Way>> {
+        let real = usual_path(real);
+        let Some((drive, copy)) = self.copy_of(&real, &drive_with(&real)) else {
+            lock(&self.others).insert(real);
+            return None;
+        };
+        Some(Arc::new(Way { from: link.into(), to: below(copy, real.strip_prefix(drive).ok()?) }))
+    }
+}
+/// Where the drive begins on which that really lies, as people see it.
+pub fn drive_with(real: &Path) -> PathBuf {
+    volume_with(real).unwrap_or_else(|_| real.into())
+}
+fn below(folder: &Path, rest: &Path) -> PathBuf {
+    if rest.as_os_str().is_empty() { folder.into() } else { folder.join(rest) }
+}
+fn place<'a>(way: &Option<Arc<Way>>, path: &'a Path) -> Cow<'a, Path> {
+    let copy = way.as_ref().and_then(|way| Some(below(&way.to, path.strip_prefix(&way.from).ok()?)));
+    copy.map_or(Cow::Borrowed(path), Cow::Owned)
 }
 
 /// What was left out, or a folder that nobody could look into, and its name in the archive.
@@ -90,27 +151,37 @@ pub fn of_a_link(e: Error) -> Error {
 
 /// Asks for size and date of the files themselves instead of what their folders say about them. It is quickest if those of the same folder come one after the other.
 pub fn refresh<'a>(files: impl Iterator<Item = &'a mut Found>) {
-    ask_each(files, |fresh, file| match fresh.ask(&file.source) {
-        Ok(now) => (file.size, file.modified, file.since, file.which) = (now.size, now.modified, now.since, now.which),
-        Err(_) => file.unsure = true,
+    ask_each(files, |fresh, file| {
+        let now = fresh.ask(&file.here());
+        match now {
+            Ok(now) => {
+                (file.size, file.modified, file.since, file.which) = (now.size, now.modified, now.since, now.which);
+            }
+            Err(_) => file.unsure = true,
+        }
     });
 }
 /// The same, but only where it takes next to no time, as on the disks of this PC. All others stay as their folders have said.
 pub fn refresh_if_quick<'a>(files: impl Iterator<Item = &'a mut Found>) {
-    ask_each(files, |fresh, file| match fresh.ask_quickly(&file.source) {
-        Some(now) => {
-            (file.size, file.modified, file.since, file.which) = (now.size, now.modified, now.since, now.which);
+    ask_each(files, |fresh, file| {
+        let now = fresh.ask_quickly(&file.here());
+        match now {
+            Some(now) => {
+                (file.size, file.modified, file.since, file.which) = (now.size, now.modified, now.since, now.which);
+            }
+            None => file.which = 0,
         }
-        None => file.which = 0,
     });
 }
 fn ask_each<'a>(files: impl Iterator<Item = &'a mut Found>, ask: impl Fn(&Fresh, &mut Found)) {
     let mut last: Option<(PathBuf, Fresh)> = None;
     for file in files.filter(|f| !f.folder && f.made.is_none() && !is_link(f.attributes)) {
-        let folder = file.source.parent().unwrap_or(Path::new(""));
+        let here = file.here();
+        let folder = here.parent().unwrap_or(Path::new(""));
         if last.as_ref().is_none_or(|(at, _)| at != folder) {
             last = Some((folder.into(), Fresh::new(folder)));
         }
+        drop(here);
         ask(&last.as_ref().unwrap().1, file);
     }
 }
@@ -268,6 +339,8 @@ struct Folder {
     name: String,
     /// It has been reached through a link.
     behind: bool,
+    /// See `Found::way`.
+    way: Option<Arc<Way>>,
     listing: OnceLock<Listing>,
 }
 impl Folder {
@@ -285,6 +358,7 @@ struct Scan<'a> {
     exclude: &'a [String],
     inputs: &'a [Input],
     outward: Outward<'a>,
+    copies: Option<&'a Copies>,
     /// As soon as there is one.
     links: OnceLock<Links<'a>>,
     entered: Mutex<Entered>,
@@ -342,7 +416,7 @@ impl<'a> Scan<'a> {
     fn read(&self, folder: &Folder) -> Listing {
         let mut l = Listing::default();
         let mut all = Vec::new();
-        let done = list_folder(&folder.path, |leaf, facts| {
+        let done = list_folder(&place(&folder.way, &folder.path), |leaf, facts| {
             let shown = archive_name(&leaf);
             let order = order_in_folder(&shown);
             if is_excluded(&leaf, self.exclude) {
@@ -372,6 +446,11 @@ impl<'a> Scan<'a> {
                 }
             };
             let mut x = Found::new(path, name, &facts);
+            x.way = match (self.copies, &lead) {
+                (Some(copies), Some(Ok(Lead::To(to)))) => copies.way_to(&x.source, to),
+                (Some(copies), None) if facts.link => copies.way(&x.source),
+                _ => folder.way.clone(),
+            };
             let mut inside = facts.go_inside.then_some(folder.behind);
             match lead {
                 None | Some(Ok(Lead::Nowhere)) => {}
@@ -379,7 +458,7 @@ impl<'a> Scan<'a> {
                     lock(&self.back).add(Later { path: x.source.clone(), name: x.name.clone(), to });
                 }
                 Some(Ok(Lead::To(to))) => {
-                    x.modified = facts_of(&x.source).map_or(x.modified, |real| real.modified);
+                    x.modified = facts_of(&x.here()).map_or(x.modified, |real| real.modified);
                     if folder.behind {
                         lock(&self.later).add(Later { path: x.source.clone(), name: x.name.clone(), to });
                     } else {
@@ -394,7 +473,9 @@ impl<'a> Scan<'a> {
             go_on
         });
         if let Err(reason) = done {
-            l.problems.add((Skipped { path: folder.path.clone(), reason }, folder.name.clone()));
+            // nobody knows a copy by its name
+            let (path, reason) = (folder.path.clone(), Error { path: folder.path.clone(), ..reason });
+            l.problems.add((Skipped { path, reason }, folder.name.clone()));
         }
         // Not every disk lists its files in an order. An archive should not depend on that.
         all.sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -402,8 +483,8 @@ impl<'a> Scan<'a> {
             if let Some(behind) = inside
                 && !self.cancelled.load(Ordering::Relaxed)
             {
-                let (path, name) = (x.source.clone(), x.name.clone());
-                l.folders.add(Arc::new(Folder { path, name, behind, listing: OnceLock::new() }));
+                let (path, name, way) = (x.source.clone(), x.name.clone(), x.way.clone());
+                l.folders.add(Arc::new(Folder { path, name, behind, way, listing: OnceLock::new() }));
             }
             l.entries.add(x);
         }
@@ -487,15 +568,17 @@ impl Scanned {
         Places(self.can_follow.iter().map(|x| x.to.clone()).collect())
     }
 }
-/// Lists files and folders below the inputs. `on_found` is told everything at once; the scan is cancelled when it returns false.
+/// Lists files and folders below the inputs. `copies`: from which they are to be read. `on_found` is told everything at once; the scan is cancelled when it returns false.
 pub fn scan(
-    inputs: &[Input], exclude: &[String], outward: Outward, pool: &Pool, on_found: &(dyn Fn(&Found) -> bool + Sync),
+    inputs: &[Input], exclude: &[String], outward: Outward, copies: Option<&Copies>, pool: &Pool,
+    on_found: &(dyn Fn(&Found) -> bool + Sync),
 ) -> Res<Scanned> {
     let (mut found, mut missed, mut elsewhere) = (Vec::new(), Vec::new(), Vec::new());
     let scan = Scan {
         exclude,
         inputs,
         outward,
+        copies,
         links: OnceLock::new(),
         entered: Mutex::default(),
         later: Mutex::default(),
@@ -511,21 +594,23 @@ pub fn scan(
         if source.file_name().is_some_and(|leaf| is_excluded(leaf, exclude)) {
             continue;
         }
-        let facts = match facts_of(&source) {
+        let way = copies.and_then(|copies| copies.way(&source));
+        let facts = match facts_of(&place(&way, &source)) {
             Ok(facts) => facts,
             Err(reason) => {
+                let reason = Error { path: source.clone(), ..reason };
                 missed.add((Skipped { reason, path: source }, name_of(input)));
                 continue;
             }
         };
         let name = name_of(input);
-        let f = Found::new(source.clone(), name.clone(), &facts);
+        let f = Found { way: way.clone(), ..Found::new(source.clone(), name.clone(), &facts) };
         if !name.is_empty() {
             scan.note(&f);
             found.push(f);
         }
         if facts.go_inside && !scan.cancelled.load(Ordering::Relaxed) {
-            let root = Folder { path: source, name, behind: false, listing: OnceLock::new() };
+            let root = Folder { path: source, name, behind: false, way, listing: OnceLock::new() };
             walk(&scan, vec![Arc::new(root)], pool, &mut found, &mut missed)?;
         }
         if scan.cancelled.load(Ordering::Relaxed) {
@@ -540,8 +625,9 @@ pub fn scan(
         later.sort_unstable_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
         let mut folders = Vec::new();
         for Later { path, name, to } in later {
+            let way = copies.and_then(|copies| copies.way_to(&path, &to));
             if lock(&scan.entered).enter(to, scan.links()) {
-                folders.add(Arc::new(Folder { path, name, behind: true, listing: OnceLock::new() }));
+                folders.add(Arc::new(Folder { path, name, behind: true, way, listing: OnceLock::new() }));
             } else {
                 elsewhere.add((name, path));
             }
@@ -585,6 +671,27 @@ fn walk(
 mod tests {
     use super::*;
 
+    /// By their names alone, as no test makes drives: a drive that is seen in a folder of another one has its own copy, or none.
+    #[test]
+    fn drives_and_their_copies() {
+        let copies =
+            |drives: &[&str]| Copies::new(drives.iter().map(|x| (x.into(), format!("copy of {x}").into())).collect());
+        let both = copies(&["/c", "/c/mounted"]);
+        for (all, real, own, want) in [
+            (&both, "/c/a", "/c", Some("copy of /c")),
+            (&both, "/c/mounted/a", "/c/mounted", Some("copy of /c/mounted")),
+            (&both, "/c/mounted", "/c/mounted", Some("copy of /c/mounted")),
+            (&both, "/c/another/a", "/c/another", None),
+            (&both, "/d/a", "/d", None),
+            (&copies(&["/c"]), "/c/mounted/a", "/c/mounted", None),
+            // folders that stand for drives in other tests
+            (&copies(&["/c/drive"]), "/c/drive/a", "/c", Some("copy of /c/drive")),
+            (&copies(&["/c/drive"]), "/c/else/a", "/c", None),
+        ] {
+            let got = all.copy_of(real.as_ref(), own.as_ref()).map(|x| x.1.as_path());
+            assert_eq!(got, want.map(Path::new), "{real} on {own}");
+        }
+    }
     /// By their names alone: a test that has a link to a real drive could one day clear it away with everything on the drive.
     #[test]
     fn where_links_lead() {

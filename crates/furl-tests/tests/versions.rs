@@ -19,6 +19,7 @@ use furl_engine::archive::versions::keeps_versions;
 use furl_engine::base::bytes::ByteWriter;
 use furl_engine::base::hash::hash_leaf;
 use furl_engine::base::pool::Pool;
+use furl_engine::image::pretend_copies;
 use furl_engine::*;
 use furl_tests::elsewhere::{self, snapshot};
 use furl_tests::system::{
@@ -4496,6 +4497,153 @@ fn two_links_and_a_drive_that_goes_meanwhile() {
     }
     fs::rename(s.join("away"), s.join("drive")).unwrap();
     assert_eq!(shot("it is back"), (false, below("a")));
+}
+
+/// Files are read from copies of their drives, all of them made at one moment. What happens to the files themselves afterwards makes no difference, and everything is called what it is called on the drives.
+#[test]
+fn files_from_shadow_copies() {
+    let _alone = alone();
+    let (s, mut c) = (Scratch::new("shadow"), Content::new("shadow"));
+    let (drive, copy, archive) = (s.join("drive"), s.join("copy"), s.join("a.furl"));
+    let work = drive.join("work");
+    some_files(&work, &mut c, 12, 40_000);
+    save(work.join("sub/changes.txt"), "as it was");
+    save(work.join("sub/as long.txt"), "before");
+    save(work.join("goes.txt"), "it was there");
+    save(work.join("locked.pst"), c.make(Kind::Text, 90_000));
+    for name in files_in(&drive).keys() {
+        io::set_folder_times(&drive.join(name), YEAR_2020).unwrap();
+    }
+    // the moment that all of it is from
+    let o = at_level(Level::Fast);
+    good(pack(s.join("moment.furl"), &drive, &o).and_then(|_| open_with(s.join("moment.furl"), "")), "a copy")
+        .extract_all(&copy)
+        .unwrap();
+    let mut want: Files = files_in(&copy.join("work"));
+    // and what happens then
+    save(work.join("sub/changes.txt"), "something else");
+    save(work.join("sub/as long.txt"), "behind");
+    save(work.join("new.txt"), "too late");
+    fs::remove_file(work.join("goes.txt")).unwrap();
+    let lock = keep_away_from(&work.join("locked.pst"));
+    let (inputs, copies) = ([work.clone().into()], CreateOptions { shadow_copy: true, ..o.clone() });
+    let shot = |o: &CreateOptions| good(snapshot(&archive, &inputs, o, NO_PROGRESS, &never()), "a version");
+    let there = || {
+        let to = s.fresh();
+        good(good(open_with(&archive, ""), "open").extract_all(&to), "extract");
+        files_in(&to.join("work"))
+    };
+
+    // Windows calls a copy something like \\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy1\ and takes that as it is, up to the last character
+    let (own, its_copy) = (io::usual_path(&real(&drive).unwrap()), fs::canonicalize(&copy).unwrap().join(""));
+    pretend_copies(Some(vec![(own.clone(), its_copy)]));
+    let r = shot(&copies);
+    assert!(r.skipped.is_empty() && r.stale.is_none() && r.without_copy.is_empty(), "{:?}", r.skipped);
+    same_files(&there(), &want, "from the copy");
+    assert_eq!(shot(&copies).version.unwrap().read, 0, "nothing has changed there");
+    // what cannot be read there is called what it is called on the drive
+    if let Some(_other) = keep_away_from(&copy.join("work/sub/changes.txt")) {
+        let r = shot(&CreateOptions { read_all: true, ..copies.clone() });
+        assert_eq!((r.skipped.len(), &r.skipped[0].path), (1, &work.join("sub/changes.txt")));
+        assert_eq!(r.kept, [work.join("sub/changes.txt")]);
+        same_files(&there(), &want, "and stays");
+    }
+    // The whole drive. If its copy goes away, everything stays as it was the last time, and nobody hears of a folder that he does not know.
+    let (whole, inputs_of_all) = (s.join("whole.furl"), [drive.clone().into()]);
+    let of_all = || {
+        let to = s.fresh();
+        good(good(open_with(&whole, ""), "open").extract_all(&to), "extract");
+        files_in(&to.join("drive/work"))
+    };
+    for is_there in [true, false] {
+        if !is_there {
+            pretend_copies(Some(vec![(own.clone(), s.join("gone"))]));
+        }
+        let r = good(snapshot(&whole, &inputs_of_all, &copies, NO_PROGRESS, &never()), "the whole drive");
+        let why: Vec<String> = r.skipped.iter().map(|x| x.reason.to_string()).collect();
+        assert_eq!(why, if is_there { vec![] } else { vec!["\"drive\" was not found."] });
+        let kept = if is_there { vec![] } else { vec![drive.clone()] };
+        assert_eq!((&r.kept, r.stale), (&kept, kept.first().cloned()), "there: {is_there}");
+        same_files(&of_all(), &want, "the whole drive");
+    }
+    // without copies, everything is as it is on the drive now
+    pretend_copies(None);
+    let r = shot(&o);
+    assert!(r.without_copy.is_empty());
+    assert_eq!(r.skipped.len(), usize::from(lock.is_some()), "{:?}", r.skipped);
+    want.remove("goes.txt");
+    want.insert("new.txt".into(), b"too late".into());
+    want.insert("sub/changes.txt".into(), b"something else".into());
+    // it has the date that it had in the copy, so it does not pass for unchanged
+    want.insert("sub/as long.txt".into(), b"behind".into());
+    same_files(&there(), &want, "from the drive");
+    // where nobody can make such copies people hear why
+    if cfg!(not(windows)) {
+        let e = fails(snapshot(&archive, &inputs, &copies, NO_PROGRESS, &never()), Errc::Unsupported, "on Linux");
+        assert!(e.detail.contains("only make shadow copies on Windows"), "{e}");
+    }
+}
+/// A link in a copy leads to the drive itself, but what is behind it is read from the copy as well. If it leads to a drive without a copy people hear of that, although they have not named that drive.
+#[cfg(windows)]
+#[test]
+fn links_in_shadow_copies() {
+    let _alone = alone();
+    let (s, o) = (Scratch::new("shadow-links"), CreateOptions { shadow_copy: true, ..at_level(Level::Fast) });
+    let (drive, copy, other, archive) = (s.join("drive"), s.join("copy"), s.join("other"), s.join("a.furl"));
+    save(other.join("note.txt"), "as it is now");
+    for (place, text) in [(&copy, "as it was"), (&drive, "it has changed")] {
+        save(place.join("work/own.txt"), text);
+        save(place.join("far/deep/behind a link.txt"), text);
+        for (to, link) in [(drive.join("far"), "work/link"), (other.clone(), "work/to another drive")] {
+            assert!(junction_to(&to, &place.join(link)), "{link}");
+        }
+    }
+    save(drive.join("far/deep/new.txt"), "too late");
+    let real = |path: &Path| io::usual_path(&real(path).unwrap());
+    pretend_copies(Some(vec![(real(&drive), fs::canonicalize(&copy).unwrap().join(""))]));
+    let r = snapshot(&archive, &[drive.join("work").into()], &o, NO_PROGRESS, &never());
+    pretend_copies(None);
+    let (r, to) = (good(r, "a version"), s.fresh());
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    assert_eq!(r.without_copy, [real(&other).ancestors().last().unwrap()]);
+    good(good(open_with(&archive, ""), "open").extract_all(&to), "extract");
+    let want = files([
+        ("work/own.txt", "as it was"),
+        ("work/link/deep/behind a link.txt", "as it was"),
+        ("work/to another drive/note.txt", "as it is now"),
+    ]);
+    same_files(&files_in(&to), &want, "links");
+}
+/// Of all that could not be read people hear why, and which of it the new version has as it was the last time.
+#[test]
+fn what_stays_is_named() {
+    let _alone = alone();
+    let (s, o) = (Scratch::new("stays-named"), at_level(Level::Fast));
+    let (folder, drive, archive) = (s.join("in"), s.join("drive"), s.join("a.furl"));
+    for name in ["open.pst", "other.txt", "sub/a.txt", "sub/deep/b.txt"] {
+        save(folder.join(name), name);
+    }
+    save(drive.join("sub/c.txt"), "on another drive");
+    let inputs = [folder.clone().into(), drive.clone().into()];
+    let shot = || good(snapshot(&archive, &inputs, &o, NO_PROGRESS, &never()), "a version");
+    assert!(shot().kept.is_empty());
+    save(folder.join("new.pst"), "nobody has ever read this");
+    save(folder.join("open.pst"), "something else by now");
+    fs::rename(&drive, s.join("away")).unwrap();
+    let locks = ["open.pst", "new.pst"].map(|name| keep_away_from(&folder.join(name)));
+    let r = shot();
+    let sorted = |mut all: Vec<PathBuf>| {
+        all.sort();
+        all
+    };
+    let files = |names: &[&str]| names.iter().map(|name| folder.join(name)).collect::<Vec<_>>();
+    let [skipped, kept] = match locks[0] {
+        Some(_) => [files(&["new.pst", "open.pst"]), files(&["open.pst"])],
+        None => [vec![], vec![]],
+    };
+    let with_drive = |all: Vec<PathBuf>| sorted([all, vec![drive.clone()]].concat());
+    assert_eq!(sorted(r.skipped.into_iter().map(|x| x.path).collect()), with_drive(skipped));
+    assert_eq!(sorted(r.kept), with_drive(kept));
 }
 
 /// If a version has been taken out there can be contents that nobody needs any more. When these are damaged every file comes out, but whoever tests the archive hears of it.

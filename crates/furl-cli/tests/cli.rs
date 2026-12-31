@@ -1483,6 +1483,36 @@ fn snapshots_with_locked_children() {
     }
 }
 
+/// Of every file that could not be read people hear why, and whether the new version has it as it was the last time. If another program has it open, they also hear what they can do about that.
+#[cfg(windows)]
+#[test]
+fn files_that_others_have_open() {
+    use furl_tests::system::keep_away_from;
+    let s = Scratch::new("cli-in-use");
+    let run = |args: &[&str]| furl(s.path(), args);
+    save(s.join("in/mail.pst"), "old");
+    save(s.join("in/other.txt"), "other");
+    assert_eq!(run(&["s", "a.furl", "in"]).0, 0);
+    save(s.join("in/mail.pst"), "newer");
+    save(s.join("in/new.pst"), "new");
+    let locks = ["in/mail.pst", "in/new.pst"].map(|name| keep_away_from(&s.join(name)).unwrap());
+    let (code, _, complaint) = run(&["s", "a.furl", "in"]);
+    let of = |name: &str| complaint.lines().find(|line| line.contains(name)).unwrap_or_default().to_string();
+    assert_eq!(code, 1, "{complaint}");
+    assert!(of("mail.pst").ends_with("is open in another program. The new version has the copy from last time."));
+    assert!(of("new.pst").ends_with("is open in another program."), "{complaint}");
+    assert_eq!(complaint.matches("--shadow-copy").count(), 1, "{complaint}");
+    assert!(!run(&["s", "a.furl", "in", "-q"]).2.contains("--shadow-copy"), "nobody who is quiet");
+    drop(locks);
+    assert_eq!(run(&["x", "a.furl", "-o", "out"]).0, 0);
+    assert_eq!(load(s.join("out/in/mail.pst")), b"old");
+    // for everything else it makes no sense, and nobody should believe that it does something
+    for args in [["a", "b.furl", "in", "--shadow-copy"], ["m", "b.furl", "in", "--shadow-copy"]] {
+        let (code, _, complaint) = run(&args);
+        assert!(code == 2 && complaint.contains("--shadow-copy is only for s"), "{complaint}");
+    }
+}
+
 /// What a link leads to can be on a drive that is not plugged in: then the last good copy stays, and so do the versions before. A link that has never led
 /// anywhere, or a file that nobody could ever read, must not keep old versions for ever.
 #[test]

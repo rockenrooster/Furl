@@ -28,7 +28,7 @@ pub use names::{
     CASE_MATTERS, Name, archive_name, disk_name, key_of, key_of_path, name_for, name_for_others, name_from_outside,
     name_length, pattern_for, shown_path, text_from_outside, usual_path, without_case,
 };
-pub use volumes::{Place, paths_of, places_of, volumes};
+pub use volumes::{Place, name_of_volume, paths_of, places_of, volume_with, volumes};
 
 use super::scan::Facts;
 use super::{Disk, MadeUp, Occupant, Sector, error_of, is_only_a, of_a_link, refused};
@@ -796,7 +796,11 @@ pub fn list_folder(path: &Path, mut f: impl FnMut(OsString, Result<Facts>) -> bo
     let mut d = WIN32_FIND_DATAW::default();
     let mut pattern = name_for(path);
     pattern.pop();
-    pattern.extend("\\*\0".encode_utf16());
+    // Windows takes two of them for one, but not in the names of copies of drives
+    if pattern.last() != Some(&u16::from(b'\\')) {
+        pattern.push(b'\\'.into());
+    }
+    pattern.extend("*\0".encode_utf16());
     let (how, flags) = (FindExSearchNameMatch, FIND_FIRST_EX_LARGE_FETCH);
     let search =
         unsafe { FindFirstFileExW(pattern.as_ptr(), FindExInfoBasic, (&raw mut d).cast(), how, null(), flags) };

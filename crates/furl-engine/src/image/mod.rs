@@ -5,6 +5,7 @@
 //! with, and behind them those blocks in which there is something. What the file system calls free reads as zeros, and so do files that
 //! were memory of Windows until it was shut down. Archives know nothing of all this: for them it is a large file that changes a little
 //! from one version to the next.
+mod moment;
 mod ntfs;
 mod plain;
 #[cfg(windows)]
@@ -26,6 +27,7 @@ use crate::base::heap::{self, Roomy};
 use crate::base::pool::{attempt, lock};
 use crate::base::{Fault, Res};
 use crate::*;
+pub use moment::{Moment, pretend_copies};
 use ntfs::{Ntfs, Used};
 use plain::Plain;
 #[cfg(windows)]

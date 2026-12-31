@@ -7,10 +7,11 @@ use windows_sys::Win32::Foundation::{
     ERROR_INVALID_FUNCTION, ERROR_MORE_DATA, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetVolumePathNamesForVolumeNameW, OPEN_EXISTING,
+    FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
+    GetVolumePathNamesForVolumeNameW, OPEN_EXISTING,
 };
 
-use super::{File, last_error};
+use super::{File, last_error, name_for};
 use crate::base::heap::Roomy;
 use crate::{Errc, Error, Result};
 
@@ -72,6 +73,23 @@ pub fn places_of(volume: &str) -> Result<Vec<Place>> {
         return Err(Error::new(Errc::Unsupported, "This drive lies in more places than Furl can list.", &volume.path));
     };
     Ok(places.chunks_exact(3).map(|p| Place { disk: p[0] as u32, at: p[1], size: p[2] }).collect())
+}
+/// Where the volume begins on which this lies, as people see it: "C:\\", or a folder. `real`: what the path is really called, as nobody looks where links lead.
+pub fn volume_with(real: &Path) -> Result<PathBuf> {
+    let (name, mut root) = (name_for(real), vec![0; real.as_os_str().len() + 300]);
+    if unsafe { GetVolumePathNameW(name.as_ptr(), root.as_mut_ptr(), root.len() as u32) } == 0 {
+        return Err(last_error(real));
+    }
+    Ok(text(&root).into())
+}
+/// The name of the volume that begins there. An error if it has none, like what another PC shares.
+pub fn name_of_volume(root: &Path) -> Result<String> {
+    let mut name = [0; 64];
+    if unsafe { GetVolumeNameForVolumeMountPointW(name_for(root).as_ptr(), name.as_mut_ptr(), name.len() as u32) } == 0
+    {
+        return Err(last_error(root));
+    }
+    Ok(text(&name))
 }
 /// Where people see this volume: as a drive ("C:\\") or in a folder. Nothing if they do not.
 pub fn paths_of(volume: &str) -> Result<Vec<String>> {

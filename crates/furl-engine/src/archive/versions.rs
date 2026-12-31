@@ -16,7 +16,7 @@ use super::create::{
 use super::decode::Ranges;
 use super::index::{Group, Index, Item, any_between};
 use super::inside::as_heard;
-use super::io::{self, File, Found, Original, Refused, Scanned, There};
+use super::io::{self, Copies, File, Found, Original, Refused, Scanned, There};
 use super::ledger::{
     Book, Edition, FIRST_DATA, Fresh, Ledger, MOST_SCATTERED, MOST_SHEETS, Scribe, Undo, VERSIONS, begin, nothing_yet,
     put_in_order, settle, turn_page,
@@ -28,6 +28,7 @@ use super::writer::{Place, Writer, Written};
 use crate::base::heap::{self, Roomy, RoomyTable};
 use crate::base::pool::{Pool, Priority, attempt, lock};
 use crate::base::{Fault, Res, trace};
+use crate::image::Moment;
 use crate::*;
 
 /// So many bytes of new files, and no more, are read back before a version counts. For whole drives that would take too long.
@@ -743,6 +744,23 @@ impl Unread {
         self.places.iter().find(|(name, _)| is_it(name))
     }
 
+    /// Where on the disk these files should be, which stay because they are out of reach.
+    fn places_of(&self, staying: &[Item]) -> Vec<PathBuf> {
+        let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, (name, _)) in self.places.iter().enumerate().filter(|_| !staying.is_empty()) {
+            by_name.make_room();
+            by_name.entry(name).or_default().add(i);
+        }
+        let mut is_one = heap::filled(false, self.places.len());
+        for x in staying {
+            let key = io::key_of(&x.path);
+            let several = self.shared.wanted_by_several(&key);
+            let names = ways_to(&key).chain(several.iter().flat_map(|key| ways_to(key)));
+            names.filter_map(|name| by_name.get(name)).flatten().for_each(|&i| is_one[i] = true);
+        }
+        heap::gather(self.places.iter().zip(is_one).filter(|x| x.1).map(|((_, path), _)| path.clone()))
+    }
+
     /// Whether it lies below something that is missing, but is left out by its name now. Nobody has looked there, so nothing has left it out so far.
     fn is_excluded(&self, key: &str, path: &str, exclude: &[String]) -> bool {
         let has_one = |path: &str| path.split('/').any(|leaf| exclude.iter().any(|p| io::wildcard_match(p, leaf)));
@@ -964,10 +982,10 @@ impl Work<'_> {
         Ok(Container { file, start: 0, header, file_size: FIRST_DATA, cipher, index, book, versions, refused })
     }
 
-    /// `stays`: the archive is changed where it lies. `unread`: hears of everything that people miss, by its name in the archive.
+    /// `copies`: where the files are read, if not on their drives. `stays`: the archive is changed where it lies. `unread`: hears of everything that people miss, by its name in the archive.
     fn scan(
-        &self, inputs: &[Input], pool: &Pool, stays: bool, taken: &HashSet<String>, had_content: &dyn Fn(&str) -> bool,
-        stats: &mut Stats, unread: &mut Unread,
+        &self, inputs: &[Input], copies: Option<&Copies>, pool: &Pool, stays: bool, taken: &HashSet<String>,
+        had_content: &dyn Fn(&str) -> bool, stats: &mut Stats, unread: &mut Unread,
     ) -> Res<Vec<Found>> {
         let target = self.target;
         let Scanned { mut found, missed, outside, elsewhere, declined, refused, .. } = match self.what {
@@ -977,7 +995,7 @@ impl Work<'_> {
                 found.iter().for_each(|f| self.status.found(f));
                 Scanned { found, ..Default::default() }
             }
-            _ => look_around(inputs, self.options, pool, self.status, self.stop)?,
+            _ => look_around(inputs, self.options, copies, pool, self.status, self.stop)?,
         };
         (stats.links_outside, unread.declined) = (outside, declined);
         refused.iter().for_each(|name| unread.refused.add(name));
@@ -1307,6 +1325,9 @@ impl Work<'_> {
         let pool = Pool::new(thread_count(options.threads))?;
         let (mut there, original) = self.open()?;
         let began = io::now();
+        // What changes from here on is newer than this version. So the copies are made after that, or the next version would take something for unchanged that has changed in between.
+        let wants_copies = options.shadow_copy && !matches!(self.what, What::Made(_));
+        let moment = if wants_copies { Some(Moment::of(inputs)?) } else { None };
         let mut stats = Stats::default();
         // what stays because nobody has asked for anything else
         let mut staying: Vec<Item> = Vec::new();
@@ -1329,7 +1350,9 @@ impl Work<'_> {
             let versions = c.book.as_ref().map_or(0, |book| book.versions.len());
             has(&c.index.items) || (0..versions).any(|k| c.items_of(k).map_or(true, |all| has(&all)))
         };
-        let mut found = self.scan(inputs, &pool, stays, &taken, &had_content, &mut stats, &mut unread)?;
+        let copies = moment.as_ref().map(|m| &m.copies);
+        let mut found = self.scan(inputs, copies, &pool, stays, &taken, &had_content, &mut stats, &mut unread)?;
+        stats.without_copy = moment.as_ref().map_or_else(Vec::new, Moment::without);
         self.complain(&stats.skipped)?;
         if let (What::Changes(request), Some(c)) = (self.what, &there) {
             let going = Going::new(request, &found, &c.index.items, &HashSet::new());
@@ -1426,6 +1449,7 @@ impl Work<'_> {
             stats.skipped.add(s);
         })?;
         self.complain(&stats.skipped[known..])?;
+        drop(moment); // everything has been read
         let written = w.stop_here();
         if known != stats.skipped.len()
             && !matches!(self.what, What::Changes(_))
@@ -1468,11 +1492,13 @@ impl Work<'_> {
             let files = previous.iter().chain(&items).filter(of_several).map(Content::of);
             same = same::find(c, &heap::gather(groups), heap::gather(files), &pool, stop)?;
         }
+        let new = items.len();
         if let Some(key) = unread.keep_unread(previous, &mut items, &options.exclude, &same, &in_older)
             && stats.stale.is_none()
         {
             stats.stale = unread.reason_of(&key).map(|(_, path)| path.clone());
         }
+        stats.kept = unread.places_of(&items[new..]);
         let read = written.items.iter().map(|x| x.size).sum();
         items.iter_mut().for_each(settle);
         put_in_order(&mut items);

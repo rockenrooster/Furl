@@ -25,8 +25,8 @@ pub use refused::{
     BadDisk, NOTHING, Refused, cannot_be_changed, is_about_refused, nothing_was_changed, pretend_bad, repair,
 };
 pub use scan::{
-    Agreed, Entered, Found, Lead, Links, Missed, Outward, Places, Scanned, is_excluded, name_of, of_a_link, refresh,
-    refresh_if_quick, scan, source_of,
+    Agreed, Copies, Entered, Found, Lead, Links, Missed, Outward, Places, Scanned, Way, drive_with, is_excluded,
+    name_of, of_a_link, refresh, refresh_if_quick, scan, source_of,
 };
 pub use system::*;
 
@@ -791,7 +791,7 @@ mod tests {
         ];
         let seen = AtomicU32::new(0);
         let list = |more: bool| {
-            scan(&inputs, &["*.tmp".into()], Outward::Follow, &pool, &|_| {
+            scan(&inputs, &["*.tmp".into()], Outward::Follow, None, &pool, &|_| {
                 seen.fetch_add(1, Ordering::Relaxed);
                 more
             })

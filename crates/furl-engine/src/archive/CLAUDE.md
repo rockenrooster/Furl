@@ -133,6 +133,9 @@ version if they have 2 GB or less. It also has the header say that the archive t
 would take what it cannot read for damage and write over it. A header that is only half written would cost all versions, so its copy goes to the disk before it. Whoever wants the header of a file asks `Header::read`, which knows the copies. `renew` compares checksums before and after, because the only other copy is about to go. Whoever opens an archive says how versions
 are read (`container::Versions`): `open_own` does without, so `Furl.sfx` does not have any of that inside.
 
+**Files from shadow copies** (`CreateOptions::shadow_copy`, `image/moment.rs`, `io::Copies`): `Found::source` and all messages have the path on the drive, and `Found::here()` says where the file is read. Whoever opens, lists or asks something that was found goes through `here()`. What only the drive itself can tell stays with `source`: where links lead, which file the archive is, and whether something was deleted. A link can lead to another drive, so everything behind it gets a way of its own.
+The copies are made after `began`. Otherwise the next version would take a file for unchanged that somebody has changed in between. A drive without a copy is read as it is, and `Stats::without_copy` names it, also if only a link leads there.
+
 Every version says which Furl has made it (`Edition::by`). When a mistake turns up that some release has made in the contents or names of a version, the next one can tell from that which versions have it, and read these files again.
 
 ## Archives on another PC (`io/elsewhere.rs`)

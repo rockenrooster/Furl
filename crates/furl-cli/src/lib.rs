@@ -1,4 +1,5 @@
 //! furl: the command line tool. `main.rs` makes the program of it.
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{Write, stderr, stdout};
@@ -50,6 +51,8 @@ Options
   --keep <n>      forget all but the last n versions, for s, m and f. --keep 7d4w12m keeps one for each of the
                   last 7 days, 4 weeks and 12 months. Days without a version don't count
   --read-all      read every file again, even if its size and date haven't changed
+  --shadow-copy   for s, on Windows: also save files that are open in other programs, and all files as they are at
+                  one moment. Takes administrator rights
   --disk          for m: save the whole disk that the drive is on, with everything a PC needs to start from it
   --test          test a new archive before it replaces the old one. If anything is wrong, nothing changes
   --links-outside <what>
@@ -248,10 +251,19 @@ impl Options {
     }
 }
 fn report_skipped(skipped: &[Skipped]) {
+    report_kept(skipped, &[]);
+}
+/// `kept`: what the new version has as the one before had it.
+fn report_kept(skipped: &[Skipped], kept: &[PathBuf]) {
+    let kept: HashSet<&Path> = kept.iter().map(|path| &**path).collect();
     for s in skipped {
         // of damage the text only names the file once more
         let is_damage = s.reason.code == Errc::Corrupt && !s.reason.detail.is_empty();
-        let why = if is_damage { s.reason.detail.clone() } else { s.reason.to_string() };
+        let mut why = if is_damage { s.reason.detail.clone() } else { s.reason.to_string() };
+        if kept.contains(&*s.path) {
+            // Linux says these things without a full stop
+            why = format!("{}. The new version has the copy from last time.", why.trim_end_matches('.'));
+        }
         complain!("skipped: {}: {}", path_of(&s.path), plain(&why));
     }
 }
@@ -446,6 +458,20 @@ fn tell_in_use(images: &[ImageInfo]) -> bool {
     }
     drives().next().is_some()
 }
+/// Which drives have been read without a shadow copy, and what to do about files that others have open.
+fn tell_of_copies(o: &Options, r: &Stats) {
+    if o.quiet {
+        return;
+    }
+    for drive in &r.without_copy {
+        let drive = path_of(drive);
+        complain!("furl: Windows can't make a shadow copy of {drive}. Furl read the files there as they are now");
+    }
+    let is_open = |s: &Skipped| s.reason.code == Errc::AccessDenied && archive::io::IN_USE.contains(&s.reason.os_code);
+    if cfg!(windows) && !o.create.shadow_copy && r.skipped.iter().any(is_open) {
+        complain!("furl: with --shadow-copy, Furl can also save files that are open in other programs");
+    }
+}
 /// Files and folders, or whole drives.
 fn snapshots(o: &Options, of_drives: bool) -> Code {
     if o.names.len() < 2 {
@@ -484,7 +510,8 @@ fn snapshots(o: &Options, of_drives: bool) -> Code {
 }
 /// Says what has become of it, and forgets the versions that nobody wants to keep, if this is the time for that.
 fn after_snapshot(o: &Options, archive: &Path, r: &Stats, images: &[ImageInfo]) -> Code {
-    report_skipped(&r.skipped);
+    report_kept(&r.skipped, &r.kept);
+    tell_of_copies(o, r);
     report_links(o, &r.links_outside);
     if !o.quiet {
         images.iter().for_each(tell_image);
@@ -991,6 +1018,7 @@ fn parse(o: &mut Options, mut arguments: impl Iterator<Item = OsString>) -> Opti
             "-sfx" | "--sfx" => o.unpacks_itself = true,
             "--no-card" => o.no_card = true,
             "--read-all" => o.create.read_all = true,
+            "--shadow-copy" => o.create.shadow_copy = true,
             "--test" => o.create.prove = true,
             "--disk" => o.whole_disk = true,
             "--background" => run_in_background(true), // at once: on Linux it only counts for threads that come later
@@ -1083,6 +1111,12 @@ fn parse(o: &mut Options, mut arguments: impl Iterator<Item = OsString>) -> Opti
     }
     if o.whole_disk && !["m", "image"].contains(&&o.command[..]) {
         complain!("furl: --disk is only for m");
+        return Some(2);
+    }
+    if o.create.shadow_copy && !["s", "snapshot"].contains(&&o.command[..]) {
+        complain!(
+            "furl: --shadow-copy is only for s. An image (m) always comes from a shadow copy if the drive has one"
+        );
         return Some(2);
     }
     let packs = ["a", "add", "create", "s", "snapshot", "m", "image"];

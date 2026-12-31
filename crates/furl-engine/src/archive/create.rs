@@ -10,7 +10,7 @@ use super::container::{Container, SIGNATURE};
 use super::contents::{Family, thread_count};
 use super::index::{Item, group_at, path_is_plain};
 use super::inside::as_heard;
-use super::io::{self, Agreed, File, Found, Original, Outward, Scanned, There};
+use super::io::{self, Agreed, Copies, File, Found, Original, Outward, Scanned, There};
 use super::other;
 use super::program;
 use super::progress::{Status, reporting};
@@ -182,13 +182,13 @@ impl Going {
 ///
 /// They take their time for that, and meanwhile a link can lead elsewhere, or take the place of a file or folder. So no list from before a question is used after it.
 pub fn look_around(
-    inputs: &[Input], options: &CreateOptions, pool: &Pool, status: &Status, stop: &StopToken,
+    inputs: &[Input], options: &CreateOptions, copies: Option<&Copies>, pool: &Pool, status: &Status, stop: &StopToken,
 ) -> Res<Scanned> {
     let _span = trace::span("(scan)");
     let scan = |outward: Outward<'_>| {
         status.bytes_total.store(0, Ordering::Relaxed);
         status.files_total.store(0, Ordering::Relaxed);
-        io::scan(inputs, &options.exclude, outward, pool, &|f| {
+        io::scan(inputs, &options.exclude, outward, copies, pool, &|f| {
             status.found(f);
             !stop.stopped()
         })
@@ -350,7 +350,7 @@ impl Work<'_> {
             None => There::Goes,
         };
         let pool = Pool::new(thread_count(options.threads))?;
-        let Scanned { mut found, missed, outside, .. } = look_around(inputs, options, &pool, status, stop)?;
+        let Scanned { mut found, missed, outside, .. } = look_around(inputs, options, None, &pool, status, stop)?;
         let mut stats = Stats { links_outside: outside, ..Default::default() };
         stats.skipped = heap::gather(missed.into_iter().map(|(s, _)| s));
         // ... and what other systems have written to the disk under names that open() would refuse is left out
