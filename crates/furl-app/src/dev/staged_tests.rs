@@ -696,7 +696,7 @@ fn odd_names(r: &Report) {
     let s = stage();
     open(&s, "D:\\Backups\\odd.tar");
     let model = s.app.model().unwrap();
-    for (name, there) in [("aux.txt", "aux_.txt"), ("the end.", "the end_")] {
+    for (name, there) in [("aux", "aux_"), ("the end.", "the end_")] {
         let id = (1..model.len() as u32).find(|&id| model.name(id) == name).unwrap();
         s.app.open_entry(id);
         s.wait_for(|| !s.app.working());

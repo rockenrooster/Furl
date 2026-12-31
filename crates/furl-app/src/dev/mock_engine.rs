@@ -464,7 +464,7 @@ fn huge() -> Vec<Entry> {
 
 fn odd() -> Vec<Entry> {
     let mut t = Tree { random: Random::new(7), entries: Vec::new() };
-    ["aux.txt", "the end."].iter().for_each(|name| t.file(*name, 9_000.0, 0.4));
+    ["aux", "the end."].iter().for_each(|name| t.file(*name, 9_000.0, 0.4));
     t.take()
 }
 

@@ -1356,7 +1356,7 @@ impl App {
         };
         const FAILURE: &str = "The file could not be opened";
         let name = model.name(id).to_string();
-        // the engine may have to call it something else there: "aux.txt" is a device for Windows
+        // the engine may have to call it something else there: "aux" is a device for Windows
         let (me, file, from) = (self.me.clone(), local_path(&destination, &name), archive.clone());
         let then = move |result: &Result<Stats>| {
             let (Some(app), Ok(stats)) = (me.upgrade(), result) else { return };

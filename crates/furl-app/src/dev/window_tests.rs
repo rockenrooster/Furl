@@ -1008,12 +1008,12 @@ impl<'a> Test<'a> {
             move || {
                 std::fs::create_dir_all(out.join("docs")).unwrap();
                 std::fs::write(out.join("README.md"), "x").unwrap();
-                std::fs::write(out.join("aux_.md"), "y").unwrap(); // Windows does not take the name that it has in the archive
+                std::fs::write(out.join("aux_"), "y").unwrap(); // Windows does not take the name that it has in the archive
                 extracted.set(extracted.get() + 1);
                 Some(out)
             }
         };
-        let names = ["docs", "damaged.txt", "README.md", "aux.md"].map(String::from).into();
+        let names = ["docs", "damaged.txt", "README.md", "aux"].map(String::from).into();
         let (data, released) = drag_data(DragOut { names, extract: Box::new(extract) });
         let early = dropped_files(Some(&data));
         r.check(early.len() == 4 && extracted.get() == 0, "dragging out offers names without extracting anything");
@@ -1021,12 +1021,12 @@ impl<'a> Test<'a> {
         let late = dropped_files(Some(&data));
         dropped_files(Some(&data));
         r.check(
-            extracted.get() == 1 && late == [out.join("docs"), out.join("README.md"), out.join("aux_.md")],
+            extracted.get() == 1 && late == [out.join("docs"), out.join("README.md"), out.join("aux_")],
             "after the drop the files are extracted, once, and what could not be read is left out",
         );
         drop(data);
         _ = std::fs::remove_file(out.join("README.md"));
-        _ = std::fs::remove_file(out.join("aux_.md"));
+        _ = std::fs::remove_file(out.join("aux_"));
         _ = std::fs::remove_dir(out.join("docs"));
         _ = std::fs::remove_dir(&out);
 
