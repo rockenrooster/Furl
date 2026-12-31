@@ -1244,6 +1244,29 @@ Matt Mahoney's lists rank hundreds of programs by size: the [first gigabyte of W
 
 bsc sorts text as Furl does, but all of it at once, where Furl sorts 16 MB at a time. That is most of the difference, and it costs memory: five bytes for each byte of the block. So larger sorted blocks are the next step for large texts. They need a new version of the format, as version 5 ends at 16 MB.
 
+## OpenZL (31 December)
+
+[OpenZL](https://github.com/meta/openzl) comes from Meta, from the people behind zstd, and has been public since October 2025 (C, BSD license). It's not a program for any file, but a kit for data whose structure somebody knows: a description says which columns and numbers there are, and from that OpenZL puts together simple steps, some 30 kinds of them. A trainer can find the best order with samples. Each file says itself which steps were used, so one decoder reads them all. That's the same idea as our [recipes](DREAM-SHEET.md#recipes).
+
+The star catalogue `sao` is the example on its home page. The numbers of zstd and xz there are the ones we get, so it's the same file:
+
+| | Size | Times smaller |
+|---|---:|---:|
+| zstd -3 | 5,531,939 | 1.31 |
+| xz -9 | 4,413,868 | 1.64 |
+| OpenZL, as its page says | about 3,520,000 | 2.06 |
+| Furl Balanced | 2,075,002 | 3.49 |
+
+Furl is so far ahead because it sees that all positions are multiples of a small unit, see [Tables of numbers](#tables-of-numbers). It isn't a fair fight, though: we developed that with this very file. The page gives no other sizes, so this says nothing about other data. Speeds can't be compared, as nobody knows on which PC theirs were measured.
+
+**What we can learn from it**
+
+- **Its list of steps** is a good check for ours. Worth a trial for recipes: a list of the values if a column has only a few different ones, searching for repeats in whole numbers instead of bytes, dividing by what all numbers have in common, numbers written as text, and packing columns together that look alike.
+- **How it finds the order of steps:** it groups columns by what they cost together, and tries combinations with a genetic algorithm. It does so once, with samples. Furl has to find a recipe while it packs, in a tenth of the time at most.
+- **As a yardstick:** in the trial of recipes, OpenZL gets one folder of each kind to learn from and packs the other one.
+
+**Why Furl doesn't simply use it:** its files stay readable "for at least the next several years", and an archive has to open forever. Its documentation also says 500 MB at most in one piece, up to ten times as much memory as data, and limited support for the compiler that Furl uses on Windows.
+
 ## Looking for mistakes
 
 - **Sizes say nothing about archives.** Copies of previews in photographs came from the wrong place for a day, in every archive of the 36 photos of `media`. Tests, fuzzer and all comparisons of sizes passed: test photos

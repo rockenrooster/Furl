@@ -234,6 +234,7 @@ itself how a block was taken apart, as a short list of simple steps:
 - **It is worth it** if at least half of the kinds get 5% smaller and none gets larger, if looking for the recipe takes at most a tenth of the time to pack, and if unpacking is no slower than zstd at its default.
 - **It has to be safe:** a recipe is a list and no program. It has no loops, at most eight steps, and every step says beforehand how much memory it needs, so a hostile archive cannot make it run for long or ask for much.
 - **It brings nothing** for text and for what is packed already.
+- **[OpenZL](RESEARCH.md#openzl-31-december)** from Meta works the same way, but needs a description of the data or samples to learn from. In the trial it's the yardstick, and its list of steps shows what we may have forgotten.
 
 **Also open, for whenever it fits:**
 
