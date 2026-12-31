@@ -84,7 +84,7 @@ impl Keep {
     }
 }
 /// Days from 1 January 1970 to this one.
-fn days_until(year: i64, month: i64, day: i64) -> i64 {
+pub fn days_until(year: i64, month: i64, day: i64) -> i64 {
     // years begin in March here, so that the day that only some have is the last one
     let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
     365 * year + year.div_euclid(4) - year.div_euclid(100) + year.div_euclid(400) + (153 * month + 2) / 5 + day

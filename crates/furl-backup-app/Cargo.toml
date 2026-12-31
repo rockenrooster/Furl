@@ -1,0 +1,19 @@
+[package]
+name = "furl-backup-app"
+description = "Furl Backup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "furl_backup_app"
+doctest = false
+
+[dependencies]
+furl-engine.workspace = true
+
+[lints]
+workspace = true

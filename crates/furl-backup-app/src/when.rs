@@ -1,0 +1,285 @@
+//! When a backup is due, when to try again, and when to tell people that something is wrong.
+//!
+//! Nothing in here looks at a clock or a disk: whoever asks says what time it is. Times are those of the engine, 100 ns each since 1601, and do not know of summer time. What day it is, and how late, a
+//! `Calendar` knows.
+use furl_engine::archive::keep::days_until;
+
+pub const MINUTE: u64 = 60 * 10_000_000;
+pub const HOUR: u64 = 60 * MINUTE;
+pub const DAY: u64 = 24 * HOUR;
+/// After a backup that failed, for as many times as there are numbers. Then it is the turn of the next one.
+const TRY_AGAIN: [u64; 2] = [10 * MINUTE, HOUR];
+/// So long may a backup be missing before somebody hears of it.
+const MISSING: u64 = 3 * DAY;
+
+/// Year, month, day, hour and minute on the wall, or None if nobody knows. In the service that is `furl_engine::local_date`.
+pub type Calendar<'a> = &'a dyn Fn(u64) -> Option<[u16; 5]>;
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Often {
+    /// So many hours after the last one began.
+    Hours(u32),
+    /// At this hour and minute, on these days of the week, from Monday on.
+    At { hour: u16, minute: u16, on: [bool; 7] },
+}
+impl Often {
+    /// Whether another one is due since the one that began at `last`.
+    fn is_due_since(&self, last: u64, now: u64, calendar: Calendar) -> bool {
+        // The clock was wrong then. Without this nothing would be backed up until that time has come.
+        if last > now.saturating_add(DAY) {
+            return true;
+        }
+        let passed = now.saturating_sub(last);
+        match self {
+            Self::Hours(n) => passed >= u64::from(*n).max(1) * HOUR,
+            Self::At { .. } => match (calendar(last), calendar(now)) {
+                (Some(last), Some(now)) => self.turn(now) > self.turn(last),
+                _ => passed >= DAY,
+            },
+        }
+    }
+    /// The day of the newest backup that should have begun by then. If the clock goes back an hour that is the same one twice, and if an hour is missing it begins right after that.
+    fn turn(&self, [year, month, day, hour, minute]: [u16; 5]) -> Option<i64> {
+        let Self::At { hour: at_hour, minute: at_minute, on } = self else { return None };
+        let today = days_until(year.into(), month.into(), day.into());
+        let newest = if (hour, minute) >= (*at_hour, *at_minute) { today } else { today - 1 };
+        // 1 January 1970 was a Thursday
+        (0..7).map(|back| newest - back).find(|day| on[(day + 3).rem_euclid(7) as usize])
+    }
+}
+
+/// What has become of the backups of a profile so far.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Past {
+    /// When somebody made this profile.
+    pub made: u64,
+    /// When the newest backup began for the first time, whatever has become of it.
+    pub began: Option<u64>,
+    /// How many times that one has failed since then, and when it did so last.
+    pub failed: u32,
+    pub failed_at: u64,
+    /// When the newest one began that is complete.
+    pub good: Option<u64>,
+}
+impl Past {
+    pub fn is_due(&self, often: &Often, now: u64, calendar: Calendar) -> bool {
+        let Some(began) = self.began else { return true };
+        often.is_due_since(began, now, calendar) || self.is_time_to_try_again(now)
+    }
+    fn is_time_to_try_again(&self, now: u64) -> bool {
+        let wait = self.failed.checked_sub(1).and_then(|i| TRY_AGAIN.get(i as usize));
+        wait.is_some_and(|wait| now >= self.failed_at.saturating_add(*wait) || self.failed_at > now.saturating_add(DAY))
+    }
+    /// A backup begins, for the first time or once more.
+    pub fn begin(&mut self, often: &Often, now: u64, calendar: Calendar) {
+        let is_another_try =
+            self.failed != 0 && self.began.is_some_and(|began| !often.is_due_since(began, now, calendar));
+        if !is_another_try {
+            (self.began, self.failed) = (Some(now), 0);
+        }
+    }
+    pub fn succeed(&mut self) {
+        (self.good, self.failed) = (self.began, 0);
+    }
+    /// It broke off, or could not even begin. So does one that was still going on when the PC went off.
+    pub fn fail(&mut self, now: u64) {
+        (self.failed, self.failed_at) = (self.failed.saturating_add(1), now);
+    }
+    /// What people should hear, if no backup is going on. The same as long as nothing changes, so whoever tells them remembers what he has said.
+    pub fn trouble(&self, often: &Often, now: u64, calendar: Calendar) -> Option<Trouble> {
+        if self.is_due(often, now, calendar) {
+            return None; // it may go well this time
+        }
+        let (last, then) = (self.good.unwrap_or(self.made), now.saturating_sub(MISSING));
+        // One that was due three days ago has not come yet. So whoever only wants one a week hears nothing in between.
+        if last <= then && often.is_due_since(last, then, calendar) {
+            Some(Trouble::Missing { since: self.good })
+        } else if self.failed as usize > TRY_AGAIN.len() {
+            Some(Trouble::Failed)
+        } else {
+            None
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Trouble {
+    /// The newest one failed, and trying again did not help.
+    Failed,
+    /// There has been none for days. `since`: the last good one, if there ever was one.
+    Missing { since: Option<u64> },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// From 1 January 1601 to 1 January 1970.
+    const UNTIL_1970: i64 = 134_774;
+    /// This time by a clock that never changes.
+    fn at(year: i64, month: i64, day: i64, hour: u64, minute: u64) -> u64 {
+        (days_until(year, month, day) + UNTIL_1970) as u64 * DAY + hour * HOUR + minute * MINUTE
+    }
+    fn plain(time: u64) -> Option<[u16; 5]> {
+        let day = (time / DAY) as i64 - UNTIL_1970;
+        let year = (1970..).find(|y| days_until(y + 1, 1, 1) > day)?;
+        let month = (1..=12).rev().find(|&m| days_until(year, m, 1) <= day)?;
+        let rest = time % DAY;
+        let all =
+            [year, month, day - days_until(year, month, 1) + 1, (rest / HOUR) as i64, (rest % HOUR / MINUTE) as i64];
+        Some(all.map(|x| x as u16))
+    }
+    /// Central Europe: an hour ahead, and two from 28 March 2027, 1:00, to 31 October 2027, 1:00.
+    fn europe(time: u64) -> Option<[u16; 5]> {
+        let is_summer = (at(2027, 3, 28, 1, 0)..at(2027, 10, 31, 1, 0)).contains(&time);
+        plain(time + if is_summer { 2 * HOUR } else { HOUR })
+    }
+    const EVERY_DAY: [bool; 7] = [true; 7];
+    fn daily(hour: u16, minute: u16) -> Often {
+        Often::At { hour, minute, on: EVERY_DAY }
+    }
+    /// Asks every minute from one time to another, lets every backup go well at once, and says when they began.
+    fn run(often: &Often, past: &mut Past, from: u64, to: u64, calendar: Calendar) -> Vec<u64> {
+        let mut all = Vec::new();
+        for now in (from..to).step_by(MINUTE as usize) {
+            if past.is_due(often, now, calendar) {
+                past.begin(often, now, calendar);
+                past.succeed();
+                all.push(now);
+            }
+        }
+        all
+    }
+    fn after(began: u64) -> Past {
+        Past { made: began, began: Some(began), good: Some(began), ..Default::default() }
+    }
+
+    #[test]
+    fn every_day_at_the_same_time() {
+        let mut past = Past { made: at(2027, 1, 4, 15, 0), ..Default::default() };
+        let all = run(&daily(21, 30), &mut past, at(2027, 1, 4, 15, 0), at(2027, 1, 7, 0, 0), &plain);
+        // the first one at once
+        let want = [(4, 15, 0), (4, 21, 30), (5, 21, 30), (6, 21, 30)].map(|(d, h, m)| at(2027, 1, d, h, m));
+        assert_eq!(all, want);
+        // just after midnight, and at the end of a year
+        let mut past = after(at(2027, 12, 30, 0, 0));
+        let all = run(&daily(0, 0), &mut past, at(2027, 12, 30, 0, 1), at(2028, 1, 2, 0, 0), &plain);
+        assert_eq!(all, [at(2027, 12, 31, 0, 0), at(2028, 1, 1, 0, 0)]);
+    }
+    #[test]
+    fn some_days_of_the_week() {
+        // Monday and Friday; 4 January 2027 was a Monday
+        let often = Often::At { hour: 8, minute: 0, on: [true, false, false, false, true, false, false] };
+        let mut past = after(at(2027, 1, 4, 8, 0));
+        let all = run(&often, &mut past, at(2027, 1, 4, 8, 1), at(2027, 1, 16, 0, 0), &plain);
+        assert_eq!(all, [8, 11, 15].map(|day| at(2027, 1, day, 8, 0)));
+        // on none of them: never by itself, but for the first one
+        let never = Often::At { hour: 8, minute: 0, on: [false; 7] };
+        assert!(run(&never, &mut past, at(2027, 1, 16, 0, 0), at(2027, 1, 30, 0, 0), &plain).is_empty());
+    }
+    #[test]
+    fn every_few_hours() {
+        let mut past = after(at(2027, 1, 4, 8, 0));
+        let all = run(&Often::Hours(6), &mut past, at(2027, 1, 4, 8, 1), at(2027, 1, 5, 9, 0), &plain);
+        assert_eq!(all, [(4, 14), (4, 20), (5, 2), (5, 8)].map(|(day, hour)| at(2027, 1, day, hour, 0)));
+        // nobody can want one all the time
+        assert!(!after(at(2027, 1, 4, 8, 0)).is_due(&Often::Hours(0), at(2027, 1, 4, 8, 59), &plain));
+    }
+    /// In spring there is no 2:30, and in autumn there are two. One backup for each day all the same.
+    #[test]
+    fn summer_time() {
+        let often = daily(2, 30);
+        let mut past = after(at(2027, 3, 26, 12, 0));
+        let all = run(&often, &mut past, at(2027, 3, 26, 12, 1), at(2027, 3, 29, 12, 0), &europe);
+        assert_eq!(all, [at(2027, 3, 27, 1, 30), at(2027, 3, 28, 1, 0), at(2027, 3, 29, 0, 30)]);
+        assert_eq!(
+            all.iter().map(|x| europe(*x).unwrap()[3..].to_vec()).collect::<Vec<_>>(),
+            [[2, 30], [3, 0], [2, 30]]
+        );
+        let mut past = after(at(2027, 10, 29, 12, 0));
+        let all = run(&often, &mut past, at(2027, 10, 29, 12, 1), at(2027, 11, 1, 12, 0), &europe);
+        assert_eq!(all, [at(2027, 10, 30, 0, 30), at(2027, 10, 31, 0, 30), at(2027, 11, 1, 1, 30)]);
+    }
+    /// One, and not one for each day that has passed.
+    #[test]
+    fn the_pc_was_off_for_a_month() {
+        for often in [daily(21, 0), Often::Hours(4)] {
+            let mut past = after(at(2027, 1, 4, 21, 0));
+            let on_again = at(2027, 2, 6, 9, 13);
+            assert_eq!(past.trouble(&often, on_again, &plain), None, "the next one comes at once");
+            assert_eq!(run(&often, &mut past, on_again, on_again + 2 * HOUR, &plain), [on_again]);
+        }
+    }
+    #[test]
+    fn a_clock_that_was_wrong() {
+        for often in [daily(21, 0), Often::Hours(24)] {
+            let now = at(2027, 1, 4, 22, 0);
+            // it was years ahead, or years behind
+            for then in [at(2031, 5, 1, 0, 0), at(2015, 1, 1, 0, 0), 0] {
+                assert!(after(then).is_due(&often, now, &plain), "{then}");
+            }
+            // or somebody has put it right by some minutes
+            assert!(!after(now + 5 * MINUTE).is_due(&often, now, &plain));
+        }
+        // one that failed in the future is not waited for either
+        let past = Past { failed: 1, failed_at: at(2031, 1, 1, 0, 0), ..after(at(2027, 1, 4, 21, 0)) };
+        assert!(past.is_due(&daily(21, 0), at(2027, 1, 4, 22, 0), &plain));
+        // nobody knows what day it is
+        let past = after(at(2027, 1, 4, 21, 0));
+        let due = |hours| past.is_due(&daily(21, 0), at(2027, 1, 4, 21, 0) + hours * HOUR, &|_| None);
+        assert_eq!((due(23), due(24)), (false, true));
+    }
+    /// Ten minutes and an hour later. Then somebody hears of it, and the next one has as many tries.
+    #[test]
+    fn one_that_fails() {
+        let (often, start) = (daily(21, 0), at(2027, 1, 4, 21, 0));
+        let mut past = after(start - DAY);
+        let mut tries = Vec::new();
+        for now in (start..start + DAY + 2 * HOUR).step_by(MINUTE as usize) {
+            if past.is_due(&often, now, &plain) {
+                assert_eq!(past.trouble(&often, now, &plain), None);
+                past.begin(&often, now, &plain);
+                past.fail(now);
+                tries.push((now - start) / MINUTE);
+            }
+            let want = (past.failed == 3).then_some(Trouble::Failed);
+            assert_eq!(past.trouble(&often, now, &plain), want, "{}", (now - start) / MINUTE);
+        }
+        assert_eq!(tries, [0, 10, 70, 1440, 1450, 1510]);
+        assert_eq!((past.good, past.began), (Some(start - DAY), Some(start + DAY)));
+        // the third one goes well
+        past.failed = 2;
+        past.begin(&often, start + DAY + 3 * HOUR, &plain);
+        past.succeed();
+        assert_eq!((past.good, past.failed), (Some(start + DAY), 0));
+        assert_eq!(past.trouble(&often, start + DAY + 3 * HOUR, &plain), None);
+    }
+    /// "Back up now" in the middle of the day is a backup of its own, and the next one comes when it always does.
+    #[test]
+    fn one_in_between() {
+        let (often, noon) = (daily(21, 0), at(2027, 1, 4, 12, 0));
+        let mut past = after(noon - 15 * HOUR);
+        assert!(!past.is_due(&often, noon, &plain));
+        past.begin(&often, noon, &plain);
+        past.succeed();
+        assert_eq!((past.began, past.good), (Some(noon), Some(noon)));
+        assert_eq!(run(&often, &mut past, noon, noon + DAY, &plain), [noon + 9 * HOUR]);
+    }
+    /// Three days after the first one that has not come. Whoever wants one a week has not missed one after three days.
+    #[test]
+    fn none_for_days() {
+        let monday = at(2027, 1, 4, 21, 0);
+        let weekly = Often::At { hour: 21, minute: 0, on: [true, false, false, false, false, false, false] };
+        for (often, days) in [(daily(21, 0), 4), (weekly, 10), (Often::Hours(24), 4)] {
+            // each one begins and fails, so there is always one that is not due
+            let hears = |good: Option<u64>, hours: u64| {
+                let now = monday + hours * HOUR;
+                let past = Past { made: monday, good, began: Some(now), failed: 1, failed_at: now };
+                past.trouble(&often, now, &plain)
+            };
+            for good in [Some(monday), None] {
+                assert_eq!(hears(good, days * 24 - 1), None, "{often:?}");
+                assert_eq!(hears(good, days * 24), Some(Trouble::Missing { since: good }), "{often:?}");
+            }
+        }
+    }
+}
