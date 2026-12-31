@@ -62,7 +62,7 @@ pub struct Ends<'a> {
 }
 
 /// What stands in front of samples: what they are like.
-fn read_shape(r: &mut ByteReader, vintage: Vintage) -> Option<samples::Shape> {
+pub fn read_shape(r: &mut ByteReader, vintage: Vintage) -> Option<samples::Shape> {
     let kind = r.byte();
     let mut s = samples::Shape::default();
     let mut more = 0;

@@ -7,17 +7,17 @@ use furl_engine::archive::container::{
     Container, HEADER_SIZE, Header, block_context, index_context, join_halves, stored_size,
 };
 use furl_engine::archive::crypto::Cipher;
-use furl_engine::archive::decode::unpack_small;
+use furl_engine::archive::decode::{read_shape, unpack_small};
 use furl_engine::archive::group::{IN_PARTS, pack_small};
 use furl_engine::archive::index::{Block, Codec, Group, Index, Item, Lane, Piece, oldest_version_for};
-use furl_engine::archive::pieces::{part_begin, sorted_payload};
+use furl_engine::archive::pieces::{part_begin, samples_payload, sorted_payload, table_payload};
 use furl_engine::base::bytes::{ByteReader, ByteWriter};
 use furl_engine::base::hash::{hash_bytes, hash_leaf};
 use furl_engine::base::{Buffer, SLACK};
 use furl_engine::codec::lz::Sequence;
-use furl_engine::codec::{Vintage, bwt, foretell, lz, mix, quick, runs, weighed};
+use furl_engine::codec::{Vintage, bwt, columns, foretell, lz, mix, quick, runs, samples, weighed};
 use furl_engine::{CreateOptions, Input, Level, StopToken};
-use furl_tests::{Rng, make};
+use furl_tests::{Rng, any_layout, any_shape, make};
 
 use crate::system::lock;
 use crate::watch::{begin_story, clear, die, literal, options, save_file};
@@ -89,6 +89,15 @@ fn unsort_block(payload: &[u8], behind: Codec) -> Bytes {
         die("a good block cannot be unsorted", 1);
     }
     text.to_vec()
+}
+
+/// Bytes as samples or as a table, whatever they are, and taken in some way that nobody else would take them. That is right all the same. None if it cannot be done.
+pub fn as_numbers(codec: Codec, bytes: &[u8], rng: &mut Rng) -> Option<Bytes> {
+    let coded = match codec {
+        Codec::Columns => table_payload(bytes, &any_layout(rng), &mut Default::default())?,
+        _ => samples_payload(bytes, &any_shape(rng), &mut Buffer::new(), &mut Default::default()).ok()?,
+    };
+    Some(coded.to_vec())
 }
 
 /// Of an LZ block, quick or not: the size of the coded data (0 when the content follows as it is), that data, and the
@@ -309,7 +318,7 @@ pub fn piece(offset: u64, size: u32, coded: u32, transform: u8) -> Piece {
 pub struct Base {
     pub name: &'static str,
     pub model: Model,
-    /// What the payloads unpack to: text before the sort, the stream of a lane, words.
+    /// What the payloads unpack to: text before the sort, the stream of a lane, words, numbers.
     pub insides: Vec<Vec<Bytes>>,
 }
 #[derive(Clone)]
@@ -378,7 +387,29 @@ fn inside(k: &Block, payload: &[u8], stream: &mut Bytes) -> Bytes {
     let n = k.content() as usize;
     match k.codec {
         Codec::Stored => payload.to_vec(),
-        Codec::Samples | Codec::Photos | Codec::Columns => Bytes::new(),
+        Codec::Samples => {
+            let mut r = ByteReader::new(payload);
+            let shape = read_shape(&mut r, Vintage::Latest);
+            let (body, mut out) = (with_slack(r.rest()), vec![0; n]);
+            let size = r.left();
+            let is_good = shape.is_some_and(|shape| unsafe {
+                let space = &mut samples::Workspace::default();
+                samples::decode(body.ptr(), size, out.as_mut_ptr(), n, &shape, Vintage::Latest, space)
+            });
+            if !is_good {
+                die("a good block of samples cannot be read", 1);
+            }
+            out
+        }
+        Codec::Columns => {
+            let mut out = vec![0; n];
+            if !unsafe { columns::decode(&with_slack(payload), &mut out, &mut Default::default()) } {
+                die("a good table cannot be read", 1);
+            }
+            out
+        }
+        // Nobody can code them again without the head of their picture. `unlikely` has some that are right.
+        Codec::Photos => Bytes::new(),
         Codec::Mixed => {
             let z = Matched::parse(payload, n);
             if z.packed == 0 {
@@ -440,11 +471,12 @@ fn inside(k: &Block, payload: &[u8], stream: &mut Bytes) -> Bytes {
 /// in every way, copies of copies. It has to come out as the plainest reading of the format says, whole or in parts.
 pub mod unlikely {
     use furl_engine::archive::index::{BETWEEN, Picture, REPEATS, REVERSED, Remake, Repeat};
+    use furl_engine::codec::jpeg;
     use furl_engine::codec::lines::{Lines, MOST_STEP, redo};
     use furl_engine::codec::quick::odd::odd_block;
     use furl_engine::codec::replay::{Effort, follow, note as take_notes};
     use furl_engine::codec::text::lzp;
-    use furl_tests::{Content, Packer};
+    use furl_tests::{Content, Kind, Packer, photo};
 
     use super::*;
 
@@ -516,7 +548,20 @@ pub mod unlikely {
             let size = 1 + rng.size(50_000);
             let data = content.any(size);
             let lane = *rng.pick(&Lane::ALL);
-            match rng.below(8) {
+            match rng.below(10) {
+                8 => {
+                    let codec = *rng.pick(&[Codec::Samples, Codec::Columns]);
+                    let kind = if codec == Codec::Columns { Kind::Readings } else { Kind::Sound };
+                    let data = if rng.one_in(2) { data } else { content.make(kind, size) };
+                    let Some(payload) = as_numbers(codec, &data, rng) else { continue };
+                    add_block(g, block_of(codec, lane, Vec::new()), vec![data], &mut loose);
+                    payloads.push(payload);
+                }
+                9 => {
+                    let Some((parts, payload)) = photos(rng) else { continue };
+                    add_block(g, block_of(Codec::Photos, lane, Vec::new()), parts, &mut loose);
+                    payloads.push(payload);
+                }
                 0 => {
                     cut(g, block_of(Codec::Stored, lane, Vec::new()), &data, &mut loose, rng);
                     payloads.push(data);
@@ -571,6 +616,34 @@ pub mod unlikely {
             live.extend_from_slice(&p.raw);
         }
         live
+    }
+    /// Parts of one photograph or two, and how they are coded one after the other.
+    fn photos(rng: &mut Rng) -> Option<(Vec<Bytes>, Bytes)> {
+        let files: Vec<Buffer<u8>> = (0..1 + rng.below(2)).map(|_| with_slack(&photo(rng))).collect();
+        let most = 100 + rng.size(100_000);
+        let find = |file: &Buffer<u8>| unsafe { jpeg::find(file, most) };
+        let found: Vec<_> = files.iter().filter_map(|file| Some((file, find(file)?))).collect();
+        let pieces: Vec<jpeg::Piece> = (found.iter())
+            .flat_map(|(file, x)| {
+                x.parts.iter().map(|(at, part)| {
+                    let bytes = &file[at.clone()];
+                    jpeg::Piece { head: &x.head, part: *part, scans: x.scans.as_ref(), bytes }
+                })
+            })
+            .collect();
+        if pieces.is_empty() {
+            return None;
+        }
+        let coded = unsafe { jpeg::encode(&pieces, &mut jpeg::Workspace::default()) }?;
+        Some((pieces.iter().map(|p| p.bytes.to_vec()).collect(), coded.to_vec()))
+    }
+    /// Adds a block with these pieces.
+    fn add_block(g: &mut Group, mut b: Block, all: Vec<Bytes>, loose: &mut Vec<Loose>) {
+        for raw in all {
+            b.pieces.push(piece(0, raw.len() as u32, raw.len() as u32, 0));
+            loose.push(Loose { block: g.blocks.len(), piece: b.pieces.len() - 1, raw });
+        }
+        g.blocks.push(b);
     }
     /// Adds a block whose content is cut into a few pieces.
     fn cut(g: &mut Group, mut b: Block, content: &[u8], loose: &mut Vec<Loose>, rng: &mut Rng) {

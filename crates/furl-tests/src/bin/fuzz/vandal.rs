@@ -12,7 +12,9 @@ use furl_engine::codec::{bwt, foretell, lz, mix, quick};
 use furl_tests::Rng;
 
 use crate::damage::{odd_number, spoil_bytes};
-use crate::model::{Base, Bytes, Matched, Model, Part, odd_sequences, sort_block, with_slack, write, write_sequences};
+use crate::model::{
+    Base, Bytes, Matched, Model, Part, as_numbers, odd_sequences, sort_block, with_slack, write, write_sequences,
+};
 use crate::watch::note;
 
 /// Numbers to try for codecs and lanes: some do not exist.
@@ -352,7 +354,29 @@ impl<'a> Vandal<'a> {
             }
         };
         match k.codec {
-            Codec::Stored | Codec::Samples | Codec::Photos | Codec::Columns => spoil_bytes(p, rng),
+            Codec::Stored | Codec::Photos => spoil_bytes(p, rng),
+            Codec::Samples | Codec::Columns => {
+                if rng.one_in(3) {
+                    note("coded numbers");
+                    return spoil_bytes(p, rng);
+                }
+                if rng.one_in(2) {
+                    note("other numbers");
+                    for _ in 0..1 + rng.below(8) {
+                        let at = rng.below(inside.len());
+                        inside[at] = rng.number() as u8;
+                    }
+                }
+                let Some(coded) = as_numbers(k.codec, &inside, rng) else { return };
+                note("numbers, taken in another way");
+                *p = coded;
+                if rng.one_in(3) {
+                    // what stands in front says what they are like
+                    let at = rng.below(p.len().min(20));
+                    note(format!("what they are like, at {at}"));
+                    p[at] = rng.number() as u8;
+                }
+            }
             Codec::Mixed => {
                 let mut z = Matched::parse(p, inside.len());
                 if rng.one_in(3) {
