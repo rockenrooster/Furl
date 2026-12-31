@@ -237,6 +237,10 @@ impl Drop for FewFiles {
 }
 /// Whatever goes wrong here must not drag the computer down, so the system limits the memory of this process.
 pub fn limit_memory(bytes: usize) {
+    // AddressSanitizer reserves terabytes when it begins, and here they would count
+    if cfg!(furl_sanitized) {
+        return;
+    }
     let limit = libc::rlimit { rlim_cur: bytes as u64, rlim_max: bytes as u64 };
     unsafe { libc::setrlimit(libc::RLIMIT_DATA, &limit) };
 }

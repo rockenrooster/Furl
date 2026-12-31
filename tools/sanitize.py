@@ -40,7 +40,9 @@ def main(args):
         *((f"mistake number {way}", [built, "--stumble", str(way)]) for way in range(6)),
         *((f"fuzzer, {stage}", [built, "--only", stage, "--seconds", seconds, "--memory", "8000"]) for stage in ("codecs", "archives", "formats")),
     ]:
-        p = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        # 7-Zip's library comes later and brings C++ along, whose exceptions AddressSanitizer only knows if that was there from the beginning
+        more = {"LD_PRELOAD": "libstdc++.so.6"} if command[0] == built and not WINDOWS else {}
+        p = subprocess.run(command, cwd=ROOT, env=env | more, capture_output=True, text=True, encoding="utf-8", errors="replace")
         said = (p.stdout + p.stderr).strip()
         right = not p.returncode
         if name.startswith("mistake"):
