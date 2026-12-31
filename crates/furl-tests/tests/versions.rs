@@ -1832,7 +1832,9 @@ fn contents_that_come_back() {
     assert!(old.iter().all(|p| said(&archive).0.contains(p)));
     desk.write(&folder.join("once more.txt"), [&goes[0][..], b"!"].concat());
     let v = next(&mut desk, &o, "the same once more");
-    assert!(v.added < 5000, "{} bytes for what is there", v.added);
+    // if all of it was a single piece, that is another one now, and has nothing beside it that is known
+    let most = if old.len() > 1 { 5000 } else { 20_000 };
+    assert!(v.added < most, "{} bytes for what is there", v.added);
     // Two of them have the same name, size and date in an older version, but other contents. So they are read each time (`Twins`), until the last version with the damaged contents goes. The third one doesn't come out of that version at all, so it is only read once, like all others.
     let size_of = |names: &[&str]| names.iter().map(|x| load(folder.join(x)).len() as u64).sum::<u64>();
     assert_eq!(v.read, size_of(&["part.txt", "part.z", "once more.txt"]));
