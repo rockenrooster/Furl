@@ -1470,15 +1470,12 @@ impl<'a> Coder<'a> {
                     x.get().and(y.get()).and(z.get()).and(q.get()).and(codes)
                 })
             })?;
-            // Of little text it shows in the end whether there is any need for its words.
-            let is_little = text <= LITTLE;
-            let dictionary = if is_little { Ok(()) } else { put_dictionary(words, p.sequence) };
-            let uses_words = a.get();
-            let none = Dictionary::default();
-            let dictionary = match uses_words {
-                Ok(uses_them) if is_little => put_dictionary(if uses_them { words } else { &none }, p.sequence),
-                Ok(_) => dictionary,
-                Err(e) => Err(e),
+            let packed = pack_words(words);
+            // Of little text it shows in the end whether there is any need for its words. More of it cannot wait for that.
+            let dictionary = if text <= LITTLE {
+                a.get().and_then(|uses_them| put_dictionary(packed.filter(|_| uses_them), p.sequence))
+            } else {
+                put_dictionary(packed, p.sequence).and(a.get().map(|_| ()))
             };
             dictionary.and(b.get()).and(photos.get())
         })

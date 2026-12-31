@@ -1228,13 +1228,14 @@ pub unsafe fn choose_words(raw: RawBytes, survey: &Survey, closed: &[Repeat], jo
     Dictionary::build(&counts, every as u32, least_count(total), job.pool)
 }
 
-/// Codes the words of the group's text, if there are any.
-pub fn put_dictionary(words: &Dictionary, sequence: &Sequence) -> Res {
-    sequence.expect(Slot::Dictionary, usize::from(!words.is_empty()))?;
-    if words.is_empty() {
-        return Ok(());
-    }
-    let payload = Buffer::copy_of(&pack_small(&words.serialize()));
+/// The words of the group's text as the archive has them, if there are any.
+pub fn pack_words(words: &Dictionary) -> Option<Buffer<u8>> {
+    (!words.is_empty()).then(|| Buffer::copy_of(&pack_small(&words.serialize())))
+}
+/// `packed`: what `pack_words()` has made, or nothing if no block needs it.
+pub fn put_dictionary(packed: Option<Buffer<u8>>, sequence: &Sequence) -> Res {
+    sequence.expect(Slot::Dictionary, usize::from(packed.is_some()))?;
+    let Some(payload) = packed else { return Ok(()) };
     let block = Pieces::finish(Codec::Dictionary, Lane::Text, Vec::new(), &payload);
     sequence.put(Slot::Dictionary, 0, block, Payload::Own(payload))
 }

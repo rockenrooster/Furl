@@ -937,7 +937,7 @@ impl<'a> Direct<'a> {
                 let found = dictionary.get()?;
                 let words = self.words.get_or_init(|| found);
                 std::thread::scope(|scope| {
-                    let other = Aside::new(scope, || put_dictionary(words, p.sequence))?;
+                    let other = Aside::new(scope, || put_dictionary(pack_words(words), p.sequence))?;
                     let done = match free_for_text {
                         Some(some_free) => self.make_little_text(text.works, words, kept, some_free),
                         None => self.carry_out(text, Slot::Text, Priority::High, kept, &[]),
