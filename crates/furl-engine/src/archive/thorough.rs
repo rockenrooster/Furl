@@ -625,12 +625,16 @@ impl<'a> Coder<'a> {
         judge(false, true)
     }
 
-    fn text_lane(&self, mut works: Vec<Work>, words: &Dictionary, some_free: Option<SomeFree>) -> Res {
+    /// Whether anybody needs the dictionary now.
+    fn text_lane(&self, mut works: Vec<Work>, words: &Dictionary, some_free: Option<SomeFree>) -> Res<bool> {
         // Replace the words, then see on a sample what sorting and LZ make of the piece. Sorting is best for prose and
         // markup; LZ for data tables, generated files and code that keeps repeating its neighbours. Many contexts are ahead of
         // both wherever there is a structure, if there is time for that.
         let is_little = works.iter().map(|w| u64::from(w.piece.size)).sum::<u64>() <= LITTLE;
         let mut prices = heap::filled(Prices::default(), works.len());
+        // little text as it was before its words were replaced
+        let mut before: Vec<Option<Buffer<u8>>> = heap::gather(works.iter().map(|_| None));
+        let before_of = Apart::new(&mut before);
         self.buffers.expect(works.len());
         let arenas = Stock::new();
         arenas.expect(works.len());
@@ -647,6 +651,9 @@ impl<'a> Coder<'a> {
                 tokens.resize(Dictionary::bound(data.len()) + SLACK);
                 let n = unsafe { words.encode(data, w.separators, tokens.mut_ptr()) };
                 if n < data.len() {
+                    if is_little {
+                        *unsafe { before_of.at(i) } = Some(Buffer::copy_of(data));
+                    }
                     self.replace(w, &tokens[..n]);
                     w.piece.transform |= WORDS;
                 }
@@ -659,18 +666,20 @@ impl<'a> Coder<'a> {
         })?;
         if is_little {
             drop(some_free);
-            return self.all_ways(&works, words);
+            return self.all_ways(&works, &before, words);
         }
         let ways = self.judge(&works, &prices, self.t.mixes);
         if self.t.mixes {
             drop(some_free);
-            return self.settle(&works, ways, self.judge(&works, &prices, false), words);
+            self.settle(&works, ways, self.judge(&works, &prices, false), words)?;
+            return Ok(true);
         }
         let mut parts = Way::ALL.map(|_| Vec::new());
         for (w, way) in works.into_iter().zip(ways) {
             parts[way as usize].add(w);
         }
-        self.each_its_way(parts, words, some_free)
+        self.each_its_way(parts, words, some_free)?;
+        Ok(true)
     }
     /// `parts`: what is sorted, what goes to LZ, and what is foretold.
     fn each_its_way(&self, parts: [Vec<Work>; 3], words: &Dictionary, some_free: Option<SomeFree>) -> Res {
@@ -753,21 +762,42 @@ impl<'a> Coder<'a> {
         self.deliver(shortest)
     }
 
-    /// Packs text in all ways, one beside the other. The shortest one counts.
-    fn all_ways(&self, works: &[Work], words: &Dictionary) -> Res {
+    /// Packs text in all ways, one beside the other. The shortest one counts. `before`: what it was like with its words. Tables of numbers and the like have hardly any words that come
+    /// again, and what LZ finds in them gets shorter by them, so there is one more way for these. The result tells whether the dictionary is needed.
+    fn all_ways(&self, works: &[Work], before: &[Option<Buffer<u8>>], words: &Dictionary) -> Res<bool> {
         let nowhere = AtomicU64::new(0);
-        let pack = |way: Way| self.in_these_ways(self.t, works, &heap::filled(way, works.len()), words, &nowhere);
+        let pack_these = |works: &[Work], way: Way| {
+            self.in_these_ways(self.t, works, &heap::filled(way, works.len()), words, &nowhere)
+        };
+        let pack = |way: Way| pack_these(works, way);
+        let kept = Owner::new(|| ());
+        let with_words: Vec<Work> = heap::gather(works.iter().zip(before).map(|(w, before)| {
+            let mut piece = w.piece;
+            let data = before.as_ref().map_or(w.data(), |b| &b[..]);
+            if before.is_some() {
+                piece.transform &= !WORDS;
+            }
+            let data = Bytes::There(RawBytes::new(data.as_ptr(), data.len()));
+            Work { piece, look: w.look, percent: w.percent, data, owner: Some(kept.clone()), ..Work::default() }
+        }));
+        let some_replaced = before.iter().any(Option::is_some);
+        // Where words make a text much shorter, LZ does better with them, and nobody has to wait for one more way.
+        let size_of = |works: &[Work]| works.iter().map(|w| w.data().len()).sum::<usize>();
+        let tries_before = some_replaced && size_of(works) * 10 >= size_of(&with_words) * 8;
         let ways = std::thread::scope(|scope| -> Res<_> {
             let sorted = Aside::new(scope, || pack(Way::Sorted))?;
             let mixed = Aside::new(scope, || self.t.mixes.then(|| pack(Way::Mixed)).transpose())?;
+            let as_it_was =
+                Aside::new(scope, || tries_before.then(|| pack_these(&with_words, Way::Matched)).transpose())?;
             let matched = pack(Way::Matched);
-            let (sorted, mixed) = (sorted.get(), mixed.get());
+            let (sorted, mixed, as_it_was) = (sorted.get(), mixed.get(), as_it_was.get());
             // the first one is unpacked soonest, in case that two are equally short
-            Ok([Some(matched?), Some(sorted?), mixed?])
+            Ok([as_it_was?, Some(matched?), Some(sorted?), mixed?])
         })?;
         self.job.done(works.iter().map(|w| u64::from(w.piece.size)).sum());
-        match ways.into_iter().flatten().min_by_key(Outcome::size) {
-            Some(shortest) => self.deliver(shortest),
+        let shortest = ways.into_iter().enumerate().filter_map(|(i, x)| Some((i, x?))).min_by_key(|(_, x)| x.size());
+        match shortest {
+            Some((i, shortest)) => self.deliver(shortest).map(|()| some_replaced && i != 0),
             None => unreachable!("there are always two of them"),
         }
     }
@@ -1435,8 +1465,17 @@ impl<'a> Coder<'a> {
                     x.get().and(y.get()).and(z.get()).and(q.get()).and(codes)
                 })
             })?;
-            let dictionary = put_dictionary(words, p.sequence);
-            a.get().and(b.get()).and(photos.get()).and(dictionary)
+            // Of little text it shows in the end whether there is any need for its words.
+            let is_little = text <= LITTLE;
+            let dictionary = if is_little { Ok(()) } else { put_dictionary(words, p.sequence) };
+            let uses_words = a.get();
+            let none = Dictionary::default();
+            let dictionary = match uses_words {
+                Ok(uses_them) if is_little => put_dictionary(if uses_them { words } else { &none }, p.sequence),
+                Ok(_) => dictionary,
+                Err(e) => Err(e),
+            };
+            dictionary.and(b.get()).and(photos.get())
         })
     }
 }
@@ -1485,7 +1524,7 @@ pub fn for_large_blocks<'a>(p: &'a Pieces<'a>) -> Coder<'a> {
 /// threads would have something to do anyway if every block was a task of its own; here they share the steps of each.
 /// `some_free`: threads for the steps before the long ones.
 pub fn encode_little_text(p: &Pieces, works: Vec<Work>, words: &Dictionary, bring: Bring, some_free: SomeFree) -> Res {
-    Coder::new(p, &STANDARD, false, Some(bring)).text_lane(works, words, Some(some_free))
+    Coder::new(p, &STANDARD, false, Some(bring)).text_lane(works, words, Some(some_free)).map(|_| ())
 }
 /// Values that come again all over the group, see `Fate::Scattered`.
 pub fn encode_scattered(p: &Pieces, works: Vec<Work>, slot: Slot, bring: Bring, some_free: SomeFree) -> Res {

@@ -18,9 +18,10 @@ use furl_engine::archive::io::{
 };
 use furl_engine::archive::program::{MARK, PLACE, Settings, settings_of};
 use furl_engine::archive::read::{FAULTY, KEEP_AT_MOST};
+use furl_engine::base::SLACK;
 use furl_engine::base::hash::hash_leaf;
 use furl_engine::card::{Program, has_failed};
-use furl_engine::codec::lz::MOST_SAMPLES;
+use furl_engine::codec::lz::{self, MOST_SAMPLES};
 use furl_engine::*;
 use furl_tests::system::{
     LOCKS_FILES, busy_time, hide_link, junction_to, link_to, modified, open_to_write, set_attributes, write_at,
@@ -1022,6 +1023,27 @@ fn halves_of_a_file() {
             assert!(both < apart + apart / 50, "{way:?}: {both} instead of {apart}, {went:?}");
             assert_eq!(went.get("Samples"), Some(&(512 << 10)), "{way:?}: {went:?}");
         }
+    }
+}
+/// Furl replaces frequent words in text by shorter ones. In a table of numbers with a few words that only cuts the repeats short. So little text also goes the other way, and if that is shorter, nobody needs the list of words.
+#[test]
+fn numbers_with_a_few_words() {
+    let _alone = alone();
+    let (s, mut c) = (Scratch::new("numbers"), Content::new("numbers"));
+    let (folder, archive) = (s.join("in"), s.join("a.furl"));
+    let mut line =
+        || format!("np.float32,0x{:x},0x{:x},{}\n", c.rng.number() as u32, c.rng.number() as u32, c.rng.below(5));
+    let table: String = (0..15_000).map(|_| line()).collect();
+    save(folder.join("table.csv"), &table);
+    for (way, effort) in [(Balanced, lz::Effort::Normal), (Maximum, lz::Effort::Thorough)] {
+        round_trip(&s, &folder, &way.options(), &format!("{way:?}"));
+        let packed = good(pack(&archive, &folder, &way.options()), "numbers").bytes_packed as usize;
+        let mut out = vec![0; lz::bound(table.len())];
+        let text = [table.as_bytes(), &[0; SLACK]].concat();
+        let (of, mut space) = (lz::Contents::Text, lz::Workspace::default());
+        let alone = unsafe { lz::encode(text.as_ptr(), 0, table.len(), of, &[], effort, out.as_mut_ptr(), &mut space) };
+        assert!(packed < alone + 500, "{way:?}: {packed} and not {alone}, {:?}", ways_in(&archive));
+        assert!(!ways_in(&archive).contains_key("Dictionary"), "{way:?}: {:?}", ways_in(&archive));
     }
 }
 /// Up to 8 MB in all, Balanced takes a little more time and finds repeats that are far apart. From there on it is the usual way.

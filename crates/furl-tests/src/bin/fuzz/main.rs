@@ -117,7 +117,9 @@ fn bases(c: &mut Content, rng: &mut Rng) -> (Vec<Base>, usize) {
         }
         if wide { text.encode_utf16().flat_map(u16::to_le_bytes).collect() } else { text.into_bytes() }
     };
-    let several = (0..6).map(|i| NewFile::new(format!("{i}.json"), records(300 + 200 * i, i % 2, i % 3 == 2)));
+    // with random numbers in every second file, little text gets shorter in another way
+    let several =
+        (0..6).map(|i| NewFile::new(format!("{i}.json"), records(300 + 200 * i, usize::from(i == 1), i % 3 == 2)));
     let few = make_base("records", &several.collect::<Vec<_>>(), Ultra, "");
     let large: Vec<_> = (0..4).map(|i| NewFile::new(format!("{i}.json"), records(8000, i % 2, i == 3))).collect();
     let small_groups = SmallGroups::of(1);

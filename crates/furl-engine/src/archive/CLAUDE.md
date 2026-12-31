@@ -28,7 +28,7 @@ Scan folders, order files by type and name, cut the stream of contents into grou
 (mixed blocks have 4 at most). So all of the text is also packed as Maximum does it, and once more with the better way for each piece if that promises half a percent (`Coder::settle`). The shortest one counts, so Ultra never makes more of a text than Maximum. Mixed text is cut into at most 32 blocks
 that take equally long (`cut_evenly`), whatever the number of threads; they know nothing of each other, so repeats between them are taken out as copies (`copy_between`).
 
-Up to 2 MB of text (`LITTLE`) are not judged by samples, from `-2` on: they go all ways at the same time, and the shortest counts (`Coder::all_ways`). Whatever is still open is packed by a `Coder` of its own (`in_these_ways`), with its own `Job`, `Sequence` and list of late copies: what a lane
+Up to 2 MB of text (`LITTLE`) are not judged by samples, from `-2` on: they go all ways at the same time, and the shortest counts (`Coder::all_ways`). If the short codes for words leave 80% of the text or more, LZ also gets it with its words as they were, which is better for tables of numbers; if that wins, there is no dictionary. Whatever is still open is packed by a `Coder` of its own (`in_these_ways`), with its own `Job`, `Sequence` and list of late copies: what a lane
 leaves behind outside of its blocks has to go into one of these, or the ways that have lost leave it in the group as well.
 
 Blocks of the stream for LZ are also foretold bit by bit at that level (`codec/foretell`), both in full, and the smaller one stays if it saves 1% (`lz_stream`). Such a block copies from nobody, but those with LZ may copy from it, as from any other: `Codec::is_in_stream`.
