@@ -15,23 +15,23 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 **1.7 is out** since 30 December 2026: smaller archives for many kinds of files, backups that notice more changes, and more intact files from damaged archives and failing disks. The format is still version 5.
 
-**1.8 is being made.** First, these two:
+**1.8 is being made.** Ready so far: opening ZPAQ archives, looking into archives before typing their password, a filter for the changes between two versions, a clear message if the end of an archive is missing, and WAV files that pack as fast as in 1.6 again. Still to come, these first:
 
 - [ ] [#18](https://github.com/rockenrooster/Furl/issues/18): processors without AVX2, with the same download. That goes back to 2009, and many cheap laptops of today have none either. Furl looks at the processor and loads a second build of itself. Archives are the same, and most things take 10 to 20% longer there. Most of it is built. Before it is released, somebody has to try it on such a PC
 - [ ] **Full support for ZPAQ archives** (the owner on 29 December), including those made with [zpaqfranz](https://github.com/fcorbelli/zpaqfranz):
-  1. Open, list, extract and test `.zpaq` files, with every version in them, multi-part and encrypted archives.
+  1. Done: open, list, extract and test `.zpaq` files, with every version in them, multi-part and encrypted archives. JPEG files that zpaqfranz has packed with `-jpg` take minutes.
   2. Create them and add new versions, so that zpaq and zpaqfranz can read the result.
   3. Convert a `.zpaq` archive with all its versions to `.furl`.
 
-  ZPAQ archives contain the code that unpacks them. Furl has to run that safely, with limits on memory and time, so this gets its own decoder in Rust and its own fuzzer tests. zpaqfranz is under the MIT License, so its code can serve as the reference.
+  zpaqfranz is under the MIT License, so its code can serve as the reference.
 
 ## Next
 
 **Smaller archives, for all kinds of files.** Wide goes before deep (the owner on 29 December): what helps many kinds of data a little comes before what helps one of them a lot, unless that is cheap. What counts is the average over all kinds, and how many of them 7-Zip still makes smaller. With 1.7, the 339 folders of the [benchmarks by file type](BENCHMARKS-KINDS.md) are about 7% smaller than with 7-Zip Ultra on average, and 71 of them are still larger. The [dream sheet](DREAM-SHEET.md#what-comes-next) has the whole list.
 
+- [ ] **Kinds of files that we didn't have** (the owner on 30 December: "all file types, even ones that we don't have"). 80 more are measured now, from backups of databases to e-books and weights of language models. At Balanced they are 10 to 12% smaller than with 7-Zip Ultra. Next: correct those where Furl is behind, such as backups of PostgreSQL and sounds of older programs
 - [ ] The better search that 1.7 has for up to 8 MB at Balanced, for up to 16 MB
 - [ ] Maximum is never larger than Balanced. 3 of 229 kinds still are by more than 0.5%, the worst by 1.8%
-- [ ] WAV files at Maximum and Ultra take up to twice as long to compress as in 1.6, and archives are no smaller for it. Furl now checks more carefully whether something is really sound, and a proper WAV file doesn't need that
 - [ ] Programs at Balanced: blocks that copy from each other, if that takes no longer than now
 - [ ] Find contents that are already in the archive when files are added later, also inside a ZIP. Within one go that works well: a ZIP of 1.2 MB of XML files next to the files themselves costs 7 KB. Saved as the next version it costs 35 KB, and added to an archive without versions 81 KB
 - [ ] Source code in one TAR file, and large texts at Maximum and Ultra: larger blocks to sort, and what bsc-m03 does better behind the sort (the owner on 29 December). bsc sorts the first gigabyte of Wikipedia in one piece and makes 164 MB of it, Furl sorts 16 MB at a time and makes 196 MB at Ultra. Larger blocks need more memory and a new version of the format
@@ -46,8 +46,7 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 - [ ] Repair single wrong bits, the most common damage from faulty memory. Built, and still being tested
 - [ ] Repair larger damage: some percent more in an archive, from which Furl makes damaged places good again
-- [ ] Incomplete archives, such as interrupted downloads. Cut-off `.tar.gz` files give all their complete files since 1.7. Still open:
-  - Say that the end is missing, and to download or copy the archive again
+- [ ] Incomplete archives, such as interrupted downloads. Cut-off `.tar.gz` files give all their complete files since 1.7, and 1.8 says that the end is missing. Still open:
   - Half a `log.txt.gz`: keep the part that can still be read, under a name that says so. Furl leaves nothing today, 7-Zip keeps it
   - Say when more files follow after the end of a TAR archive. Today Furl stops there without a word
   - In version 6 of the format: get files out of a `.furl` archive without its end. Today the list of files is only there
@@ -56,12 +55,8 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 **The app** (from the audit of 30 December)
 
-- [ ] "Changes": click a count (new, changed, moved, deleted) to filter the list, return to the same versions afterwards, cancel a long comparison, show full paths
-- [ ] "Recent": shorten long names in the middle, so that names ending in a date stay different
-- [ ] Say "Unfurl all" or "Unfurl 3" on the button, depending on the selection
 - [ ] Extract over identical files while reading them only once, not twice
 - [ ] Start tests and "Unfurl here" of very large archives without preparing a list that nobody sees
-- [ ] Show what's in a ZIP or 7z archive with a password before asking for it, if the file names aren't encrypted. The command line can do the same for `furl l`
 
 **Everywhere**
 
