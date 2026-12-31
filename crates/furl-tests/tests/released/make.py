@@ -5,7 +5,7 @@ in ../archives.rs. They only need to be made again if something is to be added.
                                          name of a file as it is here. Only these are made then, and all others stay. Photographs need Pillow.
 
 Some were made by hand: 1.5.0-2-linux.furl by the version for Linux, from a folder with links, rights and names that Windows does not take, and 1.5.0-2-image.furl
-by `furl m` from a volume in ../images. So were 1.6.1-2-added-to.furl and 1.6.1-2-taken-over.furl, folders with two and three versions: `what_an_older_furl_has_missed` in ../versions.rs says how. And one is an archive that 1.5.0 itself could not open: 1.5.0-3-overlap.furl, of five made-up pictures, two of them twice.
+by `furl m` from a volume in ../images. So were 1.6.1-2-added-to.furl and 1.6.1-2-taken-over.furl, folders with two and three versions: `what_an_older_furl_has_missed` in ../versions.rs says how. 1.7.1-2-linux-marks.furl was made by the version for Linux on ext4 too: two versions of a folder with files that have usual and unusual permissions. And one is an archive that 1.5.0 itself could not open: 1.5.0-3-overlap.furl, of five made-up pictures, two of them twice.
 
 What is in there comes from this repository or is made up, so that nobody else has rights in it. It takes every codec and transform there
 was: prose, source code, UTF-16, tables, machine code, sounds and pictures of all shapes, dense and random data, streams of DEFLATE,
@@ -346,6 +346,26 @@ def mixed_up(furl, archive, desk, level):
     keep()
 
 
+def away(furl, archive, desk, level, more):
+    """Two folders, and one of them is away while a version is made. There it stays as it was, with a note that nobody has looked at it. All files have the marks that Furl writes since 1.7.1, so this needs a disk with NTFS."""
+    one, two = os.path.join(desk, "one"), os.path.join(desk, "two")
+    write(one, {f"{i}.txt": b"alpha %d " % i * 200 for i in range(5)})
+    write(two, {f"{i}.txt": b"bravo %d " % i * 200 for i in range(5)})
+
+    def save(code):
+        p = subprocess.run([furl, "s", "-" + level, "-q", "-y", *more, archive, "one", "two"], cwd=desk)
+        if p.returncode != code:
+            sys.exit(f"{os.path.basename(archive)}: exit code {p.returncode}, and not {code}")
+
+    save(0)
+    os.rename(two, two + " away")
+    write(one, {"0.txt": b"charlie " * 300})
+    save(1)  # it says what it has not seen
+    os.rename(two + " away", two)
+    write(two, {"0.txt": b"delta " * 300})
+    save(0)
+
+
 def main():
     programs, names = sys.argv[1], sys.argv[2:]
     wanted = lambda name: not names or name in names or name.split("-")[0] in names
@@ -369,7 +389,7 @@ def main():
         if wanted("1.5.0"):
             write(new, newer())
         latest = os.path.join(work, "newest")
-        if wanted("1.6.0"):
+        if wanted("1.6.0") or wanted("1.7.1"):
             write(latest, newest(program))
         rare, now = os.path.join(work, "ways"), R.getstate()
         R.seed(6)
@@ -382,6 +402,7 @@ def main():
             ("1.5.2", "2", "notes", []), ("1.5.6", "2", "mixed-up", []),
             ("1.6.0", "1234", latest, []), ("1.6.0", "24", latest, ["-p", "secret"]), ("1.6.0", "2", "versions", []), ("1.6.0", "4", "versions", ["-p", "secret"]),
             ("1.6.0", "234", rare, []), ("1.6.0", "24", "long-versions", []),
+            ("1.7.1", "234", latest, []), ("1.7.1", "2", "versions", []), ("1.7.1", "3", "away", ["-p", "secret"]),
         ):
             for level in levels:
                 name = f"{version}-{level}{'-' + os.path.basename(folder) if folder != small else ''}{'-secret' if more else ''}.furl"
@@ -393,6 +414,8 @@ def main():
                     versions(furl, to, os.path.join(work, "desk"), level, more)
                 elif folder == "long-versions":
                     long_versions(furl, to, os.path.join(work, "log"), level)
+                elif folder == "away":
+                    away(furl, to, os.path.join(work, "drives"), level, more)
                 elif folder == "notes":
                     notes(furl, to, os.path.join(work, "desk"), level)
                 elif folder == "mixed-up":

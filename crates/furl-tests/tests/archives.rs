@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use furl_engine::archive::attributes::{NOT_SEEN, is_same_file, mode_of};
 use furl_engine::archive::container::Container;
 use furl_engine::archive::group::PATIENCE;
 use furl_engine::archive::index::{Codec, TARGETS, Vintage, WITH_SIDE};
@@ -1129,12 +1130,21 @@ fn released_archives() {
         count += 1;
         let password = if what.contains("secret") { "secret" } else { "" };
         let a = good(open_with(&path, password), &what);
-        assert_eq!(a.info().format_version == 5, what.starts_with("1.6"), "{what}: {}", a.info().format_version);
+        let is_latest = ["1.6", "1.7"].iter().any(|x| what.starts_with(x));
+        assert_eq!(a.info().format_version == 5, is_latest, "{what}: {}", a.info().format_version);
         good(a.check(), &what);
         let versions: Vec<u32> = a.info().versions.iter().map(|v| v.number).collect();
-        let how_many = [("versions", 4), ("notes", 2), ("mixed", 2), ("added", 2), ("taken", 3), ("image", 1)]
-            .iter()
-            .find(|x| what.contains(x.0));
+        const HOW_MANY: [(&str, usize); 8] = [
+            ("versions", 4),
+            ("notes", 2),
+            ("mixed", 2),
+            ("added", 2),
+            ("taken", 3),
+            ("image", 1),
+            ("away", 3),
+            ("marks", 2),
+        ];
+        let how_many = HOW_MANY.iter().find(|x| what.contains(x.0));
         assert_eq!(versions.len(), how_many.map_or(0, |x| x.1), "{what}");
         for n in &versions {
             good(good(open_version(&path, password, *n, &never()), &what).check(), &what);
@@ -1175,7 +1185,27 @@ fn released_archives() {
             good(a.check(), &what);
         }
     }
-    assert_eq!(count, 40);
+    assert_eq!(count, 46);
+}
+/// What 1.7.1 has noted for the next version: which files these were on the disk, on Windows and on Linux with all kinds of permissions, and what was out of reach.
+#[test]
+fn notes_for_the_next_version() {
+    for (name, password, away) in [("3-away-secret", "secret", Some(1)), ("2-linux-marks", "", None)] {
+        let path = PathBuf::from(format!("tests/released/1.7.1-{name}.furl"));
+        let c = Container::open(&path, password, &never()).unwrap_or_else(|_| panic!("{name} cannot be opened"));
+        let mut modes = 0;
+        for k in 0..c.book.as_ref().unwrap().versions.len() {
+            let list = c.items_of(k).unwrap_or_else(|_| panic!("{name} has no version {k}"));
+            for x in list.iter().filter(|x| !x.folder) {
+                assert!(is_same_file(x.attributes, 1).is_some(), "{name}, {}: {:x}", x.path, x.attributes);
+                modes += u32::from(mode_of(x.attributes).is_some());
+            }
+            let not_seen: Vec<&str> =
+                list.iter().filter(|x| x.attributes & NOT_SEEN != 0).map(|x| x.path.as_str()).collect();
+            assert_eq!(not_seen, if away == Some(k) { vec!["two"] } else { vec![] }, "{name}, {k}");
+        }
+        assert_eq!(modes != 0, away.is_none(), "{name}: {modes}");
+    }
 }
 /// The examples of version 5 of the format have everything in them that it has brought.
 #[test]

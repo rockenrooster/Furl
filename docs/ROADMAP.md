@@ -55,7 +55,6 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 **Tests** (from the last audit of 30 December)
 
-- [ ] Archives made by 1.7 among the test files that every later version has to open
 - [ ] The fuzzer also spoils what is inside of packed sounds, photos and tables, and tries `.tar.bz2`, `.tar.xz` and `.tar.zst`
 
 **The app** (from the audit of 30 December)
