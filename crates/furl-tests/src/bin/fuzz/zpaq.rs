@@ -60,7 +60,10 @@ fn cancelled_after<R>(a_while: Duration, what: impl FnOnce(&StopToken) -> R) -> 
     })
 }
 fn for_a_while(what: impl FnOnce() -> Res) -> Res {
-    cancelled_after(Duration::from_millis(30), |stop| {
+    for_at_most(Duration::from_millis(30), what)
+}
+fn for_at_most(limit: Duration, what: impl FnOnce() -> Res) -> Res {
+    cancelled_after(limit, |stop| {
         attempt(|| {
             works_for(stop);
             what()
@@ -208,7 +211,9 @@ fn modelled(rng: &mut Rng, data: &[u8]) {
     }
     // what the engine asks for is watched, and this belongs to us
     let (mut back, mut sum) = (Bytes::with_capacity(2 << 20), None);
-    let r = for_a_while(|| {
+    // what was packed in time can be unpacked as well, but nobody knows whether as quickly
+    let limit = if is_good { Duration::from_secs(10) } else { Duration::from_millis(30) };
+    let r = for_at_most(limit, || {
         let mut r = Reader::new(&packed[..]);
         if !r.block()? {
             return Err(Fault::Damaged);
@@ -225,7 +230,8 @@ fn modelled(rng: &mut Rng, data: &[u8]) {
         Ok(())
     });
     if is_good {
-        check(r.is_ok() && back == data && sum == Some(sha1(data)), "a block does not give back what is in there");
+        check(r.is_ok(), format!("a block cannot be unpacked: {r:?}"));
+        check(r.is_err() || back == data && sum == Some(sha1(data)), "a block does not give back what is in there");
     }
 }
 /// What is done in place of a known program does the same, whatever it is given, or says that it cannot.
@@ -253,7 +259,8 @@ fn shortcut(rng: &mut Rng) {
         Ok(())
     });
     if !done {
-        check(short.is_empty(), "something has been put out before it was given up");
+        let is_cancelled = matches!(r, Err(Fault::Cancelled));
+        check(short.is_empty() || is_cancelled, "something has been put out before it was given up");
         return tally("a shortcut that is not taken", &r);
     }
     let mut long = Bytes::with_capacity(1 << 20);

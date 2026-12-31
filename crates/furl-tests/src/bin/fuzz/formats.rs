@@ -618,8 +618,12 @@ fn spoil_some(bytes: &mut Bytes, times: usize, rng: &mut Rng) {
         }
     }
 }
-fn drive(rng: &mut Rng) -> Bytes {
-    let mut drive = match rng.below(4) {
+/// As many megabytes may go to 7-Zip's library: it believes what an archive says about the size of its dictionary, and what a drive with ext4 says about the size of a folder. Both can be up to 4 GB.
+const FOR_THE_LIBRARY: usize = 4200;
+/// And how many megabytes it may take to read it, beside what is usual.
+fn drive(rng: &mut Rng) -> (Bytes, usize) {
+    let kind = rng.below(4);
+    let mut drive = match kind {
         0 => frozen_drives()[0].clone(),
         1 => frozen_drives()[1].clone(),
         _ => {
@@ -634,19 +638,20 @@ fn drive(rng: &mut Rng) -> Bytes {
     };
     let times = if rng.one_in(3) { 0 } else { 1 + rng.below(4) };
     spoil_some(&mut drive, times, rng);
-    drive
+    (drive, if kind == 0 { FOR_THE_LIBRARY } else { 0 })
 }
-/// Drives, tables of partitions, and the files that hold them, each of them damaged now and then.
-fn disk(rng: &mut Rng) -> Bytes {
-    let mut disk = drive(rng);
+/// Drives, tables of partitions, and the files that hold them, each of them damaged now and then. And how many megabytes it may take to read that.
+fn disk(rng: &mut Rng) -> (Bytes, usize) {
+    let (mut disk, mut memory) = drive(rng);
     if !rng.one_in(3) {
-        let (one, two) = (disk, drive(rng));
+        let (one, (two, for_two)) = (disk, drive(rng));
         let noise = some_noise(5000, rng);
         let purposes = [disks::LINUX, disks::WINDOWS, disks::SWAP, disks::RESERVED];
         let mut parts =
             vec![disks::partition(*rng.pick(&purposes), rng.pick(&["", "a", "x/y", "Basic data partition"]), &one)];
         if rng.one_in(2) {
             parts.push(disks::partition(*rng.pick(&purposes), "two", &two));
+            memory = memory.max(for_two);
         }
         if rng.one_in(2) {
             (0..1 + rng.below(3)).for_each(|_| parts.push(disks::partition(*rng.pick(&purposes), "", &noise)));
@@ -688,7 +693,7 @@ fn disk(rng: &mut Rng) -> Bytes {
     if rng.one_in(15) {
         disk.truncate(rng.below(disk.len() + 1));
     }
-    disk
+    (disk, memory)
 }
 
 // ---- what the engine makes of them
@@ -815,15 +820,21 @@ fn examine(base: &Path, file: &Path, bytes: &[u8], right: &Known, cut: &Option<F
 }
 
 pub fn run(seconds: f64) {
-    type Make = fn(&mut Rng) -> Bytes;
+    // and how many megabytes it may take to read it, beside what is usual
+    type Make = fn(&mut Rng) -> (Bytes, usize);
+    const ZPAQ: Make = |rng| {
+        let bytes = zpaq(rng);
+        let memory = crate::zpaq::memory(&bytes);
+        (bytes, memory)
+    };
     const KINDS: [(&str, Make); 9] = [
-        ("a.zip", zip),
-        ("a.tar", tar),
-        ("a.tar.gz", gzip),
-        ("a.tar.lz4", lz4),
-        ("a.7z", seven_zip),
-        ("a.zpaq", zpaq),
-        ("a.zpaq", zpaq),
+        ("a.zip", |rng| (zip(rng), 0)),
+        ("a.tar", |rng| (tar(rng), 0)),
+        ("a.tar.gz", |rng| (gzip(rng), 0)),
+        ("a.tar.lz4", |rng| (lz4(rng), 0)),
+        ("a.7z", |rng| (seven_zip(rng), FOR_THE_LIBRARY)),
+        ("a.zpaq", ZPAQ),
+        ("a.zpaq", ZPAQ),
         ("a.img", disk),
         ("a.vhd", disk),
     ];
@@ -832,15 +843,10 @@ pub fn run(seconds: f64) {
     save_file(&base.join("more.txt"), b"xxxxx");
     run_cases("formats", seconds, |rng| {
         let (name, make) = *rng.pick(&KINDS);
-        let bytes = make(rng);
+        let (bytes, memory) = make(rng);
         note(name);
         tally(name);
-        // 7-Zip's library takes as much for its dictionary as the archive says, and that may be up to 4 GB
-        allow_more_memory(match name {
-            "a.7z" => 4200,
-            "a.zpaq" => crate::zpaq::memory(&bytes),
-            _ => 0,
-        });
+        allow_more_memory(memory);
         let file = base.join(name);
         save_file(&file, &bytes);
         if options().keep {
