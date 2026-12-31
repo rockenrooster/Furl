@@ -382,10 +382,10 @@ impl JobView {
     pub fn finished(&self) -> bool {
         !self.running()
     }
-    /// For tests: whether what has been packed is being tested.
+    /// For tests: what the engine is doing.
     #[cfg(feature = "dev")]
-    pub fn tests_it(&self) -> bool {
-        self.proves && self.texts.borrow().phase == Phase::Testing
+    pub fn phase(&self) -> Phase {
+        self.texts.borrow().phase
     }
     pub fn headline(&self) -> String {
         self.texts.borrow().headline.clone()

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use furl_engine::{
     CREATABLE_FORMATS, DISK_FAILS, END_IS_MISSING, Errc, Error, Format, Level, MEMORY_FAILS, MORE_BEHIND,
-    NOTHING_RECOVERED, OFFERS_ULTRA, OLDER_ONES_STAY, PART_RECOVERED,
+    NOTHING_RECOVERED, OFFERS_ULTRA, OLDER_ONES_STAY, PART_RECOVERED, Phase,
 };
 
 use super::mock_engine;
@@ -1189,13 +1189,18 @@ fn formats(r: &Report) {
         let shown = RefCell::new(Vec::new());
         s.wait_for(|| {
             let percent = view.headline().strip_suffix('%').and_then(|n| n.parse::<u32>().ok());
-            shown.borrow_mut().extend(percent.map(|n| (n, view.tests_it())));
+            shown.borrow_mut().extend(percent.map(|n| (n, view.phase())));
             view.finished()
         });
         let shown = shown.into_inner();
-        let goes_on = shown.is_sorted_by_key(|x| x.0) && shown.iter().all(|(n, tests)| *tests == (*n >= 75));
+        // packing and testing both have an end of their own
+        let fits = |&(n, phase): &(u32, Phase)| match phase {
+            Phase::Testing | Phase::Finishing => n >= 75,
+            _ => n <= 75,
+        };
+        let goes_on = shown.is_sorted_by_key(|x| x.0) && shown.iter().all(fits);
         r.check(
-            goes_on && shown.iter().any(|x| x.1),
+            goes_on && shown.iter().any(|x| x.1 == Phase::Testing),
             format!("{name}: from packing to testing without a way back: {shown:?}"),
         );
         let (headline, said) = (view.headline(), view.label());

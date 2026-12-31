@@ -66,6 +66,7 @@ def run_all(only):
 
 
 def main():
+    sys.stdout.reconfigure(errors="replace")  # what fails may have a name that the console cannot show
     if sys.argv[1:2] == ["--run"]:
         sys.exit(run_all(sys.argv[2:]))
     if {"-h", "--help"} & set(sys.argv):
