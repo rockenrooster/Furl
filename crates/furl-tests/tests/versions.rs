@@ -4615,6 +4615,7 @@ fn links_in_shadow_copies() {
     same_files(&files_in(&to), &want, "links");
 }
 /// Somebody changes a link after the copy was made. What it leads to now is not from that moment, so nobody takes it for that: the link is named, and what the version before has stays.
+#[cfg(windows)] // Linux makes no shadow copies, and links go into archives as links there
 #[test]
 fn links_that_change_after_the_shadow_copy() {
     let _alone = alone();
