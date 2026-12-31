@@ -9,7 +9,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -535,12 +535,12 @@ enum Numbers {
     /// With this number of the disk.
     With(u64),
     /// With the time when the file was made, which nobody can set. The disk itself is called something else for every snapshot, or for every place where it is plugged in.
+    /// If nobody has noted that time, only the number counts, and two disks can have the same one.
     WithBirth,
 }
 impl Numbers {
     /// See `Facts::which`.
     fn which(self, m: &fs::Metadata) -> u64 {
-        // old disks and systems do not say it
         let birth = || m.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok();
         match self {
             Self::Change => 0,
@@ -578,13 +578,30 @@ fn ground_of(path: &Path) -> Ground {
     };
     Ground { is_made_up: matches!(kind, PROC | SYS | CGROUP | CGROUP_2 | DEBUG | TRACE), numbers }
 }
-/// The name that a disk got when it was formatted. Linux says it since version 6.9.
+/// The name that a disk got when it was formatted.
 fn uuid_of(path: &Path) -> Option<u64> {
+    // whoever opens a pipe otherwise waits until somebody writes into it
+    let there = fs::File::options().read(true).custom_flags(O_NONBLOCK).open(path).ok()?;
+    let uuid =
+        told_uuid(&there).or_else(|| noted_uuid(Path::new("/dev/disk/by-uuid"), there.metadata().ok()?.dev()))?;
+    (uuid[1..] != [0; 16]).then(|| hash_leaf(&uuid, 0))
+}
+/// Its length and 16 bytes.
+type Uuid = [u8; 17];
+/// Linux itself says it since version 6.9.
+fn told_uuid(there: &fs::File) -> Option<Uuid> {
     const GET_UUID: libc::c_ulong = 0x8011_1500;
-    let mut answer = [0u8; 17]; // its length and 16 bytes
-    let folder = fs::File::open(path).ok()?;
-    let done = unsafe { libc::ioctl(folder.as_raw_fd(), GET_UUID as _, answer.as_mut_ptr()) } == 0;
-    (done && answer[1..] != [0; 16]).then(|| hash_leaf(&answer, 0))
+    let mut answer = Uuid::default();
+    (unsafe { libc::ioctl(there.as_raw_fd(), GET_UUID as _, answer.as_mut_ptr()) } == 0).then_some(answer)
+}
+/// What the system has noted when the disk came: links that are called like the disks and lead to them.
+fn noted_uuid(links: &Path, disk: u64) -> Option<Uuid> {
+    let leads_there = |x: &fs::DirEntry| fs::metadata(x.path()).is_ok_and(|m| m.rdev() == disk);
+    let name = fs::read_dir(links).ok()?.flatten().find(leads_there)?.file_name();
+    let digits = u128::from_str_radix(&name.to_str()?.replace('-', ""), 16).ok()?;
+    let mut answer = [16; 17];
+    answer[1..].copy_from_slice(&digits.to_be_bytes());
+    Some(answer)
 }
 fn made_up(path: &Path) -> Error {
     Error::new(Errc::Unsupported, MADE_UP, path)
@@ -609,6 +626,7 @@ pub fn facts_of(path: &Path) -> Result<Facts> {
     let there = fs::metadata(path);
     let there = there.or_else(|e| if leads_nowhere(&e) { fs::symlink_metadata(path).map_err(|_| e) } else { Err(e) });
     let m = there.map_err(|e| error_of(e.raw_os_error().unwrap_or(EIO) as u32, path))?;
+    from_mode(m.mode()).ok_or_else(|| no_file(path))?; // nobody has to know what a pipe or a device lies on
     let ground = ground_of(path);
     if ground.is_made_up {
         return Err(made_up(path));
@@ -746,6 +764,46 @@ mod tests {
             (0, m.created().is_ok())
         );
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Whoever wants to know what a pipe lies on must not wait until somebody writes into it.
+    #[test]
+    fn a_pipe_where_nobody_writes() {
+        let path = std::env::temp_dir().join(format!("furl-pipe-{}", std::process::id()));
+        assert_eq!(unsafe { mkfifo(name_for(&path).as_ptr(), 0o600) }, 0);
+        let (tell, heard) = std::sync::mpsc::channel();
+        let pipe = path.clone();
+        std::thread::spawn(move || tell.send((uuid_of(&pipe), facts_of(&pipe).err().map(|e| e.code))));
+        let answer = heard.recv_timeout(std::time::Duration::from_secs(20));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(answer.expect("it waits").1, Some(Errc::Unsupported));
+    }
+    /// The name of a disk is the same one, whether Linux says it or the system has noted it.
+    #[test]
+    fn names_of_disks() {
+        let links = std::env::temp_dir().join(format!("furl-disks-{}", std::process::id()));
+        fs::create_dir_all(&links).unwrap();
+        for (name, leads_to) in [
+            ("1A2B-3C4D", "/dev/full"),
+            ("00112233-4455-6677-8899-aabbccddeeff", "/dev/zero"),
+            ("no-number", "/dev/null"),
+            ("gone", "/dev/nobody"),
+        ] {
+            std::os::unix::fs::symlink(leads_to, links.join(name)).unwrap();
+        }
+        let noted = |of: &str| noted_uuid(&links, fs::metadata(of).unwrap().rdev());
+        let want = [16, 0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
+        assert_eq!((noted("/dev/zero"), noted("/dev/null"), noted("/dev/random")), (Some(want), None, None));
+        assert!(noted("/dev/full").is_some_and(|x| x[..13] == [16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(noted_uuid(&links.join("none"), 0), None);
+        fs::remove_dir_all(links).unwrap();
+        // on a real one, if this PC says both
+        let here = fs::File::open(std::env::temp_dir()).unwrap();
+        let noted = noted_uuid(Path::new("/dev/disk/by-uuid"), here.metadata().unwrap().dev());
+        if let (Some(told), Some(noted)) = (told_uuid(&here), noted) {
+            assert_eq!(told, noted);
+            println!("both say the same of a real disk");
+        }
     }
 
     #[test]
