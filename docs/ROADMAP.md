@@ -13,9 +13,17 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 ## Now
 
-**1.7 is out** since 30 December 2026: smaller archives for many kinds of files, backups that notice more changes, and more intact files from damaged archives and failing disks. The format is still version 5. 1.7.1 adds one correction: a backup now notices if you swap a folder for another one that looks the same.
+**1.7 is out** since 30 December 2026: smaller archives for many kinds of files, backups that notice more changes, and more intact files from damaged archives and failing disks. The format is still version 5. **1.7.1** followed on 31 December with one correction: a backup now notices if you swap a folder for another one that looks the same.
 
-**1.8 is being made.** Ready so far: opening ZPAQ archives, looking into archives before typing their password, a filter for the changes between two versions, clear messages about incomplete downloads, which now also give the readable part of a `.gz` file, more intact files from damaged CAB and XAR archives, and WAV files that pack as fast as in 1.6 again. Still to come, these first:
+**1.8 is being made.** Ready so far:
+
+- **Open more:** ZPAQ archives with all their versions, and [virtual disks and images of drives](GUIDE.md#open-disk-images), with a folder for each partition. Furl also shows what's inside an archive before you type its password.
+- **Smaller archives** for small folders, tables, backups of PostgreSQL and more kinds of sound files: over 309 kinds of files, 0.35% at Balanced and 0.7% at Maximum. Maximum is larger than 7-Zip Ultra for 27 of them, down from 44.
+- **Get more back** from damaged CAB and XAR archives, and from downloads whose end is missing.
+- **Backups:** a filter for the changes between two versions, and right dates for files with several names.
+- **The app** says when there's an update, without slowing down.
+
+Still to come, these first:
 
 - [ ] [#18](https://github.com/rockenrooster/Furl/issues/18): processors without AVX2, with the same download. That goes back to 2009, and many cheap laptops of today have none either. Furl looks at the processor and loads a second build of itself. Archives are the same, and most things take 10 to 20% longer there. Most of it is built. Before it is released, somebody has to try it on such a PC
 - [ ] **Full support for ZPAQ archives** (the owner on 29 December), including those made with [zpaqfranz](https://github.com/fcorbelli/zpaqfranz):
@@ -29,9 +37,10 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 **Smaller archives, for all kinds of files.** Wide goes before deep (the owner on 29 December): what helps many kinds of data a little comes before what helps one of them a lot, unless that is cheap. What counts is the average over all kinds, and how many of them 7-Zip still makes smaller. With 1.7, the 339 folders of the [benchmarks by file type](BENCHMARKS-KINDS.md) are about 7% smaller than with 7-Zip Ultra on average, and 71 of them are still larger. The [dream sheet](DREAM-SHEET.md#what-comes-next) has the whole list.
 
-- [ ] **Kinds of files that we didn't have** (the owner on 30 December: "all file types, even ones that we don't have"). 80 more are measured now, from backups of databases to e-books and weights of language models. At Balanced they are 10 to 12% smaller than with 7-Zip Ultra. Next: correct those where Furl is behind, such as backups of PostgreSQL and sounds of older programs
+- [ ] **Kinds of files that we didn't have** (the owner on 30 December: "all file types, even ones that we don't have"). 80 more are measured now, from backups of databases to e-books and weights of language models. Backups of PostgreSQL and sounds of older programs are corrected. Next are those where Furl is still furthest behind 7-Zip at Balanced: raw video, backups of Redis, WebAssembly and object files of compilers
 - [ ] The better search that 1.7 has for up to 8 MB at Balanced, for up to 16 MB
-- [ ] Maximum is never larger than Balanced. 3 of 229 kinds still are by more than 0.5%, the worst by 1.8%
+- [ ] Maximum is never larger than Balanced. For 12 of 309 kinds it still is, before it was 34
+- [ ] Small folders at Balanced: those with 1 to 8 MB take about 1.4x the time of zstd, mostly because Furl opens packed files in them. In turn they are smaller than with 7-Zip Ultra
 - [ ] Programs at Balanced: blocks that copy from each other, if that takes no longer than now
 - [ ] Find contents that are already in the archive when files are added later, also inside a ZIP. Within one go that works well: a ZIP of 1.2 MB of XML files next to the files themselves costs 7 KB. Saved as the next version it costs 35 KB, and added to an archive without versions 81 KB
 - [ ] Source code in one TAR file, and large texts at Maximum and Ultra: larger blocks to sort, and what bsc-m03 does better behind the sort (the owner on 29 December). bsc sorts the first gigabyte of Wikipedia in one piece and makes 164 MB of it, Furl sorts 16 MB at a time and makes 196 MB at Ultra. Larger blocks need more memory and a new version of the format
@@ -64,7 +73,9 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 **Everywhere**
 
-- [ ] Open virtual disks (VHDX, VMDK, QCOW2, VDI) and images of drives (NTFS, FAT, ext4) and get files out of them. 7-Zip's library, which comes with Furl, can already do that. It's also the way to a single file out of an image that Furl has made
+- [x] Open virtual disks (VHDX, VMDK, QCOW2, VDI) and images of drives (NTFS, FAT, ext4) and get files out of them. A complete Windows 11 takes 3 seconds
+- [ ] The same for an image that lies in a `.furl` archive, without extracting it first: the way to a single file from a backup of a whole drive
+- [ ] Files in such images that Windows has compressed in its own way (XPRESS and LZX, as `compact /exe` does it). Furl names them today. In a fresh Windows 11 they are about 500 of 150,000
 - [ ] More codecs in 7z archives: Zstandard works since 1.6. Brotli, LZ4, LZ5, Lizard and Density are not known yet
 - [ ] [#13](https://github.com/rockenrooster/Furl/issues/13): somebody who speaks Chinese reads the translation, also the texts that changed in 1.7
 - [ ] A full editing pass of [How Furl works](HOW-IT-WORKS.md), [the format](FORMAT.md) and [the development guide](DEVELOPMENT.md)
@@ -93,7 +104,7 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 **Not there yet**
 
 - Linux: the app, owners and access lists, extended attributes, hard links, the graphics card, packages for distributions.
-- Drive images: writing one back to a drive, FAT, exFAT and ReFS without their free space, and a single file out of the image of a whole disk. Nobody has tried them on a real drive of many hundred gigabytes.
+- Drive images: writing one back to a drive, FAT, exFAT and ReFS without their free space, and a single file out of an image that still lies in its archive. Drives with sectors of 4 KB and NTFS can't be looked into. Nobody has tried them on a real drive of many hundred gigabytes.
 - Self-extracting archives cannot keep versions.
 
 **Not tried, or not known**

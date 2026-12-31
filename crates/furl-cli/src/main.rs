@@ -808,7 +808,9 @@ fn list(o: &Options) -> Code {
     let i = a.info();
     let (before, after) = (bytes(i.bytes_unpacked), bytes(i.bytes_packed));
     let gain = gain(i.bytes_unpacked, i.bytes_packed);
-    say!("{out}{} files, {} folders, {before} -> {after} ({gain})", i.files, i.folders);
+    let size =
+        if i.is_disk { format!("{before} in a {after} disk image") } else { format!("{before} -> {after} ({gain})") };
+    say!("{out}{} files, {} folders, {size}", i.files, i.folders);
     if i.locked {
         say!("The files are protected with a password.");
     }
@@ -886,7 +888,10 @@ fn info(o: &Options) -> Code {
         say!("Versions   {}, this is number {}", i.versions.len(), i.version);
     }
     say!("Contents   {} files, {} folders, {before}", i.files, i.folders);
-    say!("Packed     {after} ({})", gain(i.bytes_unpacked, i.bytes_packed));
+    match i.is_disk {
+        true => say!("Disk image {after}"),
+        false => say!("Packed     {after} ({})", gain(i.bytes_unpacked, i.bytes_packed)),
+    }
     if i.bytes_deduplicated != 0 {
         say!("Repeated   {} stored only once", bytes(i.bytes_deduplicated));
     }

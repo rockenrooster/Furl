@@ -2025,6 +2025,13 @@ fn other_archives(r: &Report) {
     r.check(for_one.1 == for_all.1 && for_three.1 == for_all.1, "and the others stay where they are");
 
     // Only to be read
+    open(&s, "D:\\Backups\\Harbour.vhdx");
+    r.check(
+        facts() == "VHDX: 2,615 files, 227.2 MB"
+            && !enabled(&s, "add")
+            && tooltip("add") == "Disk images are read-only",
+        format!("a disk image can't be changed either, and nothing in it is packed: {}", facts()),
+    );
     open(&s, "D:\\Backups\\Harbour.rar");
     let why = "RAR 5 archives are read-only";
     r.check(

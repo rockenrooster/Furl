@@ -360,6 +360,8 @@ impl ArchiveView {
             // these all share what they have in common, so there is nothing to say about a single one
             let versions = format::plural(info.versions.len() as u64, "version", "versions");
             let saved = match info.versions.len() {
+                // most of it may be free space
+                _ if info.is_disk => String::new(),
                 0 => {
                     facts += &t!(", packed to {}", format::size(after));
                     format::saved_text(before, after)
@@ -784,6 +786,9 @@ impl ArchiveView {
     fn only_read(&self) -> String {
         let Some(model) = self.model() else { return String::new() };
         let info = model.info();
+        if info.is_disk {
+            return t!("Disk images are read-only").into();
+        }
         if info.format == Format::Other {
             return t!("{} archives are read-only", info.format_name);
         }

@@ -1,0 +1,456 @@
+//! Disks by hand, as the documents describe them: tables of partitions, drives with FAT, and the files in which virtual PCs keep a disk.
+use furl_engine::archive::other::crc32;
+use furl_engine::archive::other::pack::{Method, pack_part};
+use furl_engine::{Level, StopToken};
+
+use crate::Typist;
+
+type Bytes = Vec<u8>;
+const SECTOR: usize = 512;
+
+/// What a partition is for, by its number in a GPT, as it stands there, and in an MBR.
+#[derive(Clone, Copy)]
+pub struct Purpose([u8; 16], u8);
+pub const WINDOWS: Purpose = Purpose(*b"\xa2\xa0\xd0\xeb\xe5\xb9\x33\x44\x87\xc0\x68\xb6\xb7\x26\x99\xc7", 7);
+pub const RESERVED: Purpose = Purpose(*b"\x16\xe3\xc9\xe3\x5c\x0b\xb8\x4d\x81\x7d\xf9\x2d\xf0\x02\x15\xae", 0x27);
+pub const LINUX: Purpose = Purpose(*b"\xaf\x3d\xc6\x0f\x83\x84\x72\x47\x8e\x79\x3d\x69\xd8\x47\x7d\xe4", 0x83);
+pub const SWAP: Purpose = Purpose(*b"\x6d\xfd\x57\x06\xab\xa4\xc4\x43\x84\xe5\x09\x33\xc8\x4b\x4f\x4f", 0x82);
+
+pub struct Partition<'a> {
+    pub purpose: Purpose,
+    /// What the table calls it. An MBR has no names.
+    pub name: &'a str,
+    pub data: &'a [u8],
+}
+pub const fn partition<'a>(purpose: Purpose, name: &'a str, data: &'a [u8]) -> Partition<'a> {
+    Partition { purpose, name, data }
+}
+
+/// Writes at some place of what there is.
+fn put(to: &mut [u8], at: usize, what: impl AsRef<[u8]>) {
+    let what = what.as_ref();
+    to[at..at + what.len()].copy_from_slice(what);
+}
+/// Where each of them begins, with a gap in front of it, and where the last one ends.
+fn places(parts: &[Partition], first: usize) -> (Vec<usize>, usize) {
+    let mut at = first;
+    let begins = parts
+        .iter()
+        .map(|p| {
+            let begin = at.next_multiple_of(64) + 64;
+            at = begin + p.data.len().div_ceil(SECTOR);
+            begin
+        })
+        .collect();
+    (begins, at)
+}
+/// A disk with a GPT. `sector`: 512, or 4096 as large disks have it.
+pub fn gpt(parts: &[Partition], sector: usize) -> Bytes {
+    let units = sector / SECTOR; // sectors of 512 bytes in one
+    let (begins, end) = places(parts, 34 * units);
+    let of_table = (128 * 128) / sector;
+    let last = (end + 64).div_ceil(units) + of_table;
+    let mut disk = vec![0; (last + 1) * sector];
+    put(&mut disk, 446, [0, 0, 2, 0, 0xee, 0xff, 0xff, 0xff, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+    put(&mut disk, 510, [0x55, 0xaa]);
+    let mut table = vec![0; 128 * 128];
+    for (i, (p, begin)) in parts.iter().zip(begins).enumerate() {
+        let (first, count) = (begin.div_ceil(units), p.data.len().div_ceil(sector));
+        put(&mut disk, first * sector, p.data);
+        let at = i * 128;
+        put(&mut table, at, p.purpose.0);
+        put(&mut table, at + 16, [i as u8 + 1; 16]);
+        put(&mut table, at + 32, (first as u64).to_le_bytes());
+        put(&mut table, at + 40, ((first + count - 1) as u64).to_le_bytes());
+        p.name.encode_utf16().enumerate().for_each(|(k, c)| put(&mut table, at + 56 + 2 * k, c.to_le_bytes()));
+    }
+    for (itself, other, its_table) in [(1, last, 2), (last, 1, last - of_table)] {
+        let mut head = [0; 92];
+        put(&mut head, 0, b"EFI PART\0\0\x01\0\x5c\0\0\0");
+        let first = 2 + of_table;
+        for (at, n) in [(24, itself), (32, other), (40, first), (48, last - of_table - 1), (72, its_table)] {
+            put(&mut head, at, (n as u64).to_le_bytes());
+        }
+        put(&mut head, 56, [0x77; 16]);
+        put(&mut head, 80, 128u32.to_le_bytes());
+        put(&mut head, 84, 128u32.to_le_bytes());
+        put(&mut head, 88, crc32(0, &table).to_le_bytes());
+        let crc = crc32(0, &head);
+        put(&mut head, 16, crc.to_le_bytes());
+        put(&mut disk, itself * sector, head);
+        put(&mut disk, its_table * sector, &table);
+    }
+    disk
+}
+/// Makes the checksums of a GPT right again after a change. Sectors of 512 bytes, and only the table in front.
+pub fn sum_up(disk: &mut [u8]) {
+    let table = crc32(0, &disk[1024..1024 + 128 * 128]);
+    put(disk, 512 + 88, table.to_le_bytes());
+    put(disk, 512 + 16, [0; 4]);
+    let head = crc32(0, &disk[512..512 + 92]);
+    put(disk, 512 + 16, head.to_le_bytes());
+}
+/// A disk as older PCs have it. From the fourth partition on they lie within another one.
+pub fn mbr(parts: &[Partition]) -> Bytes {
+    let (begins, end) = places(parts, 64);
+    let mut disk = vec![0; (end + 64) * SECTOR];
+    let entry = |kind: u8, from: usize, count: usize| {
+        // the older way to say where it lies, with what everybody writes if the disk is too large for that
+        let mut x = *b"\0\xfe\xff\xff\0\xfe\xff\xff\0\0\0\0\0\0\0\0";
+        x[4] = kind;
+        put(&mut x, 8, (from as u32).to_le_bytes());
+        put(&mut x, 12, (count as u32).to_le_bytes());
+        x
+    };
+    let size = |i: usize| parts[i].data.len().div_ceil(SECTOR);
+    put(&mut disk, 510, [0x55, 0xaa]);
+    for (i, p) in parts.iter().enumerate() {
+        put(&mut disk, begins[i] * SECTOR, p.data);
+        if i < 3 {
+            put(&mut disk, 446 + 16 * i, entry(p.purpose.1, begins[i], size(i)));
+            continue;
+        }
+        // a table of its own in the gap in front, which says where the next one is
+        let (table, outer) = (begins[i] - 63, begins[3] - 63);
+        if i == 3 {
+            put(&mut disk, 446 + 48, entry(5, outer, end - outer));
+        }
+        put(&mut disk, table * SECTOR + 446, entry(p.purpose.1, 63, size(i)));
+        if i + 1 < parts.len() {
+            put(&mut disk, table * SECTOR + 462, entry(5, begins[i + 1] - 63 - outer, 63 + size(i + 1)));
+        }
+        put(&mut disk, table * SECTOR + 510, [0x55, 0xaa]);
+    }
+    disk
+}
+
+/// A drive with FAT12, or FAT16 if it has to be larger than two megabytes. Names with "/" are in folders, which come into being by themselves.
+pub fn fat(label: &str, files: &[(&str, &[u8])]) -> Bytes {
+    let clusters_of = |n: usize| n.div_ceil(SECTOR).max(1);
+    // 16 entries of 32 bytes in a cluster: a folder gets four of them
+    const OF_FOLDER: usize = 4;
+    let room = |(path, data): &(&str, &[u8])| clusters_of(data.len()) + path.matches('/').count() * OF_FOLDER;
+    let need: usize = files.iter().map(room).sum();
+    let clusters = if need < 3800 { need + 200 } else { need.max(4200) };
+    let is_large = clusters >= 4085;
+    let table = if is_large { (clusters + 2) * 2 } else { (clusters + 2) * 3 / 2 + 1 }.div_ceil(SECTOR);
+    const ROOT: usize = 32; // sectors
+    let data_at = 1 + 2 * table + ROOT;
+    let mut disk = vec![0; (data_at + clusters) * SECTOR];
+
+    struct Folder {
+        entries: Bytes,
+        path: String,
+    }
+    let mut folders = vec![Folder { entries: Vec::new(), path: String::new() }];
+    let mut next = 2; // cluster
+    let mut chains: Vec<(usize, usize)> = Vec::new();
+    // one entry, with as many others in front of it as the name needs
+    let entry = |folder: &mut Folder, name: &str, kind: u8, first: usize, size: usize| {
+        let short = format!("F{:07}BIN", folder.entries.len() / 32);
+        let sum = short.bytes().fold(0u8, |sum, c| sum.rotate_right(1).wrapping_add(c));
+        let mut letters: Vec<u16> = name.encode_utf16().collect();
+        letters.push(0);
+        letters.resize(letters.len().next_multiple_of(13), 0xffff);
+        for (k, thirteen) in letters.chunks(13).enumerate().rev() {
+            let is_last = (k + 1) * 13 == letters.len();
+            let mut x = [0; 32];
+            (x[0], x[11], x[13]) = (k as u8 + 1 | if is_last { 0x40 } else { 0 }, 0x0f, sum);
+            let places = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+            places.iter().zip(thirteen).for_each(|(&at, c)| put(&mut x, at, c.to_le_bytes()));
+            folder.entries.extend(x);
+        }
+        let mut x = [0; 32];
+        put(&mut x, 0, short);
+        x[11] = kind;
+        put(&mut x, 22, [0, 0x60, 0x21, 0x5a]); // noon, 1 January 2025
+        put(&mut x, 26, (first as u16).to_le_bytes());
+        put(&mut x, 28, (size as u32).to_le_bytes());
+        folder.entries.extend(x);
+    };
+    if !label.is_empty() {
+        let mut x = [0; 32];
+        put(&mut x, 0, format!("{label:11}"));
+        x[11] = 8;
+        folders[0].entries.extend(x);
+    }
+    let mut of_folders = Vec::new();
+    for (path, data) in files {
+        let mut parent = 0;
+        let mut names: Vec<&str> = path.split('/').collect();
+        let name = names.pop().unwrap();
+        for folder in names {
+            let path = format!("{}{folder}/", folders[parent].path);
+            parent = folders.iter().position(|f| f.path == path).unwrap_or_else(|| {
+                entry(&mut folders[parent], folder, 0x10, next, 0);
+                chains.push((next, OF_FOLDER));
+                of_folders.push(next);
+                next += OF_FOLDER;
+                folders.push(Folder { entries: Vec::new(), path });
+                folders.len() - 1
+            });
+        }
+        let first = if data.is_empty() { 0 } else { next };
+        entry(&mut folders[parent], name, 0x20, first, data.len());
+        if !data.is_empty() {
+            put(&mut disk, (data_at + next - 2) * SECTOR, data);
+            chains.push((next, clusters_of(data.len())));
+            next += clusters_of(data.len());
+        }
+    }
+    put(&mut disk, (1 + 2 * table) * SECTOR, &folders[0].entries);
+    for (first, folder) in of_folders.iter().zip(&folders[1..]) {
+        assert!(folder.entries.len() <= OF_FOLDER * SECTOR, "too much in one folder");
+        put(&mut disk, (data_at + first - 2) * SECTOR, &folder.entries);
+    }
+    // which cluster comes after which one
+    let mut links = vec![0u32; clusters + 2];
+    (links[0], links[1]) = (0xfff8, 0xffff);
+    for (first, count) in chains {
+        (first..first + count).for_each(|k| links[k] = if k + 1 == first + count { 0xffff } else { k as u32 + 1 });
+    }
+    let mut bytes = vec![0; table * SECTOR];
+    for (k, link) in links.iter().enumerate() {
+        if is_large {
+            put(&mut bytes, 2 * k, (*link as u16).to_le_bytes());
+        } else {
+            // three bytes for two of them
+            let (at, link) = (k * 3 / 2, link & 0xfff);
+            let both = u32::from(bytes[at]) | u32::from(bytes[at + 1]) << 8 | link << if k % 2 == 0 { 0 } else { 4 };
+            put(&mut bytes, at, &both.to_le_bytes()[..2]);
+        }
+    }
+    put(&mut disk, SECTOR, &bytes);
+    put(&mut disk, (1 + table) * SECTOR, &bytes);
+
+    let sectors = data_at + clusters;
+    put(&mut disk, 0, b"\xeb\x3c\x90MSDOS5.0\0\x02\x01\x01\0\x02\0\x02");
+    put(&mut disk, 19, if sectors < 65536 { sectors as u16 } else { 0 }.to_le_bytes());
+    disk[21] = 0xf8;
+    put(&mut disk, 22, (table as u16).to_le_bytes());
+    put(&mut disk, 24, [63, 0, 255, 0]);
+    put(&mut disk, 32, if sectors < 65536 { 0 } else { sectors as u32 }.to_le_bytes());
+    put(&mut disk, 36, [0x80, 0, 0x29, 1, 2, 3, 4]);
+    put(&mut disk, 43, format!("{:11}", if label.is_empty() { "NO NAME" } else { label }));
+    put(&mut disk, 54, if is_large { b"FAT16   " } else { b"FAT12   " });
+    put(&mut disk, 510, [0x55, 0xaa]);
+    disk
+}
+
+// ---- files with a disk. All but the first one leave out what is empty.
+
+/// How `virtual_disk` can pack it.
+pub const VIRTUAL: [&str; 6] = ["fixed.vhd", "dynamic.vhd", "a.vdi", "a.qcow2", "packed.qcow2", "a.vmdk"];
+pub fn virtual_disk(name: &str, disk: &[u8]) -> Bytes {
+    match name {
+        "fixed.vhd" => [disk, &vhd_footer(disk.len(), 2)].concat(),
+        "dynamic.vhd" => dynamic_vhd(disk),
+        "a.vdi" => vdi(disk),
+        "a.qcow2" => qcow2(disk, false),
+        "packed.qcow2" => qcow2(disk, true),
+        "a.vmdk" => vmdk(disk, ""),
+        _ => panic!("nobody knows how to make {name}"),
+    }
+}
+fn is_empty(block: &[u8]) -> bool {
+    block.iter().all(|b| *b == 0)
+}
+fn with_sum(mut head: Bytes, at: usize) -> Bytes {
+    let sum = !head.iter().fold(0u32, |sum, b| sum + u32::from(*b));
+    put(&mut head, at, sum.to_be_bytes());
+    head
+}
+fn vhd_footer(size: usize, kind: u32) -> Bytes {
+    let mut x = vec![0; SECTOR];
+    put(&mut x, 0, b"conectix\0\0\0\x02\0\x01\0\0");
+    put(&mut x, 16, if kind == 2 { u64::MAX } else { 512 }.to_be_bytes());
+    put(&mut x, 28, b"furl\0\x01\0\0Wi2k");
+    put(&mut x, 40, (size as u64).to_be_bytes());
+    put(&mut x, 48, (size as u64).to_be_bytes());
+    put(&mut x, 56, [0, 200, 16, 63]);
+    put(&mut x, 60, kind.to_be_bytes());
+    put(&mut x, 68, [0x5a; 16]);
+    with_sum(x, 64)
+}
+fn dynamic_vhd(disk: &[u8]) -> Bytes {
+    const BLOCK: usize = 2 << 20;
+    let blocks: Vec<&[u8]> = disk.chunks(BLOCK).collect();
+    let footer = vhd_footer(disk.len(), 3);
+    let mut head = vec![0; 1024];
+    put(&mut head, 0, b"cxsparse");
+    put(&mut head, 8, u64::MAX.to_be_bytes());
+    put(&mut head, 16, 1536u64.to_be_bytes());
+    put(&mut head, 24, 0x1_0000u32.to_be_bytes());
+    put(&mut head, 28, (blocks.len() as u32).to_be_bytes());
+    put(&mut head, 32, (BLOCK as u32).to_be_bytes());
+    let mut all =
+        [footer.clone(), with_sum(head, 36), vec![0xff; (blocks.len() * 4).next_multiple_of(SECTOR)]].concat();
+    for (i, block) in blocks.iter().enumerate().filter(|(_, block)| !is_empty(block)) {
+        let at = (all.len() / SECTOR) as u32;
+        put(&mut all, 1536 + 4 * i, at.to_be_bytes());
+        all.extend([0xff; SECTOR]); // which sectors are there
+        all.extend(*block);
+        all.resize(all.len() + BLOCK - block.len(), 0);
+    }
+    [all, footer].concat()
+}
+fn vdi(disk: &[u8]) -> Bytes {
+    const BLOCK: usize = 1 << 20;
+    let blocks: Vec<&[u8]> = disk.chunks(BLOCK).collect();
+    let mut all = vec![0; BLOCK];
+    put(&mut all, 0, b"<<< made by hand >>>\n");
+    let there = blocks.iter().filter(|block| !is_empty(block)).count();
+    let numbers = [
+        (64, 0xbeda_107f),
+        (68, 0x1_0001),
+        (72, 0x190),
+        (76, 1),
+        (0x154, 512),
+        (0x158, BLOCK),
+        (0x168, 512),
+        (0x178, BLOCK),
+        (0x180, blocks.len()),
+        (0x184, there),
+    ];
+    numbers.iter().for_each(|&(at, n)| put(&mut all, at, (n as u32).to_le_bytes()));
+    put(&mut all, 0x170, (disk.len() as u64).to_le_bytes());
+    put(&mut all, 0x188, [0x5a; 16]);
+    let mut number = 0u32;
+    for (i, block) in blocks.iter().enumerate() {
+        put(&mut all, 512 + 4 * i, if is_empty(block) { u32::MAX } else { number }.to_le_bytes());
+        if !is_empty(block) {
+            number += 1;
+            all.extend(*block);
+            all.resize(all.len() + BLOCK - block.len(), 0);
+        }
+    }
+    all
+}
+fn qcow2(disk: &[u8], packed: bool) -> Bytes {
+    const CLUSTER: usize = 64 << 10;
+    const LINKS: usize = CLUSTER / 8;
+    let clusters: Vec<&[u8]> = disk.chunks(CLUSTER).collect();
+    let tables = clusters.len().div_ceil(LINKS);
+    // header, how often each one is used (two levels), and where the others are (two levels)
+    let mut all = vec![0; (4 + tables) * CLUSTER];
+    put(&mut all, 0, b"QFI\xfb\0\0\0\x03");
+    put(&mut all, 20, 16u32.to_be_bytes());
+    put(&mut all, 24, (disk.len() as u64).to_be_bytes());
+    put(&mut all, 36, (tables as u32).to_be_bytes());
+    put(&mut all, 40, (3 * CLUSTER as u64).to_be_bytes());
+    put(&mut all, 48, (CLUSTER as u64).to_be_bytes());
+    put(&mut all, 56, 1u32.to_be_bytes());
+    put(&mut all, 96, 4u32.to_be_bytes());
+    put(&mut all, 100, 104u32.to_be_bytes());
+    put(&mut all, CLUSTER, (2 * CLUSTER as u64).to_be_bytes());
+    const USED: u64 = 1 << 63;
+    (0..tables).for_each(|k| put(&mut all, 3 * CLUSTER + 8 * k, (((4 + k) * CLUSTER) as u64 | USED).to_be_bytes()));
+    for (i, cluster) in clusters.iter().enumerate().filter(|(_, cluster)| !is_empty(cluster)) {
+        let whole = [cluster, &vec![0; CLUSTER - cluster.len()][..]].concat();
+        let small = if packed { pack_part(Method::Deflate, Level::Fast, &whole, &StopToken::new()).ok() } else { None };
+        let place = 4 * CLUSTER + 8 * i;
+        // in sectors of 512 bytes, of which the first one may have begun
+        match small.filter(|small| small.len() < CLUSTER - 1024) {
+            Some(small) => {
+                let at = all.len();
+                let more = (at % SECTOR + small.len()).div_ceil(SECTOR) - 1;
+                put(&mut all, place, (1 << 62 | (more as u64) << 54 | at as u64).to_be_bytes());
+                all.extend(small);
+            }
+            None => {
+                all.resize(all.len().next_multiple_of(CLUSTER), 0);
+                let at = all.len() as u64;
+                put(&mut all, place, (at | USED).to_be_bytes());
+                all.extend(whole);
+            }
+        }
+    }
+    all.resize(all.len().next_multiple_of(CLUSTER), 0);
+    for k in 0..all.len() / CLUSTER {
+        put(&mut all, 2 * CLUSTER + 2 * k, 1u16.to_be_bytes());
+    }
+    all
+}
+/// `parent`: the number of another disk, of which this one only has the changes.
+pub fn vmdk(disk: &[u8], parent: &str) -> Bytes {
+    const GRAIN: usize = 64 << 10;
+    const LINKS: usize = 512;
+    let grains: Vec<&[u8]> = disk.chunks(GRAIN).collect();
+    let tables = grains.len().div_ceil(LINKS);
+    // the header, 20 sectors that describe it, the list of the tables, and these, of four sectors each
+    let (list, first_table) = (21, 22);
+    let mut all = vec![0; ((first_table + 4 * tables) * SECTOR).next_multiple_of(GRAIN)];
+    put(&mut all, 0, b"KDMV\x01\0\0\0\x03\0\0\0");
+    let sectors = disk.len().div_ceil(SECTOR);
+    let numbers = [(12, sectors), (20, GRAIN / SECTOR), (28, 1), (36, 20), (56, list), (64, all.len() / SECTOR)];
+    numbers.iter().for_each(|&(at, n)| put(&mut all, at, (n as u64).to_le_bytes()));
+    put(&mut all, 44, (LINKS as u32).to_le_bytes());
+    put(&mut all, 73, b"\n \r\n");
+    let parent = if parent.is_empty() { "ffffffff" } else { parent };
+    let about = format!(
+        "# Disk DescriptorFile\nversion=1\nCID=12345678\nparentCID={parent}\ncreateType=\"monolithicSparse\"\n\
+         # Extent description\nRW {sectors} SPARSE \"a.vmdk\"\n"
+    );
+    put(&mut all, SECTOR, about);
+    (0..tables).for_each(|k| put(&mut all, list * SECTOR + 4 * k, ((first_table + 4 * k) as u32).to_le_bytes()));
+    for (i, grain) in grains.iter().enumerate().filter(|(_, grain)| !is_empty(grain)) {
+        let at = (all.len() / SECTOR) as u32;
+        put(&mut all, first_table * SECTOR + 4 * i, at.to_le_bytes());
+        all.extend(*grain);
+        all.resize(all.len() + GRAIN - grain.len(), 0);
+    }
+    all
+}
+/// What people download for a Mac: partitions with their names, packed with BZIP2, and a list of them at the end.
+pub fn dmg(parts: &[(&str, &[u8])]) -> Bytes {
+    const CHUNK: usize = 256 << 10;
+    // a kind of checksum, its size in bits, and room for 128 bytes
+    let sum = |data: &[u8]| {
+        [&2u32.to_be_bytes()[..], &32u32.to_be_bytes(), &crc32(0, data).to_be_bytes(), &[0; 124]].concat()
+    };
+    let (mut all, mut list, mut sector) = (Bytes::new(), String::new(), 0u64);
+    for (name, data) in parts {
+        assert!(data.len().is_multiple_of(SECTOR));
+        let mut chunks = Bytes::new();
+        let mut chunk = |kind: u32, first: usize, sectors: usize, at: usize, size: usize| {
+            chunks.extend([kind.to_be_bytes(), [0; 4]].concat());
+            [first, sectors, at, size].iter().for_each(|n| chunks.extend((*n as u64).to_be_bytes()));
+        };
+        for (i, raw) in data.chunks(CHUNK).enumerate() {
+            let (first, sectors, at) = (i * CHUNK / SECTOR, raw.len() / SECTOR, all.len());
+            if is_empty(raw) {
+                chunk(2, first, sectors, at, 0);
+            } else {
+                all.extend(pack_part(Method::Bzip2, Level::Fast, raw, &StopToken::new()).unwrap());
+                chunk(0x8000_0006, first, sectors, at, all.len() - at);
+            }
+        }
+        chunk(0xffff_ffff, data.len() / SECTOR, 0, all.len(), 0);
+        let count = (chunks.len() / 40) as u32;
+        let head =
+            [&b"mish\0\0\0\x01"[..], &sector.to_be_bytes(), &((data.len() / SECTOR) as u64).to_be_bytes(), &[0; 8]];
+        let table = [&head.concat()[..], &520u32.to_be_bytes(), &[0; 28], &sum(data), &count.to_be_bytes(), &chunks];
+        let letters = String::from_utf8(Typist::of_mail().set(&table.concat())).unwrap();
+        list += &format!(
+            "<dict><key>Attributes</key><string>0x0050</string><key>CFName</key><string>{name}</string><key>Data</key><data>\n\
+             {letters}\n</data><key>ID</key><string>0</string><key>Name</key><string>{name}</string></dict>\n"
+        );
+        sector += (data.len() / SECTOR) as u64;
+    }
+    let list = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple Computer//DTD PLIST 1.0//EN\" \
+         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict><key>resource-fork</key><dict>\
+         <key>blkx</key><array>\n{list}</array></dict></dict>\n</plist>\n"
+    );
+    let mut end = vec![0; SECTOR];
+    put(&mut end, 0, b"koly\0\0\0\x04\0\0\x02\0\0\0\0\x01");
+    put(&mut end, 32, (all.len() as u64).to_be_bytes());
+    put(&mut end, 56, [0, 0, 0, 1, 0, 0, 0, 1]);
+    put(&mut end, 64, [0x5a; 16]);
+    put(&mut end, 80, sum(&all));
+    put(&mut end, 216, (all.len() as u64).to_be_bytes());
+    put(&mut end, 224, (list.len() as u64).to_be_bytes());
+    put(&mut end, 488, 1u32.to_be_bytes());
+    put(&mut end, 492, sector.to_be_bytes());
+    [&all[..], list.as_bytes(), &end].concat()
+}

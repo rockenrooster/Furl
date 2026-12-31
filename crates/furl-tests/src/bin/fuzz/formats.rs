@@ -1,4 +1,4 @@
-//! Hostile archives of other kinds: ZIP, TAR, GZIP, ZPAQ and 7z files put together from random parts. Their checksums are right,
+//! Hostile archives of other kinds: ZIP, TAR, GZIP, ZPAQ and 7z files put together from random parts, and disks. Their checksums are right,
 //! but sizes, offsets, names, kinds and flags often are not. The engine may refuse them. It must not crash or hang, list
 //! names that lead elsewhere or come twice, write outside the chosen folder, keep quiet about files that are missing, or
 //! change or lose anything in an update that only adds a file. All of that goes for a disk that does not read some places as well, and there
@@ -6,11 +6,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use furl_engine::archive::io::{BadDisk, key_of, pretend_bad, repair};
 use furl_engine::archive::other::crc32;
 use furl_engine::archive::other::pack::{Method, pack_part};
 use furl_engine::{Archive, CreateOptions, Level, StopToken, UpdateRequest};
+use furl_tests::disks;
 use furl_tests::handmade::{self, Lz4, join};
 use furl_tests::{BAD_SECTOR, Files, Quietly, Rng, change, files_in, input, open_with};
 
@@ -579,6 +581,115 @@ fn zpaq(rng: &mut Rng) -> Bytes {
     crate::zpaq::archive(rng, some_name, some_data)
 }
 
+/// The frozen drives with ext4 and NTFS. Most of them is empty.
+fn frozen_drives() -> &'static [Bytes; 2] {
+    static DRIVES: OnceLock<[Bytes; 2]> = OnceLock::new();
+    DRIVES.get_or_init(|| {
+        let frozen = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/images/drives.furl");
+        let a = open_with(Path::new(frozen), "").expect("the frozen drives");
+        ["ext4.img", "ntfs.img"].map(|name| {
+            let i = a.entries().iter().position(|e| e.path == name).unwrap();
+            a.whole(i).unwrap()
+        })
+    })
+}
+/// Something is wrong where it is not empty. Mostly at the beginning of such a place: there stands what the rest is about.
+fn spoil_some(bytes: &mut Bytes, times: usize, rng: &mut Rng) {
+    const STEP: usize = 512;
+    let there: Vec<usize> =
+        (0..bytes.len() / STEP).filter(|k| bytes[k * STEP..][..STEP].iter().any(|b| *b != 0)).collect();
+    if there.is_empty() {
+        return;
+    }
+    for _ in 0..times {
+        let near = if rng.one_in(3) { STEP } else { 96 };
+        let at = rng.pick(&there) * STEP + rng.below(near);
+        match rng.below(4) {
+            0 => bytes[at] ^= 1 << rng.below(8),
+            1 => bytes[at] = rng.number() as u8,
+            // a number of four bytes, whichever end comes first
+            k => {
+                let at = at / 4 * 4;
+                let old = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+                let new = spoiled(old.into(), 1, rng) as u32;
+                bytes[at..at + 4].copy_from_slice(&if k == 2 { new.to_le_bytes() } else { new.to_be_bytes() });
+            }
+        }
+    }
+}
+fn drive(rng: &mut Rng) -> Bytes {
+    let mut drive = match rng.below(4) {
+        0 => frozen_drives()[0].clone(),
+        1 => frozen_drives()[1].clone(),
+        _ => {
+            let name = |rng: &mut Rng| String::from_utf8_lossy(&some_name(rng)).replace('\0', "_");
+            let files: Vec<(String, Bytes)> = (0..rng.below(6)).map(|_| (name(rng), some_data(rng))).collect();
+            // what a folder holds here is little
+            let fits = |x: &&(String, Bytes)| x.0.encode_utf16().count() < 200 && !x.0.split('/').any(str::is_empty);
+            let files: Vec<(&str, &[u8])> =
+                files.iter().filter(fits).map(|(name, data)| (&name[..], &data[..])).collect();
+            disks::fat(rng.pick(&["", "FURL", "A/B"]), &files)
+        }
+    };
+    let times = if rng.one_in(3) { 0 } else { 1 + rng.below(4) };
+    spoil_some(&mut drive, times, rng);
+    drive
+}
+/// Drives, tables of partitions, and the files that hold them, each of them damaged now and then.
+fn disk(rng: &mut Rng) -> Bytes {
+    let mut disk = drive(rng);
+    if !rng.one_in(3) {
+        let (one, two) = (disk, drive(rng));
+        let noise = some_noise(5000, rng);
+        let purposes = [disks::LINUX, disks::WINDOWS, disks::SWAP, disks::RESERVED];
+        let mut parts =
+            vec![disks::partition(*rng.pick(&purposes), rng.pick(&["", "a", "x/y", "Basic data partition"]), &one)];
+        if rng.one_in(2) {
+            parts.push(disks::partition(*rng.pick(&purposes), "two", &two));
+        }
+        if rng.one_in(2) {
+            (0..1 + rng.below(3)).for_each(|_| parts.push(disks::partition(*rng.pick(&purposes), "", &noise)));
+        }
+        disk = match rng.below(3) {
+            0 => disks::mbr(&parts),
+            k => disks::gpt(&parts, if k == 1 { 512 } else { 4096 }),
+        };
+        if rng.one_in(3) {
+            // the tables lie in front
+            let mut table = disk[..34 * 512].to_vec();
+            spoil_some(&mut table, 2, rng);
+            disk[..34 * 512].copy_from_slice(&table);
+            if rng.one_in(2) {
+                disks::sum_up(&mut disk);
+            }
+        }
+    }
+    // Large files would only take time. Those that hold a disk leave out what is empty.
+    if rng.one_in(8) {
+        disk.resize(disk.len().next_multiple_of(512), 0);
+        disk = disks::dmg(&[("disk image (Apple_HFS : 1)", &disk)]);
+        if rng.one_in(2) {
+            // its list stands at the end, in letters
+            let from = disk.len().saturating_sub(2000);
+            let mut end = disk.split_off(from);
+            spoil_some(&mut end, 1 + rng.below(3), rng);
+            disk.extend(end);
+        }
+    } else if disk.len() > 3 << 20 || rng.one_in(2) {
+        disk = disks::virtual_disk(rng.pick(&disks::VIRTUAL[1..]), &disk);
+        if rng.one_in(3) {
+            let most = disk.len().min(3 << 16);
+            let mut head = disk[..most].to_vec();
+            spoil_some(&mut head, 1 + rng.below(3), rng);
+            disk[..most].copy_from_slice(&head);
+        }
+    }
+    if rng.one_in(15) {
+        disk.truncate(rng.below(disk.len() + 1));
+    }
+    disk
+}
+
 // ---- what the engine makes of them
 
 /// Whether a path stays below the folder it is put into, and means nothing special to Windows.
@@ -702,7 +813,7 @@ fn examine(base: &Path, file: &Path, bytes: &[u8], right: &Known, cut: &Option<F
 
 pub fn run(seconds: f64) {
     type Make = fn(&mut Rng) -> Bytes;
-    const KINDS: [(&str, Make); 7] = [
+    const KINDS: [(&str, Make); 9] = [
         ("a.zip", zip),
         ("a.tar", tar),
         ("a.tar.gz", gzip),
@@ -710,6 +821,8 @@ pub fn run(seconds: f64) {
         ("a.7z", seven_zip),
         ("a.zpaq", zpaq),
         ("a.zpaq", zpaq),
+        ("a.img", disk),
+        ("a.vhd", disk),
     ];
     let base = literal(&options().folder).join("formats");
     fs::create_dir_all(&base).unwrap();

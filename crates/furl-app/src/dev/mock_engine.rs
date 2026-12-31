@@ -581,9 +581,16 @@ fn nature_of(path: &Path) -> Nature {
     let password = if stem_of(path) == "locked" { "furl" } else { "" };
     Nature { format: format_of(path).unwrap_or(Format::Other), password: password.into(), ..Default::default() }
 }
+fn is_disk(path: &Path) -> bool {
+    let name = path.to_string_lossy().to_lowercase();
+    DISK_EXTENSIONS.iter().any(|e| name.ends_with(e))
+}
 fn name_of(format: Format, path: &Path) -> String {
     if let Some(info) = find_format(format) {
         return info.name.into();
+    }
+    if is_disk(path) {
+        return path.extension().unwrap_or_default().to_string_lossy().to_uppercase();
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let name = name[name.len() - extension_length(&name) + 1..].to_uppercase();
@@ -712,7 +719,8 @@ impl MockArchive {
             format,
             can_change: format != Format::Other && !says(path, "links") && !says(path, "torn"),
             encrypted,
-            has_checksums: format != Format::Tar && format_name != "ISO",
+            has_checksums: format != Format::Tar && format_name != "ISO" && !is_disk(path),
+            is_disk: is_disk(path),
             format_name,
             ..Default::default()
         };
@@ -720,7 +728,7 @@ impl MockArchive {
             if !own {
                 e.checksum = 0;
             }
-            if format == Format::Tar {
+            if format == Format::Tar || is_disk(path) {
                 e.packed = e.size;
             }
         }
@@ -995,7 +1003,7 @@ fn open_as(
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    if !is_archive(path) {
+    if !is_archive(path) && !is_disk(path) {
         return failed(Errc::NotAnArchive, "No known signature at the start.", path, 0);
     }
     match &stem[..] {

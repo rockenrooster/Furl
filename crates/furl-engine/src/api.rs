@@ -94,7 +94,9 @@ impl Error {
     }
     /// Whether a file was left out although nothing is known to be wrong with it: Furl doesn't know how it is packed, or it has a password of its own.
     pub fn leaves_it_open(&self) -> bool {
-        self.is_unknown_method() || matches!(self.code, Errc::PasswordRequired | Errc::WrongPassword)
+        self.is_unknown_method()
+            || matches!(self.code, Errc::PasswordRequired | Errc::WrongPassword)
+            || [PACKED_BY_WINDOWS, LOCKED_BY_WINDOWS].contains(&&self.detail[..])
     }
 }
 /// How the errors begin that are Furl's own fault, or perhaps that of a disk that does not keep what is written. Tests look for these words, so nobody writes them anywhere else.
@@ -107,6 +109,9 @@ pub const NOT_VERIFIED: &str =
 pub const OLDER_ONES_STAY: &str = "Furl didn't replace existing files, because recovered files may be damaged. To get them all, extract to an empty folder.";
 /// For a file with a password that is not right, in archives that cannot tell these two apart. Others have shown that the password is the right one for them.
 pub const DAMAGED_OR_LOCKED: &str = "This file is damaged, or it has a different password.";
+/// For files in the image of a drive, whose contents are not where one reads them. What would come out are zeros, or what is encrypted.
+pub const PACKED_BY_WINDOWS: &str = "Windows has compressed or deduplicated this file, or keeps it in the cloud. Furl can't extract such files from a disk image.";
+pub const LOCKED_BY_WINDOWS: &str = "Windows encrypted this file (EFS). Furl can't decrypt it.";
 /// If the end of a `log.txt.gz` is missing: what has come out is called "log (incomplete).txt".
 pub const PART_RECOVERED: &str = "Furl saved the part it could read and added \"(incomplete)\" to the file's name.";
 /// If nothing at all has come out of a damaged archive.
@@ -396,6 +401,8 @@ pub static ARCHIVE_EXTENSIONS: [(&str, Format); 44] = {
         (".vsix", Zip),
     ]
 };
+/// What virtual disks and images of drives are called. `open()` takes them, but nobody means that when they drop one on the app: they want to pack it.
+pub static DISK_EXTENSIONS: [&str; 8] = [".vhdx", ".vhd", ".vmdk", ".vdi", ".qcow2", ".qcow", ".img", ".dmg"];
 /// Most programs are no archives, see `is_archive()`. But a new archive that somebody gives such a name is to be one that unpacks itself.
 static PROGRAM: (&str, Format) = (PROGRAM_EXTENSION, Format::SelfExtracting);
 /// A name that is nothing but an extension does not count: that is a hidden file.
@@ -764,6 +771,8 @@ pub struct ArchiveInfo {
     /// What there is to say about that, in a sentence or two for people, if it is about more than single files: that the newest state of an archive with
     /// versions cannot be read, and this is the one before. Otherwise empty.
     pub flaw: String,
+    /// It is no archive, but a virtual disk, or the image of a drive or a disk: nothing in it is packed, and most of its size may be free space.
+    pub is_disk: bool,
     /// More files stand behind the end of a TAR archive. Nobody can tell whether somebody has joined two of them, or whether these are left from an older one that lay there before. So they are not listed, and whoever
     /// shows this archive to people says `MORE_BEHIND`.
     pub more_behind: bool,
@@ -803,6 +812,7 @@ impl Default for ArchiveInfo {
             has_checksums: true,
             damaged: false,
             flaw: String::new(),
+            is_disk: false,
             more_behind: false,
             bytes_unpacked: 0,
             bytes_packed: 0,

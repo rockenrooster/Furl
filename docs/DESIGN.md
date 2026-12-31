@@ -109,7 +109,7 @@ A single job from the right-click menu has a small window instead, see "The smal
 ### Home
 One ribbon runs flat across the upper third of the window with a slow, small wave. Under it:
 **Drop files here to furl them** and, smaller, "or open an archive to look inside".
-Buttons: `Furl files` (accent), `Open archive`. Below, **Recent**: up to 8 rows with roll, name, folder, size,
+Buttons: `Furl files` (accent), `Open archive`, which shows archives at first, and self-extracting ones, disk images or all files if people choose that. Below, **Recent**: up to 8 rows with roll, name, folder, size,
 percent saved, date; a click opens; right-click offers Open, Unfurl to..., Show in folder, Remove from list. Names and folders that are too long are shortened in the middle, as many names
 only differ at the end, and then the whole path stands beside the pointer.
 At rest the ribbon is coral with one stripe of each content colour. While something is dragged over the window it
@@ -155,7 +155,7 @@ For `Self-extracting` (`.furl.exe`) there is one line more below the levels: **O
 Browse. It is empty at first ("Nothing"). A file that does not go into the archive is not taken, and the reason is told.
 
 ### Archive
-Header: roll, name, one line of facts ("4,498 files, 105.6 MB, packed to 14.2 MB, 87% smaller"), and the
+Header: roll, name, one line of facts ("4,498 files, 105.6 MB, packed to 14.2 MB, 87% smaller"; for a disk image only "VHDX: 152,930 files, 29.4 GB", as nothing in it is packed), and the
 composition bar with a legend on hover. For archives of other kinds the facts begin with the kind ("RAR 5: 4,498
 files, ..."); for Furl's own it goes without saying. Toolbar: `Unfurl all`, or `Unfurl 3` with a selection, so that nobody has to guess what comes out (accent, with a menu: Unfurl to..., Unfurl
 here, Unfurl to "name\"; with a selection "Unfurl selected to...", "Unfurl 3 selected to..."), `Add`, `Delete`, `Test`,
@@ -185,7 +185,7 @@ A ZIP, 7z or RAR archive with a password often encrypts only its files and not t
 `Test`, `Add`, `Delete`, opening a file or dragging it out. With the right one that goes on by itself (dragging has to begin once more), and after Cancel everything is as it was.
 
 Some archives can only be read. `Add` and `Delete` are off then, in the toolbar and in the menus, and their tooltip says
-why: "RAR 5 archives are read-only", or "This TAR.GZ archive is read-only" when it is only this one. A short message
+why: "RAR 5 archives are read-only", "Disk images are read-only", or "This TAR.GZ archive is read-only" when it is only this one. A short message
 says the same when the Delete key is pressed or files are held over the window, which does not accept them.
 
 An archive that keeps versions shows the latest one, "4,498 files, 101 MB, 14 versions packed to 17.9 MB". An older one is on the same page, "Version 3 from 12/12/2025 9:41 AM: 4,412 files,

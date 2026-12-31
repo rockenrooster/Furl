@@ -2,7 +2,10 @@
 //! cluster of a file says by itself to which one it belongs. So nothing in here has to believe what Furl makes of NTFS.
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+use furl_engine::archive::io::{BadDisk, pretend_bad, repair};
 use furl_engine::*;
 use furl_tests::*;
 
@@ -389,4 +392,497 @@ fn windows_reads_them() {
         v.check(&again[1 << 20..][..v.data.len()], "after Windows had it");
         fs::remove_file(&back).unwrap();
     }
+}
+
+// ---- looking into virtual disks and images of drives, through the library of 7-Zip
+
+/// What `make.py` writes into a file: every line says to which one it belongs, and how many come before it.
+fn lines(name: &str, size: usize) -> Vec<u8> {
+    (0..).flat_map(|k| format!("{name}:{k:07}\n").into_bytes()).take(size).collect()
+}
+fn holes() -> Vec<u8> {
+    let mut all = vec![0; 2_000_000];
+    all[23 << 16..24 << 16].copy_from_slice(&lines("holes.txt", 1 << 16));
+    all
+}
+/// The two drives, and what is on them.
+struct Drives {
+    ext4: Vec<u8>,
+    ntfs: Vec<u8>,
+}
+fn drives() -> Drives {
+    let a = good(open_with(Path::new("tests/images/drives.furl"), ""), "the frozen drives");
+    let read = |name: &str| {
+        let i = a.entries().iter().position(|e| e.path == name).unwrap();
+        good(a.read(i as u32, u64::MAX), name)
+    };
+    Drives { ext4: read("ext4.img"), ntfs: read("ntfs.img") }
+}
+fn with_lines(all: &[(&str, usize)]) -> Files {
+    all.iter().map(|&(name, size)| (name.to_string(), lines(name, size))).collect()
+}
+fn on_both() -> Files {
+    let large = ("sub/large.txt", 700_000);
+    let mut all = with_lines(&[("hello.txt", 30), ("sub/deep/größe.txt", 5000), large, ("empty.txt", 0)]);
+    all.insert("the same.txt".into(), lines("hello.txt", 30));
+    all
+}
+fn on_ext4() -> Files {
+    let mut all = on_both();
+    all.extend(with_lines(&[("Name.txt", 100), ("[SYS]/mine.txt", 100)]));
+    all.insert(if cfg!(windows) { "name (2).txt" } else { "name.txt" }.into(), lines("name.txt", 100));
+    all
+}
+fn on_ntfs() -> Files {
+    let mut all = on_both();
+    all.extend(with_lines(&[("[SYSTEM]/mine.txt", 100), ("packed/lines.txt", 300_000)]));
+    all.insert("holes.txt".into(), holes());
+    all
+}
+fn on_fat(c: &mut Content) -> Files {
+    let mut all = with_lines(&[("A long name with spaces.txt", 1500), ("Folder/deep/ünï.txt", 700), ("empty", 0)]);
+    all.insert("Folder/noise.bin".into(), c.make(Kind::Random, 100_000));
+    all
+}
+fn fat_of(files: &Files) -> Vec<u8> {
+    let list: Vec<(&str, &[u8])> = files.iter().map(|(name, data)| (&name[..], &data[..])).collect();
+    disks::fat("FURL", &list)
+}
+/// All of them below a folder.
+fn below(folder: &str, files: Files) -> impl Iterator<Item = (String, Vec<u8>)> {
+    files.into_iter().map(move |(name, data)| (format!("{folder}/{name}"), data))
+}
+/// Everything that is wanted comes out as it should be, all at once and one by one. Of the others Furl says why it does not have them.
+fn expect(s: &Scratch, path: &Path, want: &Files, left_out: &[(&str, &str)], what: &str) -> Box<dyn Archive> {
+    let a = good(open_with(path, ""), what);
+    let info = a.info();
+    assert!(info.is_disk && !info.can_change && !info.has_checksums && !info.damaged && !info.encrypted, "{what}");
+    assert!(a.entries().iter().all(|e| e.packed == e.size), "{what}: nothing is packed on a disk");
+    let mut names: Vec<&str> = a.entries().iter().filter(|e| !e.is_folder()).map(|e| &e.path[..]).collect();
+    let mut wanted: Vec<&str> = want.keys().map(|x| &x[..]).chain(left_out.iter().map(|x| x.0)).collect();
+    names.sort_unstable();
+    wanted.sort_unstable();
+    assert_eq!(names, wanted, "{what}");
+    let to = s.fresh();
+    let r = good(a.extract_all(&to), what);
+    same_files(&files_in(&to), want, what);
+    assert_eq!(r.skipped.len(), left_out.len(), "{what}: {:?}", r.skipped);
+    for (name, why) in left_out {
+        let found = r.skipped.iter().find(|x| x.path.ends_with(name)).unwrap_or_else(|| panic!("{what}: {name}"));
+        assert!(found.reason.detail.contains(why), "{what}: {found:?}");
+    }
+    for (i, e) in a.entries().iter().enumerate() {
+        match want.get(&e.path) {
+            Some(data) => assert!(good(a.whole(i), what) == *data, "{what}: {} on its own", e.path),
+            None => assert!(e.is_folder() || a.whole(i).is_err() || e.size == 0, "{what}: {}", e.path),
+        }
+    }
+    a
+}
+const LINKS: &str = "Links and devices are not extracted";
+/// Everything that is no ordinary file. The drives have that for this test.
+#[test]
+fn what_is_on_a_drive() {
+    if !with_7zip() {
+        return;
+    }
+    let s = Scratch::new("drives");
+    let d = drives();
+    let (linux, windows, small) = (s.join("ext4.img"), s.join("ntfs.img"), s.join("fat.img"));
+    save(&linux, &d.ext4);
+    let a = expect(&s, &linux, &on_ext4(), &[("link", LINKS), ("pipe", LINKS)], "ext4");
+    assert_eq!((&a.info().format_name[..], a.info().files), ("EXT", 10));
+    save(&windows, &d.ntfs);
+    // the second content of a file is not in the list, and nobody gets zeros for what Windows has packed or encrypted
+    let left_out = [("link", LINKS), ("by Windows.txt", "compressed or deduplicated"), ("locked.txt", "encrypted")];
+    let a = expect(&s, &windows, &on_ntfs(), &left_out, "NTFS");
+    assert_eq!(&a.info().format_name, "NTFS");
+    // that is no damage, but nobody can say that it is right
+    let r = good(a.test(NO_PROGRESS, &never()), "NTFS");
+    assert!(r.skipped.len() == 2 && r.skipped.iter().all(|x| x.reason.leaves_it_open()), "{:?}", r.skipped);
+    // both kinds of FAT
+    let mut c = Content::new("drives");
+    let mut files = on_fat(&mut c);
+    save(&small, fat_of(&files));
+    assert_eq!(&expect(&s, &small, &files, &[], "FAT12").info().format_name, "FAT");
+    files.insert("large.bin".into(), c.make(Kind::Random, 2_500_000));
+    save(&small, fat_of(&files));
+    expect(&s, &small, &files, &[], "FAT16");
+}
+/// Every way to keep a disk, with either table and several partitions. Each of them has a folder of its own, and what nobody can read is there as an image.
+#[test]
+fn virtual_disks_of_all_kinds() {
+    if !with_7zip() {
+        return;
+    }
+    let (s, d) = (Scratch::new("virtual"), drives());
+    let mut c = Content::new("virtual");
+    let files = on_fat(&mut c);
+    let fat = fat_of(&files);
+    let mut swap = c.make(Kind::Random, 40 << 10);
+    swap[4086..4096].copy_from_slice(b"SWAPSPACE2");
+    let mut locked = c.make(Kind::Random, 8 << 10);
+    locked[..11].copy_from_slice(b"\xeb\x58\x90-FVE-FS-");
+    let parts = [
+        disks::partition(disks::LINUX, "root", &d.ext4),
+        disks::partition(disks::RESERVED, "Microsoft reserved partition", &[0; 4096]),
+        disks::partition(disks::WINDOWS, "a/b", &fat),
+        disks::partition(disks::WINDOWS, "Basic data partition", &locked),
+        disks::partition(disks::SWAP, "", &swap),
+    ];
+    let mut want: Files = below("1 My data", on_ext4()).chain(below("3 FURL", files.clone())).collect();
+    want.insert("4 Basic data partition (BitLocker).img".into(), locked.clone());
+    want.insert("5 swap.img".into(), swap.clone());
+    let left_out = [("1 My data/link", LINKS), ("1 My data/pipe", LINKS)];
+    let disk = disks::gpt(&parts, 512);
+    let raw = s.join("disk.img");
+    save(&raw, &disk);
+    expect(&s, &raw, &want, &left_out, "a disk with a GPT");
+    for name in disks::VIRTUAL {
+        let path = s.join(name);
+        save(&path, disks::virtual_disk(name, &disk));
+        let a = expect(&s, &path, &want, &left_out, name);
+        let kind = &a.info().format_name;
+        assert!(name.to_uppercase().contains(&kind[..]), "{name} is called {kind}");
+    }
+    // large sectors
+    save(&raw, disks::gpt(&parts[2..], 4096));
+    let mut want: Files = below("1 FURL", files.clone()).collect();
+    want.insert("2 Basic data partition (BitLocker).img".into(), locked.clone());
+    want.insert("3 swap.img".into(), swap.clone());
+    // the library that distributions of Linux have may be too old for that
+    if cfg!(windows) || open_with(&raw, "").is_ok() {
+        expect(&s, &raw, &want, &[], "sectors of 4 KB");
+    }
+    // the older table has no names, and from the fourth on they lie in a partition of their own
+    let four = [
+        disks::partition(disks::SWAP, "", &swap),
+        disks::partition(disks::WINDOWS, "", &fat),
+        disks::partition(disks::WINDOWS, "", &fat),
+        disks::partition(disks::LINUX, "", &d.ext4),
+        disks::partition(disks::WINDOWS, "", &fat),
+    ];
+    save(&raw, disks::mbr(&four));
+    let mut want: Files = below("2 FURL", files.clone()).chain(below("4 My data", on_ext4())).collect();
+    want.extend(below("3 FURL", files.clone()).chain(below("5 FURL", files.clone())));
+    want.insert("1 swap.img".into(), swap.clone());
+    let left_out = [("4 My data/link", LINKS), ("4 My data/pipe", LINKS)];
+    let a = expect(&s, &raw, &want, &left_out, "a disk with an MBR");
+    assert_eq!(&a.info().format_name, "Disk image");
+    // if there is only one, its files need no folder
+    save(&raw, disks::gpt(&parts[1..3], 512));
+    expect(&s, &raw, &files, &[], "a single partition");
+}
+/// The images that Furl makes, and drives that people have worked with.
+#[test]
+fn images_of_furl_and_used_drives() {
+    if !with_7zip() {
+        return;
+    }
+    let (s, d) = (Scratch::new("own-images"), drives());
+    let (source, archive) = (s.join("ntfs.img"), s.join("ntfs.furl"));
+    save(&source, &d.ntfs);
+    good(keep(&archive, &source), "an image");
+    let left_out = [("link", LINKS), ("by Windows.txt", "compressed or deduplicated"), ("locked.txt", "encrypted")];
+    let a = expect(&s, &restore(&s, &archive, None), &on_ntfs(), &left_out, "a virtual disk that Furl has made");
+    assert_eq!(&a.info().format_name, "VHDX");
+    // many files, some of them in hundreds of pieces. The library does not know the other volume, whose sectors have 4 KB.
+    for v in volumes().iter().filter(|v| v.name != "large sectors") {
+        let path = s.join("volume.img");
+        save(&path, &v.data);
+        let a = good(open_with(&path, ""), &v.name);
+        let files: Vec<&Entry> = a.entries().iter().filter(|e| !e.is_folder()).collect();
+        assert!(files.len() > 60, "{}: {} files", v.name, files.len());
+        let to = s.fresh();
+        good(a.extract_all(&to), &v.name);
+        for (name, data) in files_in(&to) {
+            assert!(data == lines(&name, data.len()), "{}: {name}", v.name);
+        }
+    }
+}
+/// Other programs cut large disks into several files: one says where the others are.
+#[test]
+fn virtual_disks_in_several_files() {
+    if !with_7zip() {
+        return;
+    }
+    let s = Scratch::new("several-files");
+    let mut c = Content::new("several-files");
+    let files = on_fat(&mut c);
+    let fat = fat_of(&files);
+    let part = [disks::partition(disks::WINDOWS, "", &fat)];
+    let disk = disks::gpt(&part, 512);
+    let half = disk.len() / 1024 * 512;
+    let about = |extents: &str| {
+        format!(
+            "# Disk DescriptorFile\nversion=1\nCID=12345678\nparentCID=ffffffff\ncreateType=\"monolithicFlat\"\n{extents}"
+        )
+    };
+    let (all, one, two) = (disk.len() / 512, half / 512, (disk.len() - half) / 512);
+    save(s.join("one/a-flat.vmdk"), &disk);
+    save(s.join("one/a.vmdk"), about(&format!("RW {all} FLAT \"a-flat.vmdk\" 0\n")));
+    expect(&s, &s.join("one/a.vmdk"), &files, &[], "a disk and what it is about");
+    save(s.join("two/a-f001.vmdk"), &disk[..half]);
+    save(s.join("two/a-f002.vmdk"), &disk[half..]);
+    let both = format!("RW {one} FLAT \"a-f001.vmdk\" 0\nRW {two} FLAT \"a-f002.vmdk\" 0\n");
+    save(s.join("two/a.vmdk"), about(&both));
+    expect(&s, &s.join("two/a.vmdk"), &files, &[], "a disk in two files");
+    // one of them is not there, or somewhere where nobody looks
+    let is_missing = |file: &str| {
+        let e = fails(open_with(s.join("two/a.vmdk"), ""), Errc::NotFound, file);
+        assert!(e.to_string().contains(file), "{e}");
+    };
+    fs::remove_file(s.join("two/a-f002.vmdk")).unwrap();
+    is_missing("a-f002.vmdk");
+    save(s.join("two/a.vmdk"), about(&format!("RW {all} FLAT \"../one/a-flat.vmdk\" 0\n")));
+    is_missing("a-flat.vmdk");
+    // what was in another folder once may lie beside it now
+    save(s.join("two/a-flat.vmdk"), &disk);
+    expect(&s, &s.join("two/a.vmdk"), &files, &[], "both in one folder");
+}
+/// A snapshot only has what has changed since. If the disk that it belongs to lies beside it, both are read as one.
+#[cfg(windows)]
+#[test]
+fn snapshots_of_windows() {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Storage::Vhd::*;
+    if !with_7zip() {
+        return;
+    }
+    let (s, d) = (Scratch::new("snapshots"), drives());
+    let (source, archive) = (s.join("ntfs.img"), s.join("ntfs.furl"));
+    save(&source, &d.ntfs);
+    good(keep(&archive, &source), "an image");
+    fs::rename(restore(&s, &archive, None), s.join("base.vhdx")).unwrap();
+    let wide = |p: &Path| p.to_str().unwrap().encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (base, child) = (wide(&s.join("base.vhdx")), s.join("snapshot.vhdx"));
+    let kind = VIRTUAL_STORAGE_TYPE {
+        DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,
+        VendorId: VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
+    };
+    unsafe {
+        let mut p: CREATE_VIRTUAL_DISK_PARAMETERS = core::mem::zeroed();
+        p.Version = CREATE_VIRTUAL_DISK_VERSION_2;
+        p.Anonymous.Version2.ParentPath = base.as_ptr();
+        p.Anonymous.Version2.ParentVirtualStorageType = kind;
+        let mut disk: HANDLE = core::ptr::null_mut();
+        let (to, none) = (wide(&child), core::ptr::null_mut());
+        let r = CreateVirtualDisk(&kind, to.as_ptr(), 0, none, 0, 0, &p, core::ptr::null(), &mut disk);
+        assert_eq!(r, 0, "Windows makes a snapshot");
+        CloseHandle(disk);
+    }
+    let left_out = [("link", LINKS), ("by Windows.txt", "compressed or deduplicated"), ("locked.txt", "encrypted")];
+    expect(&s, &child, &on_ntfs(), &left_out, "a snapshot");
+    fs::rename(s.join("base.vhdx"), s.join("elsewhere.vhdx")).unwrap();
+    let e = fails(open_with(&child, ""), Errc::NotFound, "on its own");
+    assert!(e.to_string().contains("base.vhdx"), "{e}");
+}
+/// They begin like any .bz2 file, and only their end says what they are. Up to 1.7 people heard that the end is missing.
+#[test]
+fn images_for_macs() {
+    if !with_7zip() {
+        return;
+    }
+    let s = Scratch::new("macs");
+    let mut c = Content::new("macs");
+    let files = on_fat(&mut c);
+    let fat = fat_of(&files);
+    let noise = c.make(Kind::Text, 8 << 10);
+    let image =
+        disks::dmg(&[("Protective Master Boot Record (MBR : 0)", &noise), ("disk image (DOS_FAT_32 : 1)", &fat)]);
+    assert!(image.starts_with(b"BZh"));
+    for name in ["a.dmg", "a", "a.bz2"] {
+        save(s.join(name), &image);
+        let a = expect(&s, &s.join(name), &files, &[], name);
+        assert_eq!(&a.info().format_name, "DMG");
+    }
+    // if nobody knows what is in there, everything can be had
+    save(s.join("b.dmg"), disks::dmg(&[("one", &noise), ("two", &noise)]));
+    let a = good(open_with(s.join("b.dmg"), ""), "two of something");
+    let names: Vec<&str> = a.entries().iter().map(|e| &e.path[..]).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!((0..2).all(|i| good(a.whole(i), "one of them") == noise), "{names:?}");
+    // encrypted ones begin like this
+    save(s.join("c.dmg"), [&b"encrcdsa"[..], &noise].concat());
+    let e = fails(open_with(s.join("c.dmg"), ""), Errc::Unsupported, "an encrypted one");
+    assert!(e.to_string().contains("encrypted"), "{e}");
+}
+/// Partitions that lie one over the other are no use for anybody but for those who want to fill the memory.
+#[test]
+fn partitions_in_the_same_place() {
+    if !with_7zip() {
+        return;
+    }
+    let s = Scratch::new("same-place");
+    let fat = fat_of(&with_lines(&[("a.txt", 5000)]));
+    let part = || disks::partition(disks::WINDOWS, "", &fat);
+    let mut disk = disks::gpt(&[part(), part(), part()], 512);
+    let second = disk[1024 + 128 + 32..1024 + 128 + 48].to_vec();
+    disk[1024 + 256 + 32..1024 + 256 + 48].copy_from_slice(&second);
+    disks::sum_up(&mut disk);
+    let path = s.join("disk.img");
+    save(&path, &disk);
+    let a = good(open_with(&path, ""), "two of three are the same");
+    let names: Vec<&str> = a.entries().iter().map(|e| &e.path[..]).collect();
+    assert_eq!(names, ["1 FURL", "1 FURL/a.txt", "2 FURL", "2 FURL/a.txt", "3.img"]);
+    assert!(good(a.whole(4), "the third one") == fat, "it can be had all the same");
+}
+/// Something is missing or wrong. What comes out all the same is right, and the rest is named.
+#[test]
+fn disks_that_are_not_whole() {
+    if !with_7zip() {
+        return;
+    }
+    let (s, d) = (Scratch::new("not-whole"), drives());
+    let mut c = Content::new("not-whole");
+    let files = on_fat(&mut c);
+    let fat = fat_of(&files);
+    let parts = [disks::partition(disks::LINUX, "", &d.ext4), disks::partition(disks::WINDOWS, "", &fat)];
+    let disk = disks::gpt(&parts, 512);
+    let want: Files = below("1 My data", on_ext4()).chain(below("2 FURL", files.clone())).collect();
+    let refused = |name: &str, data: &[u8], code: Errc, why: &str| {
+        let path = s.join(name);
+        save(&path, data);
+        let e = fails(open_with(&path, ""), code, name);
+        assert!(e.to_string().contains(why), "{name}: {e}");
+    };
+    // only what has changed since another one
+    refused("changes.vmdk", &disks::vmdk(&disk, "87654321"), Errc::Unsupported, "can't read this disk image");
+    let mut changes = disks::virtual_disk("a.qcow2", &disk);
+    changes[8..16].copy_from_slice(&200u64.to_be_bytes());
+    changes[16..20].copy_from_slice(&8u32.to_be_bytes());
+    changes[200..208].copy_from_slice(b"base.img");
+    refused("changes.qcow2", &changes, Errc::Unsupported, "can't read this disk image");
+    changes[8..20].fill(0);
+    changes[32..36].copy_from_slice(&1u32.to_be_bytes());
+    refused("encrypted.qcow2", &changes, Errc::Unsupported, "can't read this disk image");
+    // The end is missing. Nothing may be wrong and called good.
+    for name in ["disk.img"].iter().chain(&disks::VIRTUAL) {
+        let all = if *name == "disk.img" { disk.clone() } else { disks::virtual_disk(name, &disk) };
+        for part in [2, 30, 60, 90, 99] {
+            let (path, what) = (s.join(name), format!("{part}% of {name}"));
+            save(&path, &all[..all.len() / 100 * part]);
+            let a = match open_with(&path, "") {
+                Ok(a) => a,
+                Err(e) => {
+                    let is_told = matches!(e.code, Errc::Corrupt | Errc::NotAnArchive | Errc::Unsupported);
+                    assert!(is_told, "{what}: {e:?}");
+                    continue;
+                }
+            };
+            let to = s.fresh();
+            let r = a.extract_all(&to);
+            let bad: Vec<_> = r.iter().flat_map(|r| &r.skipped).map(|x| x.path.clone()).collect();
+            for (name, data) in files_in(&to) {
+                let is_right = want.get(&name) == Some(&data);
+                assert!(
+                    is_right || bad.iter().any(|x| x.ends_with(&name)) || !want.contains_key(&name),
+                    "{what}: {name}"
+                );
+            }
+            let has_all = want.keys().all(|name| a.entries().iter().any(|e| e.path == *name));
+            assert!(a.info().damaged || !bad.is_empty() || r.is_err() || has_all, "{what}: nobody says so");
+        }
+    }
+    // other things that end like the first sector of a disk, or have the mark of a drive somewhere
+    let mut c = Content::new("no-disk");
+    for i in 0..50 {
+        let mut data = c.make(Kind::Random, 5000);
+        data[510..512].copy_from_slice(&[0x55, 0xaa]);
+        data[1080..1082].copy_from_slice(&[0x53, 0xef]);
+        refused("anything.img", &data, Errc::NotAnArchive, "as an archive");
+        assert!(i > 60 || fs::remove_file(s.join("anything.img")).is_ok());
+    }
+    refused("counter.vhd", b"library ieee;\nentity counter is\nend counter;\n", Errc::NotAnArchive, "as an archive");
+}
+/// A drive that does not read some places any more. Nobody has checksums there, so the disk is the only one who tells. What comes out is right, and of everything else somebody hears.
+#[test]
+fn drives_with_bad_sectors() {
+    const SECTOR: usize = 4096;
+    if !with_7zip() {
+        return;
+    }
+    let (s, d) = (Scratch::new("bad-drives"), drives());
+    let left_out = ["link", "pipe", "by Windows.txt", "locked.txt"];
+    let part = [disks::partition(disks::LINUX, "", &d.ext4)];
+    let packed = disks::virtual_disk("packed.qcow2", &disks::gpt(&part, 512));
+    let all = [("ext4.img", &d.ext4, on_ext4()), ("ntfs.img", &d.ntfs, on_ntfs()), ("a.qcow2", &packed, on_ext4())];
+    for (name, disk, want) in all {
+        // What is wrong if the disk refuses these places, whether something is lost then, and whether anybody has read there at all.
+        let look = |places: &[usize]| -> (Vec<String>, bool, bool) {
+            let folder = s.fresh();
+            let (path, to) = (folder.join(name), folder.join("to"));
+            save(&path, disk);
+            let refused = places.iter().map(|n| (n * SECTOR) as u64..((n + 1) * SECTOR) as u64).collect();
+            pretend_bad(BadDisk { file: path.clone(), places: refused, code: BAD_SECTOR, ..Default::default() });
+            let r = open_with(&path, "").and_then(|a| {
+                let damaged = a.info().damaged;
+                a.extract_all(&to).map(|r| (r, damaged))
+            });
+            let there = if to.exists() { files_in(&to) } else { Files::new() };
+            let named = |name: &str| r.iter().any(|(r, _)| r.skipped.iter().any(|x| x.path.ends_with(name)));
+            let mut faults = Vec::new();
+            // the library puts files there whose folder is gone
+            for (name, data) in there.iter().filter(|(name, _)| !name.starts_with("[LOST]/")) {
+                if want.get(name) != Some(data) && !named(name) {
+                    faults.push(format!("sectors {places:?}: {name} is wrong, {} bytes, {r:?}", data.len()));
+                }
+            }
+            let is_lost = want.keys().any(|name| !there.contains_key(name));
+            let is_told = r.as_ref().map_or(true, |(r, damaged)| {
+                *damaged || r.skipped.iter().any(|x| !left_out.iter().any(|name| x.path.ends_with(name)))
+            });
+            if is_lost && !is_told {
+                faults.push(format!("sectors {places:?}: something is lost, and nobody hears of it"));
+            }
+            let is_read = !repair(&path).unwrap().refused.is_empty();
+            remove_all(&folder).unwrap();
+            (faults, is_lost, is_read)
+        };
+        let is_empty = |n: usize| disk[n * SECTOR..].iter().take(SECTOR).all(|b| *b == 0);
+        let used: Vec<usize> = (0..disk.len().div_ceil(SECTOR)).filter(|&n| !is_empty(n)).collect();
+        let groups: Vec<&[usize]> = used.chunks(24).collect();
+        let (next, costs, faults) = (AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(Vec::new()));
+        std::thread::scope(|scope| {
+            for _ in 0..6 {
+                scope.spawn(|| {
+                    while let Some(group) = groups.get(next.fetch_add(1, Relaxed)) {
+                        // nobody ever reads some places, such as the journal: once for all of these is enough
+                        let (wrong, _, is_read) = look(group);
+                        faults.lock().unwrap().extend(wrong);
+                        for n in group.iter().filter(|_| is_read) {
+                            let (wrong, is_lost, _) = look(&[*n]);
+                            faults.lock().unwrap().extend(wrong);
+                            costs.fetch_add(is_lost.into(), Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        let (faults, costs) = (faults.into_inner().unwrap(), costs.into_inner());
+        println!("{name}: {costs} of {} sectors cost something", used.len());
+        assert!(faults.is_empty(), "{name}: {} faults:\n{}", faults.len(), faults.join("\n"));
+        assert!(costs > 20, "{name}: {costs}");
+    }
+}
+/// The last file on a disk can be a ZIP file. The disk is a disk all the same.
+#[test]
+fn a_disk_that_ends_with_a_zip_file() {
+    if !with_7zip() {
+        return;
+    }
+    let s = Scratch::new("ends-with-zip");
+    let zip = s.join("a.zip");
+    save(s.join("in/small.txt"), b"in the ZIP file");
+    let options = CreateOptions { format: Some(Format::Zip), ..Default::default() };
+    good(pack(&zip, &s.join("in"), &options), "a ZIP file");
+    let mut fat = fat_of(&with_lines(&[("a.txt", 100)]));
+    let zip = load(&zip);
+    let at = fat.len() - zip.len();
+    fat[at..].copy_from_slice(&zip);
+    let path = s.join("disk.img");
+    save(&path, &fat);
+    expect(&s, &path, &with_lines(&[("a.txt", 100)]), &[], "FAT with a ZIP file at its end");
+    save(&path, disks::virtual_disk("a.vdi", &fat));
+    expect(&s, &path, &with_lines(&[("a.txt", 100)]), &[], "the same in a virtual disk");
 }

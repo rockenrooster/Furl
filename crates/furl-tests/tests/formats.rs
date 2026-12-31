@@ -2161,7 +2161,9 @@ fn archives_on_a_disk_with_bad_sectors() {
         all.push(("a.cpio".into(), "", cpio(&list), want.clone()));
     }
     if with_7zip() {
-        all.push(("a.vhd".into(), "", vhd(&disk), one("a.vhd", &disk)));
+        // a disk that nobody knows, and one with files
+        all.push(("a.vhd".into(), "", vhd(&disk), one("a.img", &disk)));
+        all.push(("fat.img".into(), "", disks::fat("", &list), want.clone()));
     }
     save(s.join("more.txt"), "more");
     let request = UpdateRequest { add: vec![s.join("more.txt").into()], ..Default::default() };

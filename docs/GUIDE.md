@@ -123,7 +123,7 @@ Run `furl` without arguments for the full command list. The examples use Windows
 
 ### Disk images on Windows
 
-Disk imaging is experimental and requires administrator privileges for physical drives. Furl extracts the image as a virtual disk (`.vhdx`).
+Disk imaging is experimental and requires administrator privileges for physical drives. Furl extracts the image as a virtual disk (`.vhdx`), which you can [open to get single files](#open-disk-images).
 
 - `furl m backup.furl D:` saves an image of drive D.
 - `furl m system.furl C: --disk` saves the entire physical disk that contains drive C.
@@ -140,7 +140,8 @@ Furl chooses the archive format from the file extension. For example, `photos.zi
 | TAR, TAR.GZ, TAR.BZ2, TAR.XZ | Yes | Yes | No |
 | TAR.ZST | Yes | Windows 11 and Linux | No |
 | ZPAQ | Yes, including all versions | No | Open encrypted archives, including file names |
-| RAR, ISO, CAB, LZH, WIM, DEB, RPM, MSI, DMG, VHD and others | Yes | No | Open encrypted archives where supported |
+| RAR, ISO, CAB, LZH, WIM, DEB, RPM, MSI and others | Yes | No | Open encrypted archives where supported |
+| [Disk images](#open-disk-images): VHDX, VHD, VMDK, VDI, QCOW2, DMG and raw images | Yes | No | No |
 | Individual gzip, bzip2, xz, zstd and lz4 files | Yes | No | No |
 
 If an archive with a password only encrypts the files and not their names, as ZIP files do, Furl shows what's inside right away. It asks for the password when you extract, open or test something. `furl l` lists such archives without a password as well.
@@ -150,6 +151,17 @@ For formats such as TAR and ISO that lack checksums for file contents, **Test** 
 **ZPAQ archives can store versions too.** Browse, compare and extract them the same way as [versions in a `.furl` archive](#version-history). If a ZPAQ archive consists of several files, such as `backup_0001.zpaq` and `backup_0002.zpaq`, keep them in the same folder and open any one of them. Archives made with zpaqfranz work as well, except those encrypted with its `-franzen` option. JPEG files packed with its `-jpg` option come out right, but extracting them takes more than a minute per megabyte.
 
 Furl reads ordinary ZIP files and ZPAQ archives directly. On Windows, it uses system libraries and the bundled [7-Zip](https://www.7-zip.org) library for other formats. Keep `7z.dll` in the same folder as Furl. Furl can also open 7z archives compressed with Zstandard.
+
+### Open disk images
+
+Furl opens virtual disks and images of drives like archives, so you can get single files out of them. Nothing has to be mounted, and Furl never changes the image. In the app, choose **Open archive** and then **Disk images** as the file type. A virtual disk that you drop on Furl gets furled like any other file.
+
+- **Each partition is a folder,** such as `3 Windows`. If there's only one, you see its files right away.
+- **Furl can read** NTFS, FAT, ext2, ext3, ext4, HFS+ and APFS. A partition with something else on it, such as XFS, Btrfs, exFAT, ReFS or a drive locked by BitLocker, is listed as a single file, such as `2 Data (BitLocker).img`.
+- **Some files have to stay behind:** those that Windows has encrypted (EFS), deduplicated, compressed in its own way or keeps in the cloud. In a fresh Windows 11, that's about 500 of 150,000 files, for example the program files of OneDrive. Furl names each of them.
+- **Snapshots** only contain the changes since another disk. Keep that disk in the same folder, and Furl shows the files as they were in the snapshot. That works for Hyper-V (VHD and VHDX), but not for VMware, VirtualBox and QCOW2.
+- **VMware disks in several files:** keep them in one folder and open the one without a number, such as `Server.vmdk`.
+- Drives have no checksums. **Test** can tell whether Furl could read all files, but not whether they're intact.
 
 ## Links
 

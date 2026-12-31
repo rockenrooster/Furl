@@ -687,6 +687,11 @@ const SCENES: &[(&str, Scene)] = &[
         s.advance(0.6);
     }),
     ("archive-rar-empty", |s| open(s, "D:\\Backups\\empty.rar")),
+    ("archive-disk-info", |s| {
+        open(s, "D:\\Backups\\Harbour.vhdx");
+        s.click("info");
+        s.advance(0.6);
+    }),
     ("versions-archive", |s| open(s, VERSIONS)),
     ("versions", versions),
     ("changes", |s| {

@@ -280,7 +280,12 @@ impl InfoBody {
         facts.push((t!("Contents"), format!("{files}, {folders}")));
         let (before, after) = (format::size(info.bytes_unpacked), format::size(info.bytes_packed));
         let all = if info.versions.is_empty() { "" } else { t!("all versions ") };
-        facts.push((t!("Size"), t!("{}, {}packed to {}", before, all, after)));
+        let size = if info.is_disk {
+            t!("{} in a disk image of {}", before, after)
+        } else {
+            t!("{}, {}packed to {}", before, all, after)
+        };
+        facts.push((t!("Size"), size));
         if let [first, ..] = &info.versions[..] {
             let count = format::count(info.versions.len() as u64);
             let shown = info.version;

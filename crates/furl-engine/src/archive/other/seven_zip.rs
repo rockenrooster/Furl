@@ -5,6 +5,8 @@
 //! It also packs, for systems whose own library knows nothing but DEFLATE.
 //!
 //! Its interfaces look like COM but need none of it: a pointer to a table of functions comes first in every object.
+mod disks;
+
 use core::ffi::c_void;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -20,7 +22,7 @@ use crate::base::heap::{self, Roomy};
 use crate::base::pool::{attempt, lock};
 use crate::base::system::{self, OwnedTexts, Wide};
 use crate::base::{Fault, Res};
-use crate::{Errc, Error, StopToken};
+use crate::{Errc, Error, LOCKED_BY_WINDOWS, PACKED_BY_WINDOWS, StopToken};
 
 // ---- the interfaces
 
@@ -68,6 +70,7 @@ const ASK_PASSWORD: Guid = interface_id(5, 0x10);
 const OPEN_CALLBACK: Guid = interface_id(6, 0x10);
 const EXTRACT_CALLBACK: Guid = interface_id(6, 0x20);
 const OTHER_VOLUMES: Guid = interface_id(6, 0x30);
+const HAS_STREAMS: Guid = interface_id(6, 0x40);
 const IN_ARCHIVE: Guid = interface_id(6, 0x60);
 const OPENS_STREAM: Guid = interface_id(6, 0x61);
 const UNKNOWN: Guid = Guid { data1: 0, data2: 0, data3: 0, data4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46] };
@@ -157,6 +160,11 @@ struct ExtractTable {
     set_result: unsafe extern "system" fn(This, i32) -> Status,
 }
 #[repr(C)]
+struct StreamsTable {
+    unknown: Unknown,
+    stream: unsafe extern "system" fn(This, u32, *mut This) -> Status,
+}
+#[repr(C)]
 struct ArchiveTable {
     unknown: Unknown,
     open: unsafe extern "system" fn(This, This, *const u64, This) -> Status,
@@ -178,10 +186,14 @@ const ENCRYPTED: u32 = 15;
 const CHECKSUM: u32 = 19;
 const REMOVES: u32 = 21;
 const METHOD: u32 = 22;
+const FILE_SYSTEM: u32 = 24;
 const BLOCK: u32 = 27;
 const COMMENT: u32 = 28;
+const OFFSET: u32 = 36;
 const UNIX_MODE: u32 = 53;
 const LINK_TO: u32 = 54;
+const VOLUME_NAME: u32 = 59;
+const IS_STREAM: u32 = 63;
 const FLAWS: u32 = 71;
 // What became of an item.
 const DONE: i32 = 0;
@@ -313,6 +325,8 @@ struct Trouble {
     stop: Mutex<StopToken>,
     /// Files that it has asked for besides the first one.
     volumes: Mutex<Vec<PathBuf>>,
+    /// One that is not there. Whoever reads an archive in several parts asks for one more than there are, but a disk needs all of them.
+    missing: Mutex<Option<String>>,
     known: Arc<Known>,
     /// What the disk refuses is ...
     refused_is: Mutex<Meaning>,
@@ -530,16 +544,20 @@ impl Opening {
         let o = object::<Self, 1>(this);
         *out = null_mut();
         o.trouble.guard(|| {
-            let name = wide_at(name).unwrap_or_default();
-            if name.is_empty() || name.contains(['/', '\\', ':']) {
+            let whole = wide_at(name).unwrap_or_default();
+            // Snapshots say in which folder the disk was that they belong to. Nobody looks there, but both may have been moved into this one.
+            let name = whole.rsplit(['/', '\\', ':']).next().unwrap_or_default();
+            let path = o.path.with_file_name(name);
+            if matches!(name, "" | "." | "..") || File::open(&path).is_err() {
+                lock(&o.trouble.missing).get_or_insert(name.into());
                 return Ok(S_FALSE);
             }
-            let path = o.path.with_file_name(name);
-            if File::open(&path).is_err() {
-                return Ok(S_FALSE); // there is none
-            }
             let stream = FileStream::make(Volumes::single(&path, &o.trouble.known)?, &o.trouble);
-            lock(&o.trouble.volumes).push(path);
+            let mut volumes = lock(&o.trouble.volumes);
+            if !volumes.contains(&path) {
+                volumes.push(path);
+            }
+            drop(volumes);
             *out = core::mem::ManuallyDrop::new(stream).0;
             Ok(S_OK)
         })
@@ -560,7 +578,7 @@ struct Extraction {
     trouble: Arc<Trouble>,
     current: Option<u32>,
     /// It lives for longer.
-    archive: This,
+    part: *const Part,
 }
 impl Object for Extraction {
     const IDS: &'static [(Guid, usize)] = &[(EXTRACT_CALLBACK, 0), (ASK_PASSWORD, 1)];
@@ -594,7 +612,8 @@ impl Extraction {
             if mode > 1 {
                 return Ok(S_OK); // passed over on the way to something else
             }
-            (*o.receiver).begin(index)?;
+            let item = (*o.part).item(index);
+            (*o.receiver).begin(item)?;
             o.current = Some(index);
             if *lock(&o.trouble.refused_is) != Meaning::LossOfTheRest {
                 o.trouble.is_doubtful.store(false, Ordering::Relaxed);
@@ -606,7 +625,7 @@ impl Extraction {
                     count: AtomicU32::new(1),
                     receiver: o.receiver,
                     trouble: o.trouble.clone(),
-                    item: index,
+                    item,
                     at: 0,
                 });
                 *out = core::mem::ManuallyDrop::new(sink).0;
@@ -621,20 +640,18 @@ impl Extraction {
         let o = object::<Self, 0>(this);
         let trouble = o.trouble.clone();
         trouble.guard(|| {
-            let Some(item) = o.current.take() else { return Ok(S_OK) };
+            let Some(index) = o.current.take() else { return Ok(S_OK) };
             let why = match result {
                 DONE if o.trouble.is_doubtful.load(Ordering::Relaxed) => Some(Errc::Corrupt.into()),
                 DONE => None,
                 UNSUPPORTED | UNAVAILABLE => {
-                    let mut method = Value::new();
-                    let archive = &**o.archive.cast::<*const ArchiveTable>();
-                    let _ = (archive.property)(o.archive, item, METHOD, &mut method);
-                    Some(Error::unknown_method(name_of_unknown(&method.text()), ""))
+                    let method = (*o.part).layers.last().map(|layer| layer.text(index, METHOD)).unwrap_or_default();
+                    Some(Error::unknown_method(name_of_unknown(&method), ""))
                 }
                 WRONG_PASSWORD => Some(Errc::WrongPassword.into()),
                 _ => Some(Errc::Corrupt.into()),
             };
-            (*o.receiver).end(item, why.as_ref())?;
+            (*o.receiver).end((*o.part).item(index), why.as_ref())?;
             Ok(S_OK)
         })
     }
@@ -869,16 +886,56 @@ struct Kind {
     begin: &'static [u8],
     /// Where that stands.
     at: usize,
+    /// It does not stand there, but at the beginning of the last `TAIL` bytes.
+    at_end: bool,
+    /// If that alone could be chance.
+    sure: Option<fn(&[u8]) -> bool>,
+    holds: Holds,
+}
+/// What such a file has in it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Holds {
+    Files,
+    /// The same, on a drive, and things of its own beside them.
+    Volume,
+    Partitions,
+    /// A whole disk, as a single item.
+    Disk,
 }
 const fn kind(number: u8, name: &'static str, checksums: bool, begin: &'static [u8]) -> Kind {
-    Kind { number, name, checksums, begin, at: 0 }
+    kind_at(number, name, checksums, begin, 0)
 }
 const fn kind_at(number: u8, name: &'static str, checksums: bool, begin: &'static [u8], at: usize) -> Kind {
-    Kind { number, name, checksums, begin, at }
+    Kind { number, name, checksums, begin, at, at_end: false, sure: None, holds: Holds::Files }
+}
+/// Of a drive or a disk, or of a file with one of these.
+const fn on_disk(holds: Holds, number: u8, name: &'static str, begin: &'static [u8], at: usize) -> Kind {
+    Kind { holds, ..kind_at(number, name, false, begin, at) }
+}
+/// The same if it says so at its end.
+const fn on_disk_at_end(holds: Holds, number: u8, name: &'static str, end: &'static [u8]) -> Kind {
+    Kind { at_end: true, ..on_disk(holds, number, name, end, 0) }
+}
+impl Kind {
+    const fn if_sure(self, sure: fn(&[u8]) -> bool) -> Self {
+        Self { sure: Some(sure), ..self }
+    }
+    /// `head`: how the file begins, `HEAD` bytes unless it is only about some of them. `tail`: its last `TAIL` bytes, or nothing if they are of no interest.
+    fn is(&self, head: &[u8], tail: &[u8]) -> bool {
+        let there = if self.at_end { tail } else { head.get(self.at..).unwrap_or_default() };
+        !self.begin.is_empty() && there.starts_with(self.begin) && self.sure.is_none_or(|sure| sure(head))
+    }
+    /// Whether a partition can be one.
+    fn is_volume(&self) -> bool {
+        self.holds == Holds::Volume || matches!(self.name, "SQUASHFS" | "ISO" | "UDF")
+    }
 }
 /// In the order in which they are tried. What Windows can read as well comes here only when that has failed.
 const ZST: u8 = 0x0e;
-static KINDS: [Kind; 22] = [
+static KINDS: [Kind; 42] = [
+    // these can begin with anything: a disk, or what is packed in one way or another
+    on_disk_at_end(Holds::Disk, 0xdc, "VHD", b"conectix"),
+    on_disk_at_end(Holds::Partitions, 0xe4, "DMG", b"koly\0\0\0\x04\0\0\x02\0"),
     kind(0x07, "7z", true, b"7z\xbc\xaf\x27\x1c"),
     kind(0xcc, "RAR 5", true, b"Rar!\x1a\x07\x01\0"),
     kind(0x03, "RAR", true, b"Rar!\x1a\x07\0"),
@@ -899,15 +956,49 @@ static KINDS: [Kind; 22] = [
     kind_at(0xe0, "UDF", false, b"BEA01", 32769),
     kind(0xe5, "MSI", false, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
     kind(0xe9, "CHM", false, b"ITSF"),
-    kind(0xdc, "VHD", false, b""), // these two say what they are at their end
-    kind(0xe4, "DMG", true, b""),
+    on_disk(Holds::Disk, 0xc4, "VHDX", b"vhdxfile", 0),
+    on_disk(Holds::Disk, 0xc8, "VMDK", b"KDMV", 0),
+    on_disk(Holds::Disk, 0xc8, "VMDK", b"# Disk DescriptorFile", 0),
+    on_disk(Holds::Disk, 0xc9, "VDI", b"\x7f\x10\xda\xbe", 64),
+    on_disk(Holds::Disk, 0xca, "QCOW", b"QFI\xfb", 0),
+    on_disk(Holds::Disk, 0xdc, "VHD", b"conectix", 0),
+    on_disk(Holds::Disk, 0xe4, "DMG", b"encrcdsa", 0),
+    on_disk(Holds::Partitions, 0xcb, "GPT", b"EFI PART\0\0\x01\0", 512),
+    on_disk(Holds::Partitions, 0xcb, "GPT", b"EFI PART\0\0\x01\0", 4096),
+    on_disk(Holds::Volume, 0xd9, "NTFS", b"NTFS    ", 3),
+    on_disk(Holds::Volume, 0xda, "FAT", b"FAT1", 54).if_sure(disks::is_fat),
+    on_disk(Holds::Volume, 0xda, "FAT", b"FAT32   ", 82).if_sure(disks::is_fat),
+    on_disk(Holds::Volume, 0xc7, "EXT", b"\x53\xef", 1080).if_sure(disks::is_ext),
+    on_disk(Holds::Volume, 0xc3, "APFS", b"NXSB", 32),
+    on_disk(Holds::Volume, 0xe3, "HFS", b"H+\0\x04", 1024),
+    on_disk(Holds::Volume, 0xe3, "HFS", b"HX\0\x05", 1024),
+    // the others have this mark as well
+    on_disk(Holds::Partitions, 0xdb, "MBR", b"\x55\xaa", 510).if_sure(disks::is_partition_table),
+    on_disk(Holds::Partitions, 0xd4, "APM", b"ER", 0).if_sure(disks::is_apple_table),
+    // in case that something else comes behind their end
+    on_disk(Holds::Disk, 0xdc, "VHD", b"", 0),
+    on_disk(Holds::Partitions, 0xe4, "DMG", b"", 0),
 ];
+/// For those kinds that say at their end what they are.
+pub const TAIL: usize = 512;
 
 /// What a file is, judging by how it begins, or by what is there `from` some place on.
 pub fn kind_of(file: &impl Readable, from: u64) -> Option<&'static str> {
     let mut head = heap::filled(0, HEAD);
     file.read_at(from, &mut head).ok()?;
-    KINDS.iter().find(|k| !k.begin.is_empty() && head[k.at..].starts_with(k.begin)).map(|k| k.name)
+    KINDS.iter().find(|k| k.is(&head, &[])).map(|k| k.name)
+}
+/// Whether a file that begins and ends like this has a disk in it.
+pub fn is_virtual_disk(head: &[u8], tail: &[u8]) -> bool {
+    KINDS.iter().any(|k| (k.holds == Holds::Disk || k.at_end) && k.is(head, tail))
+}
+/// The last bytes of a file, for that. None if it does not have so many.
+pub fn tail_of(file: &Volumes, stop: &StopToken) -> Res<Vec<u8>> {
+    let Some(at) = file.size().checked_sub(TAIL as u64) else { return Ok(Vec::new()) };
+    let mut tail = vec![0; TAIL];
+    let there = file.read(at, &mut tail, stop)?;
+    tail.truncate(there);
+    Ok(tail)
 }
 /// All kinds that say what they are at their beginning do so within that.
 const HEAD: usize = 32776;
@@ -930,6 +1021,170 @@ pub struct Item {
     pub modified: u64,
     /// See `Originals`.
     pub attributes: u32,
+    /// Why nobody can have its content, if that is so.
+    pub why_not: Option<&'static str>,
+}
+
+/// An archive in a stream. The stream may be what lies in another one.
+struct Layer {
+    // in this order
+    archive: Ref,
+    _stream: Ref,
+}
+impl Drop for Layer {
+    fn drop(&mut self) {
+        unsafe { (self.archive.table::<ArchiveTable>().close)(self.archive.0) };
+    }
+}
+impl Layer {
+    fn count(&self) -> Res<u32> {
+        let mut count = 0;
+        let r = unsafe { (self.archive.table::<ArchiveTable>().count)(self.archive.0, &mut count) };
+        if r == S_OK { Ok(count) } else { Err(Fault::Damaged) }
+    }
+    /// Of an item.
+    fn property(&self, i: u32, id: u32) -> Value {
+        let mut v = Value::new();
+        let r = unsafe { (self.archive.table::<ArchiveTable>().property)(self.archive.0, i, id, &mut v) };
+        if r == S_OK { v } else { Value::new() }
+    }
+    fn text(&self, i: u32, id: u32) -> String {
+        self.property(i, id).text()
+    }
+    /// Of the archive itself.
+    fn property_of_all(&self, id: u32) -> Value {
+        let mut v = Value::new();
+        let r = unsafe { (self.archive.table::<ArchiveTable>().archive_property)(self.archive.0, id, &mut v) };
+        if r == S_OK { v } else { Value::new() }
+    }
+    fn text_of_all(&self, id: u32) -> String {
+        self.property_of_all(id).text()
+    }
+    /// Whether something is missing or makes no sense, apart from the contents of single items.
+    fn is_damaged(&self) -> bool {
+        // headers, encrypted ones, no beginning, no end, data, checksum
+        const DAMAGE: u64 = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 5 | 1 << 9 | 1 << 10;
+        self.property_of_all(FLAWS).number().unwrap_or(0) & DAMAGE != 0
+    }
+    fn item(&self, i: u32) -> Item {
+        let property = |id: u32| self.property(i, id);
+        let attributes = property(ATTRIBUTES).number().unwrap_or(0) as u32;
+        // Without a mark the upper half may be more attributes of Windows, and some of these look like a device. They never look like the other kinds.
+        let above = attributes >> 16;
+        let is_mode = attributes & HAS_MODE != 0 || matches!(above & KIND_MASK, A_FILE | A_FOLDER | A_LINK);
+        let unix_mode = property(UNIX_MODE).number().map(|mode| mode as u32);
+        let mode = unix_mode.unwrap_or(if is_mode { above } else { 0 });
+        let (leads_to, size) = (property(LINK_TO).text(), property(SIZE).number());
+        // these are extracted like files
+        let has_target = HAS_LINKS && mode & KIND_MASK == LINK && leads_to.is_empty() && size.unwrap_or(0) != 0;
+        Item {
+            name: property(PATH).text(),
+            folder: property(IS_FOLDER).yes(),
+            // some entries only say that a file has to go
+            link: !leads_to.is_empty()
+                || (mode & KIND_MASK == LINK && !has_target)
+                || attributes & REPARSE_POINT != 0
+                || property(REMOVES).yes(),
+            device: size.unwrap_or(0) == 0 && is_device(mode),
+            encrypted: property(ENCRYPTED).yes(),
+            size,
+            packed: property(PACKED).number().unwrap_or(0),
+            checksum: property(CHECKSUM).number().unwrap_or(0) as u32,
+            block: property(BLOCK).number(),
+            modified: property(MODIFIED).number().unwrap_or(0),
+            // some only tell the mode
+            attributes: if HAS_MODES && mode != 0 { attributes & 0x7fff | HAS_MODE | mode << 16 } else { attributes },
+            why_not: None,
+        }
+    }
+}
+
+/// Some of the items: those that come out of the same archive.
+struct Part {
+    /// The first one of them in `Opened::items`.
+    first: u32,
+    /// What they are called there, in their order. Empty: these are all it has.
+    numbers: Vec<u32>,
+    /// Each lies in the one before it, and the last one has the items. None: it is a folder that is nowhere else.
+    layers: Vec<Layer>,
+}
+impl Drop for Part {
+    fn drop(&mut self) {
+        while self.layers.pop().is_some() {}
+    }
+}
+impl Part {
+    /// Which one of ours that is.
+    fn item(&self, number: u32) -> u32 {
+        let place = if self.numbers.is_empty() { number } else { self.numbers.partition_point(|&n| n < number) as u32 };
+        self.first + place
+    }
+    /// The one that is called so there.
+    fn number(&self, item: u32) -> u32 {
+        let place = item - self.first;
+        if self.numbers.is_empty() { place } else { self.numbers[place as usize] }
+    }
+    /// All of an archive.
+    fn whole(layer: Layer, stop: &StopToken) -> Res<(Vec<Item>, Vec<Self>)> {
+        let count = layer.count()?;
+        let mut items = heap::list(count as usize);
+        for i in 0..count {
+            stop_now_and_then(i, stop)?;
+            items.push(layer.item(i));
+        }
+        Ok((items, vec![Self { first: 0, numbers: Vec::new(), layers: vec![layer] }]))
+    }
+    /// The files of a drive, all of them below `folder`. None if there are none.
+    fn of_volume(
+        layers: Vec<Layer>, kind: &Kind, folder: &str, items: &mut Vec<Item>, stop: &StopToken,
+    ) -> Res<Option<Self>> {
+        let layer = layers.last().unwrap();
+        let (first, count) = (items.len() as u32, layer.count()?);
+        let mut numbers = heap::list(count as usize);
+        let has_root = kind.name == "HFS";
+        for i in 0..count {
+            stop_now_and_then(i, stop)?;
+            // the second contents of a file
+            if layer.property(i, IS_STREAM).yes() {
+                continue;
+            }
+            let mut item = layer.item(i);
+            if disks::is_for_the_system(&item) {
+                continue;
+            }
+            // drives of Apple begin with a folder that is called like themselves, which is no use below one of that name
+            if !folder.is_empty() && has_root {
+                match item.name.split_once(['/', '\\']) {
+                    Some((_, rest)) => item.name = rest.into(),
+                    None => continue,
+                }
+            }
+            item.name.insert_str(0, folder);
+            if !item.folder && item.size.unwrap_or(0) != 0 {
+                item.why_not = why_not(item.attributes);
+                item.link &= item.why_not.is_none();
+            }
+            // there is no password for that
+            item.encrypted = false;
+            items.add(item);
+            numbers.push(i);
+        }
+        Ok((!numbers.is_empty()).then_some(Self { first, numbers, layers }))
+    }
+}
+/// Why the content of a file of Windows is not what would come out.
+const fn why_not(attributes: u32) -> Option<&'static str> {
+    const LOCKED: u32 = 0x4000;
+    // a link has no size
+    match attributes {
+        x if x & LOCKED != 0 => Some(LOCKED_BY_WINDOWS),
+        x if x & REPARSE_POINT != 0 => Some(PACKED_BY_WINDOWS),
+        _ => None,
+    }
+}
+/// There can be millions of items.
+fn stop_now_and_then(i: u32, stop: &StopToken) -> Res {
+    if i % 1024 == 0 && stop.stopped() { Err(Fault::Cancelled) } else { Ok(()) }
 }
 
 /// An archive that the library has opened.
@@ -938,6 +1193,8 @@ pub struct Opened {
     /// The names are encrypted as well, so nobody could have opened it with a wrong password.
     pub proves_password: bool,
     pub format_name: &'static str,
+    /// Of a disk or a drive, where most of the space may be free.
+    pub is_disk: bool,
     pub comment: String,
     /// For the contents of items.
     pub has_checksums: bool,
@@ -950,17 +1207,11 @@ pub struct Opened {
     password: String,
     trouble: Arc<Trouble>,
     // In this order.
-    archive: Ref,
+    parts: Vec<Part>,
     _opening: Ref,
-    _stream: Ref,
 }
 // The library does not care which thread it is used by, only that it is one at a time.
 unsafe impl Send for Opened {}
-impl Drop for Opened {
-    fn drop(&mut self) {
-        unsafe { (self.archive.table::<ArchiveTable>().close)(self.archive.0) };
-    }
-}
 impl Opened {
     /// The files that it lies in, but for the first one.
     pub fn volumes(&self) -> Vec<PathBuf> {
@@ -968,6 +1219,27 @@ impl Opened {
     }
     /// Unpacks some items; their numbers must be in order.
     pub fn extract(&mut self, items: &[u32], receiver: &mut dyn Receiver, stop: &StopToken) -> Res {
+        let (mut left, mut result) = (items, Ok(()));
+        for k in 0..self.parts.len() {
+            let end = self.parts.get(k + 1).map_or(u32::MAX, |next| next.first);
+            let (its, others) = left.split_at(left.partition_point(|&i| i < end));
+            left = others;
+            match self.extract_from(&self.parts[k], its, receiver, stop) {
+                // the other ones are none the worse for it
+                Err(Fault::Damaged) => result = Err(Fault::Damaged),
+                done => done?,
+            }
+        }
+        result
+    }
+    fn extract_from(&self, part: &Part, items: &[u32], receiver: &mut dyn Receiver, stop: &StopToken) -> Res {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let Some(layer) = part.layers.last() else {
+            return items.iter().try_for_each(|&i| receiver.begin(i).and_then(|()| receiver.end(i, None)));
+        };
+        let numbers: Vec<u32> = heap::gather(items.iter().map(|&i| part.number(i)));
         *lock(&self.trouble.stop) = stop.clone();
         // the lifetime goes; nobody has the object when this returns
         let receiver: *mut dyn Receiver = unsafe { core::mem::transmute(core::ptr::from_mut(receiver)) };
@@ -979,10 +1251,10 @@ impl Opened {
             receiver,
             trouble: self.trouble.clone(),
             current: None,
-            archive: self.archive.0,
+            part,
         });
-        let (a, n) = (&self.archive, items.len() as u32);
-        let r = unsafe { (a.table::<ArchiveTable>().extract)(a.0, items.as_ptr(), n, 0, callback.0) };
+        let (a, n) = (&layer.archive, numbers.len() as u32);
+        let r = unsafe { (a.table::<ArchiveTable>().extract)(a.0, numbers.as_ptr(), n, 0, callback.0) };
         *lock(&self.trouble.stop) = StopToken::new();
         self.trouble.check()?;
         match r {
@@ -1012,6 +1284,8 @@ pub enum Coder {
 
 pub struct SevenZip {
     create: CreateObject,
+    /// Its version is at least this one: 26.01.
+    reads_disks: bool,
 }
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 impl SevenZip {
@@ -1031,7 +1305,19 @@ impl SevenZip {
         let library = system::library_of_7zip()?;
         let texts = OwnedTexts::get()?;
         TEXTS.get_or_init(|| texts);
-        Some(Self { create: unsafe { library.find(c"CreateObject") }? })
+        Some(Self {
+            create: unsafe { library.find(c"CreateObject") }?,
+            reads_disks: Self::is_safe_with_disks(&library),
+        })
+    }
+    /// What an NTFS drive says of itself could make versions before 26.01 write where they should not (CVE-2026-48095). An old one may be installed on this PC, and `furl.exe` alone takes that. Linux distributions
+    /// correct such things without a new number.
+    fn is_safe_with_disks(library: &system::Library) -> bool {
+        type GetProperty = unsafe extern "system" fn(u32, *mut Value) -> Status;
+        const VERSION: u32 = 1;
+        let mut v = Value::new();
+        let asked = unsafe { library.find::<GetProperty>(c"GetModuleProp") }.map(|get| unsafe { get(VERSION, &mut v) });
+        !cfg!(windows) || (asked == Some(S_OK) && v.number().is_some_and(|version| version >= 26 << 16 | 1))
     }
 
     /// Packs all of it, with the calling thread alone.
@@ -1113,51 +1399,74 @@ impl SevenZip {
         }
     }
 
+    /// Opens what a stream has in it as an archive of this kind. None if it is none.
+    fn layer(&self, kind: &Kind, stream: Ref, opening: &Ref, trouble: &Trouble) -> Res<Option<Layer>> {
+        let mut made = null_mut();
+        if unsafe { (self.create)(&format_id(kind.number), &IN_ARCHIVE, &mut made) } < 0 || made.is_null() {
+            return Ok(None);
+        }
+        let layer = Layer { archive: Ref(made), _stream: stream };
+        if kind.name == "7z" {
+            self.offer_codecs(&layer.archive);
+        }
+        let before = 0;
+        let open = unsafe { layer.archive.table::<ArchiveTable>() }.open;
+        let r = unsafe { open(layer.archive.0, layer._stream.0, &before, opening.0) };
+        trouble.check()?;
+        match r {
+            S_OK => Ok(Some(layer)),
+            // the list of a drive with millions of files
+            E_OUTOFMEMORY if kind.holds != Holds::Files => Err(Fault::NoMemory),
+            _ => Ok(None),
+        }
+    }
+
     pub fn open(&self, path: &Path, password: &str, known: &Arc<Known>, stop: &StopToken) -> Res<Opened> {
         let error = |code| Error::new(code, "", path);
         let trouble = Trouble::about(known, stop);
         let mut head = vec![0; HEAD];
         let file = Volumes::open(path, known)?.without_program()?;
         file.read(0, &mut head, stop)?;
+        let tail = tail_of(&file, stop)?;
         let in_program = file.has_program();
         drop(file);
+        let file = || Ok(FileStream::make(Volumes::open(path, known)?.without_program()?, &trouble));
         let extension = Volumes::name(path).extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
         let asked = Arc::new(AtomicBool::new(false));
         let mut found = None;
         for kind in &KINDS {
-            let fits = match kind.begin {
-                [] => extension == kind.name.to_ascii_lowercase(),
-                begin => head[kind.at..].starts_with(begin),
-            };
-            if !fits {
+            if !(kind.is(&head, &tail) || (kind.begin.is_empty() && extension == kind.name.to_ascii_lowercase())) {
                 continue;
             }
-            let mut a = null_mut();
-            if unsafe { (self.create)(&format_id(kind.number), &IN_ARCHIVE, &mut a) } < 0 || a.is_null() {
-                continue;
-            }
-            let archive = Ref(a);
-            let stream = FileStream::make(Volumes::open(path, known)?.without_program()?, &trouble);
             *lock(&trouble.refused_is) = match kind.name {
                 "XZ" | "ZSTD" | "GZIP" | "BZIP2" => Meaning::End,
-                "SQUASHFS" | "CHM" => Meaning::LossOfTheRest,
+                "SQUASHFS" | "CHM" | "DMG" | "QCOW" => Meaning::LossOfTheRest,
+                // if its pieces are packed
+                "VMDK" if head[10] & 1 != 0 => Meaning::LossOfTheRest,
                 _ if kind.checksums => Meaning::Damage,
                 _ => Meaning::Loss,
             };
             let password = Password { text: password.into(), asked: asked.clone() };
             let opening = Opening::make(path, password, &trouble);
-            if kind.name == "7z" {
-                self.offer_codecs(&archive);
+            if kind.holds != Holds::Files && !self.reads_disks {
+                let detail =
+                    "To open disk images, Furl needs the 7z.dll that comes with it. The one it found is too old.";
+                return Err(Error::new(Errc::Unsupported, detail, path).into());
             }
-            let before = 0;
-            let r = unsafe { (archive.table::<ArchiveTable>().open)(archive.0, stream.0, &before, opening.0) };
-            trouble.check()?;
-            if r == S_OK {
-                found = Some((kind, archive, opening, stream));
+            let all = if kind.holds == Holds::Files {
+                self.layer(kind, file()?, &opening, &trouble)?.map(|layer| Part::whole(layer, stop)).transpose()
+            } else {
+                disks::Disk { library: self, path, kind, file: &file, opening: &opening, trouble: &trouble }.open(stop)
+            };
+            // it is one, and cannot be listed
+            let all =
+                all.map_err(|fault| if matches!(fault, Fault::Damaged) { error(Errc::Corrupt).into() } else { fault })?;
+            if let Some((items, parts)) = all {
+                found = Some((kind, items, parts, opening));
                 break;
             }
         }
-        let Some((kind, archive, opening, stream)) = found else {
+        let Some((kind, items, parts, opening)) = found else {
             // names can be encrypted as well: then it is the password that decides whether it is an archive
             return Err(error(match (asked.load(Ordering::Relaxed), password.is_empty()) {
                 (true, true) => Errc::PasswordRequired,
@@ -1166,76 +1475,29 @@ impl SevenZip {
             })
             .into());
         };
-        let mut opened = Opened {
-            items: Vec::new(),
+        // In what the disk has refused could have been more items. Of a disk the others are none the worse for it.
+        let is_doubtful = trouble.is_doubtful.load(Ordering::Relaxed);
+        if kind.holds != Holds::Files {
+            trouble.is_doubtful.store(false, Ordering::Relaxed);
+        }
+        let itself = parts.first().filter(|_| kind.holds == Holds::Files).and_then(|part| part.layers.first());
+        Ok(Opened {
+            items,
             proves_password: asked.load(Ordering::Relaxed),
-            format_name: kind.name,
-            comment: String::new(),
-            has_checksums: kind.checksums,
-            is_damaged: false,
+            // nobody knows the tables by their names
+            format_name: if matches!(kind.name, "GPT" | "MBR" | "APM") { "Disk image" } else { kind.name },
+            is_disk: kind.holds != Holds::Files,
+            comment: itself.map(|layer| layer.text_of_all(COMMENT)).unwrap_or_default(),
+            // the library looks at them when it extracts an item as a whole, but not for whoever reads in it
+            has_checksums: kind.checksums && parts.iter().all(|part| part.layers.len() == 1),
+            is_damaged: is_doubtful || parts.iter().flat_map(|part| &part.layers).any(Layer::is_damaged),
             in_program,
             position: trouble.position.clone(),
             password: password.into(),
             trouble,
-            archive,
+            parts,
             _opening: opening,
-            _stream: stream,
-        };
-        let (a, table) = (opened.archive.0, unsafe { opened.archive.table::<ArchiveTable>() });
-        let mut count = 0;
-        if unsafe { (table.count)(a, &mut count) } != S_OK {
-            return Err(error(Errc::Corrupt).into());
-        }
-        let property = |i: u32, id: u32| {
-            let mut v = Value::new();
-            if unsafe { (table.property)(a, i, id, &mut v) } == S_OK { v } else { Value::new() }
-        };
-        let mut items = heap::list(count as usize);
-        for i in 0..count {
-            let attributes = property(i, ATTRIBUTES).number().unwrap_or(0) as u32;
-            // Without a mark the upper half may be more attributes of Windows, and some of these look like a device. They never look like the other kinds.
-            let above = attributes >> 16;
-            let is_mode = attributes & HAS_MODE != 0 || matches!(above & KIND_MASK, A_FILE | A_FOLDER | A_LINK);
-            let unix_mode = property(i, UNIX_MODE).number().map(|mode| mode as u32);
-            let mode = unix_mode.unwrap_or(if is_mode { above } else { 0 });
-            let (leads_to, size) = (property(i, LINK_TO).text(), property(i, SIZE).number());
-            // these are extracted like files
-            let has_target = HAS_LINKS && mode & KIND_MASK == LINK && leads_to.is_empty() && size.unwrap_or(0) != 0;
-            items.push(Item {
-                name: property(i, PATH).text(),
-                folder: property(i, IS_FOLDER).yes(),
-                // some entries only say that a file has to go
-                link: !leads_to.is_empty()
-                    || (mode & KIND_MASK == LINK && !has_target)
-                    || attributes & REPARSE_POINT != 0
-                    || property(i, REMOVES).yes(),
-                device: size.unwrap_or(0) == 0 && is_device(mode),
-                encrypted: property(i, ENCRYPTED).yes(),
-                size,
-                packed: property(i, PACKED).number().unwrap_or(0),
-                checksum: property(i, CHECKSUM).number().unwrap_or(0) as u32,
-                block: property(i, BLOCK).number(),
-                modified: property(i, MODIFIED).number().unwrap_or(0),
-                // some only tell the mode
-                attributes: if HAS_MODES && mode != 0 {
-                    attributes & 0x7fff | HAS_MODE | mode << 16
-                } else {
-                    attributes
-                },
-            });
-        }
-        let of_archive = |id: u32| {
-            let mut v = Value::new();
-            if unsafe { (table.archive_property)(a, id, &mut v) } == S_OK { v } else { Value::new() }
-        };
-        let comment = of_archive(COMMENT).text();
-        // headers, encrypted ones, no beginning, no end, data, checksum
-        const DAMAGE: u64 = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 5 | 1 << 9 | 1 << 10;
-        let is_damaged = of_archive(FLAWS).number().unwrap_or(0) & DAMAGE != 0;
-        opened.items = items;
-        opened.comment = comment;
-        opened.is_damaged = is_damaged;
-        Ok(opened)
+        })
     }
 }
 

@@ -1,5 +1,6 @@
 //! What 7-Zip's library can read.
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, TryLockError};
 
@@ -9,7 +10,7 @@ use super::seven_zip::{Opened, SevenZip};
 use super::volumes::{Known, Volumes};
 use crate::archive::contents::{Contents, Kind, Listing, Request};
 use crate::archive::index::Item;
-use crate::base::heap::{self, Roomy};
+use crate::base::heap::{self, Roomy, RoomyTable};
 use crate::base::pool::lock;
 use crate::base::{Fault, Res};
 use crate::{ArchiveInfo, DAMAGED_OR_LOCKED, Errc, Error, Format, StopToken};
@@ -29,6 +30,8 @@ pub struct BorrowedArchive {
     entry_of: Vec<u32>,
     /// Links and devices.
     links: Vec<bool>,
+    /// Others whose contents nobody can have, by item.
+    why_not: HashMap<u32, &'static str>,
     /// Files that can have a password of their own.
     may_have_another: Vec<bool>,
     /// They are said to be empty but have the checksum of something, in ZIP files. The library passes over them without a word.
@@ -66,6 +69,7 @@ pub fn open(
     info.format = if opened.format_name == "7z" { Format::SevenZip } else { Format::Other };
     info.format_name = opened.format_name.into();
     info.has_checksums = opened.has_checksums;
+    info.is_disk = opened.is_disk;
     info.comment = core::mem::take(&mut opened.comment);
     let alone = !opened.in_program && !Volumes::is_in_parts(path); // or the rest would get lost
     info.can_change = info.format == Format::SevenZip && !links && alone;
@@ -79,8 +83,15 @@ pub fn open(
         }
     }
     let (is_zip, has_one_password) = (opened.format_name == "ZIP", opened.proves_password);
+    let mut why_not = HashMap::new();
+    for (i, &k) in entry_of.iter().enumerate() {
+        if let Some(why) = all[k as usize].why_not {
+            why_not.make_room();
+            why_not.insert(i as u32, why);
+        }
+    }
     let mut list = Listing::new(path.to_path_buf(), core::mem::take(&mut catalog.items), info)?;
-    share_out(&mut list)?;
+    share_out(&mut list, opened.is_disk)?;
     let kind = BorrowedArchive {
         catalog,
         damage,
@@ -95,6 +106,7 @@ pub fn open(
             is_zip && !x.folder && !x.link && x.size == Some(0) && x.checksum != 0
         })),
         links: heap::gather(entry_of.iter().map(|&k| all[k as usize].link || all[k as usize].device)),
+        why_not,
         may_have_another: heap::gather(entry_of.iter().map(|&k| !has_one_password && all[k as usize].encrypted)),
         entry_of,
     };
@@ -328,6 +340,8 @@ impl Kind for BorrowedArchive {
             }
             if self.links[i as usize] {
                 outcome.link(i, Error::new(Errc::Unsupported, "Links and devices are not extracted.", ""))?;
+            } else if let Some(&why) = self.why_not.get(&i) {
+                outcome.refuse(i, Error::new(Errc::Unsupported, why, ""))?;
             } else if self.not_empty[i as usize] {
                 outcome.close(i, false)?;
             } else {

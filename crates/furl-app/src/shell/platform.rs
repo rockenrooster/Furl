@@ -2,7 +2,7 @@
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-use furl_engine::ARCHIVE_EXTENSIONS;
+use furl_engine::{ARCHIVE_EXTENSIONS, DISK_EXTENSIONS};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
 use windows::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
@@ -94,12 +94,15 @@ pub fn archive_patterns() -> String {
 pub fn pick_archive(owner: HWND) -> Option<PathBuf> {
     let picker = Picker::new(t!("Open archive"), None, FOS_FILEMUSTEXIST).ok()?;
     let patterns = HSTRING::from(archive_patterns());
-    let names = [t!("Archives"), t!("Self-extracting archives"), t!("All files")].map(HSTRING::from);
+    let disks = HSTRING::from(DISK_EXTENSIONS.map(|e| format!("*{e}")).join(";"));
+    let names = [t!("Archives"), t!("Self-extracting archives"), t!("Disk images"), t!("All files")];
+    let names = names.map(HSTRING::from);
     let name = |i: usize| PCWSTR(names[i].as_ptr());
     let kinds = [
         COMDLG_FILTERSPEC { pszName: name(0), pszSpec: PCWSTR(patterns.as_ptr()) },
         COMDLG_FILTERSPEC { pszName: name(1), pszSpec: w!("*.exe") },
-        COMDLG_FILTERSPEC { pszName: name(2), pszSpec: w!("*.*") },
+        COMDLG_FILTERSPEC { pszName: name(2), pszSpec: PCWSTR(disks.as_ptr()) },
+        COMDLG_FILTERSPEC { pszName: name(3), pszSpec: w!("*.*") },
     ];
     _ = unsafe { picker.0.SetFileTypes(&kinds) };
     picker.run(owner).ok()?.pop()

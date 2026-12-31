@@ -63,7 +63,7 @@ pub fn open(
     loop {
         match read_list(path, password, known, stop, no_directory, manner)? {
             Ok((mut list, mut kind)) => {
-                share_out(&mut list)?;
+                share_out(&mut list, false)?;
                 kind._held = held;
                 return Ok(Contents { list, kind });
             }

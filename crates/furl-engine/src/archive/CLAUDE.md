@@ -154,6 +154,10 @@ its version and that of the format (`program::MARK`), because no other one is ce
   - More members behind the end of a TAR archive are only told (`more_behind`): they can be left from an older archive that lay there before.
 - `borrowed.rs` goes through 7z.dll (`seven_zip.rs`), which comes first for 7z, RAR and CAB: the one beside the program, as that is the one it was tested with, or else that
   of an installed 7-Zip;
+  - For virtual disks and images of drives it opens one layer at a time: the file with the disk, the table of partitions, the files (`seven_zip/disks.rs`). **Every partition gets layers of its own, down to the file:** the streams of one layer share the place where the one below
+    reads, and each believes that nobody else moves it. Two partitions on the same ones would read each other's data without a word.
+  - The library gives zeros for files that Windows has packed (`WofCompressedData`), and the encrypted bytes for those of EFS. So their attributes decide (`why_not`), and people hear why such a file stays behind.
+  - Images stay closed if the library is older than 26.01, on Windows: it could write where it should not (CVE-2026-48095).
 - `zpaq/` reads ZPAQ archives all by itself, see below.
 
 libarchive has functions for filters that it was built without. These start a program of that name, from the current folder as well, and Furl up to 1.5.6 let that happen. `Library` tries each filter once and leaves out all that do not work by themselves

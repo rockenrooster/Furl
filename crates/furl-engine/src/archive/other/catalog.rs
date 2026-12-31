@@ -199,12 +199,16 @@ impl Catalog {
     }
 }
 
-/// What nobody can know: shares in the size of the archive, as if everything was packed equally well.
-pub fn share_out(list: &mut Listing) -> Res {
+/// What nobody can know: shares in the size of the archive, as if everything was packed equally well. `is_disk`: nothing in there is packed, and most of it may be free space.
+pub fn share_out(list: &mut Listing, is_disk: bool) -> Res {
     let packed = Volumes::open(&list.path, &Known::default())?.size();
     let info = &mut list.info;
     info.bytes_packed = packed;
-    let share = if info.bytes_unpacked != 0 { packed as f64 / info.bytes_unpacked as f64 } else { 0.0 };
+    let share = match info.bytes_unpacked {
+        _ if is_disk => 1.0,
+        0 => 0.0,
+        all => packed as f64 / all as f64,
+    };
     for e in &mut list.entries {
         e.packed = (e.size as f64 * share + 0.5) as u64;
     }

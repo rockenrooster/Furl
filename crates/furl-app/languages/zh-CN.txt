@@ -270,6 +270,9 @@ Only the latest version can be changed
 {} archives are read-only
 {} 压缩包只能读取
 
+Disk images are read-only
+磁盘映像只能读取
+
 This {} archive is read-only
 此 {} 压缩包只能读取
 
@@ -604,6 +607,9 @@ all versions
 
 {}, {}packed to {}
 {}，{}压缩为 {}
+
+{} in a disk image of {}
+{}，磁盘映像大小 {}
 
 {} since {}. Viewing version {}
 {}，始于 {}。当前为第 {} 个版本
@@ -1418,6 +1424,9 @@ Archives
 Self-extracting archives
 自解压压缩包
 
+Disk images
+磁盘映像
+
 All files
 所有文件
 
@@ -1521,6 +1530,18 @@ Links are not extracted.
 
 Links and devices are not extracted.
 不解压链接和设备。
+
+Windows has compressed or deduplicated this file, or keeps it in the cloud. Furl can't extract such files from a disk image.
+此文件由 Windows 压缩、去重或存放在云端，Furl 无法从磁盘映像中解压此类文件。
+
+Windows encrypted this file (EFS). Furl can't decrypt it.
+此文件由 Windows 加密 (EFS)，Furl 无法解密。
+
+Furl can't read this disk image. It may be incomplete, damaged or encrypted, or it only has the changes since another one, like a snapshot.
+Furl 无法读取此磁盘映像。它可能不完整、已损坏或已加密，或只包含相对于另一个磁盘的更改（例如快照）。
+
+To open disk images, Furl needs the 7z.dll that comes with it. The one it found is too old.
+要打开磁盘映像，Furl 需要随附的 7z.dll，找到的版本过旧。
 
 An existing link points to a different location.
 已有的链接指向其他位置。

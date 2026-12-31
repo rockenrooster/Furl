@@ -127,7 +127,7 @@ fn open_what_is_there(path: &Path, password: &str, version: Option<u32>, stop: &
     let known = &Arc::<Known>::default();
     // All its parts, before anybody looks at how it ends: the first one can end with an archive that lies in this one.
     let file = Volumes::open(path, known)?;
-    let mut head = [0; 18];
+    let mut head = [0; 72];
     // programs that unpack themselves are what lies in them
     file.read(archive_behind(&file)?.map_or(0, |b| b.start), &mut head, stop)?;
     // before anybody looks at how it ends, as it can end with a file that is a ZIP archive
@@ -154,10 +154,17 @@ fn open_what_is_there(path: &Path, password: &str, version: Option<u32>, stop: &
     }
 }
 fn open_others(
-    path: &Path, file: Volumes, head: &[u8; 18], password: &str, known: &Arc<Known>, stop: &StopToken,
+    path: &Path, file: Volumes, head: &[u8], password: &str, known: &Arc<Known>, stop: &StopToken,
 ) -> Res<Contents<Other>> {
     // takes a few milliseconds to load, which ZIP files hardly ever need
     let seven = SevenZip::get;
+    let borrow = |library| Ok(other(borrowed::open(library, path, password, known, stop)?, Other::Borrowed));
+    // Nobody else knows these. What is on the disk may look like the end of a ZIP file, or be packed like a .bz2 file.
+    if seven_zip::is_virtual_disk(head, &seven_zip::tail_of(&file, stop)?)
+        && let Some(library) = seven()
+    {
+        return borrow(library);
+    }
     let mut rare = false;
     let directory = ZipDirectory::look_for(&file);
     let another = matches!(directory, Err(Without::Another));
@@ -187,7 +194,6 @@ fn open_others(
     // 7-Zip knows its own archives and RAR best, and unpacks them with several threads. In a CAB file with several folders, the library of the system loses its way at damage and wherever it passes over a file.
     let is_cab = head.starts_with(b"MSCF\0\0\0\0");
     let first = rare || is_cab || head.starts_with(b"7z\xbc\xaf\x27\x1c") || head.starts_with(b"Rar!\x1a\x07");
-    let borrow = |library| Ok(other(borrowed::open(library, path, password, known, stop)?, Other::Borrowed));
     if first && let Some(library) = seven() {
         match borrow(library) {
             Err(Fault::Error(e)) if matches!(e.code, Errc::NotAnArchive | Errc::Unsupported) => {}
