@@ -15,8 +15,10 @@ off in the settings is gone here as well. The test `the_menu_of_windows_11_has_t
 
 ## Rules that are easy to break
 
-- **One entry in each menu.** Windows also shows what is in packages behind "Show more options", where the entry of the registry is already. It asks there whether something may take long, with no; the new menu says
-  yes. That is all that tells them apart (`GetState`), on every version from 22000 to 26300.
+- **One entry in each menu.** Old menus also show what is in packages, but they have the entry from the registry already. These are the one behind "Show more options" and those of other programs, such as file managers.
+  So the library hides itself there (`GetState`). Two things tell it who asks:
+  - Explorer says for its old menu that nothing may take long. The new menu doesn't say that, and neither do other programs.
+  - Whoever shows the entry gives it a site. An old menu gives itself, which is an `IContextMenu`. The new menu gives the window, which is none (`is_old_menu`). If there is no site, or it doesn't answer, the entry is shown.
 - **Explorer names 16 files at most** when it asks, however many are selected, and all of them only when somebody presses a command. So from 16 on the library asks the window what is selected (`NAMED`), and `Invoke` looks at all files again before
   it starts anything. Otherwise 16 archives and a text behind them would have "Unfurl here", and 1,000 archives a window each.
 - **Nothing that takes long.** Explorer waits for `GetState`, and shows "Loading..." meanwhile. No file is opened: names are enough. Of more than 100 files only the first one is looked at.

@@ -83,6 +83,11 @@ macro_rules! knows_who_shows_it {
     };
 }
 
+/// Whether that is an old menu: the one behind "Show more options", or that of another program, such as a file manager. It names itself, while the new menu names the window.
+fn is_old_menu(site: Option<&IUnknown>) -> bool {
+    site.is_some_and(|site| site.cast::<IContextMenu>().is_ok())
+}
+
 /// Text that Explorer gives back to Windows.
 fn given(text: &HSTRING) -> Result<PWSTR> {
     unsafe { SHStrDupW(text) }
@@ -121,12 +126,13 @@ impl IExplorerCommand_Impl for Menu_Impl {
     fn GetCanonicalName(&self) -> Result<GUID> {
         Ok(GUID::zeroed())
     }
-    /// The menu behind "Show more options" shows what is in packages as well, but it has the entry from the registry already. It asks in the thread of
-    /// its window, so nothing `may_take_long` there; the new menu waits for its entries elsewhere.
+    /// Old menus show what is in packages as well, but they have the entry from the registry already. Explorer asks for its own in the thread of the
+    /// window, so nothing `may_take_long` there; the new menu waits for its entries elsewhere. Other programs say nothing about that.
     fn GetState(&self, items: Ref<IShellItemArray>, may_take_long: BOOL) -> Result<u32> {
         guarded(|| {
-            let found = items.as_ref().filter(|_| may_take_long.as_bool()).and_then(|items| {
-                let site = self.site.borrow().clone(); // Explorer may call back meanwhile
+            let site = self.site.borrow().clone(); // whoever it is may call back meanwhile
+            let wanted = may_take_long.as_bool() && !is_old_menu(site.as_ref());
+            let found = items.as_ref().filter(|_| wanted).and_then(|items| {
                 let all = if unsafe { items.GetCount() }.ok()? < NAMED { None } else { selection(site.as_ref()) };
                 entry_for(all.as_ref().unwrap_or(items))
             });

@@ -311,7 +311,7 @@ folders, and before these "Unfurl here", "Unfurl to..." and "Test archive" on `.
 level is that from the settings, its kind the one chosen last. Several selected files become one archive, although Explorer starts Furl once
 for each. The first one asks Explorer what is selected in the window in front, and begins as soon as all of that is there. Where nobody can say so, as with other file managers, it waits 0.4 seconds for more, and a second once there are several. Switching off removes exactly what was written.
 
-Windows 11 has two of these menus, one that opens first and the old one behind "Show more options". Furl is in both, once in each, with the same commands. The first one only takes what comes as a package, and Windows wants an administrator
+Windows 11 has two of these menus, one that opens first and the old one behind "Show more options". Furl is in both, once in each, with the same commands. Other programs, such as file managers, show the old one, and it is there once as well. The first one only takes what comes as a package, and Windows wants an administrator
 for that. So it is there for installed copies, for everybody who uses the PC; in any other copy the entry is in the old menu alone. If Windows does not take the package, nobody is told: the entry in the old menu is there as before. Whoever signs in
 on a PC for the very first time finds it in the first menu from the second time on. For folders alone, versions 23H2 and 24H2 of Windows need their updates: as they came out they show no app there. On Windows 10 the installer brings nothing of all this; whoever changes to Windows 11 has it from the next update of Furl on.
 

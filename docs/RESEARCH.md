@@ -1557,6 +1557,10 @@ What was found on the way:
 
 - **It has to be added for everybody** (`StagePackageByUriAsync` and `ProvisionPackageForAllUsersAsync`, half a second). `Add-AppxPackage` does it for one user, and nobody else ever sees it.
 - **Windows shows packages in both menus.** With the entry in the registry that made two in the old one. They ask differently: the old menu says that `GetState` must not take long, the new one that it may. So the library hides itself in the old one.
+- **Other programs show the old menu as well,** and don't say that anything has to be quick (31 December). So file managers had "Furl" twice on Windows 11, from Furl 1.5.8 on. What tells is the site that an entry gets: the old menu gives itself, the new
+  one passes on the site of that old menu, which is the window. Seen on 26300 in a process of our own, in which a class that writes everything down took the place of Furl's, and read in 23 builds of the new menu from 22000 to 28000 with Microsoft's public symbols.
+  Then tried in a virtual machine with 26300.9457: asked as other programs do, 1.7.2 is there twice on a text, a folder, a zip and a `.furl` file, and the library that looks at the site is there once. In the real Explorer nothing changes. File dialogs of other programs
+  have the old menu there, and it's Explorer's own, so Furl was in it once before as well.
 - **What the library starts belongs to its package,** whichever flag `CreateProcess` gets. What such a program writes to AppData Windows may put into another folder that nobody else sees, and it ends with the package. So Explorer is asked to start the app, through the window
   that shows the menu. Asking the desktop instead started it as well, but behind the other windows.
 - **Explorer names only the first 16 files** when it asks what to show, and all of them when a command is pressed. The first library believed it: 16 archives and a text behind them had "Unfurl here" for all, and so had 101 archives, each of which would have got a window. Now it asks the

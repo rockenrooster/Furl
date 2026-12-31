@@ -279,6 +279,32 @@ fn never_two_in_one_menu() {
     }
 }
 
+/// File managers and other programs show the old menu too, but they don't say that nothing may take long. The menu here is one that Windows makes for them, and the view is what
+/// Explorer has in its windows.
+#[test]
+fn never_two_in_the_menu_of_another_program() {
+    let desk = Desk::new();
+    for name in ["a.txt", "folder\\", "a.zip"] {
+        let (menu, items) = (menu(), desk.select(&[name]));
+        let shown_by: IObjectWithSite = menu.cast().unwrap();
+        let state = |site: Option<&IUnknown>| unsafe {
+            shown_by.SetSite(site).unwrap();
+            menu.GetState(&items, true).unwrap()
+        };
+        let old: IContextMenu = unsafe { items.BindToHandler(None, &BHID_SFUIObject) }.unwrap();
+        assert_eq!(state(Some(&old.cast().unwrap())), ECS_HIDDEN.0 as u32, "{name}");
+        assert!(commands(&menu).is_empty());
+
+        let folder: IShellItem =
+            unsafe { SHCreateItemFromParsingName(&HSTRING::from(desk.folder.as_path()), None) }.unwrap();
+        let view: IShellView = unsafe { folder.BindToHandler(None, &BHID_SFViewObject) }.unwrap();
+        for site in [Some(&view.cast().unwrap()), None] {
+            assert_eq!(state(site), ECS_ENABLED.0 as u32, "{name}");
+            assert!(!commands(&menu).is_empty());
+        }
+    }
+}
+
 /// Presses a command and returns what has been started.
 fn press(items: &IShellItemArray, title: &str) -> Started {
     let menu = menu();
