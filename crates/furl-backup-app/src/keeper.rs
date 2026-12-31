@@ -63,9 +63,16 @@ impl Keeper {
     /// The one that was running is done, or broke off. `is_good`: there is a new version.
     pub fn end(&mut self, is_good: bool, time: u64) {
         // somebody may have removed its profile meanwhile
-        let past = self.running.take().and_then(|id| self.pasts.get_mut(&id));
-        if let Some(past) = past {
-            if is_good { past.succeed() } else { past.fail(time) }
+        if let Some(id) = self.running.take()
+            && let Some(past) = self.pasts.get_mut(&id)
+        {
+            if is_good {
+                past.succeed();
+                // whatever goes wrong from now on is news again, also if nobody has asked in between
+                self.told.remove(&id);
+            } else {
+                past.fail(time);
+            }
         }
     }
     /// "Back up now", also for one that is paused.
@@ -83,9 +90,10 @@ impl Keeper {
     /// What people have not heard yet. Each trouble once, until all was well in between.
     pub fn news(&mut self, profiles: &[Profile], now: Now, calendar: Calendar) -> Vec<(u32, Trouble)> {
         let mut news = Vec::new();
-        for x in profiles.iter().filter(|x| !x.paused && self.running != Some(x.id)) {
+        for x in profiles.iter().filter(|x| !x.paused) {
             let Some(past) = self.pasts.get(&x.id) else { continue };
-            match past.trouble(&x.often, now.time, calendar) {
+            let is_running = self.running == Some(x.id);
+            match past.trouble(&x.often, is_running, now.time, calendar) {
                 // It is about to be tried again. That is no news, neither good nor bad.
                 None if past.failed != 0 || past.is_due(&x.often, now.time, calendar) => {}
                 None => _ = self.told.remove(&x.id),
@@ -229,7 +237,10 @@ mod tests {
         for minute in 0..20 * 24 * 60 {
             let time = minute * MINUTE;
             if k.at(&all, time).is_some() {
-                assert!(k.hears(&all, time).is_empty(), "it is running");
+                // it is running, and may go well
+                let news = k.hears(&all, time);
+                assert!(news.is_empty() || k.past(1).unwrap().failed >= 3);
+                heard.extend(news.into_iter().map(|(_, x)| (time / HOUR, x)));
                 k.end(!(DAY..15 * DAY).contains(&time), START + time);
             }
             heard.extend(k.hears(&all, time).into_iter().map(|(_, x)| (time / HOUR, x)));
@@ -241,6 +252,75 @@ mod tests {
         let since = Some(START);
         assert_eq!(heard, [(25, Trouble::Failed), (96, Trouble::Missing { since })]);
         assert!(k.told.is_empty());
+    }
+    /// Backups that take so long that the next one is due as soon as one has failed: there is never a quiet moment, and people hear of it all the same.
+    #[test]
+    fn one_after_the_other_fails() {
+        for lasts in [0, 59, 60, 61, 200] {
+            let (mut all, mut k) = (two()[..1].to_vec(), Keeper::default());
+            all[0].often = Often::Hours(1);
+            k.at(&all, 0);
+            k.end(true, START);
+            let (mut ends, mut heard, mut failures) = (None, Vec::new(), 0);
+            for minute in 60..5 * 24 * 60 {
+                let time = minute * MINUTE;
+                if ends.is_some_and(|x| x <= minute) {
+                    k.end(false, START + time);
+                    (ends, failures) = (None, failures + 1);
+                }
+                if minute % 7 == 0 {
+                    let (running, text) = (k.running, k.write());
+                    k = Keeper::read(&text.replace("\"running\": true", "\"running\": false"), START + time).unwrap();
+                    k.running = running;
+                }
+                // the service asks after the next one has begun
+                if k.at(&all, time).is_some() {
+                    ends = Some(minute + lasts);
+                }
+                heard.extend(k.hears(&all, time).into_iter().map(|(_, x)| (failures, x)));
+            }
+            assert_eq!(heard[0], (3, Trouble::Failed), "{lasts} minutes each");
+            assert!(matches!(heard[1..], [(_, Trouble::Missing { .. })]), "{lasts} minutes each: {heard:?}");
+        }
+    }
+    /// The PC was off for a month. The backup that begins now may take hours, and nobody has to hear that there was none for so long.
+    #[test]
+    fn the_first_one_after_a_month() {
+        let (all, mut k) = (two()[..1].to_vec(), Keeper::default());
+        k.at(&all, 0);
+        k.end(true, START);
+        assert_eq!((k.at(&all, 30 * DAY), k.hears(&all, 30 * DAY)), (Some(1), vec![]));
+        assert_eq!(k.hears(&all, 30 * DAY + 5 * HOUR), []);
+        // but if that one fails, and trying again does not help
+        for time in [0, 10, 70].map(|x| 30 * DAY + 6 * HOUR + x * MINUTE) {
+            k.at(&all, time);
+            k.end(false, START + time);
+        }
+        assert_eq!(k.hears(&all, 31 * DAY), [(1, Trouble::Missing { since: Some(START) })]);
+    }
+    /// Somebody pauses a backup that fails, makes one by hand, and lets it go on later. When it fails again, that is news.
+    #[test]
+    fn a_good_one_while_it_is_paused() {
+        for pauses in [false, true] {
+            let (mut all, mut k) = (two()[..1].to_vec(), Keeper::default());
+            let fails = |k: &mut Keeper, all: &[Profile], from: u64| {
+                let mut heard = Vec::new();
+                for time in [0, 10, 70].map(|x| from + x * MINUTE) {
+                    assert_eq!(k.at(all, time), Some(1));
+                    k.end(false, START + time);
+                    heard.extend(k.hears(all, time));
+                }
+                heard
+            };
+            assert_eq!(fails(&mut k, &all, 0), [(1, Trouble::Failed)]);
+            all[0].paused = pauses;
+            k.ask(1);
+            assert_eq!(k.at(&all, 90 * MINUTE), Some(1));
+            k.end(true, START + 90 * MINUTE);
+            k = Keeper::read(&k.write(), START + 91 * MINUTE).unwrap();
+            all[0].paused = false;
+            assert_eq!(fails(&mut k, &all, DAY + 90 * MINUTE), [(1, Trouble::Failed)], "paused: {pauses}");
+        }
     }
     #[test]
     fn after_a_new_start() {

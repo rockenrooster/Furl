@@ -88,19 +88,19 @@ impl Past {
         (self.tries, self.failed) = (self.tries.saturating_add(1), self.failed.saturating_add(1));
         self.failed_at = now;
     }
-    /// What people should hear, if no backup is going on. The same as long as nothing changes, so whoever tells them remembers what he has said.
-    pub fn trouble(&self, often: &Often, now: u64, calendar: Calendar) -> Option<Trouble> {
-        if self.is_due(often, now, calendar) {
-            return None; // it may go well this time
+    /// What people should hear. The same as long as nothing changes, so whoever tells them remembers what he has said. `is_running`: this one is going on right now.
+    pub fn trouble(&self, often: &Often, is_running: bool, now: u64, calendar: Calendar) -> Option<Trouble> {
+        let has_failed = self.failed as usize > TRY_AGAIN.len();
+        // It may go well this time. But if several in a row have failed people hear of it, also if there is always one that is due or going on.
+        if !has_failed && (is_running || self.is_due(often, now, calendar)) {
+            return None;
         }
         let (last, then) = (self.good.unwrap_or(self.made), now.saturating_sub(MISSING));
         // One that was due three days ago has not come yet. So whoever only wants one a week hears nothing in between.
         if last <= then && often.is_due_since(last, then, calendar) {
             Some(Trouble::Missing { since: self.good })
-        } else if self.failed as usize > TRY_AGAIN.len() {
-            Some(Trouble::Failed)
         } else {
-            None
+            has_failed.then_some(Trouble::Failed)
         }
     }
 }
@@ -208,7 +208,7 @@ mod tests {
         for often in [daily(21, 0), Often::Hours(4)] {
             let mut past = after(at(2027, 1, 4, 21, 0));
             let on_again = at(2027, 2, 6, 9, 13);
-            assert_eq!(past.trouble(&often, on_again, &plain), None, "the next one comes at once");
+            assert_eq!(past.trouble(&often, false, on_again, &plain), None, "the next one comes at once");
             assert_eq!(run(&often, &mut past, on_again, on_again + 2 * HOUR, &plain), [on_again]);
         }
     }
@@ -239,14 +239,14 @@ mod tests {
         let mut tries = Vec::new();
         for now in (start..start + DAY + 2 * HOUR).step_by(MINUTE as usize) {
             if past.is_due(&often, now, &plain) {
-                assert_eq!(past.trouble(&often, now, &plain), None);
+                assert_eq!(past.trouble(&often, false, now, &plain), (past.failed >= 3).then_some(Trouble::Failed));
                 past.begin(&often, false, now, &plain);
                 past.fail(now);
                 tries.push((now - start) / MINUTE);
             }
             // from the third one on, also while the next day begins with its own tries
             let want = (past.failed >= 3).then_some(Trouble::Failed);
-            assert_eq!(past.trouble(&often, now, &plain), want, "{}", (now - start) / MINUTE);
+            assert_eq!(past.trouble(&often, false, now, &plain), want, "{}", (now - start) / MINUTE);
         }
         assert_eq!(tries, [0, 10, 70, 1440, 1450, 1510]);
         assert_eq!((past.good, past.began), (Some(start - DAY), Some(start + DAY)));
@@ -255,7 +255,7 @@ mod tests {
         past.begin(&often, false, start + DAY + 3 * HOUR, &plain);
         past.succeed();
         assert_eq!((past.good, past.failed), (Some(start + DAY), 0));
-        assert_eq!(past.trouble(&often, start + DAY + 3 * HOUR, &plain), None);
+        assert_eq!(past.trouble(&often, false, start + DAY + 3 * HOUR, &plain), None);
     }
     /// "Back up now" in the middle of the day is a backup of its own, and the next one comes when it always does.
     #[test]
@@ -284,14 +284,14 @@ mod tests {
                     past.fail(now);
                     ends = None;
                 }
-                if ends.is_none() && past.trouble(&often, now, &plain).is_some() {
+                if ends.is_none() && past.trouble(&often, false, now, &plain).is_some() {
                     heard = heard.or(Some(minute));
                 }
             }
             assert_eq!(heard, Some(want), "{often:?}, {lasts} minutes each");
             past.begin(&often, false, start + DAY, &plain);
             past.succeed();
-            assert_eq!((past.failed, past.trouble(&often, start + DAY, &plain)), (0, None));
+            assert_eq!((past.failed, past.trouble(&often, false, start + DAY, &plain)), (0, None));
         }
     }
     /// Whoever wants one now gets a new one, whether the last one still has tries left or none.
@@ -320,7 +320,7 @@ mod tests {
             let hears = |good: Option<u64>, hours: u64| {
                 let now = monday + hours * HOUR;
                 let past = Past { made: monday, good, began: Some(now), tries: 1, failed: 1, failed_at: now };
-                past.trouble(&often, now, &plain)
+                past.trouble(&often, false, now, &plain)
             };
             for good in [Some(monday), None] {
                 assert_eq!(hears(good, days * 24 - 1), None, "{often:?}");
