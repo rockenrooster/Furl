@@ -65,6 +65,7 @@ To see what changed, select a version and click **Changes**. Furl compares it wi
 |---|---|
 | Save a version of a folder | `furl s work.furl D:\Work` |
 | Save a version and keep the five most recent versions | `furl s work.furl D:\Work --keep 5` |
+| Save a version and keep one for each of the last 7 days, 4 weeks and 12 months | `furl s work.furl D:\Work --keep 7d4w12m` |
 | List saved versions | `furl v work.furl` |
 | Show what changed in version 3 | `furl v work.furl 3` |
 | Show what changed between versions 1 and 3 | `furl v work.furl 1 3` |

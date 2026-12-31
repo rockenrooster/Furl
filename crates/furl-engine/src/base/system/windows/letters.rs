@@ -1,12 +1,13 @@
 //! Character sets, messages, and the time on the wall.
 use core::ptr::null;
 
-use windows_sys::Win32::Foundation::FILETIME;
+use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::Globalization::*;
 use windows_sys::Win32::Storage::FileSystem::{FileTimeToLocalFileTime, LocalFileTimeToFileTime};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS, FormatMessageW,
 };
+use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 
 /// What old programs on this PC write in: ANSI, and OEM as in the command line. Asked in the usual way, the system says UTF-8 when that
 /// has been switched on for this program or for everything, but the files are still what they are.
@@ -62,6 +63,14 @@ fn converted(t: u64, convert: unsafe extern "system" fn(*const FILETIME, *mut FI
     let mut to = FILETIME::default();
     let good = unsafe { convert(&from, &mut to) } != 0;
     good.then(|| u64::from(to.dwHighDateTime) << 32 | u64::from(to.dwLowDateTime))
+}
+/// Year, month, day, hour and minute, by the clock on the wall and the rules of that day. `time`: FILETIME, UTC.
+pub fn local_date(time: u64) -> Option<[u16; 5]> {
+    let utc = FILETIME { dwLowDateTime: time as u32, dwHighDateTime: (time >> 32) as u32 };
+    let (mut t, mut s) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    let known =
+        unsafe { FileTimeToSystemTime(&utc, &mut t) != 0 && SystemTimeToTzSpecificLocalTime(null(), &t, &mut s) != 0 };
+    known.then_some([s.wYear, s.wMonth, s.wDay, s.wHour, s.wMinute])
 }
 /// What a clock on the wall shows at this time (FILETIME, UTC), by the rules that are in force today ...
 pub fn local_time(utc: u64) -> Option<u64> {

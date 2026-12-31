@@ -44,7 +44,8 @@ Options
   -x <pattern>    leave out matching names, including files named here, for example -x *.tmp
   -c <text>       comment
   -v <number>     use this version instead of the latest one, for x, l, t and i
-  --keep <n>      forget all but the last n versions, for s, m and f
+  --keep <n>      forget all but the last n versions, for s, m and f. --keep 7d4w12m keeps one for each of the
+                  last 7 days, 4 weeks and 12 months. Days without a version don't count
   --read-all      read every file again, even if its size and date haven't changed
   --disk          for m: save the whole disk that the drive is on, with everything a PC needs to start from it
   --test          test a new archive before it replaces the old one. If anything is wrong, nothing changes
@@ -103,7 +104,7 @@ fn bytes(n: u64) -> String {
 }
 
 fn date(time: u64) -> String {
-    let Some([y, m, d, hour, minute]) = Some(time).filter(|t| *t != 0).and_then(console::local_date) else {
+    let Some([y, m, d, hour, minute]) = Some(time).filter(|t| *t != 0).and_then(local_date) else {
         return " ".repeat(16);
     };
     format!("{y:04}-{m:02}-{d:02} {hour:02}:{minute:02}")
@@ -141,7 +142,7 @@ struct Options {
     no_card: bool,
     terminal: bool,
     version: Option<u32>,
-    keep: Option<u32>,
+    keep: Option<Keep>,
 }
 
 /// Whoever has it writes to the last line.
@@ -503,10 +504,10 @@ fn after_snapshot(o: &Options, archive: &Path, r: &Stats, images: &[ImageInfo]) 
     };
     kept.max(Code::from(in_use || !r.skipped.is_empty()))
 }
-/// These versions, or all but the last ones.
+/// These versions, or all that nobody wants to --keep.
 fn forget_some(o: &Options, archive: &Path, numbers: &[(u32, u32)]) -> Code {
     let (there, flaw) = match o.open_at(archive) {
-        Ok(a) => (a.info().versions.iter().map(|v| v.number).collect::<Vec<u32>>(), a.info().flaw.clone()),
+        Ok(a) => (a.info().versions.clone(), a.info().flaw.clone()),
         Err(e) => return fail(e),
     };
     if !flaw.is_empty() {
@@ -519,11 +520,11 @@ fn forget_some(o: &Options, archive: &Path, numbers: &[(u32, u32)]) -> Code {
     }
     let mut gone: Vec<u32> = Vec::new();
     for &(first, last) in numbers {
-        let some = there.iter().copied().filter(|n| (first..=last).contains(n));
+        let some = there.iter().map(|v| v.number).filter(|n| (first..=last).contains(n));
         let before = gone.len();
         gone.extend(some);
         // Some in between may have gone already. But who names one that has never been has mistyped something.
-        let newest = there.last().copied().unwrap_or(0);
+        let newest = there.last().map_or(0, |v| v.number);
         let wrong = if gone.len() == before || first == 0 { first } else { last };
         if gone.len() == before || first == 0 || last > newest {
             complain!("furl: there is no version {wrong} in this archive");
@@ -531,7 +532,7 @@ fn forget_some(o: &Options, archive: &Path, numbers: &[(u32, u32)]) -> Code {
         }
     }
     if let Some(keep) = o.keep {
-        gone.extend(&there[..there.len().saturating_sub(keep as usize)]);
+        gone.extend(keep.gone(&there));
     }
     if gone.is_empty() {
         return 0;
@@ -540,7 +541,7 @@ fn forget_some(o: &Options, archive: &Path, numbers: &[(u32, u32)]) -> Code {
     match o.watch(|progress| forget(archive, &gone, &o.changes(), progress, stop())) {
         Ok(r) => {
             if !o.quiet {
-                let left = there.iter().filter(|n| !gone.contains(n)).count();
+                let left = there.iter().filter(|v| !gone.contains(&v.number)).count();
                 say!(
                     "{left} {} left, {}, {} freed",
                     if left == 1 { "version" } else { "versions" },
@@ -1007,13 +1008,23 @@ fn parse(o: &mut Options, mut arguments: impl Iterator<Item = OsString>) -> Opti
                 };
                 o.knows_links = true;
             }
-            "-v" | "--keep" => {
+            "-v" => {
                 let Some(v) = value() else { return Some(2) };
-                let Some(n) = text(v).trim().parse().ok().filter(|n| *n != 0) else {
-                    complain!("furl: {} needs a number", plain(&a));
+                o.version = text(v).trim().parse().ok().filter(|n| *n != 0);
+                if o.version.is_none() {
+                    complain!("furl: -v needs a number");
                     return Some(2);
-                };
-                *(if a == "-v" { &mut o.version } else { &mut o.keep }) = Some(n);
+                }
+            }
+            "--keep" => {
+                let Some(v) = value() else { return Some(2) };
+                o.keep = Keep::parse(&text(v));
+                if o.keep.is_none() {
+                    complain!(
+                        "furl: --keep needs a number of versions, or something like 7d4w12m for days, weeks and months"
+                    );
+                    return Some(2);
+                }
             }
             "-p" | "-o" | "-t" | "-x" | "-c" | "--open" => {
                 let Some(v) = value() else { return Some(2) };
@@ -1123,7 +1134,7 @@ mod tests {
     fn a_drive_that_was_in_use() {
         let s = Scratch::new("cli-in-use");
         let (archive, folder) = (s.join("a.furl"), s.join("in"));
-        let o = Options { quiet: true, keep: Some(1), ..Default::default() };
+        let o = Options { quiet: true, keep: Keep::parse("1"), ..Default::default() };
         let another = |text: &str| {
             save(folder.join("file"), text);
             snapshot(&archive, &[folder.clone().into()], &o.create, None, stop()).unwrap()

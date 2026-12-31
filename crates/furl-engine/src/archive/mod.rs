@@ -26,6 +26,7 @@ pub mod forget;
 pub mod group;
 pub mod index;
 pub mod io;
+pub mod keep;
 pub mod ledger;
 pub mod older;
 pub mod opened;

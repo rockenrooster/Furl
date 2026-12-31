@@ -467,6 +467,29 @@ fn passwords() {
     }
 }
 
+/// One version for each of the last days, weeks and months. All of these are of the same day; `keep.rs` has tests with all kinds of dates.
+#[test]
+fn versions_by_date() {
+    let s = Scratch::new("cli-dates");
+    let run = |args: &[&str]| furl(s.path(), args);
+    for i in 1..=5 {
+        save(s.join("in/a.txt"), format!("this is version {i}"));
+        assert_eq!(run(&["s", "v.furl", "in"]).0, 0);
+    }
+    let left = || -> Vec<u32> {
+        let (code, out, _) = run(&["v", "v.furl"]);
+        assert_eq!(code, 0);
+        out.lines().filter_map(|line| line.split_whitespace().next()?.parse().ok()).collect()
+    };
+    let (code, out, _) = run(&["f", "v.furl", "--keep", "3,1d"]);
+    assert!(code == 0 && out.contains("3 versions left"), "{code}, {out}");
+    assert_eq!(left(), [3, 4, 5]);
+    assert_eq!(run(&["s", "v.furl", "in", "--keep", "1d4w12m"]).0, 0);
+    assert_eq!(left(), [6]);
+    assert_eq!(run(&["x", "v.furl", "-o", "out"]).0, 0);
+    assert_eq!(load(s.join("out/in/a.txt")), b"this is version 5");
+}
+
 /// Somebody mistypes the number of a version. Then every version stays, and what is right only takes those that were named.
 #[test]
 fn wrong_numbers_of_versions() {

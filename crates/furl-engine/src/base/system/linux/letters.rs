@@ -111,6 +111,21 @@ pub fn message_of(code: u32) -> String {
 
 const SECOND: i64 = 10_000_000; // FILETIME counts steps of 100 ns
 const UNTIL_1970: i64 = 11_644_473_600;
+/// Year, month, day, hour and minute, by the clock on the wall and the rules of that day. `time`: FILETIME, UTC.
+pub fn local_date(time: u64) -> Option<[u16; 5]> {
+    know_the_zone();
+    let seconds: time_t = i64::try_from(time).ok()? / SECOND - UNTIL_1970;
+    let mut t: tm = unsafe { zeroed() };
+    if unsafe { localtime_r(&seconds, &mut t) }.is_null() {
+        return None;
+    }
+    let all = [t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min];
+    let mut out = [0; 5];
+    for (out, x) in out.iter_mut().zip(all) {
+        *out = u16::try_from(x).ok().filter(|x| *x < 10_000)?;
+    }
+    Some(out)
+}
 /// What a clock on the wall shows at this time (FILETIME, UTC), by the rules of that day ...
 pub fn local_time(utc: u64) -> Option<u64> {
     know_the_zone();

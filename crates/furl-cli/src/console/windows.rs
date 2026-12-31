@@ -5,10 +5,9 @@ use std::io::stdin;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{ERROR_OPERATION_ABORTED, FILETIME, GetLastError, SYSTEMTIME, SetLastError};
+use windows_sys::Win32::Foundation::{ERROR_OPERATION_ABORTED, GetLastError, SetLastError};
 use windows_sys::Win32::System::Console::*;
 use windows_sys::Win32::System::IO::CancelIoEx;
-use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 
 /// Other tools of Windows look for lines that end like this.
 pub const LINE_END: &str = "\r\n";
@@ -87,13 +86,4 @@ pub fn answer(secret: bool, ask: impl FnOnce()) -> Option<String> {
         }
     }
     Some(line.trim_end_matches(['\r', '\n']).into())
-}
-
-/// Year, month, day, hour and minute, by the clock on the wall. `time`: FILETIME.
-pub fn local_date(time: u64) -> Option<[u16; 5]> {
-    let utc = FILETIME { dwLowDateTime: time as u32, dwHighDateTime: (time >> 32) as u32 };
-    let (mut t, mut s) = (SYSTEMTIME::default(), SYSTEMTIME::default());
-    let known =
-        unsafe { FileTimeToSystemTime(&utc, &mut t) != 0 && SystemTimeToTzSpecificLocalTime(null(), &t, &mut s) != 0 };
-    known.then_some([s.wYear, s.wMonth, s.wDay, s.wHour, s.wMinute])
 }

@@ -6,8 +6,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use libc::{
-    ECHO, ECHONL, POLLIN, SIGHUP, SIGINT, SIGTERM, STDIN_FILENO, STDOUT_FILENO, TCSAFLUSH, c_int, isatty, localtime_r,
-    poll, pollfd, read, sigaction, tcgetattr, tcsetattr, termios, tm,
+    ECHO, ECHONL, POLLIN, SIGHUP, SIGINT, SIGTERM, STDIN_FILENO, STDOUT_FILENO, TCSAFLUSH, c_int, isatty, poll, pollfd,
+    read, sigaction, tcgetattr, tcsetattr, termios,
 };
 
 pub const LINE_END: &str = "\n";
@@ -112,19 +112,4 @@ pub fn answer(secret: bool, ask: impl FnOnce()) -> Option<String> {
         }
     }
     Some(String::from_utf8_lossy(&all).trim_end_matches(['\r', '\n']).into())
-}
-
-/// Year, month, day, hour and minute, by the clock on the wall. `time`: FILETIME.
-pub fn local_date(time: u64) -> Option<[u16; 5]> {
-    let seconds = (time / 10_000_000) as i64 - 11_644_473_600;
-    let mut t: tm = unsafe { zeroed() };
-    if unsafe { localtime_r(&seconds, &mut t) }.is_null() {
-        return None;
-    }
-    let all = [t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min];
-    let mut out = [0; 5];
-    for (out, x) in out.iter_mut().zip(all) {
-        *out = u16::try_from(x).ok().filter(|x| *x < 10_000)?;
-    }
-    Some(out)
 }
