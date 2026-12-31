@@ -7,7 +7,7 @@
 //! the line. So lines are known a byte before they are needed.
 use crate::base::simd::*;
 
-use crate::base::load;
+use crate::base::{each, load};
 
 /// Eight are looked up with one vector, and four with another.
 pub const CONTEXTS: usize = 12;
@@ -186,8 +186,8 @@ impl Table {
         let marks = [_mm256_shuffle_epi8(x, first), _mm256_shuffle_epi8(x, second), _mm256_shuffle_epi8(y, first)];
         let pairs = [self.four(0, 4), self.four(2, 6), self.four(8, 10)];
         let of_mark = twice([2, 2, 2, 2, 6, 6, 6, 6, 10, 10, 10, 10, 14, 14, 14, 14]);
-        let theirs = [0, 1, 2].map(|k: usize| _mm256_shuffle_epi8(_mm256_cmpeq_epi8(pairs[k], marks[k]), of_mark));
-        let own = [0, 1, 2].map(|k: usize| {
+        let theirs = each([0, 1, 2], |k: usize| _mm256_shuffle_epi8(_mm256_cmpeq_epi8(pairs[k], marks[k]), of_mark));
+        let own = each([0, 1, 2], |k: usize| {
             let x = _mm256_and_si256(pairs[k], theirs[k]);
             _mm256_or_si256(x, _mm256_srli_epi64::<32>(x))
         });
@@ -234,7 +234,7 @@ pub unsafe fn side_by_side(own: &[__m256i; 3], more: [u32; 4]) -> (__m256i, __m1
         let x = _mm256_shuffle_ps::<0x88>(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b));
         _mm256_shuffle_epi8(_mm256_castps_si256(x), of_kind)
     };
-    let more = more.map(|x| u64::from(x) as i64);
+    let more = each(more, |x| u64::from(x) as i64);
     let (x, y) = (two(own[0], own[1]), two(own[2], _mm256_set_epi64x(more[3], more[2], more[1], more[0])));
     let bytes = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_unpacklo_epi32(x, y));
     let counts = _mm256_permute4x64_epi64::<0b00_00_11_01>(_mm256_unpackhi_epi32(x, y));

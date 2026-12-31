@@ -17,7 +17,7 @@ use crate::base::simd::*;
 
 use super::tables::TABLES;
 use super::{MAX_BLOCK, STRETCH, USUAL};
-use crate::base::{Buffer, Plain, load, store, unlikely};
+use crate::base::{Buffer, Plain, each, load, store, unlikely};
 use crate::codec::cdf::{PROB_BITS, PROB_ONE};
 use crate::codec::contexts::{
     A, B, CONTEXTS, Contexts, NONE, Table, chance, least, scramble, side_by_side, sum, twice,
@@ -500,7 +500,7 @@ impl Two {
         // often enough the first half of the guess is right
         fetch(self.rows, self.shelves.find(self.hashes_after(self.guess >> 4)).0);
         let (low4, high4) = (_mm_set1_epi8(15), _mm_set1_epi8(0xf0u8 as i8));
-        let [mut a, mut b] = self.bytes.map(|x| _mm_and_si128(_mm_srli_epi16::<4>(x), low4));
+        let [mut a, mut b] = each(self.bytes, |x| _mm_and_si128(_mm_srli_epi16::<4>(x), low4));
         let [mut for_a, mut for_b] = self.worth;
         let (mut line, mut marks) = self.shelves.find(self.hashes);
         // one, and the bits so far
@@ -512,7 +512,7 @@ impl Two {
                 let same = |x| _mm_cmpeq_epi8(_mm_and_si128(x, high4), _mm_set1_epi8((high << 4) as i8));
                 for_a = _mm_and_si128(for_a, same(self.bytes[0]));
                 for_b = _mm_and_si128(for_b, same(self.bytes[1]));
-                [a, b] = self.bytes.map(|x| _mm_and_si128(x, low4));
+                [a, b] = each(self.bytes, |x| _mm_and_si128(x, low4));
                 (line, marks) = self.shelves.find(self.hashes_after(high));
             }
             let rows = Rows::find(self.rows, line, marks);
@@ -543,7 +543,7 @@ impl Two {
                 let of_bytes = _mm256_slli_epi16::<3>(_mm256_cvtepi8_epi16(x));
                 let of_rows = _mm_slli_epi16::<3>(_mm_cvtepi8_epi16(_mm_loadl_epi64(nodes.add(8 * node).cast())));
                 let of_rows = _mm256_inserti128_si256::<0>(always, of_rows);
-                let sets = [by_bits.add(c), by_last.add(d), by_second.add(d)].map(|x| x.cast::<__m256i>());
+                let sets = each([by_bits.add(c), by_last.add(d), by_second.add(d)], |x| x.cast::<__m256i>());
                 let z = _mm256_madd_epi16(of_rows, add(&sets, 0));
                 let p = chance(sum(_mm256_add_epi32(z, _mm256_madd_epi16(of_bytes, add(&sets, 1)))) >> 5);
                 // A one has the first part. Neither is smaller than what the bits after it may need.
@@ -629,8 +629,13 @@ impl Rows {
         let (x, y) = (_mm256_unpacklo_epi8(a, c), _mm256_unpackhi_epi8(a, c));
         let (z, w) = (_mm256_unpacklo_epi8(b, d), _mm256_unpackhi_epi8(b, d));
         let order = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
-        [_mm256_unpacklo_epi8(x, z), _mm256_unpackhi_epi8(x, z), _mm256_unpacklo_epi8(y, w), _mm256_unpackhi_epi8(y, w)]
-            .map(|x| _mm256_permutevar8x32_epi32(x, order))
+        let all = [
+            _mm256_unpacklo_epi8(x, z),
+            _mm256_unpackhi_epi8(x, z),
+            _mm256_unpacklo_epi8(y, w),
+            _mm256_unpackhi_epi8(y, w),
+        ];
+        each(all, |x| _mm256_permutevar8x32_epi32(x, order))
     }
     /// The numbers on the way to this half go towards the bits that came.
     #[inline(always)]

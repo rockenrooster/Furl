@@ -12,7 +12,7 @@ use crate::base::simd::*;
 
 use super::contexts::{A, B, chance};
 use super::segments::{self, HIGH, Io, LOW, SEGMENT};
-use crate::base::{Buffer, Plain, SLACK, likely, load, store, unlikely};
+use crate::base::{Buffer, Plain, SLACK, each, likely, load, store, unlikely};
 
 /// So many bytes can be coded at once.
 pub const MAX_BLOCK: usize = 16 << 20;
@@ -261,7 +261,7 @@ impl Rows {
     }
     #[inline(always)]
     unsafe fn find(at: [*mut Row; 8]) -> Self {
-        Self { at, rows: at.map(|p| _mm256_load_si256(p.cast())) }
+        Self { at, rows: each(at, |p| _mm256_load_si256(p.cast())) }
     }
     /// All of them go towards this half.
     #[inline(always)]
@@ -310,13 +310,13 @@ unsafe fn letter<I: Io>(io: &mut I, m: &mut Models, past: &Past, known: usize) -
         m.by_third.as_mut_ptr().add(third),
         m.by_usual.as_mut_ptr().add(usual),
     ];
-    let [with_last, with_usual] = m.by_two.each_mut().map(|t| t.as_mut_ptr());
-    let two = [(last << 8 | second) as u32, (usual << 8 | last) as u32].map(|x| (x + 1).wrapping_mul(A));
+    let [with_last, with_usual] = [m.by_two[0].as_mut_ptr(), m.by_two[1].as_mut_ptr()];
+    let two = each([(last << 8 | second) as u32, (usual << 8 | last) as u32], |x| (x + 1).wrapping_mul(A));
     let mut c = 1usize;
     for half in 0..2usize {
         let (after, high) = (if half == 0 { 0 } else { c - 15 }, c as u32);
-        let hashed = two.map(|h| ((h ^ high.wrapping_mul(0x5851_f42d)).wrapping_mul(B) >> (32 - TWO_BITS)) as usize);
-        let [a, b, c2, d, e, f] = letters.map(|l| l.cast::<Row>().add(after));
+        let hashed = each(two, |h| ((h ^ high.wrapping_mul(0x5851_f42d)).wrapping_mul(B) >> (32 - TWO_BITS)) as usize);
+        let [a, b, c2, d, e, f] = each(letters, |l| l.cast::<Row>().add(after));
         let rows = Rows::find([a, b, c2, d, e, f, with_last.add(hashed[0]), with_usual.add(hashed[1])]);
         let nodes = rows.turned();
         let nodes = nodes.as_ptr().cast::<__m128i>();
@@ -326,7 +326,7 @@ unsafe fn letter<I: Io>(io: &mut I, m: &mut Models, past: &Past, known: usize) -
         for d in 0..4usize {
             let x = _mm_srai_epi16::<4>(_mm_load_si128(nodes.add((node & 7) * 2 + (node >> 3))));
             let sets = [m.of_bits.as_mut_ptr().add(c), sets.add(half * 4 + d), of_pattern.add(half * 4 + d)];
-            let sets = sets.map(|s| s.cast::<__m128i>());
+            let sets = each(sets, |s| s.cast::<__m128i>());
             let w = _mm_adds_epi16(
                 _mm_adds_epi16(_mm_load_si128(sets[0]), _mm_load_si128(sets[1])),
                 _mm_load_si128(sets[2]),
@@ -381,10 +381,10 @@ unsafe fn length<I: Io>(io: &mut I, m: &mut Models, past: &Past, letter: usize, 
             m.of_usual.as_mut_ptr().add(((step * 16 + usual) * 4 + last.min(4) - 1) * 8 + before),
             m.of_lengths.as_mut_ptr().add((step * 16 + last.min(15)) * 16 + other.min(15)),
         ];
-        let [a, b, c] = odds.map(|p| logit(*p));
+        let [a, b, c] = each(odds, |p| logit(*p));
         let x = _mm_setr_epi16(a, b, c, 100, 0, 0, 0, 0);
         let sets = [m.of_step.as_mut_ptr().add(step * 16 + usual), m.of_letter.as_mut_ptr().add(letter)];
-        let sets = sets.map(|s| s.cast::<__m128i>());
+        let sets = each(sets, |s| s.cast::<__m128i>());
         let p = chance(sum(_mm_madd_epi16(x, _mm_adds_epi16(_mm_load_si128(sets[0]), _mm_load_si128(sets[1])))) >> 7);
         let goes_on = io.is_so(p as u32, known >= next);
         teach(sets, x, ((i32::from(goes_on) << 15) - p) * RATE_OF_RUNS >> 15);

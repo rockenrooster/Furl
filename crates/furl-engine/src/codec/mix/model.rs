@@ -18,7 +18,7 @@ use crate::base::simd::*;
 
 use super::MAX_BLOCK;
 use super::tables::{EVEN, STEADY, TABLES, Tables, WORDS};
-use crate::base::{Buffer, Plain, load, store, unlikely};
+use crate::base::{Buffer, Plain, each, load, store, unlikely};
 use crate::codec::cdf::PROB_ONE;
 use crate::codec::contexts::{CONTEXTS, Contexts, NONE, Table, chance, least, side_by_side, sum, twice};
 use crate::codec::segments::{HIGH, Io, LOW, SEGMENT};
@@ -408,8 +408,8 @@ impl Literal {
             (self.before & 0xff_ffff).wrapping_mul(0xD6E8_FEB8_6659_FD93),
         ];
         let lines = m.lines.as_mut_ptr();
-        let at = hashes.map(|h| (h >> (64 - LINES)) as usize);
-        let marks = hashes.map(|h| (h >> 32) as u16 & MARK);
+        let at = each(hashes, |h| (h >> (64 - LINES)) as usize);
+        let marks = each(hashes, |h| (h >> 32) as u16 & MARK);
         for l in at {
             for k in 0..4 {
                 _mm_prefetch::<_MM_HINT_T0>(lines.add(l ^ k).cast());
@@ -417,7 +417,7 @@ impl Literal {
         }
         let classes = usize::from(*t.class.get_unchecked(byte(0))) << 4 | usize::from(*t.class.get_unchecked(byte(1)));
         let nodes = [0, 1 + byte(0), 257 + self.guess, 513 + classes, 769 + self.next, 1025 + byte(2)];
-        let nodes = nodes.map(|x| m.nodes.as_mut_ptr().add(x).cast::<u8>());
+        let nodes = each(nodes, |x| m.nodes.as_mut_ptr().add(x).cast::<u8>());
 
         // Bytes that may still be it. Whoever knows none has a zero, and those that it cannot be are left out.
         let zero = _mm256_setzero_si256();
@@ -435,7 +435,7 @@ impl Literal {
         let first = Half {
             nodes,
             k: 0,
-            lines: at.map(|l| lines.add(l)),
+            lines: each(at, |l| lines.add(l)),
             marks,
             weights,
             bonus,
@@ -453,8 +453,8 @@ impl Literal {
         let salt = (a as u16 + 1) * 0x0d60;
         let second = Half {
             k: 1 + a,
-            lines: at.map(|l| lines.add(l ^ ((a + 1) * 5 >> 2 & 3))),
-            marks: marks.map(|x| (x ^ salt) & MARK),
+            lines: each(at, |l| lines.add(l ^ ((a + 1) * 5 >> 2 & 3))),
+            marks: each(marks, |x| (x ^ salt) & MARK),
             weights: weights.add(1),
             bonus: bonus.add(1),
             fix: fixes.add(256 + (classes & 0xf0 | a)),
@@ -516,7 +516,7 @@ impl Half {
     unsafe fn code<I: Io, const STATE: usize>(&self, io: &mut I, t: &Tables, known: usize) -> usize {
         // A weighted sum of logarithms, two tables at a time
         let places: [Place; FAR] = [self.find(0, t), self.find(1, t)];
-        let slots = self.nodes.map(|p| p.add(16 * self.k));
+        let slots = each(self.nodes, |p| p.add(16 * self.k));
         let mut v = [_mm_setzero_si128(); NEAR + FAR];
         for j in 0..NEAR + FAR {
             v[j] = load(if j < NEAR { slots[j] } else { places[j - NEAR].from });
@@ -615,7 +615,7 @@ impl Half {
                 line.once = [mark | s as u16, line.once[0], line.once[1]];
             } else {
                 // for the second time a slot, that of whoever has learned least, and the others come nearer to being next
-                let n = line.owners.map(|x| x & !MARK);
+                let n = each(line.owners, |x| x & !MARK);
                 let to = if n[0] <= n[1] && n[0] <= n[2] {
                     0
                 } else if n[1] <= n[2] {

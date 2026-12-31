@@ -21,6 +21,7 @@ pub mod topology;
 pub mod trace;
 
 use core::cell::UnsafeCell;
+use core::mem::MaybeUninit;
 use core::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 
@@ -36,6 +37,18 @@ pub unsafe fn load<T: Copy>(p: *const u8) -> T {
 #[inline(always)]
 pub unsafe fn store<T: Copy>(p: *mut u8, v: T) {
     p.cast::<T>().write_unaligned(v)
+}
+
+/// `x.map(f)` for the inner loops of codecs. The usual one only disappears if the program is optimised as a whole. In a build for tests it is several calls, and at Ultra a quarter of the time went there.
+#[inline(always)]
+pub fn each<T: Copy, U: Copy, const N: usize>(x: [T; N], mut f: impl FnMut(T) -> U) -> [U; N] {
+    let mut all = [const { MaybeUninit::<U>::uninit() }; N];
+    let mut i = 0;
+    while i < N {
+        all[i].write(f(x[i]));
+        i += 1;
+    }
+    unsafe { core::mem::transmute_copy(&all) }
 }
 
 /// Index of the highest set bit; 0 for 0 and 1.

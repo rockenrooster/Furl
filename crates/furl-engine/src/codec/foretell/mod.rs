@@ -49,7 +49,9 @@ fn period(text: &[u8]) -> u8 {
     }
     let (mut most, mut best) = (0, 0);
     for distance in 2..=LONGEST {
-        let alike = text[distance..].iter().zip(text).map(|(a, b)| u32::from(a == b)).sum::<u32>() as usize;
+        let pairs = text[distance..].iter().zip(text);
+        // a sum that looks for an overflow at every step takes several times as long, and tests do that
+        let alike = pairs.fold(0u32, |n, (a, b)| n.wrapping_add(u32::from(a == b))) as usize;
         let alike = alike * text.len() / (text.len() - distance);
         // a multiple of the right one is no better
         if alike > most + most / 16 {
