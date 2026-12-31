@@ -167,7 +167,8 @@ fn list_journal(journal: &Journal, version: Option<u32>, info: &mut ArchiveInfo,
     if last == 0 && (journal.is_cut || journal.is_damaged) {
         return Err(Fault::Damaged);
     }
-    info.damaged = journal.is_damaged;
+    // what is wrong with a later version does not concern this one
+    info.damaged = journal.is_damaged && journal.first_damaged < number.max(1) as usize;
     if journal.is_cut && info.flaw.is_empty() {
         info.flaw = format!(
             "This archive ends too early, so a newer version is incomplete. The latest readable version is {last}."
@@ -472,9 +473,9 @@ impl ZpaqArchive {
             Ok(())
         })
     }
-    /// Whoever tests an archive hears of damage to the archive itself. For whoever extracts, `may_lack()` says it.
+    /// Whoever tests an archive hears of damage to the archive itself, as far as it concerns the version that is tested. For whoever extracts, `may_lack()` says it.
     fn verdict(&self, outcome: Outcome, limit: Option<u64>) -> Res {
-        outcome.verdict(&self.damage.as_ref().filter(|_| self.all_versions).cloned(), false, limit.is_none())
+        outcome.verdict(&self.damage, false, limit.is_none())
     }
     /// The content of a block, as far as somebody wants it, and where each of its pieces begins, with whether it is right.
     fn unpack_pieces(

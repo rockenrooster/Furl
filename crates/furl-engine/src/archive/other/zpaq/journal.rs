@@ -20,7 +20,7 @@ use crate::codec::zpaq::{Head, Reader, TAG, digits};
 use crate::{Errc, Error, StopToken};
 
 /// A stretch of a file, or of several.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Piece {
     pub sum: Digest,
     pub size: u32,
@@ -70,6 +70,8 @@ pub struct Edition {
     listed: u64,
     /// Lists of files that could be read.
     lists: u32,
+    /// The number behind its last piece.
+    next_piece: u64,
 }
 
 /// All names, each of them once.
@@ -120,6 +122,8 @@ pub struct Journal {
     pub versions: Vec<Edition>,
     /// Something other than contents is damaged, so files can be missing.
     pub is_damaged: bool,
+    /// The first version that this concerns, by its place in the list. All later ones build upon it.
+    pub first_damaged: usize,
     /// The last version has no list of files, because the archive has been cut off. It is not among the others.
     pub is_cut: bool,
     /// Where the last whole transaction ends.
@@ -132,11 +136,42 @@ pub struct Journal {
     pub first_piece: u32,
 }
 impl Journal {
-    /// Whether this index tells of the same versions as an archive. One of the two can have more of them.
+    /// Whether this index tells of the same versions as an archive. One of the two can have more of them, but in those that both have everything has to be the same: which pieces there are, and what has happened to which file. That two archives were begun
+    /// in the same second says nothing.
     pub fn is_about(&self, all: &Self) -> bool {
-        let is_same = |(a, b): (&Edition, &Edition)| a.created == b.created;
-        self.versions.iter().zip(&all.versions).all(is_same)
-            && self.pieces.iter().zip(&all.pieces).all(|(a, b)| (a.sum, a.size) == (b.sum, b.size))
+        let shared = self.versions.len().min(all.versions.len());
+        let dates = |x: &Self| heap::gather(x.versions[..shared].iter().map(|v| v.created));
+        if shared == 0 || dates(self) != dates(all) {
+            return false;
+        }
+        if self.is_damaged || all.is_damaged {
+            // Then not everything is there, but nobody has the checksums of another archive's pieces.
+            let (mut there, mut count) = (all.numbered().peekable(), 0);
+            for (number, piece) in self.numbered() {
+                while there.next_if(|x| x.0 < number).is_some() {}
+                match there.next_if(|x| x.0 == number) {
+                    Some((_, other)) if other != piece => return false,
+                    other => count += u32::from(other.is_some()),
+                }
+            }
+            return count != 0;
+        }
+        let ends = |x: &Self| heap::gather(x.versions[..shared].iter().map(|v| v.next_piece));
+        let end = self.versions[shared - 1].next_piece;
+        let pieces = |x: &'_ Self| x.numbered().take_while(|x| u64::from(x.0) < end).map(|x| *x.1).collect::<Vec<_>>();
+        let records = |x: &Self| x.records.partition_point(|r| (r.version as usize) < shared);
+        let is_same = |(a, b): (&Record, &Record)| {
+            (a.version, a.what, a.attributes, a.modified) == (b.version, b.what, b.attributes, b.modified)
+                && (self.name(a), self.numbers(a)) == (all.name(b), all.numbers(b))
+        };
+        ends(self) == ends(all)
+            && pieces(self) == pieces(all)
+            && records(self) == records(all)
+            && self.records[..records(self)].iter().zip(&all.records).all(is_same)
+    }
+    /// All pieces with their numbers, in that order.
+    fn numbered(&self) -> impl Iterator<Item = (u32, &Piece)> {
+        self.blocks.iter().flat_map(|b| (b.first..).zip(&self.pieces[b.pieces.clone()]))
     }
     pub fn name(&self, record: &Record) -> &[u8] {
         self.names.get(record.name)
@@ -184,7 +219,7 @@ impl Journal {
         let is_free = i.checked_sub(1).is_none_or(|k| end(&self.blocks[k]) <= u64::from(block.first))
             && self.blocks.get(i).is_none_or(|b| end(&block) <= u64::from(b.first));
         if !is_free {
-            self.is_damaged = true;
+            (self.is_damaged, self.first_damaged) = (true, 0); // nobody can tell which of the two is wrong
         } else if !block.pieces.is_empty() {
             self.blocks.make_room(1);
             self.blocks.insert(i, block);
@@ -447,7 +482,8 @@ impl Reading<'_> {
         }
     }
     fn begin_version(&mut self, name: &Name, at: u64) {
-        self.all.versions.add(Edition { created: time_from(name.date), at, last: name.date, ..Default::default() });
+        let (created, last, next_piece) = (time_from(name.date), name.date, self.all.next_piece());
+        self.all.versions.add(Edition { created, at, last, next_piece, ..Default::default() });
     }
     /// If a head is damaged, the other blocks tell by their dates that they belong to another version.
     fn begin_version_without_head(&mut self, name: &Name, at: u64) {
@@ -494,6 +530,7 @@ impl Reading<'_> {
             return Ok(());
         }
         self.all.add_block(Block { at, packed, first: name.number, pieces });
+        self.all.versions[last].next_piece = self.all.next_piece();
         Ok(())
     }
     /// A list of files: a date, a name, some bytes about it, and the numbers of its pieces. Without a date the file is gone. None if that makes no sense.
@@ -627,8 +664,12 @@ impl Reading<'_> {
         if all.versions.pop_if(|v| v.lists == 0).is_some() {
             all.is_cut = true;
         }
-        all.is_damaged |= all.versions.iter().any(|v| v.lists == 0);
-        all.is_damaged |= self.damaged.first().is_some_and(|&v| v < all.versions.len());
+        let without = all.versions.iter().position(|v| v.lists == 0);
+        let wrong = self.damaged.first().copied().filter(|&v| v < all.versions.len());
+        if let Some(first) = without.into_iter().chain(wrong).min() {
+            all.first_damaged = if all.is_damaged { first.min(all.first_damaged) } else { first };
+            all.is_damaged = true;
+        }
         self.all
     }
 }

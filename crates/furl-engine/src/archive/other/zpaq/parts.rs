@@ -4,13 +4,14 @@
 //! it ends: the number of its first piece fits, and it is newer.
 //!
 //! Whoever opens one of them gets all that is there, or hears which file is in the way: one that is missing, that nobody can open, or that belongs to something else. If nobody can tell, that is said as well.
+use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 
 use super::super::volumes::{Known, Volumes};
 use super::whole::Whole;
 use super::{Inside, Journal, journal, stream};
 use crate::archive::io::key_of;
-use crate::base::heap::Roomy;
+use crate::base::heap::{self, Roomy};
 use crate::base::{Fault, Res};
 use crate::{Errc, Error, StopToken};
 
@@ -22,28 +23,36 @@ pub struct Series {
     digits: usize,
     /// Of the file that somebody has named.
     pub number: u32,
+    /// Only some of the digits that stand together, as in "backup20260001.zpaq". That is a guess, see `Search::is_likely`.
+    is_guess: bool,
 }
 impl Series {
     /// All that a file can be a part of, by its name. Any number in there may say which part it is, the last one most likely. With `*` in place of `?` numbers have only as many digits as they need. In each of these the file has its own name again, or somebody
     /// would get another one that he has not asked for.
     pub fn of(path: &Path) -> Vec<Self> {
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        let (mut all, mut end) = (Vec::new(), name.len());
+        let (mut all, mut guesses, mut end) = (Vec::new(), Vec::new(), name.len());
         while let Some(last) = name[..end].rfind(|c: char| c.is_ascii_digit()) {
-            let digits = name[..=last].bytes().rev().take_while(u8::is_ascii_digit).count();
-            let begin = last + 1 - digits;
-            let text = &name[begin..=last];
-            if let Ok(number) = text.parse() {
+            let count = name[..=last].bytes().rev().take_while(u8::is_ascii_digit).count();
+            let begin = last + 1 - count;
+            for from in begin..=last {
+                let text = &name[from..=last];
+                let Ok(number) = text.parse() else { continue };
+                let is_guess = from != begin;
+                let to = if is_guess { &mut guesses } else { &mut all };
                 let mut add = |digits| {
-                    all.push(Self { before: name[..begin].into(), after: name[last + 1..].into(), digits, number });
+                    let (before, after) = (name[..from].into(), name[last + 1..].into());
+                    to.push(Self { before, after, digits, number, is_guess });
                 };
-                add(digits);
-                if digits > 1 && !text.starts_with('0') {
+                add(text.len());
+                if text.len() > 1 && !text.starts_with('0') {
                     add(1);
                 }
             }
             end = begin;
         }
+        // the one with the most digits first: it has room for the most parts
+        all.append(&mut guesses);
         all
     }
     pub fn part(&self, path: &Path, number: u32) -> PathBuf {
@@ -54,23 +63,22 @@ impl Series {
         let most = 10u32.saturating_pow(self.digits as u32);
         (1..).map_while(|n| Some(self.part(path, n)).filter(|p| (n < most || self.digits == 1) && p.exists())).collect()
     }
-    /// The next ones that are there behind a certain one, however large the gap is. More than these nobody needs to see.
-    fn later(&self, path: &Path, last: u32) -> Vec<PathBuf> {
+    /// The next ones that are there behind a certain one, however large the gap is. More than these nobody needs to see. `names`: what lies in the folder, if somebody may see that.
+    fn later(&self, path: &Path, last: u32, names: Option<&[String]>) -> Vec<PathBuf> {
         const ENOUGH: usize = 10;
-        let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let Ok(names) = std::fs::read_dir(folder) else {
+        let Some(names) = names else {
             // somebody may open files in there, but not see what there is
             let near = (last + 1..=last.saturating_add(ENOUGH as u32)).map(|n| self.part(path, n));
             return near.filter(|p| p.exists()).collect();
         };
         let (before, after) = (key_of(&self.before), key_of(&self.after));
-        let number = |name: String| -> Option<u32> {
-            let name = key_of(&name);
+        let number = |name: &str| -> Option<u32> {
+            let name = key_of(name);
             let n = name.strip_prefix(&before)?.strip_suffix(&after)?.parse().ok()?;
             (n > last && key_of(&name_of(&self.part(path, n))) == name).then_some(n)
         };
         let mut all: Vec<u32> = Vec::new();
-        for name in names.flatten().filter_map(|x| x.file_name().into_string().ok()) {
+        for name in names {
             all.add_each(number(name));
         }
         all.sort_unstable();
@@ -121,11 +129,13 @@ enum Next {
     /// The system does not open it.
     Closed(Error),
 }
+/// A larger number is more likely a year or a date.
+const MANY_PARTS: usize = 1000;
 /// What should come in front of a file, if that is a later part by its name.
 struct Front {
     first: PathBuf,
-    /// So many are there.
-    count: usize,
+    /// How likely it is that this is the one: so many are there, and what the number looks like.
+    rank: (usize, bool, bool),
     number: usize,
     /// The one that is in the way, and why nobody can read it. None: it belongs to something else.
     blame: PathBuf,
@@ -134,15 +144,70 @@ struct Front {
 
 /// Reads the archive that a file is, or that it is a part of.
 pub fn read(path: &Path, password: &str, known: &Known, stop: &StopToken) -> Res<Read> {
-    Search { path, password, known, stop }.read()
+    Search { path, password, known, stop, names: OnceCell::new() }.read()
 }
 struct Search<'a> {
     path: &'a Path,
     password: &'a str,
     known: &'a Known,
     stop: &'a StopToken,
+    names: OnceCell<Option<Vec<String>>>,
 }
 impl Search<'_> {
+    /// What lies in the folder. Many series ask for that, and it can be on another computer.
+    fn names(&self) -> Option<&[String]> {
+        let list = || {
+            let folder = self.path.parent().filter(|x| !x.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let names = std::fs::read_dir(folder).ok()?;
+            Some(heap::gather(names.flatten().filter_map(|x| x.file_name().into_string().ok())))
+        };
+        self.names.get_or_init(list).as_deref()
+    }
+    /// Whether only the last digits of a number say which part it is. Whoever keeps an archive for each day has files that look like this as well, so this file has to be what the number says, and another one has to go with it.
+    fn is_likely(&self, series: &Series, parts: &[PathBuf], own: &Place) -> Res<bool> {
+        Ok(match (series.number, own) {
+            // `read_by_index` looks closer
+            (0, Place::First) => !parts.is_empty(),
+            (1, Place::First) => {
+                for path in series.later(self.path, 1, self.names()) {
+                    if matches!(self.place_of(&path)?, Place::Later | Place::Secret) {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
+            (2.., Place::Later) => match parts.first() {
+                Some(first) => matches!(self.place_of(first)?, Place::First),
+                None => true,
+            },
+            // the key to it lies in the first part
+            (2.., Place::Secret) => match parts.first().map(|x| Volumes::single(x, self.known)) {
+                Some(Ok(first)) => match Whole::new(first, self.password, self.stop) {
+                    Ok(first) => first.is_encrypted(),
+                    Err(fault @ (Fault::Cancelled | Fault::NoMemory)) => return Err(fault),
+                    Err(_) => false,
+                },
+                _ => false,
+            },
+            _ => false,
+        })
+    }
+    /// The list of what is in all parts, if there is one beside these and it tells of them.
+    fn index_of(&self, series: &Series, found: &Read) -> Res<Option<Read>> {
+        let path = series.part(self.path, 0);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let index = match (Search { path: &path, names: OnceCell::new(), ..*self }).alone() {
+            Err(fault @ (Fault::Cancelled | Fault::NoMemory)) => return Err(fault),
+            index => index.ok(),
+        };
+        let is_about = |x: &Read| {
+            let all = found.journal();
+            x.journal().filter(|x| x.is_index).zip(all).is_some_and(|(index, all)| index.is_about(all))
+        };
+        Ok(index.filter(is_about))
+    }
     fn read(&self) -> Res<Read> {
         let is_program =
             || -> Res<bool> { Ok(Volumes::single(self.path, self.known)?.without_program()?.has_program()) };
@@ -150,15 +215,27 @@ impl Search<'_> {
             return self.alone();
         }
         // what somebody has read of it already
-        let (mut by_itself, mut front) = (None::<Read>, None::<Front>);
+        let (mut by_itself, mut front, mut own) = (None::<Read>, None::<Front>, None::<Place>);
         for series in Series::of(self.path) {
             let (parts, number) = (series.parts(self.path), series.number as usize);
             let (count, part) = (parts.len(), |n: usize| series.part(self.path, n as u32));
+            if series.is_guess {
+                let own = match &own {
+                    Some(own) => own,
+                    None => own.insert(self.place_of(self.path)?),
+                };
+                if !self.is_likely(&series, &parts, own)? {
+                    continue;
+                }
+            }
             if number > count {
-                if front.as_ref().is_none_or(|x| x.count < count) {
+                // The most of them that are there. Otherwise a year or a date is hardly the number of a part, and one with zeros in front most likely is.
+                let has_zeros = series.digits > number.max(1).ilog10() as usize + 1;
+                let rank = (count, number < MANY_PARTS, has_zeros);
+                if front.as_ref().is_none_or(|x| x.rank < rank) {
                     let (first, blame) = (part(1), part(count + 1));
                     let why = Some(Error::new(Errc::NotFound, "", &blame));
-                    front = Some(Front { first, count, number, blame, why });
+                    front = Some(Front { first, rank, number, blame, why });
                 }
                 continue;
             }
@@ -176,7 +253,8 @@ impl Search<'_> {
             let there = found.as_ref().map_or(0, |x| x.parts.len());
             match found.filter(|_| number <= there) {
                 Some(mut found) => {
-                    found.flaw = self.what_is_missed(&series, &found, &next, None)?;
+                    let index = self.index_of(&series, &found)?;
+                    found.flaw = self.what_is_missed(&series, &found, &next, index.as_ref().and_then(Read::journal))?;
                     if there > 1 {
                         return Ok(found);
                     }
@@ -187,7 +265,8 @@ impl Search<'_> {
                 }
                 None if number > 1 => {
                     let why = if let Next::Closed(e) = next { Some(e) } else { None };
-                    front = Some(Front { first: part(1), count, number, blame: part(there + 1), why });
+                    let rank = (count, true, true);
+                    front = Some(Front { first: part(1), rank, number, blame: part(there + 1), why });
                 }
                 None => {}
             }
@@ -229,7 +308,7 @@ impl Search<'_> {
                     },
                     Err(x) if x.code != Errc::NotFound => "can't be opened",
                     // a year or a date is no number of a part
-                    Err(_) if front.number < 1000 => "is missing",
+                    Err(_) if front.number < MANY_PARTS => "is missing",
                     Err(_) => return Err(Fault::Error(e)),
                 };
                 let detail = format!("The password is not correct, or \"{}\" {what}.", name_of(&front.first));
@@ -307,7 +386,7 @@ impl Search<'_> {
         let last = found.parts.len() as u32;
         let versions = found.journal().map_or(0, |j| j.versions.len());
         let (mut is_certain, mut doubt) = (index.is_some_and(|x| x.versions.len() > versions), String::new());
-        for path in series.later(self.path, last) {
+        for path in series.later(self.path, last, self.names()) {
             let what = match self.place_of(&path)? {
                 // it has nothing to do with this one
                 Place::First => continue,

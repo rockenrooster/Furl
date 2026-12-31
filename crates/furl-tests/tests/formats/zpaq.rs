@@ -723,6 +723,200 @@ fn a_part_of_something_else() {
         assert!(e.detail.starts_with("\"a_2.zpaq\" doesn't belong to this archive"), "{e:?}");
     }
 }
+/// What an index has of an archive: the heads say that there are no data, and these are left out.
+fn index_of(j: &Journal) -> Vec<u8> {
+    let mut list = Vec::new();
+    for (kind, range) in &j.blocks {
+        match kind {
+            b'c' => {
+                let at = range.start + j.bytes[range.clone()].windows(3).position(|w| w == b"jDC").unwrap();
+                let name = String::from_utf8(j.bytes[at..at + 28].to_vec()).unwrap();
+                list.extend(block(&name, &format!("8 {MARK}"), &[0; 8], &How::default()));
+            }
+            b'd' => {}
+            _ => list.extend(&j.bytes[range.clone()]),
+        }
+    }
+    list
+}
+/// In "backup20260001.zpaq" only the last digits say which part it is. Whoever has a file for each day has names like that as well, and each of them is an archive of its own.
+#[test]
+fn a_year_in_front_of_the_number() {
+    let s = Scratch::new("zpaq-year");
+    let at = |folder: &str, names: &[&str]| -> Vec<PathBuf> { names.iter().map(|x| s.join(folder).join(x)).collect() };
+    for password in ["", "x"] {
+        let opens = |path: &Path, want: &Files, versions: usize| {
+            let what = format!("{}, password {password:?}", path.display());
+            let a = expect(&s, path, super::Expected { password, ..just(want) }, &what);
+            assert_eq!((a.info().versions.len(), &a.info().flaw[..]), (versions, ""), "{what}");
+        };
+        let folder = format!("parts{password}");
+        for names in [
+            ["backup20260001.zpaq", "backup20260002.zpaq", "backup20260003.zpaq"],
+            ["2026-12-301.zpaq", "2026-12-302.zpaq", "2026-12-303.zpaq"],
+            ["a2026001 x64.zpaq", "a2026002 x64.zpaq", "a2026003 x64.zpaq"],
+        ] {
+            let paths = at(&folder, &names);
+            let versions = save_parts(&paths, password, names[0]);
+            paths.iter().for_each(|path| opens(path, &versions[2], 3));
+            version(&s, &paths[2], password, 1, &versions[0]);
+            // the last one is missing, or the one in the middle
+            fs::remove_file(&paths[1]).unwrap();
+            let a = good(open_with(&paths[0], password), names[0]);
+            let name = names[1];
+            let flaw = &a.info().flaw;
+            assert!(a.info().damaged && flaw.starts_with(&format!("\"{name}\" is missing")), "{name}: {flaw:?}");
+            let e = open_with(&paths[2], password).err().unwrap_or_else(|| panic!("{name}: nobody misses it"));
+            assert_eq!((e.code, &e.path), (Errc::NotFound, &paths[1]), "{name}: {e:?}");
+            // Nothing but a later one is left. Whether that is part 303 or part 3 nobody can tell, but no part has a year for its number.
+            fs::remove_file(&paths[0]).unwrap();
+            let e = open_with(&paths[2], password).err().unwrap_or_else(|| panic!("{name}: nobody misses the others"));
+            let is_told = !password.is_empty() || names[0].starts_with("2026-12-30");
+            assert!(is_told || (e.code, &e.path) == (Errc::NotFound, &paths[0]), "{name}: {e:?}");
+        }
+        // an archive for each day, and one for each hour
+        let folder = format!("days{password}");
+        let days: Vec<String> = (1..=12).map(|day| format!("backup_202612{day:02}.zpaq")).collect();
+        let hours: Vec<String> = (0..12).map(|hour| format!("20261230{hour:02}.zpaq")).collect();
+        for name in days.iter().chain(&hours) {
+            save_parts(&[s.join(&folder).join(name)], password, name);
+        }
+        for name in days.iter().chain(&hours) {
+            let path = s.join(&folder).join(name);
+            opens(&path, &files([(&name[..], format!("{name}, version 1"))]), 1);
+            if !password.is_empty() {
+                let e = fails(open_with(&path, "another"), Errc::WrongPassword, name);
+                assert_eq!(e.detail, "", "{name}: nothing is missing");
+            }
+        }
+    }
+}
+/// Beside the parts lies the list of what is in all of them. Whichever of them somebody opens, he hears that one is missing.
+#[test]
+fn an_index_that_knows_more() {
+    let s = Scratch::new("zpaq-knows-more");
+    let mut j = Journal::default();
+    let all = many_versions(&mut j, 3, &mut Content::new("zpaq-knows-more"));
+    let begins: Vec<usize> = j.of(b'c').iter().map(|r| r.start).chain([j.bytes.len()]).collect();
+    let path = |n: usize| s.join(format!("x_{n:02}.zpaq"));
+    save(path(0), index_of(&j));
+    for n in 1..4 {
+        save(path(n), &j.bytes[begins[n - 1]..begins[n]]);
+    }
+    (0..4).for_each(|n| _ = expect(&s, &path(n), just(&all[2]), "all of them"));
+    fs::remove_file(path(3)).unwrap();
+    for n in 0..3 {
+        let a = good(open_with(path(n), ""), "without the last one");
+        let info = a.info();
+        assert!(info.damaged && info.flaw.starts_with("\"x_03.zpaq\" is missing"), "part {n}: {:?}", info.flaw);
+        assert_eq!(info.versions.len(), 2, "part {n}");
+        fails(a.check(), Errc::Corrupt, &format!("part {n}"));
+        assert_eq!(salvage(&s, &*a), (all[1].clone(), true), "part {n}");
+        // whoever wants the second version does not miss anything
+        version(&s, &path(n), "", 2, &all[1]);
+    }
+    // an index that is older than the last part, or that belongs to something else, is no reason to miss anything
+    save(path(3), &j.bytes[begins[2]..]);
+    let mut other = Journal::default();
+    many_versions(&mut other, 5, &mut Content::new("zpaq-another-index"));
+    let older = Journal {
+        bytes: j.bytes[..begins[2]].to_vec(),
+        blocks: j.blocks.iter().filter(|x| x.1.end <= begins[2]).cloned().collect(),
+        ..Default::default()
+    };
+    for index in [index_of(&older), index_of(&other), b"nothing".to_vec()] {
+        save(path(0), index);
+        (1..4).for_each(|n| _ = expect(&s, &path(n), just(&all[2]), "with another index"));
+    }
+}
+/// Two archives can begin in the same second, and have the same pieces or none at all. What an index tells of has to be the same all the way: every piece, and what has happened to every file.
+#[test]
+fn an_index_of_something_else() {
+    let s = Scratch::new("zpaq-index-else");
+    let (path, neighbour) = (s.join("x_0.zpaq"), s.join("x_1.zpaq"));
+    let make = |all: &[&[Step]]| {
+        let mut j = Journal::default();
+        all.iter().for_each(|steps| j.version(steps));
+        j
+    };
+    let (one, two) = (&b"the contents of a file"[..], &b"and those of another"[..]);
+    let itself = [&[Step::Put("a", one), Step::Put("b", two)][..], &[Step::Delete("a"), Step::Put("c", one)]];
+    let index = make(&itself);
+    save(&path, index_of(&index));
+    let want = files([("b", two), ("c", one)]);
+    // the archive itself, also with more versions, and with fewer of them
+    let more = [itself[0], itself[1], &[Step::Put("d", two)]];
+    save(&neighbour, &make(&itself).bytes);
+    expect(&s, &path, just(&want), "its archive");
+    save(&neighbour, &make(&more).bytes);
+    expect(&s, &path, just(&files([("b", two), ("c", one), ("d", two)])), "one version more");
+    save(&neighbour, &make(&itself[..1]).bytes);
+    let a = good(open_with(&path, ""), "one version less");
+    assert!(a.info().flaw.contains("\"x_2.zpaq\" is missing") && a.info().versions.len() == 1, "{:?}", a.info());
+    drop(a);
+    let others: [(&str, &[&[Step]]); 7] = [
+        ("only an empty file", &[&[Step::Put("scratch", b"")]]),
+        ("other names", &[&[Step::Put("x", one), Step::Put("y", two)], itself[1]]),
+        ("the names have changed places", &[&[Step::Put("b", one), Step::Put("a", two)], itself[1]]),
+        ("one file less", &[&[Step::Put("a", one)], itself[1]]),
+        ("one file more", &[&[Step::Put("a", one), Step::Put("b", two), Step::Put("z", one)], itself[1]]),
+        ("nothing was deleted", &[itself[0], &[Step::Put("c", one)]]),
+        ("another date", &[&[Step::PutWith("a", one, 20_010_203_040_506, b""), Step::Put("b", two)], itself[1]]),
+    ];
+    for (what, versions) in others {
+        save(&neighbour, &make(versions).bytes);
+        let a = good(open_with(&path, ""), what);
+        assert_eq!(
+            (a.info().versions.len(), a.info().files),
+            (2, 2),
+            "{what}: it is still the list of its own archive"
+        );
+        let e = fails(a.extract_all(&s.fresh()), Errc::Unsupported, what);
+        assert!(e.detail.contains("\"x_1.zpaq\" doesn't belong to it"), "{what}: {e:?}");
+    }
+    // Its archive is damaged. What is left of it still belongs to it.
+    let mut j = make(&itself);
+    let list = j.of(b'i')[1].clone();
+    j.bytes[list.end - 30] ^= 1;
+    save(&neighbour, &j.bytes);
+    let a = good(open_with(&path, ""), "its archive is damaged");
+    assert!(a.info().damaged && a.info().files == 2, "{:?}", a.info());
+    assert_eq!(files_of(&s, &*a).get("b").map(|x| &x[..]), Some(two), "what can be read comes out");
+}
+fn files_of(s: &Scratch, a: &dyn Archive) -> Files {
+    salvage(s, a).0
+}
+/// Somebody asks for a certain version. If something is missing that it consists of, a test says so. What is wrong with a later one is of no interest.
+#[test]
+fn damage_and_a_certain_version() {
+    let s = Scratch::new("zpaq-certain");
+    let mut j = Journal::default();
+    let all = many_versions(&mut j, 4, &mut Content::new("zpaq-certain"));
+    let begins: Vec<usize> = j.of(b'c').iter().map(|r| r.start).chain([j.bytes.len()]).collect();
+    let path = s.join("a.zpaq");
+    // only the last two are left, so what the first ones had is missing in both
+    save(&path, &j.bytes[begins[2]..]);
+    fails(open_with(&path, "").and_then(|a| a.check()), Errc::Corrupt, "all of them");
+    for number in [1, 2] {
+        let a = good(open_version(&path, "", number, &never()), "one of them");
+        assert!(a.info().damaged, "version {number}");
+        fails(a.check(), Errc::Corrupt, &format!("version {number}"));
+    }
+    // the list of files of the third one is damaged
+    let mut bad = j.bytes.clone();
+    bad[j.of(b'i')[2].end - 40] ^= 4;
+    save(&path, &bad);
+    fails(open_with(&path, "").and_then(|a| a.check()), Errc::Corrupt, "all of them");
+    for number in 1..5 {
+        let a = good(open_version(&path, "", number, &never()), "one of them");
+        assert_eq!(a.info().damaged, number > 2, "version {number}");
+        let is_good = a.check().is_ok();
+        assert_eq!(is_good, number <= 2, "version {number}");
+        if is_good {
+            version(&s, &path, "", number, &all[number as usize - 1]);
+        }
+    }
+}
 /// A part that nobody can open is there, but as good as missing.
 #[test]
 fn a_part_that_is_locked() {
@@ -910,21 +1104,8 @@ fn lists_without_contents() {
     let mut c = Content::new("zpaq-index");
     let mut j = Journal::default();
     let all = many_versions(&mut j, 2, &mut c);
-    // the heads say that there are no data, and these are left out
-    let mut list = Journal::default();
-    for (kind, range) in &j.blocks {
-        match kind {
-            b'c' => {
-                let at = range.start + j.bytes[range.clone()].windows(3).position(|w| w == b"jDC").unwrap();
-                let name = String::from_utf8(j.bytes[at..at + 28].to_vec()).unwrap();
-                list.bytes.extend(block(&name, &format!("8 {MARK}"), &[0; 8], &How::default()));
-            }
-            b'd' => {}
-            _ => list.bytes.extend(&j.bytes[range.clone()]),
-        }
-    }
     let path = s.join("x_0.zpaq");
-    save(&path, &list.bytes);
+    save(&path, index_of(&j));
     let a = good(open_with(&path, ""), "open");
     assert_eq!((a.info().versions.len(), a.info().files as usize, a.info().damaged), (2, all[1].len(), false));
     let e = fails(a.extract_all(&s.fresh()), Errc::Unsupported, "extract");
