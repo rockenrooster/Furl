@@ -24,12 +24,13 @@ mod zip_archive;
 mod zip_writer;
 mod zpaq;
 
-pub use library::pretend_old;
+pub use library::{library_version, pretend_old};
 pub use lz4::skipped_in_front;
 pub use open::{Other, look_into, open, open_to_change};
 pub use pack::can_make;
 pub use reader::gzip_ends_early;
 pub use seven_zip::SevenZip;
+pub use system::EXTRA_DATA;
 pub use volumes::other_parts;
 pub use write::{Task, Written, write};
 pub use zip::crc32;
@@ -43,6 +44,10 @@ pub fn content_of_zip(file: &File) -> Option<u64> {
     let directory = zip::ZipDirectory::read(file)?;
     let packed = directory.entries.iter().filter(|e| directory.record(e).method() == 8);
     Some(packed.fold(0, |n: u64, e| n.saturating_add(e.size)))
+}
+/// Whether what a ZIP file ends with belongs to another one that lies in it.
+pub fn ends_with_another_zip(file: &File) -> bool {
+    matches!(zip::ZipDirectory::look_for(file), Err(zip::Without::Another))
 }
 /// Whether a file that begins as something else ends as a ZIP archive with something in it.
 pub fn has_zip_behind(file: &File) -> bool {

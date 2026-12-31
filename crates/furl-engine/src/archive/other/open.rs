@@ -184,12 +184,14 @@ fn open_others(
         }
     }
     drop(file);
-    // 7-Zip knows its own archives and RAR best, and unpacks them with several threads.
-    let first = rare || head.starts_with(b"7z\xbc\xaf\x27\x1c") || head.starts_with(b"Rar!\x1a\x07");
+    // 7-Zip knows its own archives and RAR best, and unpacks them with several threads. In a CAB file with several folders, the library of the system loses its way at damage and wherever it passes over a file.
+    let is_cab = head.starts_with(b"MSCF\0\0\0\0");
+    let first = rare || is_cab || head.starts_with(b"7z\xbc\xaf\x27\x1c") || head.starts_with(b"Rar!\x1a\x07");
     let borrow = |library| Ok(other(borrowed::open(library, path, password, known, stop)?, Other::Borrowed));
     if first && let Some(library) = seven() {
         match borrow(library) {
             Err(Fault::Error(e)) if matches!(e.code, Errc::NotAnArchive | Errc::Unsupported) => {}
+            Err(Fault::Error(e)) if is_cab && e.code == Errc::Corrupt => {}
             done => return done,
         }
     }

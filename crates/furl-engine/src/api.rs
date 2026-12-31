@@ -107,6 +107,8 @@ pub const NOT_VERIFIED: &str =
 pub const OLDER_ONES_STAY: &str = "Furl didn't replace existing files, because recovered files may be damaged. To get them all, extract to an empty folder.";
 /// For a file with a password that is not right, in archives that cannot tell these two apart. Others have shown that the password is the right one for them.
 pub const DAMAGED_OR_LOCKED: &str = "This file is damaged, or it has a different password.";
+/// If the end of a `log.txt.gz` is missing: what has come out is called "log (incomplete).txt".
+pub const PART_RECOVERED: &str = "Furl saved the part it could read and added \"(incomplete)\" to the file's name.";
 /// If nothing at all has come out of a damaged archive.
 pub const NOTHING_RECOVERED: &str = "Furl couldn't recover any of the files. Existing files weren't changed.";
 impl Error {
@@ -600,6 +602,7 @@ pub struct Skipped {
 }
 
 /// What people have to know who read an archive from a disk that does not read all of it.
+pub const MORE_BEHIND: &str = "More files follow after the end of this TAR archive. Furl left them out.";
 pub const DISK_FAILS: &str = "The disk this archive is on is failing. Copy important files to another disk first.";
 
 /// What people have to know if a file came out wrong once, and right the second time.
@@ -761,6 +764,9 @@ pub struct ArchiveInfo {
     /// What there is to say about that, in a sentence or two for people, if it is about more than single files: that the newest state of an archive with
     /// versions cannot be read, and this is the one before. Otherwise empty.
     pub flaw: String,
+    /// More files stand behind the end of a TAR archive. Nobody can tell whether somebody has joined two of them, or whether these are left from an older one that lay there before. So they are not listed, and whoever
+    /// shows this archive to people says `MORE_BEHIND`.
+    pub more_behind: bool,
     pub bytes_unpacked: u64,
     /// Size of the archive file.
     pub bytes_packed: u64,
@@ -797,6 +803,7 @@ impl Default for ArchiveInfo {
             has_checksums: true,
             damaged: false,
             flaw: String::new(),
+            more_behind: false,
             bytes_unpacked: 0,
             bytes_packed: 0,
             bytes_deduplicated: 0,

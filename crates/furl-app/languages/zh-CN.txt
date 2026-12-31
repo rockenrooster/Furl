@@ -859,6 +859,15 @@ Furl 未能恢复任何文件。现有文件未更改。
 Furl didn't replace existing files, because recovered files may be damaged. To get them all, extract to an empty folder.
 恢复的文件可能已损坏，因此 Furl 未替换现有文件。若要获取所有恢复的文件，请解压到空文件夹。
 
+More files follow after the end of this TAR archive. Furl left them out.
+此 TAR 压缩包的结尾之后还有更多文件。Furl 未处理这些文件。
+
+. More files follow after the end of this TAR archive. Furl left them out
+。此 TAR 压缩包的结尾之后还有更多文件，Furl 未显示这些文件
+
+Furl saved the part it could read and added "(incomplete)" to the file's name.
+Furl 已保存能够读取的部分，并在文件名中添加了“(incomplete)”。
+
 Furl saved the files it could recover in {}. Some files may be missing or damaged.
 可读取的内容已保存在 {}，但部分文件可能缺失或已损坏。
 

@@ -7,8 +7,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use furl_engine::{
-    CREATABLE_FORMATS, DISK_FAILS, END_IS_MISSING, Errc, Error, Format, Level, MEMORY_FAILS, NOTHING_RECOVERED,
-    OFFERS_ULTRA, OLDER_ONES_STAY,
+    CREATABLE_FORMATS, DISK_FAILS, END_IS_MISSING, Errc, Error, Format, Level, MEMORY_FAILS, MORE_BEHIND,
+    NOTHING_RECOVERED, OFFERS_ULTRA, OLDER_ONES_STAY, PART_RECOVERED,
 };
 
 use super::mock_engine;
@@ -2187,6 +2187,20 @@ fn other_archives(r: &Report) {
     r.check(
         kept.headline() == "Not everything was extracted" && kept.label().ends_with(OLDER_ONES_STAY),
         "nobody takes older files for what has come out of it",
+    );
+    s.click("done");
+    s.advance(0.3);
+    let joined = unfurl("D:\\Backups\\quick clean joined.tar");
+    r.check(
+        joined.headline().starts_with("Unfurled in ") && joined.label().contains(MORE_BEHIND),
+        "people hear that there are more files behind the end of a TAR archive",
+    );
+    s.click("done");
+    s.advance(0.3);
+    let half = unfurl("D:\\Backups\\quick clean torn half.zip");
+    r.check(
+        half.label().ends_with(PART_RECOVERED) && s.find("show").is_some(),
+        "the part of a file whose end is missing can be looked at",
     );
     s.click("done");
     s.advance(0.3);

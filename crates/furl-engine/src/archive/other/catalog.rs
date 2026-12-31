@@ -218,6 +218,16 @@ pub fn name_without_ending(path: &Path) -> String {
     file[..file.len() - extension_length(&file)].to_string()
 }
 
+/// What the part of a file is called whose end is missing: nobody may take it for all of it. "log.txt" becomes "log (incomplete).txt".
+pub fn incomplete_name(name: &str) -> String {
+    const MARK: &str = " (incomplete)";
+    let (stem, end) = name.split_at(name.rfind('.').filter(|&dot| dot > 0).unwrap_or(name.len()));
+    let mut stem = stem.to_string();
+    // no disk takes longer ones
+    while stem.encode_utf16().count() + MARK.len() + end.encode_utf16().count() > 255 && stem.pop().is_some() {}
+    stem + MARK + end
+}
+
 /// Whoever takes a folder out of an archive that is damaged itself does not see what was in there. Who wants all of it gets the damage as an error.
 pub fn may_lack(damage: &Option<Error>) -> Option<Error> {
     let detail = "This archive is damaged. Some files may be missing.";

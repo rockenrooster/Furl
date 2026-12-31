@@ -386,6 +386,8 @@ impl ArchiveView {
             facts += t!(". The end of this archive is missing, so some files may be missing as well");
         } else if info.damaged {
             facts += t!(". This archive is damaged. Some files may be missing");
+        } else if info.more_behind {
+            facts += t!(". More files follow after the end of this TAR archive. Furl left them out");
         }
         self.texts.borrow_mut().facts = facts;
         // The roll settles by a few degrees, once.

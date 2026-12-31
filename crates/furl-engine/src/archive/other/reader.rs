@@ -14,6 +14,7 @@ use super::seven_zip::SevenZip;
 use super::volumes::{Known, Volumes};
 use super::zip::crc32;
 use crate::archive::attributes::{HIDDEN, READ_ONLY, SYSTEM, from_mode};
+use crate::archive::ends::ends_early;
 use crate::archive::index::path_is_plain;
 use crate::archive::io::{HAS_LINKS, HAS_MODES, name_from_outside};
 use crate::archive::tar;
@@ -103,6 +104,10 @@ pub trait Unpacker {
     fn lacks_checksums(&self) -> bool {
         false
     }
+    /// After an error: whether the file just ends there, or the disk refuses the rest. None if it can't tell.
+    fn is_cut_off(&self) -> Option<bool> {
+        None
+    }
 }
 
 /// The archive file, bit by bit.
@@ -137,6 +142,7 @@ impl Portions for Input {
 /// The library unpacks GZIP as well, but does not look at the checksums. So this is done here, and the library gets what is
 /// inside.
 struct Gunzip {
+    file: Arc<Volumes>,
     input: BitSource<'static>,
     inflate: Inflater,
     first: bool,
@@ -148,9 +154,23 @@ struct Gunzip {
     size: u32,
 }
 impl Gunzip {
+    /// Whoever unpacks what is damaged can lose the way, and then also comes to the end of the file. The last thing in there is how large all of it is unpacked. If that is about as much as has come out,
+    /// nothing is missing.
+    fn has_its_end(&self) -> bool {
+        let mut said = [0; 4];
+        let at = self.file.size().saturating_sub(4);
+        if !self.file.read(at, &mut said, &StopToken::new()).is_ok_and(|n| n == 4) {
+            return false;
+        }
+        let away = u32::from_le_bytes(said).wrapping_sub(self.size);
+        // more than this would often be right by chance, where these are any four bytes of a file that is cut off
+        const MOST: u32 = 16 << 20;
+        away.min(away.wrapping_neg()) <= (self.size / 4).min(MOST)
+    }
     fn new(input: Input) -> Self {
+        let file = input.file.clone();
         let (input, inflate) = (BitSource::new(input), Inflater::new(false));
-        Self { input, inflate, first: true, inside: false, ended: false, broken: None, crc: 0, size: 0 }
+        Self { file, input, inflate, first: true, inside: false, ended: false, broken: None, crc: 0, size: 0 }
     }
     fn byte(&mut self) -> Res<u8> {
         self.input.byte().ok_or_else(|| self.input.fault())
@@ -197,6 +217,10 @@ impl Gunzip {
     }
 }
 impl Unpacker for Gunzip {
+    fn is_cut_off(&self) -> Option<bool> {
+        let is_refused = self.file.first_refused(0..self.file.size()).is_some();
+        Some(self.input.has_ended() && (is_refused || !self.has_its_end()))
+    }
     fn next(&mut self) -> Res<&[u8]> {
         while !self.ended && self.broken.is_none() {
             if !self.inside {
@@ -243,7 +267,7 @@ pub fn gzip_ends_early(path: &Path, stop: &StopToken) -> Res<bool> {
         match gunzip.next() {
             Ok([]) => return Ok(false),
             Ok(_) => {}
-            Err(Fault::Damaged) => return Ok(gunzip.input.has_ended()),
+            Err(Fault::Damaged) => return Ok(gunzip.is_cut_off() == Some(true)),
             Err(fault) => return Err(fault),
         }
     }
@@ -371,6 +395,9 @@ impl Begun {
     }
 }
 impl Unpacker for Begun {
+    fn is_cut_off(&self) -> Option<bool> {
+        self.rest.is_cut_off()
+    }
     fn lacks_checksums(&self) -> bool {
         self.rest.lacks_checksums()
     }
@@ -428,25 +455,72 @@ pub struct Manner {
     pub no_directory: bool,
 }
 
+/// Looks for a header behind the end of a TAR archive, where only zeros should be.
+#[derive(Default)]
+struct Behind {
+    at: u64,
+    block: Vec<u8>,
+    /// Whether the first thing that is there is one. None as long as there was nothing.
+    found: Option<bool>,
+}
+impl Behind {
+    fn from(at: u64) -> Self {
+        Self { at, ..Default::default() }
+    }
+    fn look(&mut self, mut data: &[u8]) {
+        while !data.is_empty() && self.found.is_none() {
+            // they begin at every 512th byte
+            let inside = (self.at % tar::BLOCK as u64) as usize;
+            let (part, rest) = data.split_at(data.len().min(tar::BLOCK - inside));
+            if self.block.len() == inside {
+                self.block.add_all(part);
+            }
+            self.at += part.len() as u64;
+            data = rest;
+            if self.at.is_multiple_of(tar::BLOCK as u64) {
+                if self.block.iter().any(|b| *b != 0) {
+                    self.found = Some(self.block.len() == tar::BLOCK && tar::begins(&self.block));
+                }
+                self.block.clear();
+            }
+        }
+    }
+}
+
 /// What the callbacks need. It stays where it is as long as the library may call.
 struct Source {
     input: Input,
     /// If something else comes before the library.
     unpacker: Option<Box<dyn Unpacker>>,
+    /// How much the library has got from there, and the last stretch, which stays where it is until the next one comes.
+    handed: u64,
+    last: (*const u8, usize),
     fault: Option<Fault>,
+    /// Why what is packed ends too early, if the library has come that far.
+    ended: Option<Fault>,
 }
 unsafe extern "C" fn read(_: *mut Handle, this: *mut c_void, data: *mut *const c_void) -> i64 {
     let s = &mut *this.cast::<Source>();
+    if s.ended.is_some() {
+        return 0;
+    }
     let (input, unpacker) = (&mut s.input, &mut s.unpacker);
     let r = attempt(|| {
         let bytes = match unpacker {
             Some(unpacker) => unpacker.next()?,
             None => input.next()?,
         };
+        s.handed += bytes.len() as u64;
+        s.last = (bytes.as_ptr(), bytes.len());
         *data = bytes.as_ptr().cast();
         Ok(bytes.len() as i64)
     });
     r.unwrap_or_else(|fault| {
+        // To find out what this is the library looks far ahead, and would not even begin with a small file whose end is missing or damaged. So for the library it just ends there, and whoever comes to that place hears why.
+        if s.unpacker.is_some() && s.handed != 0 && matches!(fault, Fault::Damaged | Fault::DiskFailed) {
+            s.ended = Some(fault);
+            return 0;
+        }
         s.fault = Some(fault);
         FATAL.into()
     })
@@ -484,6 +558,7 @@ pub struct Reader {
     one_file: bool,
     lost: bool,
     damaged: bool,
+    more_behind: bool,
     has_password: bool,
     first: bool,
     /// It says that it is packed in a way that the library does not know, and nobody else has unpacked it: the reason.
@@ -525,7 +600,8 @@ impl Reader {
             stop: stop.clone(),
             ends_at_refused: is_packed,
         };
-        let mut source = Box::new(Source { input: input(), unpacker: None, fault: None });
+        let mut source =
+            Box::new(Source { input: input(), unpacker: None, handed: 0, last: (null(), 0), fault: None, ended: None });
         let mut filter = NONE;
         let theirs = [(&b"\xfd7zXZ\0"[..], XZ), (b"BZh", BZIP2), (b"\x28\xb5\x2f\xfd", ZSTD)];
         // ZSTD only if nobody else can
@@ -593,6 +669,7 @@ impl Reader {
             one_file: manner.one_file,
             lost: false,
             damaged: false,
+            more_behind: false,
             has_password: !password.is_empty(),
             first: true,
             still_packed,
@@ -659,7 +736,7 @@ impl Reader {
     }
     /// What has gone wrong in the last call.
     fn fault(&mut self) -> Fault {
-        if let Some(fault) = self.source.fault.take() {
+        if let Some(fault) = self.source.fault.take().or_else(|| self.source.ended.clone()) {
             self.lost = true;
             // what lies on a place that the disk refuses is lost, like any damage
             return if matches!(fault, Fault::Damaged | Fault::DiskFailed) { self.error(Errc::Corrupt) } else { fault };
@@ -701,21 +778,33 @@ impl Reader {
             }
             self.damaged = true;
         }
+        if r == END && self.source.ended.is_some() {
+            return Err(self.fault());
+        }
         if r == END {
             // the library takes a file without any content for an archive
             if first && self.source.input.file.size() == 0 {
                 return Err(self.error(Errc::NotAnArchive));
             }
             // the checksum stands behind all of it
+            let read = unsafe { (self.lib.filter_bytes)(self.a, 0) }.max(0) as u64;
+            let (handed, last) = (self.source.handed, self.source.last);
             if let Some(unpacker) = &mut self.source.unpacker {
+                // the library has got more than it has looked at
+                let left = usize::try_from(handed.saturating_sub(read)).map_or(last.1, |n| n.min(last.1));
+                let mut behind = Behind::from(handed - left as u64);
+                if left != 0 {
+                    behind.look(unsafe { core::slice::from_raw_parts(last.0.add(last.1 - left), left) });
+                }
                 loop {
                     match unpacker.next() {
                         Ok([]) => break,
-                        Ok(_) => {}
+                        Ok(more) => behind.look(more),
                         Err(Fault::Damaged | Fault::DiskFailed) => return Err(self.error(Errc::Corrupt)),
                         Err(fault) => return Err(fault),
                     }
                 }
+                self.more_behind = behind.found == Some(true);
             }
             return Ok(false);
         }
@@ -809,10 +898,41 @@ impl Reader {
     pub fn is_single_file(&self) -> bool {
         self.kind() == RAW
     }
+    /// Whether it can pass over a file without reading it, or over damage. In a CAB file with several folders it goes on at the wrong place then, and nobody can tell by what comes out.
+    pub fn can_pass_over(&self) -> bool {
+        self.kind() != CAB
+    }
+    /// How large the file is.
+    pub fn size_of_all(&self) -> u64 {
+        self.source.input.file.size()
+    }
     /// How much of the file has been read.
     pub fn position(&self) -> u64 {
         let own = || self.source.input.at.load(Ordering::Relaxed).min(self.source.input.file.size());
         self.source.unpacker.as_ref().and_then(|u| u.position()).unwrap_or_else(own)
+    }
+    /// After an error in a file that is packed as a whole: whether all that has come out of it so far is right, and only the end is missing.
+    pub fn is_cut_off(&self) -> bool {
+        let by_itself = self.source.unpacker.as_ref().and_then(|u| u.is_cut_off());
+        by_itself
+            .unwrap_or_else(|| !Volumes::is_in_parts(&self.path) && ends_early(&self.path, &self.source.input.stop))
+    }
+    /// At the end of a TAR archive: whether another one follows. If it is not packed, this looks at no more than some megabytes of zeros.
+    pub fn has_more_behind(&mut self) -> Res<bool> {
+        if self.kind() != TAR || self.source.unpacker.is_some() || self.filter() != NONE {
+            return Ok(self.kind() == TAR && self.more_behind);
+        }
+        const MOST: u64 = 16 << 20;
+        let (input, read) = (&self.source.input, unsafe { (self.lib.filter_bytes)(self.a, 0) }.max(0) as u64);
+        let (mut behind, mut room) = (Behind::from(read), heap::filled(0, 256 << 10));
+        while behind.found.is_none() && behind.at - read < MOST {
+            let n = input.file.read(behind.at, &mut room, &input.stop)?;
+            if n == 0 {
+                break;
+            }
+            behind.look(&room[..n]);
+        }
+        Ok(behind.found == Some(true))
     }
     /// Whether headers that make no sense had to be passed over.
     pub fn is_damaged(&self) -> bool {
@@ -899,7 +1019,9 @@ impl Reader {
             let r = unsafe { (self.lib.read_data_block)(self.a, &mut data, &mut size, &mut offset) };
             // at the end of a file in a TAR archive the offset tells whether another part is left out there
             if r == END && self.kind() != TAR {
-                return Ok(());
+                // of other kinds this is only the end of one of its files, and that is all there
+                let is_cut = self.is_single_file() && self.source.ended.is_some();
+                return if is_cut { Err(self.fault()) } else { Ok(()) };
             }
             if r < OK {
                 // a checksum that does not agree is only a warning for some kinds
@@ -957,7 +1079,7 @@ impl Reader {
             let (mut data, mut size, mut offset) = (null(), 0, 0);
             let r = unsafe { (self.lib.read_data_block)(self.a, &mut data, &mut size, &mut offset) };
             if r == END {
-                return Ok(&[]);
+                return if self.source.ended.is_some() { Err(self.fault()) } else { Ok(&[]) };
             }
             if r < OK {
                 return Err(self.fault());

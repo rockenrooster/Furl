@@ -255,6 +255,13 @@ fn report_skipped(skipped: &[Skipped]) {
     }
 }
 
+/// Nobody finds out otherwise that this is not all.
+fn tell_of_more(i: &ArchiveInfo) -> Code {
+    if i.more_behind {
+        complain!("furl: {MORE_BEHIND}");
+    }
+    Code::from(i.more_behind)
+}
 /// The last thing that somebody reads.
 fn tell_of_this_pc(r: &Stats) {
     if r.disk_fails {
@@ -677,7 +684,7 @@ fn versions(o: &Options) -> Code {
 /// Whoever reads a list, or a script that does, has to know that something may be missing in it.
 fn tell_damage(o: &Options, i: &ArchiveInfo) -> Code {
     match (i.damaged, &i.flaw[..]) {
-        (false, _) => return 0,
+        (false, _) => return tell_of_more(i),
         (_, "") => complain!("furl: this archive is damaged, so files may be missing from this list"),
         (_, flaw) => complain!("furl: {flaw}"),
     }
@@ -734,7 +741,7 @@ fn extract(o: &Options) -> Code {
         Ok(r) => r,
         Err(e) => {
             let is_damage = e.code == Errc::Corrupt;
-            let known = [OLDER_ONES_STAY, NOTHING_RECOVERED].into_iter().find(|x| e.detail == *x);
+            let known = [OLDER_ONES_STAY, PART_RECOVERED, NOTHING_RECOVERED].into_iter().find(|x| e.detail == *x);
             let code = fail(e);
             if let Some(what) = known {
                 complain!("furl: {what}");
@@ -772,7 +779,8 @@ fn extract(o: &Options) -> Code {
         say!("{} files, {}, {}{there}", r.files, bytes(r.bytes_in), speed(&r));
     }
     tell_of_this_pc(&r);
-    Code::from(!r.skipped.is_empty() || missing || is_older || lacks || left != 0)
+    let more = tell_of_more(i) != 0;
+    Code::from(more || !r.skipped.is_empty() || missing || is_older || lacks || left != 0)
 }
 
 fn list(o: &Options) -> Code {
@@ -854,7 +862,7 @@ fn test(o: &Options) -> Code {
         say!("{verdict} {} files, {}, {}", r.files, bytes(r.bytes_in), speed(&r));
     }
     tell_of_this_pc(&r);
-    0
+    tell_of_more(a.info())
 }
 
 fn info(o: &Options) -> Code {
@@ -906,14 +914,14 @@ fn info(o: &Options) -> Code {
         say!("Comment    {}", comment_of(&i.comment, 11));
     }
     if !own && i.methods.len() == 1 {
-        return Code::from(i.damaged); // it only repeats what stands above
+        return Code::from(i.damaged) | tell_of_more(i); // it only repeats what stands above
     }
     let wide = i.methods.iter().map(|m| m.name.chars().count()).max().unwrap_or(0);
     for m in &i.methods {
         let (name, before, after) = (plain(&m.name), bytes(m.bytes_in), bytes(m.bytes_packed));
         say!("  {name:wide$}  {before:>9} -> {after:>9} ({})", gain(m.bytes_in, m.bytes_packed));
     }
-    Code::from(i.damaged)
+    Code::from(i.damaged) | tell_of_more(i)
 }
 fn delete(o: &Options) -> Code {
     if o.names.len() < 2 {

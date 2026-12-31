@@ -439,6 +439,45 @@ pub fn iso(files: &[(&str, &[u8])]) -> Vec<u8> {
     let lists = [paths(20u32.to_le_bytes(), 1u16.to_le_bytes()), paths(20u32.to_be_bytes(), 1u16.to_be_bytes())];
     [vec![0; 16 * SECTOR], full(head), end, lists.concat(), full(root), contents].concat()
 }
+/// CAB, as Windows itself makes them, but stored: what is in one folder is cut into blocks, each with a checksum.
+pub fn cab(folders: &[&[(&str, &[u8])]]) -> Vec<u8> {
+    const MOST: usize = 0x8000; // of a block
+    // of whole numbers of four bytes, and what is left over the other way round
+    let sum = |data: &[u8]| {
+        let (whole, rest) = data.as_chunks::<4>();
+        let last = rest.iter().fold(0u32, |n, b| n << 8 | u32::from(*b));
+        whole.iter().fold(last, |n, x| n ^ u32::from_le_bytes(*x))
+    };
+    let (mut list, mut all) = (Vec::new(), Vec::new());
+    let mut places = Vec::new();
+    for (n, folder) in folders.iter().enumerate() {
+        let content = folder.iter().map(|x| x.1).collect::<Vec<_>>().concat();
+        let mut at = 0u32;
+        for (name, data) in *folder {
+            list.extend([data.len() as u32, at].map(u32::to_le_bytes).as_flattened());
+            list.extend([n as u16, 0x5a21, 0x5a21, 0x20].map(u16::to_le_bytes).as_flattened());
+            list.extend([name.as_bytes(), b"\0"].concat());
+            at += data.len() as u32;
+        }
+        places.push((all.len(), content.len().div_ceil(MOST)));
+        for block in content.chunks(MOST) {
+            let sizes = [block.len() as u16; 2].map(u16::to_le_bytes);
+            all.extend((sum(block) ^ sum(sizes.as_flattened())).to_le_bytes());
+            all.extend(sizes.as_flattened());
+            all.extend(block);
+        }
+    }
+    let begin = 36 + 8 * folders.len();
+    let mut b = b"MSCF\0\0\0\0".to_vec();
+    b.extend([(begin + list.len() + all.len()) as u32, 0, begin as u32, 0].map(u32::to_le_bytes).as_flattened());
+    let files = folders.iter().map(|x| x.len()).sum::<usize>();
+    b.extend([0x0103, folders.len() as u16, files as u16, 0, 7, 0].map(u16::to_le_bytes).as_flattened());
+    for (at, blocks) in places {
+        b.extend(((begin + list.len() + at) as u32).to_le_bytes());
+        b.extend([blocks as u16, 0].map(u16::to_le_bytes).as_flattened());
+    }
+    [b, list, all].concat()
+}
 /// CPIO, as Linux begins with.
 pub fn cpio(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();

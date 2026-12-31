@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use furl_engine::{
-    DISK_FAILS, END_IS_MISSING, Errc, MEMORY_FAILS, NOTHING_RECOVERED, OLDER_ONES_STAY, Phase, Progress, Result,
-    Skipped, Stats,
+    DISK_FAILS, END_IS_MISSING, Errc, MEMORY_FAILS, MORE_BEHIND, NOTHING_RECOVERED, OLDER_ONES_STAY, PART_RECOVERED,
+    Phase, Progress, Result, Skipped, Stats,
 };
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::ID2D1PathGeometry1;
@@ -195,6 +195,8 @@ pub struct JobView {
     checksums: bool,
     /// Why its newest state cannot be read, if that is so.
     flaw: String,
+    /// See `ArchiveInfo::more_behind`.
+    more_behind: bool,
     subject: String,
     verb: &'static str,
     archive: RefCell<PathBuf>,
@@ -287,6 +289,7 @@ impl JobView {
             proves: w.options.prove && !matches!(w.kind, JobKind::Extract | JobKind::Test | JobKind::Forget),
             checksums: w.source.as_ref().is_none_or(|s| s.info().has_checksums),
             flaw: w.source.as_ref().map_or(String::new(), |s| s.info().flaw.clone()),
+            more_behind: w.source.as_ref().is_some_and(|s| s.info().more_behind),
             subject: plan.subject.clone(),
             verb,
             archive: RefCell::new(w.archive.clone()),
@@ -629,7 +632,9 @@ impl JobView {
             let has_none = e.code == Errc::Corrupt && detail == NOTHING_RECOVERED;
             summary += "\n";
             summary += &match e.code {
-                Errc::Corrupt if has_none || detail == OLDER_ONES_STAY => words::of_any(detail),
+                Errc::Corrupt if [NOTHING_RECOVERED, PART_RECOVERED, OLDER_ONES_STAY].contains(&detail) => {
+                    words::of_any(detail)
+                }
                 // some kinds have no checksums for single files, so nobody can say which of them are right
                 Errc::Corrupt => {
                     let folder = self.folder();
@@ -672,7 +677,7 @@ impl JobView {
         // only the others are damaged, and the list says why for each of them
         self.not_tested.set(if damaged && self.kind == JobKind::Test { open } else { 0 });
         let of_this_pc = s.disk_fails || s.memory_fails;
-        self.warns.set(older || damaged || lacks || of_this_pc);
+        self.warns.set(older || damaged || lacks || of_this_pc || self.more_behind);
         match self.kind {
             JobKind::Test if damaged || lacks => {
                 headline = match () {
@@ -758,7 +763,8 @@ impl JobView {
                 self.add_result_button(t!("Done"), "done", Self::leave);
             }
         }
-        let advice = [(s.disk_fails, DISK_FAILS), (s.memory_fails, MEMORY_FAILS)];
+        let more_behind = self.more_behind && matches!(self.kind, JobKind::Extract | JobKind::Test);
+        let advice = [(more_behind, MORE_BEHIND), (s.disk_fails, DISK_FAILS), (s.memory_fails, MEMORY_FAILS)];
         let advice = advice.iter().filter(|x| x.0).map(|x| words::of_any(x.1));
         let summary = advice.fold(summary, |all, more| format!("{}.\n{more}", all.trim_end_matches('.')));
         let mut t = self.texts.borrow_mut();

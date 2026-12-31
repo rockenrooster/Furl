@@ -15,7 +15,7 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 **1.7 is out** since 30 December 2026: smaller archives for many kinds of files, backups that notice more changes, and more intact files from damaged archives and failing disks. The format is still version 5.
 
-**1.8 is being made.** Ready so far: opening ZPAQ archives, looking into archives before typing their password, a filter for the changes between two versions, a clear message if the end of an archive is missing, and WAV files that pack as fast as in 1.6 again. Still to come, these first:
+**1.8 is being made.** Ready so far: opening ZPAQ archives, looking into archives before typing their password, a filter for the changes between two versions, clear messages about incomplete downloads, which now also give the readable part of a `.gz` file, more intact files from damaged CAB and XAR archives, and WAV files that pack as fast as in 1.6 again. Still to come, these first:
 
 - [ ] [#18](https://github.com/rockenrooster/Furl/issues/18): processors without AVX2, with the same download. That goes back to 2009, and many cheap laptops of today have none either. Furl looks at the processor and loads a second build of itself. Archives are the same, and most things take 10 to 20% longer there. Most of it is built. Before it is released, somebody has to try it on such a PC
 - [ ] **Full support for ZPAQ archives** (the owner on 29 December), including those made with [zpaqfranz](https://github.com/fcorbelli/zpaqfranz):
@@ -46,12 +46,8 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 - [ ] Repair single wrong bits, the most common damage from faulty memory. Built, and still being tested
 - [ ] Repair larger damage: some percent more in an archive, from which Furl makes damaged places good again
-- [ ] Incomplete archives, such as interrupted downloads. Cut-off `.tar.gz` files give all their complete files since 1.7, and 1.8 says that the end is missing. Still open:
-  - Half a `log.txt.gz`: keep the part that can still be read, under a name that says so. Furl leaves nothing today, 7-Zip keeps it
-  - Say when more files follow after the end of a TAR archive. Today Furl stops there without a word
+- [ ] Incomplete archives, such as interrupted downloads. Cut-off `.tar.gz` files give all their complete files since 1.7, and 1.8 says that the end is missing. It also saves the readable part of half a `log.txt.gz` as `log (incomplete).txt`. Still open:
   - In version 6 of the format: get files out of a `.furl` archive without its end. Today the list of files is only there
-- [ ] Check whether damaged CAB, LZH and other archives that only Windows' library can read also lose intact files behind the damage
-- [ ] An archive with versions has a list of fingerprints that helps Furl find what it has already saved. If that list is wrong, for example because of faulty memory, Furl refuses to add another version. It could save one without the list
 
 **The app** (from the audit of 30 December)
 

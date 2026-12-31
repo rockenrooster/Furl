@@ -1597,6 +1597,101 @@ fn archives_behind_something_to_skip() {
         }
     }
 }
+/// Every file comes out on its own, wherever it lies. What is in one folder of a CAB file does not depend on the others: if one is damaged, everything in those behind it comes out.
+#[test]
+fn cab_files() {
+    if !with_library() && !with_7zip() {
+        return;
+    }
+    let (s, mut c) = (Scratch::new("cab"), Content::new("cab"));
+    let list: Vec<(String, Vec<u8>)> =
+        (0..24).map(|i| (format!("{i:02}.dat"), c.make(Kind::Random, 9000 + 700 * i))).collect();
+    let list: Vec<(&str, &[u8])> = list.iter().map(|(name, data)| (&name[..], &data[..])).collect();
+    let want = files(list.iter().copied());
+    for per_folder in [1, 6, 24] {
+        let folders: Vec<_> = list.chunks(per_folder).collect();
+        let whole = cab(&folders);
+        let path = s.join("a.cab");
+        save(&path, &whole);
+        let a = expect(&s, &path, of(&want, Format::Other), "a CAB file");
+        for (i, e) in a.entries().iter().enumerate() {
+            let what = format!("{per_folder} files in a folder: only {}", e.path);
+            assert!(good(a.whole(i), &what) == want[&e.path], "{what}");
+        }
+        for (n, folder) in folders.iter().enumerate() {
+            let what = format!("{per_folder} files in a folder, number {n} is damaged");
+            let mut bad = whole.clone();
+            let at = bad.windows(40).position(|x| x == &folder[0].1[100..140]).unwrap();
+            bad[at] ^= 0x10;
+            save(&path, &bad);
+            let a = good(open_with(&path, ""), &what);
+            let (there, complaint) = salvage(&s, &*a);
+            assert!(complaint, "{what}, and nobody says so");
+            let others = list.len() - folder.len();
+            // the library of the system notices it too late to say which files are right, and says that
+            for (i, e) in a.entries().iter().enumerate() {
+                let one = a.whole(i);
+                assert!(one.is_err() || one.is_ok_and(|x| x == want[&e.path]), "{what}: {} on its own", e.path);
+            }
+            if with_7zip() {
+                assert!(there.iter().all(|(name, data)| want[name] == *data), "{what}: something is wrong");
+                assert_eq!(there.len(), others, "{what}: {:?}", there.keys());
+            }
+            fails(a.check(), Errc::Corrupt, &what);
+            // whoever only wants the last one gets it as well
+            if n + 1 != folders.len() && with_7zip() {
+                let last = a.entries().iter().position(|e| e.path == list[list.len() - 1].0).unwrap();
+                assert!(good(a.whole(last), &what) == list[list.len() - 1].1, "{what}: the last one on its own");
+            }
+        }
+    }
+}
+/// Two TAR archives behind one another, or one that somebody has written over a longer one: people hear that there is more than what they see. Zeros and other things that are no header are nothing to talk about.
+#[test]
+fn tar_archives_behind_one_another() {
+    let s = Scratch::new("behind");
+    let (one, two) = (tar(&[entry("one.txt", "1")]), tar(&[entry("two.txt", vec![b'2'; 3000])]));
+    let large = tar(&[entry("one.txt", vec![b'1'; 700_000])]);
+    let zeros = |n: usize| vec![0; n];
+    let cases = [
+        ("joined", [one.clone(), two.clone()].concat(), true),
+        ("a large one first", [large.clone(), two.clone()].concat(), true),
+        ("with zeros between", [one.clone(), zeros(600 * 512), two.clone()].concat(), true),
+        ("only one block of zeros", [&one[..1024 + 512], &two[..]].concat(), true),
+        ("zeros", [one.clone(), zeros(700_000)].concat(), false),
+        ("something else", [one.clone(), vec![7; 5000]].concat(), false),
+        ("half a header", [&one[..], &two[..300]].concat(), false),
+        ("one", one, false),
+    ];
+    for (what, all, more) in cases {
+        let mut ways = vec![
+            ("a.tar", all.clone()),
+            ("a.tar.gz", gzip(&all)),
+            ("a.tar.lz4", lz4(&all, Lz4 { flags: 0x3c, blocks: 4 })),
+        ];
+        if can_be_made("a.tar.bz2") {
+            let pack = |method| pack_part(method, Level::Fast, &all, &never()).unwrap();
+            ways.extend([("a.tar.bz2", pack(Method::Bzip2)), ("a.tar.xz", pack(Method::Xz))]);
+        }
+        for (name, bytes) in ways {
+            let what = format!("{name}, {what}");
+            let path = s.join(name);
+            save(&path, &bytes);
+            let a = good(open_with(&path, ""), &what);
+            assert_eq!(a.info().more_behind, more, "{what}");
+            assert!(!a.info().damaged && a.entries().len() == 1, "{what}: only what is in front of the end is listed");
+            good(a.check(), &what);
+            drop(a);
+            save(s.join("new.txt"), "new");
+            let u = UpdateRequest { add: vec![s.join("new.txt").into()], ..Default::default() };
+            if more {
+                let why = fails(change(&path, &u, &CreateOptions::default()), Errc::Unsupported, &what);
+                assert!(why.detail.contains("extra data at the end"), "{what}: {why}");
+                assert!(load(&path) == bytes, "{what}: it was changed");
+            }
+        }
+    }
+}
 /// Interrupted downloads and copies: people hear that the end is missing, and not just that the archive is damaged. That is not said if it is only damaged.
 #[test]
 fn archives_that_end_early() {
@@ -1633,6 +1728,11 @@ fn archives_that_end_early() {
     }
     all.push(("v.furl".into(), load(s.join("v.furl"))));
     all.push(("a.tar.lz4".into(), lz4(&load(s.join("a.tar")), Lz4 { flags: 0x3c, blocks: 4 })));
+    // a ZIP file that ends with another one, which nobody has packed, and one with a comment
+    let inner = zip(&[member("inner.txt", "inside")]);
+    let note = member("note.txt", "outside".repeat(200));
+    all.push(("nested.zip".into(), zip(&[note.clone(), member("inner.zip", inner)])));
+    all.push(("commented.zip".into(), Zip { comment: b"hello, world!".into(), ..Default::default() }.make(&[note])));
     let ends = |name: &str, bytes: &[u8]| {
         let path = s.join("cut").join(name);
         save(&path, bytes);
@@ -1865,7 +1965,7 @@ fn zip_files_with_two_passwords() {
         assert_eq!(why.reason.to_string(), DAMAGED_OR_LOCKED);
     }
     // The same if the end is missing, and with it the directory. Files behind the one with another password come out as well.
-    if !with_library() {
+    if !with_library() || library_is_old() {
         return;
     }
     let all = load(&p);
@@ -1898,10 +1998,14 @@ fn zip_files_with_two_passwords() {
     assert_eq!(r.skipped[0].reason.to_string(), DAMAGED_OR_LOCKED);
 }
 
+/// Such as 3.7.2, which Ubuntu 24.04 has. In a ZIP file without its directory it gives up at the first file that it cannot read, also at one with another password, and says so.
+fn library_is_old() -> bool {
+    furl_engine::archive::other::library_version() < 3_008_000
+}
 /// A ZIP file that has lost its end, and whose first file is damaged on top of that. The password is right for the others all the same.
 #[test]
 fn cut_zip_files_with_a_password() {
-    if !with_library() {
+    if !with_library() || library_is_old() {
         return;
     }
     let (s, mut c) = (Scratch::new("cut-with-password"), Content::new("cut-with-password"));
@@ -2103,7 +2207,13 @@ fn archives_on_a_disk_with_bad_sectors() {
                 };
                 (files_in(&to), [why, a.check().err()], a.info().can_change)
             };
-            let ((there, why, can_change), (mut others, others_why, _)) = (left(&bad), left(&overwritten));
+            let ((mut there, why, can_change), (mut others, others_why, _)) = (left(&bad), left(&overwritten));
+            // of a file that is packed on its own there is what comes before, under a name that says so
+            let parts = [&mut there, &mut others].map(|x| x.remove("a (incomplete).txt"));
+            if parts[0] != parts[1] || parts[0].iter().any(|x| x.is_empty() || !want["a.txt"].starts_with(x)) {
+                let sizes = parts.map(|x| x.map(|x| x.len()));
+                fault(format!("the part of a file that comes before is not what it should be: {sizes:?}"));
+            }
             asked.fetch_max(repair(&bad).unwrap().refused.len() as u32, Ordering::Relaxed);
             for (name, data) in &there {
                 if want.get(name) != Some(data) {
@@ -2249,6 +2359,123 @@ fn archives_that_are_cut_off() {
             let (there, complaint) = salvage(&s, &*a);
             assert!(complaint, "{what}: something is missing, and nobody says so");
             same_files(&there, &want, &what);
+        }
+    }
+}
+
+/// Half a "log.txt.gz": what can still be read comes out, under a name that says that it is not all. If it is only damaged, nobody can tell which part of it is right, and nothing comes out.
+#[test]
+fn single_files_that_are_cut_off() {
+    let (s, mut c) = (Scratch::new("cut-single"), Content::new("cut-single"));
+    // one that the library sees all of before it says what it is, one that is written at once, and one that is written in pieces
+    for size in [9000, 300_000, 3_000_000] {
+        let data = c.make(Kind::Text, size);
+        let part_of = |method| pack_part(method, Level::Fast, &data, &never()).unwrap();
+        let rng = &mut Rng::new("cut-single");
+        let mut all = vec![
+            ("log.txt.gz", Wrap::Gzip.around(&Packer::usual(5).pack(&data, rng), &data, rng)),
+            ("log.gz", gzip(&data)),
+            ("log.txt.lz4", lz4(&data, Lz4 { flags: 0x3c, blocks: 4 })),
+        ];
+        if can_be_made("a.tar.bz2") {
+            all.push(("log.txt.bz2", part_of(Method::Bzip2)));
+            all.push(("log.txt.xz", part_of(Method::Xz)));
+        }
+        for (name, whole) in all {
+            let path = s.join(name);
+            let (full, part) =
+                if name == "log.gz" { ("log", "log (incomplete)") } else { ("log.txt", "log (incomplete).txt") };
+            let mut most = 0;
+            for cut in (1..12).map(|n| whole.len() * n / 12).chain([whole.len() - 1]) {
+                let what = format!("{name}, {cut} of {} bytes", whole.len());
+                save(&path, &whole[..cut]);
+                let a = match open_with(&path, "") {
+                    Ok(a) => a,
+                    // some hand over nothing before a whole block is there
+                    Err(e) => {
+                        assert_eq!(e.code, Errc::Corrupt, "{what}");
+                        assert!(cut < 1500 || !name.ends_with(".gz"), "{what}: something is there");
+                        continue;
+                    }
+                };
+                assert_eq!(a.entries().iter().map(|e| &e.path[..]).collect::<Vec<_>>(), [part], "{what}");
+                assert!(a.info().damaged && !a.info().can_change, "{what}: it looks like a sound one");
+                fails(a.check(), Errc::Corrupt, &what);
+                fails(a.whole(0), Errc::Corrupt, &format!("{what}: somebody takes it for all of it"));
+                let to = s.fresh();
+                save(to.join(full), "older");
+                let extract = || a.extract(&[], &to, &ExtractOptions::default(), NO_PROGRESS, &never());
+                let why = fails(extract(), Errc::Corrupt, &what);
+                assert_eq!(why.detail, PART_RECOVERED, "{what}");
+                let mut there = files_in(&to);
+                assert_eq!(there.remove(full).as_deref(), Some(&b"older"[..]), "{what}: the file of that name stays");
+                let got = there.remove(part).unwrap_or_else(|| panic!("{what}: nothing came out"));
+                assert!(there.is_empty() && !got.is_empty() && data.starts_with(&got), "{what}: it is wrong");
+                assert_eq!(got.len() as u64, a.entries()[0].size, "{what}: it is as large as the list says");
+                most = most.max(got.len());
+                let why = fails(extract(), Errc::Corrupt, &what);
+                assert_eq!(why.detail, OLDER_ONES_STAY, "{what}: once more to the same folder");
+            }
+            assert!(most > size / 2, "{name}: never more than {most} of {size} bytes");
+            for at in (1..8).map(|n| whole.len() * n / 8) {
+                let mut bad = whole.clone();
+                bad[at] ^= 0x41;
+                save(&path, &bad);
+                fails(
+                    open_with(&path, "").and_then(|a| a.check()),
+                    Errc::Corrupt,
+                    &format!("{name}: byte {at} is wrong"),
+                );
+                let names =
+                    open_with(&path, "").map_or(Vec::new(), |a| a.entries().iter().map(|e| e.path.clone()).collect());
+                assert!(!names.iter().any(|n| n == part), "{name}: byte {at} is wrong, and nothing is missing");
+            }
+        }
+    }
+    // no disk takes a name of more than 255 letters
+    let long = "n".repeat(250);
+    save(s.join(format!("{long}.gz")), &gzip(c.make(Kind::Text, 90_000))[..50_000]);
+    let a = good(open_with(s.join(format!("{long}.gz")), ""), "a long name");
+    assert_eq!(a.entries()[0].path, format!("{} (incomplete)", "n".repeat(242)));
+}
+
+/// How often one wrong byte makes a GZIP file look as if its end were missing, and the other way round.
+#[test]
+#[ignore = "measures"]
+fn cut_or_damaged() {
+    let (s, mut c) = (Scratch::new("cut-or-damaged"), Content::new("cut-or-damaged"));
+    for (kind, size) in [
+        (Kind::Text, 3000),
+        (Kind::Text, 90_000),
+        (Kind::Code, 300_000),
+        (Kind::Random, 70_000),
+        (Kind::Text, 2_000_000),
+    ] {
+        let data = c.make(kind, size);
+        for level in ["stored", "packed"] {
+            let rng = &mut Rng::new("x");
+            let whole = if level == "stored" {
+                gzip(&data)
+            } else {
+                Wrap::Gzip.around(&Packer::usual(5).pack(&data, rng), &data, rng)
+            };
+            let path = s.join("a.gz");
+            let n = 1500.min(whole.len());
+            let (mut looks_cut, mut looks_whole) = (0, 0);
+            for i in 0..n {
+                let at = whole.len() * i / n;
+                let mut bad = whole.clone();
+                bad[at] ^= 1 << (i % 8);
+                save(&path, &bad);
+                looks_cut += u32::from(ends_early(&path, &never()));
+                if at > 20 {
+                    save(&path, &whole[..at]);
+                    looks_whole += u32::from(!ends_early(&path, &never()));
+                }
+            }
+            println!(
+                "{size:8} {level}: of {n}, {looks_cut} only damaged look cut off, {looks_whole} cut off look only damaged"
+            );
         }
     }
 }

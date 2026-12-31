@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::Receiver;
-use super::catalog::{Belongs, Catalog, Handover, Outcome, Parcel, SMALL, may_lack, name_without_ending, share_out};
+use super::catalog::{
+    Belongs, Catalog, Handover, Outcome, Parcel, SMALL, incomplete_name, may_lack, name_without_ending, share_out,
+};
 use super::pack::can_make;
 use super::reader::{Manner, Reader, tidy_name};
 use super::volumes::{Known, Volumes};
@@ -13,7 +15,7 @@ use crate::archive::index::Item;
 use crate::archive::io::File;
 use crate::base::heap::{self, Roomy, RoomyTable};
 use crate::base::{Fault, Res};
-use crate::{ArchiveInfo, Errc, Error, Format, StopToken, format_of};
+use crate::{ArchiveInfo, Errc, Error, Format, PART_RECOVERED, StopToken, format_of};
 
 pub struct LibraryArchive {
     pub catalog: Catalog,
@@ -21,6 +23,8 @@ pub struct LibraryArchive {
     damage: Option<Error>,
     /// Packed as a whole: only a checksum behind everything tells whether the contents are right.
     is_packed: bool,
+    /// A single file, packed, whose end is missing. What there is of it goes by another name.
+    is_incomplete: bool,
     path: PathBuf,
     password: String,
     known: Arc<Known>,
@@ -139,6 +143,7 @@ fn read_list(
         catalog: Catalog::default(),
         damage: None,
         is_packed: false,
+        is_incomplete: false,
         path: path.to_path_buf(),
         password: password.into(),
         known: known.clone(),
@@ -225,6 +230,18 @@ fn read_list(
                     a.damage = Some(Error::new(Errc::Corrupt, "", path));
                     break;
                 }
+                Err(Fault::Error(e))
+                    if e.code == Errc::Corrupt
+                        && item.size != 0
+                        && r.is_single_file()
+                        // so little of a TAR archive that nobody recognizes it
+                        && !format_of(path).is_some_and(is_tar)
+                        && r.is_cut_off() =>
+                {
+                    a.damage = Some(*e);
+                    a.is_incomplete = true;
+                    name = incomplete_name(&name);
+                }
                 read => read?,
             }
             // whoever had to read all of it to know how large it is knows that as well
@@ -263,6 +280,7 @@ fn read_list(
         a.catalog.add(&name_without_ending(path), false, Item::default(), 0)?;
         a.sizes.add(0);
     }
+    info.more_behind = a.damage.is_none() && r.has_more_behind()?;
     info.format = r.format();
     info.format_name = r.format_name();
     info.has_checksums = r.has_checksums();
@@ -275,7 +293,11 @@ fn read_list(
     }
     info.damaged = a.damage.is_some();
     // or what else there is would get lost
-    if info.damaged || Volumes::is_in_parts(path) || Volumes::single(path, known)?.without_program()?.has_program() {
+    if info.damaged
+        || info.more_behind
+        || Volumes::is_in_parts(path)
+        || Volumes::single(path, known)?.without_program()?.has_program()
+    {
         info.can_change = false;
     }
     a.catalog.finish();
@@ -343,7 +365,7 @@ impl LibraryArchive {
                     if data.iter().all(|&b| b == 0) {
                         return Ok(true);
                     }
-                    return Err(refuse("Furl can't edit this archive because it contains extra data at the end."));
+                    return Err(refuse(EXTRA_DATA));
                 }
                 let up_to = |end: u64| (end - at).min(data.len() as u64) as usize;
                 let mut n = up_to(self.begins[e + 1]);
@@ -433,6 +455,18 @@ impl LibraryArchive {
         good(!r.next()?)
     }
 
+    /// A reader that has passed over everything up to this entry. None if it can't.
+    fn behind(&self, entry: u32, stop: &StopToken) -> Res<Option<Reader>> {
+        let mut r = self.reader(stop)?;
+        for _ in 0..=entry {
+            match r.next() {
+                Ok(true) => {}
+                Err(fault) if !fault.is_damage() => return Err(fault),
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(r))
+    }
     fn unpack_all(
         &self, list: &Listing, request: &Request, mut wanted: Vec<bool>, outcome: &Outcome, others: &Handover,
     ) -> Res {
@@ -443,12 +477,32 @@ impl LibraryArchive {
         let most =
             list.items.iter().enumerate().filter(|(i, x)| !x.folder && self.has_content(list, *i as u32)).count();
         let all = left == most;
+        // The library gives up at damage in some kinds, XAR for example, although what is behind it may not depend on that. Then another reader starts from the front and passes over it. Nobody knows which files do depend
+        // on it, so this can fail for one after the other, and there has to be an end to it.
+        const AGAIN: u64 = 8;
+        let (mut spent, mut why_lost) = (0u64, None::<Box<Error>>);
+        let refuse_rest = |wanted: &mut [bool], from: u32, why: &Error| -> Res {
+            for b in &belongs[from as usize..] {
+                if let Belongs::To(i) = *b
+                    && core::mem::replace(&mut wanted[i as usize], false)
+                {
+                    outcome.refuse(i, why.clone())?;
+                }
+            }
+            Ok(())
+        };
+        // Of a CAB file it only looks at the checksum at the end of a block, and by then files that lie in there have come out. So nobody can say which of them are right.
+        let late = |e: Box<Error>| Error::new(Errc::Corrupt, "", &e.path).into();
         for entry in 0..belongs.len() as u32 {
             if left == 0 {
                 break;
             }
-            if !r.next()? {
-                return Err(Fault::Damaged);
+            match (r.next(), &why_lost) {
+                (Ok(true), _) => {}
+                (Ok(false), Some(why)) => return refuse_rest(&mut wanted, entry, why),
+                (Err(fault), Some(why)) if fault.is_damage() => return refuse_rest(&mut wanted, entry, why),
+                (Ok(false), None) => return Err(Fault::Damaged),
+                (Err(fault), _) => return Err(fault),
             }
             status.bytes_packed.store(r.position(), core::sync::atomic::Ordering::Relaxed);
             // what this content is for: the entry and its other names
@@ -473,6 +527,17 @@ impl LibraryArchive {
             }
             self.twins.get(&entry).into_iter().flatten().for_each(|&e| add(e));
             if to.is_empty() {
+                if !r.can_pass_over()
+                    && let Err(fault) = r.content(|_, _| Ok(true))
+                {
+                    match fault {
+                        Fault::Error(e) if e.code == Errc::Corrupt => {
+                            refuse_rest(&mut wanted, entry + 1, &e)?;
+                            return Err(late(e));
+                        }
+                        fault => return Err(fault),
+                    }
+                }
                 continue;
             }
             left -= to.len();
@@ -509,6 +574,8 @@ impl LibraryArchive {
             });
             match done {
                 Ok(()) => {}
+                // that is as much as there is, see `read_list()`
+                Err(Fault::Error(e)) if self.is_incomplete && e.code == Errc::Corrupt && got != 0 => {}
                 // It has been right for the first file that has one, see `open()`, but each can have a password of its own.
                 Err(Fault::Error(e)) if matches!(e.code, Errc::Corrupt | Errc::Unsupported | Errc::WrongPassword) => {
                     for &i in &to {
@@ -518,26 +585,48 @@ impl LibraryArchive {
                             outcome.refuse(i, (*e).clone())?;
                         }
                     }
-                    if !r.is_lost() {
+                    if !r.is_lost() && r.can_pass_over() {
                         continue;
                     }
-                    // nothing behind that can be reached any more
-                    for b in &belongs[entry as usize + 1..] {
-                        if let Belongs::To(i) = *b
-                            && core::mem::replace(&mut wanted[i as usize], false)
-                        {
-                            outcome.refuse(i, (*e).clone())?;
-                        }
+                    if !r.can_pass_over() && e.code == Errc::Corrupt {
+                        refuse_rest(&mut wanted, entry + 1, &e)?;
+                        return Err(late(e));
                     }
-                    return Ok(());
+                    if left == 0 {
+                        return Ok(());
+                    }
+                    spent += r.position();
+                    if e.code == Errc::Corrupt
+                        && !self.is_packed
+                        && r.can_pass_over()
+                        && spent <= AGAIN.saturating_mul(r.size_of_all())
+                        && let Some(other) = self.behind(entry, job.stop)?
+                    {
+                        r = other;
+                        why_lost = Some(e);
+                        continue;
+                    }
+                    return refuse_rest(&mut wanted, entry + 1, &e);
                 }
                 Err(fault) => return Err(fault),
             }
-            let good = got == size;
+            let good = got == size || self.is_incomplete;
             if small {
                 others.put(Parcel { items: to, data: data_of_small, good })?;
             } else {
                 to.iter().try_for_each(|&i| outcome.close(i, good))?;
+            }
+        }
+        if !r.can_pass_over() && limit.is_none() {
+            // up to the end of the block that the last one lies in
+            const BLOCK: u64 = 0x8000;
+            let mut behind = 0;
+            while behind < BLOCK && r.next()? {
+                let before = behind;
+                r.content(|at, data| {
+                    behind = before + at + data.len() as u64;
+                    Ok(behind < BLOCK)
+                })?;
             }
         }
         let mut lost = (0u32..).zip(&wanted).filter(|x| *x.1);
@@ -549,6 +638,8 @@ impl LibraryArchive {
         Ok(())
     }
 }
+/// Joined TAR archives, for example: whoever writes a new one would lose what is behind the first.
+pub const EXTRA_DATA: &str = "Furl can't edit this archive because it contains extra data at the end.";
 /// How notes in front of an entry of a TAR archive begin that say where a file has holes.
 const HOLES: &[u8] = b"GNU.sparse.";
 fn speak_of_holes(notes: &[u8]) -> bool {
@@ -607,7 +698,13 @@ impl Kind for LibraryArchive {
         }
         // If the checksum behind everything is wrong or missing, any file can be the one that is damaged, and also the only one that somebody wants.
         let all = self.is_packed || request.items.len() >= list.info.files as usize;
-        outcome.verdict(&self.damage, all, request.limit.is_none())
+        let verdict = outcome.verdict(&self.damage, all, request.limit.is_none());
+        verdict.map_err(|fault| match fault {
+            Fault::Error(e) if self.is_incomplete && e.code == Errc::Corrupt && !request.target.is_a_test() => {
+                Error { detail: PART_RECOVERED.into(), ..*e }.into()
+            }
+            fault => fault,
+        })
     }
 }
 

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use furl_engine::archive::other::crc32;
-use furl_engine::{DAMAGED_OR_LOCKED, NOTHING_RECOVERED, OLDER_ONES_STAY};
+use furl_engine::{DAMAGED_OR_LOCKED, END_IS_MISSING, MORE_BEHIND, NOTHING_RECOVERED, OLDER_ONES_STAY, PART_RECOVERED};
 use furl_tests::handmade::{Member, Zip, entry, gzip, member, tar, zip};
 use furl_tests::{
     Content, Kind, Scratch, a_folder, files_in, in_old_letters, load, make, remove_all, same_files, save,
@@ -235,9 +235,21 @@ fn what_damage_leaves_out() {
         let packed = gzip(tar(&["a.txt", "docs/b.txt", "docs/c.txt"].map(|name| entry(name, [7; 9000]))));
         save(s.join("cut.tar.gz"), &packed[..packed.len() * 3 / 4]);
         let (code, _, complaint) = run(&["x", "cut.tar.gz", "-o", "5"]);
-        let told = "\"cut.tar.gz\" is damaged.\nfurl: the files that could be recovered are in 5. Some may be missing or damaged\n";
+        let told = "\"cut.tar.gz\" is damaged.\nfurl: The end of the archive is missing. Download or copy it again.\nfurl: the files that could be recovered are in 5. Some may be missing or damaged\n";
         assert!(code == 1 && complaint.replace('\r', "").ends_with(told), "{complaint}");
         assert_eq!(files_in(&s.join("5")).len(), 2);
+        // Half a file that is packed on its own: nobody takes what comes out for all of it.
+        save(s.join("log.txt.gz"), &gzip([b'x'; 9000])[..5000]);
+        let (code, _, complaint) = run(&["x", "log.txt.gz", "-o", "10"]);
+        assert!(code == 1 && complaint.contains(END_IS_MISSING) && complaint.contains(PART_RECOVERED), "{complaint}");
+        assert!(files_in(&s.join("10")).keys().eq(["log (incomplete).txt"]));
+        // Two archives behind one another: only the first one is listed, and nobody takes that for everything.
+        save(s.join("two.tar"), [tar(&[entry("a.txt", "1")]), tar(&[entry("b.txt", "2")])].concat());
+        for command in ["l", "t", "i", "x"] {
+            let (code, _, complaint) = run(&[command, "two.tar", "-o", "11"]);
+            assert!(code == 1 && complaint.contains(MORE_BEHIND), "{command}: {code}, {complaint}");
+        }
+        assert!(files_in(&s.join("11")).keys().eq(["a.txt"]));
         // One wrong bit in there: whoever names a file hears of it as well, and what is there already stays.
         let mut bad = gzip(tar(&[entry("report.txt", "The price is 1333."), entry("notes.txt", [7; 900])]));
         let at = bad.windows(4).position(|x| x == b"1333").unwrap();

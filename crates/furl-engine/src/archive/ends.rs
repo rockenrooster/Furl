@@ -5,7 +5,7 @@ use std::path::Path;
 use super::container::{HEADER_SIZE, Header, SIGNATURE, has_room_for_index};
 use super::io::File;
 use super::ledger::Ledger;
-use super::other::{gzip_ends_early, skipped_in_front};
+use super::other::{ends_with_another_zip, gzip_ends_early, skipped_in_front};
 use super::tar;
 use crate::StopToken;
 use crate::base::heap;
@@ -76,14 +76,23 @@ impl Look<'_> {
             Ok(!has_room_for_index(&header, self.size))
         }
     }
-    /// What a ZIP file ends with says where everything else is. Without it, there is only what comes before.
+    /// What a ZIP file ends with says where everything else is. Without it, there is only what comes before. If a ZIP file lies in there as the last thing that is left, that has an end of its own.
     fn zip(&self) -> Res<bool> {
         const END: usize = 22;
         const MOST: u64 = END as u64 + 0xffff;
+        if ends_with_another_zip(&self.file) {
+            return Ok(true);
+        }
         let from = self.size.saturating_sub(MOST);
         let mut tail = heap::filled(0, (self.size - from) as usize);
         self.file.read_at(from, &mut tail)?;
-        Ok(!tail.windows(END).any(|x| x.starts_with(b"PK\x05\x06")))
+        // the last two bytes say how long the comment behind it is
+        let is_whole = |at: usize| {
+            let end = &tail[at..at + END];
+            end.starts_with(b"PK\x05\x06")
+                && at + END + usize::from(u16::from_le_bytes([end[20], end[21]])) <= tail.len()
+        };
+        Ok(!(0..(tail.len() + 1).saturating_sub(END)).any(is_whole))
     }
     fn seven_zip(&self) -> Res<bool> {
         let Some(head) = self.bytes::<32>(0)? else { return Ok(true) };

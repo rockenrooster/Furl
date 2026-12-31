@@ -127,6 +127,11 @@ pub fn pretend_old() {
     OLD.store(true, Ordering::Relaxed);
 }
 
+/// For tests: 3_007_002 is 3.7.2. 0 if there is none.
+pub fn library_version() -> i32 {
+    Library::get().map_or(0, |lib| unsafe { (lib.version_number)() })
+}
+
 impl Library {
     /// Every build has a function for every filter. Those that were made without one of them say so when it is called, or start a program
     /// of that name, "xz" or "bzip2", wherever Windows finds one, in the current folder as well. Neither is of any use here.

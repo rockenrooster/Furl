@@ -438,6 +438,9 @@ impl Work<'_> {
         if let Some(request) = request {
             let old = other::open_to_change(target, &options.password, stop)?;
             let (list, info) = (&old.list, &old.list.info);
+            if info.more_behind {
+                return Err(Error::new(Errc::Unsupported, other::EXTRA_DATA, target).into());
+            }
             if !info.can_change {
                 let detail = format!("This type of {} archive is read-only.", info.format_name);
                 return Err(Error::new(Errc::Unsupported, detail, target).into());

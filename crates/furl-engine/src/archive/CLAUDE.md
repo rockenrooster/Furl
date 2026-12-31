@@ -143,7 +143,13 @@ its version and that of the format (`program::MARK`), because no other one is ce
 `Contents` (`contents.rs`) is what all opened archives have in common: choosing files, safe names, writing to disk. `read.rs` has Furl's own kind, `open.rs` the others:
 - `zip_archive.rs` reads ZIP itself;
 - `system.rs` goes through the libarchive of Windows or Linux (`library.rs`, loaded when needed; GZIP is unpacked by `codec/deflate.rs`, LZ4 by `lz4.rs`, and both hand over everything in front of the place where a file is cut off or the disk refuses to go on);
-- `borrowed.rs` goes through 7z.dll (`seven_zip.rs`), which comes first for 7z and RAR: the one beside the program, as that is the one it was tested with, or else that
+  - If what is packed ends with an error, the library is only told that it ends (`Source::ended`): it looks far ahead to find out what a file is, and would not open a small one otherwise. So whoever gets `END` from it has to ask for that error.
+  - A single packed file whose end is missing is listed as "log (incomplete).txt" and comes out as far as it goes, but every test and every whole extraction still ends with the damage (`is_incomplete`). Only for files that end too early: of others nobody knows
+    how much is right. GZIP files say at their end how large they are unpacked, which tells the two apart (`Gunzip::has_its_end`).
+  - The library cannot pass over a file in a CAB file with several folders, nor over damage in there: it goes on at the wrong place, and what comes out looks right (`can_pass_over`). So 7-Zip's library comes first for these. In XAR files, another reader starts
+    from the front and passes over the damage (`behind`), but reads no more than eight times the archive.
+  - More members behind the end of a TAR archive are only told (`more_behind`): they can be left from an older archive that lay there before.
+- `borrowed.rs` goes through 7z.dll (`seven_zip.rs`), which comes first for 7z, RAR and CAB: the one beside the program, as that is the one it was tested with, or else that
   of an installed 7-Zip;
 - `zpaq/` reads ZPAQ archives all by itself, see below.
 

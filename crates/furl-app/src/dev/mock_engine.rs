@@ -775,6 +775,7 @@ impl MockArchive {
         self.info.comment.clear();
         self.info.can_change &= shown == last;
         self.info.damaged = says(&self.path, "lost");
+        self.info.more_behind = says(&self.path, "joined");
         if self.info.damaged {
             self.info.flaw = Lost::Unreadable.text(last);
         }
@@ -889,6 +890,7 @@ impl Archive for MockArchive {
         if says(&self.path, "torn") && total >= self.info.files {
             let what = match () {
                 () if says(&self.path, "kept") => OLDER_ONES_STAY,
+                () if says(&self.path, "half") => PART_RECOVERED,
                 () if says(&self.path, "hopeless") => NOTHING_RECOVERED,
                 () => "",
             };
