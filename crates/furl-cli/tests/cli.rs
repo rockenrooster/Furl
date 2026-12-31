@@ -677,6 +677,31 @@ fn what_linux_makes_up() {
     }
 }
 
+/// A script types the password as soon as it sees the question. Nothing of it may show or get lost, and that would only happen within some microseconds.
+#[test]
+fn typing_right_away() {
+    use furl_tests::terminal::Terminal;
+    let s = Scratch::new("cli-right-away");
+    let exe = Path::new(env!("CARGO_BIN_EXE_furl"));
+    save(s.join("in/letter.txt"), "a letter");
+    assert_eq!(furl(s.path(), &["a", "locked.furl", "in", "-p", "Käfer"]).0, 0);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for _ in 0..12 {
+                    let mut t = Terminal::start(exe, &["t", "locked.furl"], s.path());
+                    while !t.screen().contains("Password:") && t.is_running() {
+                        std::hint::spin_loop();
+                    }
+                    t.press("Käfer\r");
+                    let (code, screen) = t.end();
+                    assert!(code == 0 && !screen.contains("Käfer"), "{code}: {screen:?}");
+                }
+            });
+        }
+    });
+}
+
 /// Somebody sits at a terminal, and types a password or presses Ctrl+C.
 #[test]
 fn at_a_terminal() {

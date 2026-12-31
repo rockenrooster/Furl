@@ -232,8 +232,7 @@ impl Options {
                     && self.create.password.is_empty()
                     && self.typed.get().is_none() =>
             {
-                show!("Password: ");
-                let password = answer(true);
+                let password = answer(true, || show!("Password: "));
                 say!("");
                 let password = password.ok_or(Errc::Cancelled)?;
                 let a = open(archive, &password, stop());
@@ -307,8 +306,8 @@ fn ask_about_links(all: &[LinkOutside], more: bool) -> AboutLinks {
     if all.len() > SHOWN {
         say!("  and {} more", all.len() - SHOWN);
     }
-    show!("Include the files and folders these links point to? [y]es, [n]o, [c]ancel: ");
-    match answer(false).unwrap_or_default().trim().chars().next() {
+    let ask = || show!("Include the files and folders these links point to? [y]es, [n]o, [c]ancel: ");
+    match answer(false, ask).unwrap_or_default().trim().chars().next() {
         Some('y' | 'Y') => AboutLinks::Follow,
         Some('n' | 'N') => AboutLinks::LeaveOut,
         _ => AboutLinks::Abort,
@@ -720,8 +719,8 @@ fn extract(o: &Options) -> Code {
         let _screen = SCREEN.lock();
         o.clear_line();
         let name = path_of(c.destination);
-        show!("{name} exists. [r]eplace, [s]kip, [k]eep both, [R]eplace all, [S]kip all, [c]ancel? ");
-        match answer(false).unwrap_or_default().chars().next() {
+        let ask = || show!("{name} exists. [r]eplace, [s]kip, [k]eep both, [R]eplace all, [S]kip all, [c]ancel? ");
+        match answer(false, ask).unwrap_or_default().chars().next() {
             Some('R') => *all.insert(Conflict::Replace),
             Some('S') => *all.insert(Conflict::Skip),
             Some('r') => Conflict::Replace,

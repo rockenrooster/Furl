@@ -45,19 +45,21 @@ pub fn on_cancel(f: fn()) {
     unsafe { SetConsoleCtrlHandler(Some(on_ctrl_c), 1) };
 }
 
-/// Reads a line. A `secret` one does not appear on the screen. None after Ctrl+C: the standard library would just go on
+/// Asks something and reads a line. A `secret` one does not appear on the screen. None after Ctrl+C: the standard library would just go on
 /// reading then.
-pub fn answer(secret: bool) -> Option<String> {
+pub fn answer(secret: bool, ask: impl FnOnce()) -> Option<String> {
     let mut line = String::new();
     unsafe {
         let (keyboard, mut mode) = (GetStdHandle(STD_INPUT_HANDLE), 0);
         if GetConsoleMode(keyboard, &mut mode) == 0 {
             // a file, or another program
+            ask();
             _ = stdin().read_line(&mut line);
         } else {
             if secret {
                 SetConsoleMode(keyboard, mode & !ENABLE_ECHO_INPUT);
             }
+            ask();
             // Windows 10 takes no more letters for a line than there is room for here, and does not say so. Windows 11 gives the rest the next time.
             let (mut all, mut part) = (Vec::new(), [0u16; 8192]);
             ASKS.store(true, SeqCst);

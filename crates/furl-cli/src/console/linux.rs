@@ -63,9 +63,9 @@ pub fn on_cancel(f: fn()) {
     }
 }
 
-/// Reads a line. A `secret` one does not appear on the screen. None after Ctrl+C: the standard library would just go on
+/// Asks something and reads a line. A `secret` one does not appear on the screen. None after Ctrl+C: the standard library would just go on
 /// reading then.
-pub fn answer(secret: bool) -> Option<String> {
+pub fn answer(secret: bool, ask: impl FnOnce()) -> Option<String> {
     /// The terminal as it was, whatever happens.
     struct Before(termios);
     impl Drop for Before {
@@ -76,6 +76,7 @@ pub fn answer(secret: bool) -> Option<String> {
     let mut mode: termios = unsafe { zeroed() };
     if unsafe { tcgetattr(STDIN_FILENO, &mut mode) } != 0 {
         // a file, or another program
+        ask();
         let mut line = String::new();
         _ = stdin().read_line(&mut line);
         return Some(line.trim_end_matches(['\r', '\n']).into());
@@ -85,6 +86,8 @@ pub fn answer(secret: bool) -> Option<String> {
         mode.c_lflag &= !(ECHO | ECHONL);
         unsafe { tcsetattr(STDIN_FILENO, TCSAFLUSH, &mode) };
     }
+    // A program types as soon as it sees the question. Until everything is ready, that would be on the screen and get lost.
+    ask();
     let (mut all, mut part) = (Vec::new(), [0u8; 256]);
     loop {
         // A signal only ends a reading that has begun, and only in the thread that it goes to. If it comes a moment before, that would wait for a line that nobody is going to type.
