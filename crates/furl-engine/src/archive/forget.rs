@@ -209,7 +209,9 @@ impl Work<'_> {
             }
         }
 
-        let mut prints = Prints::load(&c)?.all;
+        let there = Prints::load(&c)?;
+        let is_changed = there.drop_lost(&mut new.ledger.prints);
+        let mut prints = there.all;
         let before = prints.len();
         prints.retain(|p| {
             let Some(i) = group_at(&c.index.groups, p.at) else { return false };
@@ -219,7 +221,7 @@ impl Work<'_> {
             own.each(from, p.size.into(), |_, n| there += n);
             there == u64::from(p.size)
         });
-        if prints.len() != before {
+        if is_changed || prints.len() != before {
             new.ledger.prints.clear();
             let write = |from: usize| write_prints(&prints[from..]);
             scribe.shelve(&mut new.ledger.prints, &mut Vec::new(), prints.len(), write)?;

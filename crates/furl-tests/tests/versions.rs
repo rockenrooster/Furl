@@ -1927,6 +1927,64 @@ fn pages_know_their_header() {
     }
 }
 
+/// Pages say what the archive has already, so that nothing is stored twice. If one of them is damaged, all versions are still there, and another one can be added and an old one deleted.
+#[test]
+fn damaged_lists_of_what_is_there() {
+    let _alone = alone();
+    let s = Scratch::new("damaged-lists");
+    let (archive, folder) = (s.join("a.furl"), s.join("in"));
+    let mut c = Content::new("damaged-lists");
+    let mut trees = Vec::new();
+    // the first one has so much more that the others get pages of their own
+    for (i, size) in [6_000_000, 900_000, 90_000].into_iter().enumerate() {
+        save(folder.join(format!("{i}.bin")), c.make(Kind::Random, size));
+        good(keep(&archive, &folder, &at_level(Level::Balanced)), "a version");
+        trees.push(files_in(&folder));
+    }
+    let lists = || -> Vec<usize> {
+        let c = Container::open(&archive, "", &never()).unwrap_or_else(|_| panic!("open"));
+        c.book.as_ref().unwrap().ledger.prints.iter().map(|x| (x.at + x.size / 2) as usize).collect()
+    };
+    let (whole, places) = (load(&archive), lists());
+    assert!(places.len() > 1, "only {} pages", places.len());
+    save(folder.join("new.bin"), c.make(Kind::Random, 150_000));
+    trees.push(files_in(&folder));
+    let all = [&places[..], &[0]].concat(); // and then all of them at once
+    for at in all {
+        let mut b = whole.clone();
+        places.iter().filter(|&&x| at == 0 || at == x).for_each(|&x| b[x] ^= 4);
+        for forgets in [false, true] {
+            let what = format!("byte {at} of {}, an old version goes: {forgets}", whole.len());
+            save(&archive, &b);
+            let want = if forgets {
+                good(drop_versions(&archive, &[1], &CreateOptions::default()), &what);
+                2..4
+            } else {
+                good(keep(&archive, &folder, &at_level(Level::Balanced)), &what);
+                1..5
+            };
+            let a = good(open_with(&archive, ""), &what);
+            assert!(a.info().versions.iter().map(|v| v.number).eq(want.clone()), "{what}: {:?}", a.info().versions);
+            good(a.check(), &what);
+            for number in want {
+                let to = s.fresh();
+                good(open_at(&archive, number, "").and_then(|a| a.extract_all(&to)), &what);
+                assert!(files_in(&to) == trees[number as usize - 1], "{what}: version {number} is not as it was");
+                remove_all(&to).unwrap();
+            }
+            // what the other pages say still counts
+            let before = fs::metadata(&archive).unwrap().len();
+            let known = trees[2]["1.bin"].clone();
+            save(folder.join("again.bin"), [&b"moved"[..], &known].concat());
+            good(keep(&archive, &folder, &at_level(Level::Balanced)), &what);
+            let grown = fs::metadata(&archive).unwrap().len() - before;
+            let is_known = at != 0 && at != places[1];
+            assert!(is_known == (grown < 500_000 + if forgets { 150_000 } else { 0 }), "{what}: {grown} bytes more");
+            fs::remove_file(folder.join("again.bin")).unwrap();
+        }
+    }
+}
+
 /// The same contents can have one name in one version and another one in the next, and then both of them. In the archive they lie at one place, and only one file of a version can have that.
 #[test]
 fn names_that_come_back() {

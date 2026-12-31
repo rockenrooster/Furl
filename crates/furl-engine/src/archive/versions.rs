@@ -1430,7 +1430,9 @@ fn finish(
         book.ledger.next_version = 2;
     }
     groups.add_each(core::mem::take(&mut written.groups));
-    if let Some(Prints { mut all, mut counts, .. }) = prints {
+    if let Some(prints) = prints {
+        prints.drop_lost(&mut book.ledger.prints);
+        let Prints { mut all, mut counts, .. } = prints;
         all.add_each(core::mem::take(&mut written.prints));
         scribe.shelve(&mut book.ledger.prints, &mut counts, all.len(), |from| write_prints(&all[from..]))?;
     }

@@ -89,8 +89,10 @@ fn read_prints(data: &[u8], after: u64, out: &mut Vec<Print>) -> Option<()> {
 #[derive(Default)]
 pub struct Prints {
     pub all: Vec<Print>,
-    /// How many of them stand on each sheet.
+    /// How many of them stand on each sheet that can be read.
     pub counts: Vec<usize>,
+    /// The numbers of the others. Nobody needs what stands there: without it, something may only be stored a second time. So they go when the list is written again.
+    lost: Vec<usize>,
     /// Numbers plus 1; 0 is free. Nobody who makes an archive knows in which order it is filled.
     table: Vec<u32>,
     key: [u64; 2],
@@ -100,8 +102,15 @@ impl Prints {
         let _span = trace::span("(load fingerprints)");
         let mut x = Self::default();
         let Some(book) = &c.book else { return Ok(x) };
-        for sheet in &book.ledger.prints {
-            x.load_sheet(c, sheet)?;
+        for (i, sheet) in book.ledger.prints.iter().enumerate() {
+            let before = x.all.len();
+            match x.load_sheet(c, sheet) {
+                Err(fault) if fault.is_damage() => {
+                    x.all.truncate(before);
+                    x.lost.add(i);
+                }
+                done => done?,
+            }
         }
         let mut key = [0; 16];
         random(&mut key)?;
@@ -132,7 +141,6 @@ impl Prints {
         let before = self.all.len();
         let after = self.all.last().map_or(0, Print::end);
         read_prints(&data, after, &mut self.all).ok_or(Fault::Damaged)?;
-        self.counts.add(self.all.len() - before);
         // Whoever copies from there relies on it that all of it is a group's own.
         let groups = &c.index.groups;
         let is_own = |p: &Print| {
@@ -142,7 +150,20 @@ impl Prints {
             each_own(groups, g, from, to, &mut |s| whole = (s.group, s.from, s.size) == (g, from, to - from));
             whole
         };
-        if self.all[before..].iter().all(is_own) { Ok(()) } else { Err(Fault::Damaged) }
+        if !self.all[before..].iter().all(is_own) {
+            return Err(Fault::Damaged);
+        }
+        self.counts.add(self.all.len() - before);
+        Ok(())
+    }
+    /// Leaves only the sheets in the ledger that can be read. True if some went.
+    pub fn drop_lost(&self, sheets: &mut Vec<Sheet>) -> bool {
+        let mut i = 0;
+        sheets.retain(|_| {
+            i += 1;
+            !self.lost.contains(&(i - 1))
+        });
+        !self.lost.is_empty()
     }
     fn find(&self, digest: &Digest, size: u32) -> Option<u64> {
         if self.table.is_empty() {
