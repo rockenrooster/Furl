@@ -1463,11 +1463,15 @@ impl<'a> LzLane<'a> {
 
 /// The opposite of `pack_in_parts()`, which only makes a difference if there are several. All of them have the same size but for the last one, so several threads can put them where they belong.
 pub fn unpack_parts(packed: &[u8]) -> Res<Vec<u8>> {
+    unpack_up_to(packed, u64::MAX)
+}
+/// The same for whoever knows how much there is, or what that takes would be up to what is packed.
+pub fn unpack_up_to(packed: &[u8], most: u64) -> Res<Vec<u8>> {
     if packed.first() != Some(&IN_PARTS) {
         return unpack_small(packed).ok_or(Fault::Damaged);
     }
     let mut r = ByteReader::new(&packed[1..]);
-    let size = r.number_up_to(most_in_parts(packed.len()) as u64) as usize;
+    let size = r.number_up_to(most.min(most_in_parts(packed.len()) as u64)) as usize;
     let parts: Vec<&[u8]> = heap::gather((0..size.div_ceil(METADATA_PART)).map(|_| r.sized()));
     if !r.ok() || !r.at_end() {
         return Err(Fault::Damaged);

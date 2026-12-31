@@ -101,7 +101,7 @@ jobs:
           sudo apt-get install -yq libarchive13t64 7zip
 
       - name: Tests
-        run: python3 tools/suite.py --limit 3000 --locked -p furl-engine -p furl-cli -p furl-tests
+        run: python3 tools/suite.py --limit 3000 --locked -p furl-engine -p furl-cli -p furl-backup -p furl-tests
 
       # whatever fails, the others have to say what they have found as well
       - name: Fuzzer
@@ -110,7 +110,7 @@ jobs:
 
       - name: Lints
         if: ${{ !cancelled() }}
-        run: cargo clippy --locked -p furl-engine -p furl-cli -p furl-tests --all-targets --features furl-tests/fuzz -- -D warnings
+        run: cargo clippy --locked -p furl-engine -p furl-cli -p furl-backup -p furl-tests --all-targets --features furl-tests/fuzz -- -D warnings
 
       # What people get. It is not kept.
       - name: Package

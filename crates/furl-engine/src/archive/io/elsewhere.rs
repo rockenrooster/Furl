@@ -16,7 +16,7 @@ use crate::{Errc, Error, Result};
 
 /// What somebody wants to do with a file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum How {
+pub enum How {
     Read,
     /// To write to it, while others may read.
     Change,
@@ -115,7 +115,7 @@ pub(super) fn refuse_to_replace(path: &Path) -> Result {
     if is_elsewhere(path) { Err(Error::new(Errc::Unsupported, detail, path)) } else { Ok(()) }
 }
 /// Makes a file that lies elsewhere of one that has just been opened, or hands it back.
-pub type Around = fn(File) -> core::result::Result<Arc<dyn MadeUp>, File>;
+pub type Around = fn(File, How) -> Result<core::result::Result<Arc<dyn MadeUp>, File>>;
 /// Lets the files that this function takes lie elsewhere, for tests: they are opened as always, and it does the rest.
 pub fn pretend_elsewhere(around: Option<Around>) {
     let all = lock(&PLACES);
@@ -133,7 +133,7 @@ pub(super) fn open(path: &Path, how: How, here: impl FnOnce() -> Result<File>) -
         None => {
             let (file, around) = (here()?, *lock(&AROUND));
             let Some(around) = around else { return Ok(file) };
-            match around(file) {
+            match around(file, how)? {
                 Ok(made) => (made, Arc::default()),
                 Err(file) => return Ok(file),
             }

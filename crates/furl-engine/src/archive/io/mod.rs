@@ -19,7 +19,7 @@ use linux as system;
 #[cfg(windows)]
 use windows as system;
 
-pub use elsewhere::{Around, is_elsewhere, mount, pretend_elsewhere, unmount};
+pub use elsewhere::{Around, How, is_elsewhere, mount, pretend_elsewhere, unmount};
 pub use names::{lower, lower_wide, numbered, wildcard_match};
 pub use refused::{
     BadDisk, NOTHING, Refused, cannot_be_changed, is_about_refused, nothing_was_changed, pretend_bad, repair,
@@ -35,7 +35,6 @@ use crate::base::hash::hash_leaf;
 use crate::base::heap;
 use crate::base::pool::{lock, wait};
 use crate::{Errc, Error, Result, numbered_archive};
-use elsewhere::How;
 
 /// What can be read at any place: a file, or several that have been cut from one.
 pub trait Readable {

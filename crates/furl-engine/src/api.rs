@@ -138,14 +138,15 @@ impl fmt::Display for Error {
             Errc::NotFound if !self.detail.is_empty() => f.write_str(&self.detail),
             Errc::NotFound if name.is_empty() => f.write_str("The file was not found."),
             Errc::NotFound => write!(f, "{name} was not found."),
+            Errc::AccessDenied if !self.detail.is_empty() => f.write_str(&self.detail),
             Errc::AccessDenied if IN_USE.contains(&self.os_code) => {
                 write!(f, "{name} is open in another program.")
             }
-            Errc::AccessDenied if !self.detail.is_empty() => f.write_str(&self.detail),
             Errc::AccessDenied => {
                 write!(f, "{} does not allow access to {name}.", if cfg!(windows) { "Windows" } else { "The system" })
             }
             Errc::AlreadyExists => write!(f, "{name} already exists."),
+            Errc::DiskFull if !self.detail.is_empty() => f.write_str(&self.detail),
             Errc::DiskFull => f.write_str("There is not enough space on the disk."),
             Errc::NotAnArchive => write!(f, "Furl can't open {name} as an archive."),
             Errc::UnsupportedVersion => write!(f, "{name} was made by a newer version of Furl."),

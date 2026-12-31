@@ -178,6 +178,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "furl-backup"
+version = "1.7.2"
+dependencies = [
+ "furl-engine",
+]
+
+[[package]]
 name = "furl-cli"
 version = "1.7.2"
 dependencies = [
@@ -222,6 +229,7 @@ dependencies = [
 name = "furl-tests"
 version = "1.7.2"
 dependencies = [
+ "furl-backup",
  "furl-engine",
  "libc",
  "windows-sys 0.101.0",

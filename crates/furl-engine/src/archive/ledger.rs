@@ -26,7 +26,7 @@ use super::container::{
     Container, FOR_MORE, FOR_PAGES, FOR_SHEETS, HEADER_SIZE, Header, Versions, corrupt, stored_size,
 };
 use super::crypto::Cipher;
-use super::decode::unpack_parts;
+use super::decode::unpack_up_to;
 use super::group::pack_in_parts;
 use super::index::{Group, Index, Item, LATEST_VERSION, MOST_RAW, SoFar};
 use super::io::{File, NOTHING, Refused, changed_meanwhile, is_refusal, nothing_was_changed};
@@ -367,17 +367,13 @@ pub fn turn_page(file: &Arc<File>, ledger: &Ledger, cipher: &Option<Arc<Cipher>>
         return Err(corrupt(file.path()));
     }
     let look = || {
-        let mut index = Index::default();
-        let (file_size, header, refused) = (file.size()?, Header::default(), Refused::strict());
-        let book = Book::open(ledger.clone(), file, 0, file_size, cipher.as_deref(), &refused, &mut index)?;
-        let last = book.versions.len().checked_sub(1);
-        let (file, cipher, book, versions) = (file.clone(), cipher.clone(), Some(Box::new(book)), Some(&VERSIONS));
-        let c = Container { file, start: 0, header, file_size, cipher, index, book, versions, refused };
-        if let Some(k) = last {
+        let c = Container::of_ledger(file, Header::default(), ledger, cipher)?;
+        let versions = &c.book.as_ref().unwrap().versions;
+        if let Some(k) = versions.len().checked_sub(1) {
             c.items_of(k)?;
         }
         // the other shelves have been read to come so far
-        let sheets = c.book.as_ref().unwrap().versions.iter().map(|v| &v.items);
+        let sheets = versions.iter().map(|v| &v.items);
         for s in sheets.chain(&ledger.prints).chain(&ledger.scattered).filter(|s| s.at >= fresh.from) {
             c.read_sheet(s)?;
         }
@@ -477,7 +473,7 @@ pub fn copy_of_header(file: &File, refused: &Refused) -> Option<Res<Header>> {
 }
 
 /// A version as it stands on a sheet.
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct Edition {
     pub about: Version,
     pub level: Level,
@@ -566,7 +562,7 @@ fn read_sheet(file: &File, start: u64, s: &Sheet, cipher: Option<&Cipher>, refus
         refuse(cipher.open(&stored, &[FOR_SHEETS, s.serial], &mut plain))?;
         stored = plain;
     }
-    unpack_parts(&stored)
+    unpack_up_to(&stored, s.plain)
 }
 
 /// The order that files have in a list: that of the stream, and before it folders and empty files by name. Differences count in it.
@@ -752,6 +748,49 @@ pub fn pieces_of(g: &Group, encrypted: bool) -> impl Iterator<Item = PayloadPiec
 
 pub static VERSIONS: Versions =
     Versions { open: Container::open_book, all_files: Container::all_files, same: same::among };
+/// For the server of Furl Backup, which has to decide what may count in the archives that other PCs send it. These have no password.
+impl Container {
+    /// The state that counts, without the files of its versions. Everybody else goes on from the page before if nobody can read the newest one. The server must not: what is added then lies over the newest version, and perhaps there
+    /// is a way to get that back. So this is an error if there is a newer state, or may have been. `size`: where the file ends, but for what somebody is adding just now.
+    pub fn newest(file: &Arc<File>, size: u64) -> Res<Self> {
+        let (path, mut front) = (file.path(), [0; HEADER_SIZE]);
+        let n = file.read_at(0, &mut front)?;
+        let header = Header::unpack(&front[..n], path)?;
+        // Whoever adds version 6 of the format has the server write the header, see `renew_header`: nobody else may write there.
+        if !header.keeps_versions || header.version != LATEST_VERSION {
+            let detail = "The backup server can't add to this archive. It has no versions, or it's from another version of Furl.";
+            return Err(Error::new(Errc::Unsupported, detail, path).into());
+        }
+        if header.encrypted {
+            let detail = "This archive has a password, so the backup server can't check what is added to it.";
+            return Err(Error::new(Errc::Unsupported, detail, path).into());
+        }
+        let ledger = if Ledger::counts(file)? == [Some(0); 2] {
+            Ledger::new()
+        } else {
+            let (mut all, is_lost) = Ledger::read(file, 0, size, &header, None, &Refused::strict())?;
+            refuse(!is_lost)?;
+            all.swap_remove(0)
+        };
+        Self::of_ledger(file, header, &ledger, &None)
+    }
+    /// What a page tells of, whether it stands in the file or not, and whether it may count or not. The files of its versions come later (`items_of`).
+    pub fn of_ledger(file: &Arc<File>, header: Header, ledger: &Ledger, cipher: &Option<Arc<Cipher>>) -> Res<Self> {
+        let (mut index, file_size, refused) = (Index::default(), file.size()?, Refused::strict());
+        let book = Book::open(ledger.clone(), file, 0, file_size, cipher.as_deref(), &refused, &mut index)?;
+        let (file, cipher, book, versions) = (file.clone(), cipher.clone(), Some(Box::new(book)), Some(&VERSIONS));
+        Ok(Self { file, start: 0, header, file_size, cipher, index, book, versions, refused })
+    }
+}
+impl Ledger {
+    /// What stands on a page that somebody else has made, for an archive with this header. None if Furl would write anything else for it, to the last bit: what this Furl passes over may mean something to another one, and the copy of
+    /// the header counts as soon as the header itself is damaged.
+    pub fn of_page(page: &[u8; PAGE], header: &Header, path: &Path) -> Res<Option<Self>> {
+        let Some(x) = Self::unpack(page, header, None, path)? else { return Ok(None) };
+        let copy = Header { program: x.program, ..header.clone() }.pack();
+        Ok((x.page(&copy, None)? == *page).then_some(x))
+    }
+}
 impl Container {
     /// What comes behind the header of an archive that keeps versions: its groups, and the files of one version. `which`: its number,
     /// `None` for the latest one.
@@ -1034,12 +1073,26 @@ pub fn begin(file: &File, mut header: Header, cipher: Option<&Cipher>) -> Res<He
     (header.version, header.program) = (LATEST_VERSION, VERSION_NUMBER);
     header.keeps_versions = true;
     (header.index_at, header.index_size, header.index_check) = (PAGE as u64, PAGE as u64, 0);
-    let (copy, mut front) = (header.pack(), [0; FIRST_DATA as usize]);
-    let page = Ledger::new().page(&copy, cipher)?;
-    front[..HEADER_SIZE].copy_from_slice(&copy);
-    front[PAGE..].chunks_mut(PAGE).for_each(|x| x.copy_from_slice(&page));
-    file.write_at(0, &front)?;
+    file.write_at(0, &front_with(&header.pack(), cipher)?)?;
     Ok(header)
+}
+fn front_with(header: &[u8; HEADER_SIZE], cipher: Option<&Cipher>) -> Res<[u8; FIRST_DATA as usize]> {
+    let (page, mut front) = (Ledger::new().page(header, cipher)?, [0; FIRST_DATA as usize]);
+    front[..HEADER_SIZE].copy_from_slice(header);
+    front[PAGE..].chunks_mut(PAGE).for_each(|x| x.copy_from_slice(&page));
+    Ok(front)
+}
+/// The header of an archive without a password that has this beginning already. A backup server makes it, and lets nobody else write there.
+pub fn begun(file: &File) -> Res<Option<Header>> {
+    let mut there = [0; FIRST_DATA as usize];
+    if file.size()? < FIRST_DATA || file.read_at(0, &mut there)? != there.len() {
+        return Ok(None);
+    }
+    let header = there.first_chunk().unwrap();
+    if front_with(header, None)? != there {
+        return Ok(None);
+    }
+    Ok(Header::unpack(header, file.path()).ok().filter(|h| !h.encrypted && h.version == LATEST_VERSION))
 }
 pub fn is_book(header: &Header) -> bool {
     header.keeps_versions && (header.index_at, header.index_size) == (PAGE as u64, PAGE as u64)

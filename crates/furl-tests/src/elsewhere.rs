@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use furl_engine::archive::container::{HEADER_SIZE, SIGNATURE};
-use furl_engine::archive::io::File;
+use furl_engine::archive::io::{Around, File, How};
 use furl_engine::*;
 
-use crate::{Rng, save};
+use crate::{Rng, save, server};
 
 /// What is asked of the other PC.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -63,7 +63,7 @@ impl Line {
         self.asked.lock().unwrap().clone()
     }
     /// For `pretend_elsewhere`: every archive that keeps versions, and an empty file that is to become one, see `snapshot`.
-    fn around(file: File) -> std::result::Result<Arc<dyn MadeUp>, File> {
+    fn around(file: File, _: How) -> Result<std::result::Result<Arc<dyn MadeUp>, File>> {
         let mut head = [0; HEADER_SIZE];
         let is_one = match file.read_at(0, &mut head) {
             Ok(0) => file.path().extension().is_some_and(|x| x == "furl"),
@@ -71,7 +71,7 @@ impl Line {
             _ => false,
         };
         // nobody may change it from here on, which only this file can see to
-        if is_one && file.held() { Ok(Arc::new(Self::to(file).slow())) } else { Err(file) }
+        Ok(if is_one && file.held() { Ok(Arc::new(Self::to(file).slow())) } else { Err(file) })
     }
     fn ask<R>(&self, request: Request, act: impl FnOnce(bool) -> Result<R>) -> Result<R> {
         let n = {
@@ -128,33 +128,45 @@ impl MadeUp for Line {
 }
 
 static EVERYWHERE: AtomicBool = AtomicBool::new(false);
+/// Whether a backup server has them.
+static IS_SERVED: AtomicBool = AtomicBool::new(false);
 /// Whether all archives with versions lie elsewhere at the moment.
 pub fn is_everywhere() -> bool {
     EVERYWHERE.load(Relaxed)
 }
-fn everywhere(is: bool) {
-    EVERYWHERE.store(is, Relaxed);
-    archive::io::pretend_elsewhere(is.then_some(Line::around));
+fn everywhere(around: Option<Around>) {
+    EVERYWHERE.store(around.is_some(), Relaxed);
+    archive::io::pretend_elsewhere(around);
 }
-/// Before anything else, see `start`. In `elsewhere.rs` that goes for the whole program.
+/// Before anything else, see `start`. In `elsewhere.rs` that goes for the whole program, and in `served.rs` a backup server has all of these archives.
 pub(crate) fn begin() {
     let program = std::env::current_exe().unwrap_or_default();
-    let is_there = |x: &std::ffi::OsStr| x.to_string_lossy().starts_with("elsewhere");
-    if var("FURL_ELSEWHERE").is_ok() || program.file_stem().is_some_and(is_there) {
-        everywhere(true);
+    let is_called = |name: &str| program.file_stem().is_some_and(|x| x.to_string_lossy().starts_with(name));
+    if var("FURL_ELSEWHERE").is_ok() || is_called("elsewhere") {
+        everywhere(Some(Line::around));
+    } else if var("FURL_SERVED").is_ok() || is_called("served") {
+        everywhere(Some(server::around));
+        IS_SERVED.store(true, Relaxed);
     }
 }
 /// The same for as long as this is there.
 pub struct Everywhere;
 impl Everywhere {
     pub fn if_(really: bool) -> Self {
-        everywhere(really);
+        everywhere(really.then_some(Line::around));
+        Self
+    }
+    /// On a backup server.
+    pub fn served(really: bool) -> Self {
+        everywhere(really.then_some(server::around));
+        IS_SERVED.store(really, Relaxed);
         Self
     }
 }
 impl Drop for Everywhere {
     fn drop(&mut self) {
-        everywhere(false);
+        everywhere(None);
+        IS_SERVED.store(false, Relaxed);
     }
 }
 /// Like the one of the engine. If archives lie elsewhere, there is an empty file before anybody adds a version, as the other PC makes one.
@@ -162,7 +174,9 @@ pub fn snapshot(
     archive: &Path, inputs: &[Input], options: &CreateOptions, progress: Option<ProgressFn>, stop: &StopToken,
 ) -> Result<Stats> {
     let is_one = archive.extension().is_some_and(|x| x == "furl") && archive.parent().is_some_and(Path::is_dir);
-    if is_everywhere() && is_one && !archive.exists() && !inputs.is_empty() {
+    // a server does not take any with a password
+    let is_taken = !IS_SERVED.load(Relaxed) || options.password.is_empty();
+    if is_everywhere() && is_one && is_taken && !archive.exists() && !inputs.is_empty() {
         save(archive, b"");
     }
     furl_engine::snapshot(archive, inputs, options, progress, stop)

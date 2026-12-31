@@ -112,7 +112,7 @@ pub struct Piece {
     pub narrow: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Block {
     pub codec: Codec,
     pub lane: Lane,
@@ -333,7 +333,7 @@ impl LiveMap {
 
 /// Its lists can become large, so the programs have to use `copy()`, which can deal with a refusal. Only tests may `clone()`.
 #[cfg_attr(any(test, feature = "testing"), derive(Clone))]
-#[derive(Default, Debug)]
+#[derive(PartialEq, Eq, Default, Debug)]
 pub struct Group {
     /// Position in the stream.
     pub start: u64,

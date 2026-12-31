@@ -11,7 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WINDOWS = os.name == "nt"
 # the last one is the build for processors without AVX2: what a kernel wants that these do not have does not compile there
 LINTS = [["--workspace", "--features", "furl-app/mock,furl-tests/fuzz"], ["-p", "furl-app", "--features", "extractor"], ["--config", ".cargo/no-avx2.toml", "-p", "furl-no-avx2", "-p", "furl-engine"]] if WINDOWS else [
-    ["-p", "furl-engine", "-p", "furl-cli", "-p", "furl-tests", "--features", "furl-tests/fuzz"], ["--config", ".cargo/no-avx2.toml", "-p", "furl-engine", "-p", "furl-cli"]]
+    ["-p", "furl-engine", "-p", "furl-cli", "-p", "furl-backup", "-p", "furl-tests", "--features", "furl-tests/fuzz"], ["--config", ".cargo/no-avx2.toml", "-p", "furl-engine", "-p", "furl-cli"]]
 
 
 def run(command, **env):

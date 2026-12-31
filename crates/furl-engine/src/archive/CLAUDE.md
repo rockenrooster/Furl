@@ -148,6 +148,8 @@ flag for each file that is opened.
 - What lies in front of everything that this job has written can't change, so payloads that were read from there are kept in memory for the second time (`read_lasting`): comparing takes them and reading back does. What the job has written itself always comes from over there.
 - **This PC can't keep others from changing the archive.** The other PC has to: one who writes at a time, and nobody moves anything meanwhile. `turn_page` looks once more whether somebody has turned a page (`Fresh::is_next`), but by then something may have been written over. A page must arrive as a whole or not at all.
 - What the disk of this PC has under the same path is something else: whoever looks at the file of an archive in another way than through `File` asks `is_elsewhere` first.
+- **A backup server lets nobody else write the beginning of an archive.** It makes the header and the empty pages itself, and `begun` finds them there. What may count in such an archive is up to `furl-backup`, which opens it with `Container::newest` and never goes on from an older state, and
+  reads a page from the network with `Ledger::of_page`, which has to be what this Furl would write, to the last bit.
 - `tests/elsewhere.rs` runs all tests of `versions.rs` on such archives, and `versions/on_another_pc.rs` breaks the connection at every single request. Nothing else is needed for a new test: `pretend_elsewhere` takes every archive that keeps versions.
 
 ## An archive or an image of a drive in an archive (`inside.rs`)
@@ -230,7 +232,8 @@ What old ZIP files are written in, and passwords for them, is ANSI and OEM (`old
 - Version 4 is out with Furl 1.5.0 and version 5 with 1.6.0, and both stay as they are: LZ of the latest `Vintage`, `Codec::Mixed`, `Columns`, `Foretold` and `Weighed`, pictures without the filters of their lines, metadata of kind `MATCHED`. If a `frozen_*` test or one with archives of
   released versions fails, the change is wrong.
 - **Whoever adds version 6** writes it only into archives that have something in them that version 5 does not know, and 5 into all others, so that Furl 1.6 opens those (`oldest_version_for` begins with that). A codec, a vintage, a manner of a packer or a value within a codec that Furl 1.6 has never
-  seen is something new: it takes that for damage. An archive that keeps versions says 6 before a page counts that needs it (`renew_header`), or Furl 1.6 would go back to the page before and write over the new one.
+  seen is something new: it takes that for damage. An archive that keeps versions says 6 before a page counts that needs it (`renew_header`), or Furl 1.6 would go back to the page before and write over the new one. On a backup server only the server can do that,
+  and it refuses such archives so far (`Container::newest`).
 - The header says which Furl has written an archive, and each page of one that keeps versions as well (`Header::program`). If a mistake of a certain Furl comes to light, look there. It is never a reason to refuse anything.
 - `LATEST_VERSION` is only for what is written, and for what this Furl does not know. Whoever asks whether an archive can have something uses the name of the version that has brought it (`WITH_...`), or the next version takes it away from old archives.
 - `cut_overlaps()` opens archives of 1.5.0 in which copies overlap a little. That is only for whoever opens an archive.

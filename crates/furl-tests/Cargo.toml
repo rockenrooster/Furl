@@ -19,6 +19,7 @@ test = false
 
 [dependencies]
 furl-engine.workspace = true
+furl-backup.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

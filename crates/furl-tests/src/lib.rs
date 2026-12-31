@@ -2,7 +2,7 @@
 //!
 //! They are quick by default. `FURL_TESTS=long` makes them thorough, `FURL_SEED=5` gives them other contents, and with
 //! `FURL_WITHOUT_7ZIP=1` there is no 7z.dll, so that the library of Windows has to do everything. With `FURL_OLD_LIBRARY=1` that one can do no more
-//! than the one of Windows 10, as always in the tests of `windows10.rs`. With `FURL_ELSEWHERE=1` archives with versions lie on another PC, as in those of `elsewhere.rs`.
+//! than the one of Windows 10, as always in the tests of `windows10.rs`. With `FURL_ELSEWHERE=1` archives with versions lie on another PC, as in those of `elsewhere.rs`, and with `FURL_SERVED=1` a backup server keeps them, as in those of `served.rs`.
 pub mod content;
 pub mod disks;
 pub mod elsewhere;
@@ -17,6 +17,7 @@ pub mod pauses;
 pub mod photos;
 pub mod pretended;
 pub mod relatives;
+pub mod server;
 pub mod system;
 pub mod terminal;
 pub mod typists;

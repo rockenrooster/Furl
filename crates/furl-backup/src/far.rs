@@ -1,0 +1,176 @@
+//! The PC's side: a connection to the server, and an archive over there as a file that Furl's engine can work with.
+use std::io::{Read, Write};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use furl_engine::archive::ledger::{FIRST_DATA, PAGE};
+use furl_engine::base::pool::lock;
+use furl_engine::{Errc, Error, MadeUp, Result};
+
+use crate::wire::{Ask, Hello, MOST_DATA, MOST_NAME, Message, Said};
+
+/// What people hear if the connection breaks.
+pub const LOST: &str = "The connection to the backup server was lost.";
+/// `Errc::Io` with the `os_code` 0, and nothing else is: after that the engine asks for nothing any more. The code that the system has for it stays out of here, because some of these would pass for a bad place on a disk.
+fn lost() -> Error {
+    Error::new(Errc::Io, LOST, "")
+}
+
+/// Anything that goes both ways.
+trait Line: Read + Write + Send {}
+impl<T: Read + Write + Send> Line for T {}
+
+/// An archive on the server.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Backup {
+    pub name: String,
+    /// In bytes.
+    pub size: u64,
+}
+
+/// A connection to the server, for one thing after the other.
+pub struct Link {
+    /// Gone as soon as anything goes wrong with it: nobody knows then what the next bytes would be about.
+    line: Option<Box<dyn Line>>,
+    message: Message,
+}
+impl Link {
+    /// Finds out whether the two understand each other.
+    pub fn new(line: impl Read + Write + Send + 'static) -> Result<Self> {
+        let mut line: Box<dyn Line> = Box::new(line);
+        let hello = Hello::send(&mut line).and_then(|()| Hello::receive(&mut line));
+        match Hello::obstacle(&Hello::OWN, &hello.map_err(|_| lost())?) {
+            Some(why) => Err(Error::new(Errc::Unsupported, why, "")),
+            None => Ok(Self { line: Some(line), message: Message::default() }),
+        }
+    }
+    /// Asks for something, and waits for the answer. `most`: how many bytes that has at most.
+    fn ask(&mut self, ask: Ask, parts: &[&[u8]], most: usize) -> Result<&[u8]> {
+        // it only comes back if all has gone well, whatever happens in between
+        let mut line = self.line.take().ok_or_else(lost)?;
+        let mut talk = || {
+            self.message.begin(ask as u8, ask.most())?;
+            parts.iter().for_each(|part| self.message.add(part));
+            self.message.send(&mut line)?;
+            let done = Said::Done as u8;
+            self.message.receive(&mut line, |said| Some(if said == done { most } else { MOST_DATA }))
+        };
+        let said = talk().map_err(|_| lost())?;
+        self.line = Some(line);
+        if said == Said::Done as u8 { Ok(self.message.body()) } else { Err(Said::error(said, self.message.body())) }
+    }
+    /// The same if the answer is a single number.
+    fn ask_number(&mut self, ask: Ask, body: &[u8]) -> Result<u64> {
+        let answer = self.ask(ask, &[body], 8)?.try_into().map(u64::from_le_bytes);
+        answer.map_err(|_| self.give_up())
+    }
+    /// The server has said something that makes no sense, so nothing else that it says does.
+    fn give_up(&mut self) -> Error {
+        self.line = None;
+        lost()
+    }
+    /// All archives that the server has of this PC.
+    pub fn list(&mut self) -> Result<Vec<Backup>> {
+        let mut all = Vec::new();
+        let mut rest = self.ask(Ask::List, &[], MOST_DATA)?;
+        while let Some((size, more)) = rest.split_first_chunk() {
+            let taken = more.split_first().and_then(|(n, more)| more.split_at_checked((*n).into()));
+            let Some((name, more)) = taken else { break };
+            all.push(Backup { name: String::from_utf8_lossy(name).into_owned(), size: u64::from_le_bytes(*size) });
+            rest = more;
+        }
+        if rest.is_empty() { Ok(all) } else { Err(self.give_up()) }
+    }
+    /// An archive to be read.
+    pub fn open(self, name: &str) -> Result<Far> {
+        self.go_to(Ask::Open, name)
+    }
+    /// One that gets another version, or its first one if there is no archive of this name so far. Nobody else can add to it as long as this is there.
+    pub fn begin(self, name: &str) -> Result<Far> {
+        self.go_to(Ask::Begin, name)
+    }
+    fn go_to(mut self, ask: Ask, name: &str) -> Result<Far> {
+        if name.len() > MOST_NAME {
+            return Err(Error::new(Errc::InvalidArgument, "This name is too long for a backup.", ""));
+        }
+        let size = self.ask_number(ask, name.as_bytes())?;
+        Ok(Far { link: Mutex::new(self), name: name.into(), end: size.into(), size: size.into() })
+    }
+}
+
+/// An archive on the server, for `furl_engine::mount`. It takes a connection of its own.
+///
+/// What the engine writes to an archive becomes what the server allows. Data behind the end is added. A page is a request to let all of that count, and the answer only comes when everything is on the disk over there. There is nothing else that
+/// the engine wants to write to an archive that the server has begun, and if it did, that would fail.
+pub struct Far {
+    link: Mutex<Link>,
+    name: String,
+    /// Where everything ends that counts ...
+    end: AtomicU64,
+    /// ... and with what was added since then.
+    size: AtomicU64,
+}
+impl Far {
+    fn note(&self, end: u64) {
+        self.end.store(end, Ordering::Release);
+        self.size.store(end, Ordering::Release);
+    }
+}
+impl MadeUp for Far {
+    fn size(&self) -> u64 {
+        self.size.load(Ordering::Acquire)
+    }
+    fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
+        let mut done = 0;
+        for part in to.chunks_mut(MOST_DATA) {
+            let (place, size) = ((offset + done as u64).to_le_bytes(), (part.len() as u32).to_le_bytes());
+            let mut link = lock(&self.link);
+            let there = link.ask(Ask::Read, &[&place, &size], part.len())?;
+            part[..there.len()].copy_from_slice(there);
+            done += there.len();
+            if there.len() < part.len() {
+                break;
+            }
+        }
+        Ok(done)
+    }
+    /// The server lets nobody move anything as long as somebody reads it, and what counts never changes.
+    fn is_still(&self) -> bool {
+        true
+    }
+    fn write_at(&self, offset: u64, from: &[u8]) -> Result {
+        // one thing after the other, or the parts of two would get mixed up
+        let mut link = lock(&self.link);
+        if offset < FIRST_DATA {
+            let is_page = from.len() == PAGE && [PAGE as u64, 2 * PAGE as u64].contains(&offset);
+            if !is_page {
+                return Err(Error::new(
+                    Errc::Unsupported,
+                    "Only the backup server can write the start of this archive.",
+                    "",
+                ));
+            }
+            self.note(link.ask_number(Ask::Commit, from)?);
+            return Ok(());
+        }
+        let mut place = offset;
+        for part in from.chunks(MOST_DATA) {
+            link.ask(Ask::Add, &[&place.to_le_bytes(), part], 0)?;
+            place += part.len() as u64;
+            self.size.store(place, Ordering::Release);
+        }
+        Ok(())
+    }
+    /// Nothing has to be done for that: the server does it before a page counts and once more after that, whether somebody asks for it or not. And if it goes down in between, so does the connection, and nobody can send a page any more.
+    fn flush(&self) -> Result {
+        Ok(())
+    }
+    /// The server alone makes an archive smaller. But whoever has added something and does not need it can begin anew.
+    fn set_size(&self, size: u64) -> Result {
+        if size != self.end.load(Ordering::Acquire) {
+            return Err(Error::new(Errc::Unsupported, "Only the backup server can make this archive smaller.", ""));
+        }
+        self.note(lock(&self.link).ask_number(Ask::Begin, self.name.as_bytes())?);
+        Ok(())
+    }
+}

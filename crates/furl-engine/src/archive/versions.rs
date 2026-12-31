@@ -18,8 +18,8 @@ use super::index::{Group, Index, Item, any_between};
 use super::inside::as_heard;
 use super::io::{self, Copies, File, Found, Original, Refused, Scanned, There};
 use super::ledger::{
-    Book, Edition, FIRST_DATA, Fresh, Ledger, MOST_SCATTERED, MOST_SHEETS, Scribe, Undo, VERSIONS, begin, nothing_yet,
-    put_in_order, settle, turn_page,
+    Book, Edition, FIRST_DATA, Fresh, Ledger, MOST_SCATTERED, MOST_SHEETS, Scribe, Undo, VERSIONS, begin, begun,
+    nothing_yet, put_in_order, settle, turn_page,
 };
 use super::older::{Older, Prints, Shelf, write_prints};
 use super::progress::{Status, reporting};
@@ -975,8 +975,14 @@ impl Work<'_> {
         if matches!(self.what, What::Changes(_)) {
             return Err(nothing_yet(self.target));
         }
-        let (header, cipher) = Header::for_new(&self.options.password)?;
-        let header = begin(&file, header, cipher.as_deref())?;
+        let there = if self.options.password.is_empty() { begun(&file)? } else { None };
+        let (header, cipher) = match there {
+            Some(header) => (header, None),
+            None => {
+                let (header, cipher) = Header::for_new(&self.options.password)?;
+                (begin(&file, header, cipher.as_deref())?, cipher)
+            }
+        };
         let (file, book, versions) = (Arc::new(file), Some(Box::new(Book::new())), Some(&VERSIONS));
         let (index, refused) = (Index::default(), Refused::strict());
         Ok(Container { file, start: 0, header, file_size: FIRST_DATA, cipher, index, book, versions, refused })

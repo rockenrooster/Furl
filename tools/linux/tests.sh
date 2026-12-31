@@ -2,7 +2,7 @@
 # Runs the tests on Linux from a PC with Windows, in Git Bash, without a compiler or anything else on the Linux side: builds them here, against the
 # stand-ins that build-linux.sh makes, and runs them in WSL, each test in a process of its own, twelve at once, in memory. Three to four minutes.
 #
-#   tools/linux/tests.sh [NAME of a test program...]          furl_engine furl_cli cli archives codecs formats windows10 images inside versions elsewhere
+#   tools/linux/tests.sh [NAME of a test program...]          furl_engine furl_cli furl_backup cli archives codecs formats windows10 images inside versions elsewhere server served
 #
 # NO_AVX2=yes does the same with the build for processors without AVX2. EMULATOR="/mnt/.../qemu-x86_64-static -cpu Nehalem" has the test programs run in an emulator, which knows no other instructions than
 # such a processor. That takes many times as long: LIMIT=7200 is how many seconds all of it may take.
@@ -24,7 +24,7 @@ flags=(-C linker=rust-lld -C linker-flavor=ld.lld
 encode() { local all; all=$(printf "%s$separator" "$@" "${flags[@]}"); echo "${all%"$separator"}"; }
 built=$into/$target/tests.txt
 mkdir -p "$into/$target"
-CARGO_ENCODED_RUSTFLAGS=$(encode -C target-cpu=$processor) cargo test --no-run --profile sizes --target $target --target-dir $into -p furl-engine -p furl-cli -p furl-tests \
+CARGO_ENCODED_RUSTFLAGS=$(encode -C target-cpu=$processor) cargo test --no-run --profile sizes --target $target --target-dir $into -p furl-engine -p furl-cli -p furl-backup -p furl-tests \
     --message-format short 2>&1 | tee "$built" | grep -E "^error|warning: unused" || true
 # what furl hands over to on a processor without AVX2: a test of the tool tries that
 [ -n "${NO_AVX2:-}" ] || CARGO_ENCODED_RUSTFLAGS=$(encode -C target-cpu=x86-64-v2) cargo build -q --profile sizes --target $target --target-dir target/no-avx2 -p furl-cli
@@ -40,7 +40,7 @@ exit
 # ---- on Linux: tests.sh SOURCES PATH-ON-WINDOWS FOLDER-WITH-THE-PROGRAMS [NAME...]
 exec 2>&1 # wsl.exe writes both kinds of output from the same place on if they go to one file, so errors would stand where the results have been
 here=$1 windows=${2//\//\\} folder=$3 into=$here/$3/x86_64-unknown-linux-gnu; shift 3 # wsl.exe takes backslashes away
-all=(furl_engine furl_cli cli archives codecs formats windows10 images inside versions elsewhere)
+all=(furl_engine furl_cli furl_backup cli archives codecs formats windows10 images inside versions elsewhere server served)
 [ $# = 0 ] || all=("$@")
 # never below /dev: Furl makes no images of anything there
 export room=$(mktemp -d /tmp/furl-tests-XXXXXX)

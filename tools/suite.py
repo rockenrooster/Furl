@@ -3,7 +3,7 @@ they take is known from the last time (target/suite.json). Every process has a f
 
     python tools/suite.py [--only NAME,...] [--seeds FROM-TO] [--limit SECONDS] [words of cargo...]
 
-NAME: unit, codecs, formats, windows10, inside, archives, versions, elsewhere, images, cli, app, menu, or a part of the name of a test. --seeds 2-41: all that with other contents, once for
+NAME: unit, codecs, formats, windows10, inside, archives, versions, elsewhere, server, served, images, cli, app, menu, or a part of the name of a test. --seeds 2-41: all that with other contents, once for
 each of these numbers. The usual contents are always the same, so they never find what one folder in thirty has. What fails says with which number, and
 FURL_SEED=number shows it again, with the same build: a part of the contents comes from the test program itself.
 
@@ -19,7 +19,7 @@ import benchlock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TIMES = os.path.join(ROOT, "target", "suite.json")
-ONE_BY_ONE = ("archives", "formats", "windows10", "versions", "elsewhere", "images", "codecs", "cli")  # programs whose tests get a process each
+ONE_BY_ONE = ("archives", "formats", "windows10", "versions", "elsewhere", "server", "served", "images", "codecs", "cli")  # programs whose tests get a process each
 AT_ONCE = 16  # and no more than there are processors: some tests need two or three gigabytes, and the PCs of GitHub have 4 processors and 16 GB
 # What takes long everywhere, for the first time on a PC: if one of these came last, everybody would wait for it.
 LONG = ("ultra", "highest", "big_files", "any_number_of_threads", "without_mappings", "whatever_block", "pausing", "long_streams", "bad_sectors", "graphics_card", "released_archives")
