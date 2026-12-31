@@ -767,6 +767,7 @@ impl MockArchive {
             info.blocks = (info.bytes_unpacked / (4 << 20)) as u32 + u32::from(info.files > 0);
             info.bytes_deduplicated = info.bytes_unpacked / 37;
         }
+        info.more_behind = says(path, "joined");
         Self { path: path.into(), info, entries }
     }
     fn with_versions(mut self, versions: Vec<Version>, shown: u32) -> Self {
@@ -775,7 +776,6 @@ impl MockArchive {
         self.info.comment.clear();
         self.info.can_change &= shown == last;
         self.info.damaged = says(&self.path, "lost");
-        self.info.more_behind = says(&self.path, "joined");
         if self.info.damaged {
             self.info.flaw = Lost::Unreadable.text(last);
         }

@@ -442,14 +442,17 @@ mod tests {
     #[test]
     fn numbered_files() {
         // the number of the file, the first part and a later one
-        let of = |name: &str| -> Vec<(u32, String, String)> {
+        let some = |name: &str, guesses: bool| -> Vec<(u32, String, String)> {
             let path = Path::new("x").join(name);
             let name = |s: &Series, n| s.part(&path, n).file_name().unwrap().to_str().unwrap().to_string();
             let all = Series::of(&path);
             // every one of them has the file itself in its place
             assert!(all.iter().all(|s| s.part(&path, s.number) == path));
-            all.iter().map(|s| (s.number, name(s, 1), name(s, 12345))).collect()
+            // these only come when nothing else fits
+            assert!(all.is_sorted_by_key(|s| s.is_guess));
+            all.iter().filter(|s| s.is_guess == guesses).map(|s| (s.number, name(s, 1), name(s, 12345))).collect()
         };
+        let of = |name: &str| some(name, false);
         let one = |n, a: &str, b: &str| (n, a.to_string(), b.to_string());
         assert_eq!(of("backup_0012.zpaq"), [one(12, "backup_0001.zpaq", "backup_12345.zpaq")]);
         assert_eq!(of("a7.zpaq"), [one(7, "a1.zpaq", "a12345.zpaq")]);
@@ -463,5 +466,12 @@ mod tests {
         assert_eq!(of("05"), [one(5, "01", "12345")]);
         assert_eq!(of("a.0003"), [one(3, "a.0001", "a.12345")]);
         assert!(of("backup.zpaq").is_empty() && of("a99999999999.zpaq").is_empty());
+        // some of the digits belong to a year or a date
+        let guess = |name: &str, number: u32| some(name, true).into_iter().find(|x| x.0 == number).unwrap();
+        assert_eq!(of("a20260012.zpaq")[0], one(20_260_012, "a00000001.zpaq", "a00012345.zpaq"));
+        assert_eq!(guess("a20260012.zpaq", 12), one(12, "a20260001.zpaq", "a202612345.zpaq"));
+        assert_eq!(guess("a99999999999.zpaq", 9), one(9, "a99999999991.zpaq", "a999999999912345.zpaq"));
+        assert_eq!(guess("2026-12-303 x64.zpaq", 3), one(3, "2026-12-301 x64.zpaq", "2026-12-312345 x64.zpaq"));
+        assert!(some("a7.zpaq", true).is_empty() && some("backup.zpaq", true).is_empty());
     }
 }
