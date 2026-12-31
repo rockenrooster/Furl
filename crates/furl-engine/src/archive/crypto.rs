@@ -1,4 +1,9 @@
 //! Password protection. The ciphers themselves are those of the system.
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use crate::base::heap::RoomyTable;
+use crate::base::pool::lock;
 use crate::base::sha256::{self, sha256};
 use crate::base::system::crypto::{Cbc, Ecb, Gcm, Sha256, stretch};
 use crate::base::{Buffer, Res};
@@ -10,6 +15,29 @@ fn wipe(secret: &mut [u8]) {
     for b in secret {
         unsafe { core::ptr::write_volatile(b, 0) };
     }
+}
+
+/// Keys that have been made already, by password, salt and rounds. Only tests keep them: they open the same few archives thousands of times, and every key takes a while on purpose.
+static KEYS: Mutex<Option<HashMap<(String, Vec<u8>, u32), [u8; 32]>>> = Mutex::new(None);
+/// For tests, see `KEYS`.
+pub fn remember_keys() {
+    lock(&KEYS).get_or_insert_default();
+}
+/// `make` writes the key, unless it is known.
+fn make_key(
+    password: &str, salt: &[u8], rounds: u32, key: &mut [u8; 32], make: impl FnOnce(&mut [u8; 32]) -> Res,
+) -> Res {
+    let of = || (password.to_string(), salt.to_vec(), rounds);
+    if let Some(known) = lock(&KEYS).as_ref().and_then(|all| all.get(&of())) {
+        *key = *known;
+        return Ok(());
+    }
+    make(key)?;
+    if let Some(all) = &mut *lock(&KEYS) {
+        all.make_room();
+        all.insert(of(), *key);
+    }
+    Ok(())
 }
 
 /// Of Furl's own archives: AES-256-GCM per block with a key stretched from the password.
@@ -24,7 +52,8 @@ impl Cipher {
     /// Slow on purpose (about a quarter of a second).
     pub fn new(password: &str, salt: &[u8; Self::SALT], rounds: u32) -> Res<Self> {
         let mut raw = [0; 32];
-        let key = stretch(password.as_bytes(), salt, rounds, &mut raw).and_then(|()| Gcm::new(&raw));
+        let make = |key: &mut _| stretch(password.as_bytes(), salt, rounds, key);
+        let key = make_key(password, salt, rounds, &mut raw, make).and_then(|()| Gcm::new(&raw));
         wipe(&mut raw);
         Ok(Self(key?))
     }
@@ -70,7 +99,7 @@ impl SevenZipCipher {
         let mut text = one.repeat(4096 / step + 1);
         wipe(&mut one);
         let mut raw = [0; 32];
-        let mut digest = || {
+        let digest = |key: &mut _| {
             let mut hash = Sha256::new()?;
             let mut round = 0u64;
             while round < 1 << Self::ROUNDS {
@@ -85,9 +114,9 @@ impl SevenZipCipher {
                 }
                 hash.add(&text[..n])?;
             }
-            hash.finish(&mut raw)
+            hash.finish(key)
         };
-        let done = digest();
+        let done = make_key(password, &[], Self::ROUNDS, &mut raw, digest);
         wipe(&mut text);
         let key = done.and_then(|()| Cbc::new(&raw));
         wipe(&mut raw);
@@ -117,11 +146,14 @@ impl ZpaqCipher {
     pub const SALT: usize = 32;
 
     pub fn new(password: &str, salt: &[u8; Self::SALT]) -> Res<Self> {
-        let mut secret = sha256(password.as_bytes());
         let mut raw = [0; 32];
-        scrypt(&secret, salt, &mut raw);
-        wipe(&mut secret);
-        let key = Ecb::new(&raw);
+        let make = |key: &mut _| {
+            let mut secret = sha256(password.as_bytes());
+            scrypt(&secret, salt, key);
+            wipe(&mut secret);
+            Ok(())
+        };
+        let key = make_key(password, salt, 0, &mut raw, make).and_then(|()| Ecb::new(&raw));
         wipe(&mut raw);
         Ok(Self { key: key?, salt: *salt.first_chunk().unwrap() })
     }

@@ -94,6 +94,7 @@ pub fn can_be_made(name: &str) -> bool {
 }
 /// Before anything else.
 pub fn start() {
+    furl_engine::archive::crypto::remember_keys();
     if old_library() {
         furl_engine::archive::other::pretend_old();
     }
