@@ -116,13 +116,14 @@ def behind(work):
     inputs = lambda name, ours, seconds: {"inputs": {name: {"bytes": 9, "files": 1, "furl": "furl 0", "tools": {"Furl -1": program(80, 1), "Furl -2 (default)": program(ours, seconds), "Furl -3": program(90, 9), "tar + zstd (default, -3)": program(100, 2), "7-Zip -mx9": program(100, 9)}}}}
     kind = lambda ours: {"files": 1, "bytes": 9, "Furl -1": 90, "Furl -2": ours, "Furl -3": 90, "7-Zip -mx9": 100, "zstd": 100}
     made = {"benchmarks-public.json": inputs("nobody-knows-me", 107, 3), "benchmarks.json": inputs("silesia.tar", 90, 1), "benchmarks-threads.json": {"1": inputs("enwik8", 90, 8)["inputs"]},
-            "benchmarks-kinds.json": {"wide/csv": kind(103), "wide/new-kind": kind(120), "blind/json": kind(100)}}
+            "benchmarks-kinds.json": {"wide/csv": kind(103), "wide/new-kind": kind(120), "blind/json": kind(100)}, "benchmarks-kinds2.json": {"wide2/avro": kind(104), "blind2/avro": kind(90)}}
     text = tool.tables(made.get)
     row = lambda table, what: next((line for line in text[table].split("\n") if line.startswith(f"| **{what}**")), "")
     for what, good in [
         ("a set and a kind without a plan", "nobody-knows-me +7.0%<br>1 folder, +20.0% (new-kind)" in row("larger", "No plan yet")),
         ("a kind with a plan", "+3.0% (csv)" in row("larger", "Numbers written as text")),
         ("what is as large", "json" not in text["larger"] + text["larger-each"]),
+        ("a kind that was collected later", "+4.0% (avro)" in row("larger", "Science and maps") and "| ... folders with the kinds that we collected later |  | 1 of 2 | 0 of 2 | not measured |" in text["behind"]),
         ("a level that nobody has measured", all("| not measured |" in text[table] for table in ("behind", "larger", "standing"))),
         ("a set that takes longer", "nobody-knows-me **1.50** / **1.50**" in row("slower", "No plan yet") and "silesia" not in text["slower"]),
         ("a few threads", "| enwik8 | 0.50 / 0.50 | **4.0** / **4.0** |" in text["few-threads"]),

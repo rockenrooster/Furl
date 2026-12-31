@@ -487,6 +487,42 @@ A first look at what was added to the test data on that day from small public fi
 - **Outlines of countries:** by themselves the three files are as large at `-3` as at `-2` or smaller. Together `-2` gets 5% less than for each alone, and `-3` nothing.
 - **HDF5:** half of it is the noise of a detector for gravitational waves, packed with DEFLATE to 97%, and nobody gets anything out of that. The rest is nearly all zeros.
 
+### 80 more kinds of files (30 December)
+
+Weights of language models, e-books, drawings with layers, databases, chips, buildings, measurements, packages, disks and more, two folders of each (`wide3` for choosing, `blind3` only measured as a whole). All 632 archives of 1.7.0 were unpacked and compared. Size against 7-Zip Ultra:
+
+| | `wide3`, mean | larger | `blind3`, mean | larger |
+|---|---:|---:|---:|---:|
+| Fast | +8.6% | 60 of 80 | +8.9% | 56 of 78 |
+| Balanced | −12.2% | 10 | −10.4% | 11 |
+| Maximum | −14.1% | 8 | −11.2% | 12 |
+| Ultra | −23.6% | 3 | −21.0% | 3 |
+
+Fast is 6.5% and 7.8% smaller than zstd, but larger for 17 and 13 of the folders. All numbers are in [Benchmarks by file type](BENCHMARKS-KINDS.md).
+
+**What the worst ones had in them**
+
+- **PostgreSQL backups** (`pg_dump -Fc`) came out 7% larger at Balanced than the file itself, and 13% at Maximum. They cut a stream of DEFLATE into parts of 4 KB and put five bytes between them. Read as a part of the stream, these five bytes do not stop it: DEFLATE finds its way back after each of them. But the content has mistakes in it then, which keep it from
+  getting small, and the notes take a quarter of what they stand for.
+- **Redis:** the same random values are in files that go as text and in files that do not, and these two never see each other. In one stream the archive would be 0.5% larger than 7-Zip's instead of 12.5%.
+- **Waveforms:** a counter in records of five bytes, which Furl took for a table of addresses in a program.
+- **Tables of numbers as text** (genetic variants, chip libraries): at Ultra 28 and 45% smaller than with 7-Zip, below that 1 to 5% larger.
+
+**What people have most of**
+
+- *Weights of language models.* BF16 gets down to 67.7%. If every byte is coded by its place in the number alone, the best possible is 67.0%, so nothing is left there. Of quantized weights hardly anything can be saved: Q8 shrinks to 96.5%, and 94.3% would be possible if the scale in front of 32 weights had a model of its own. The part of a Q4 file that was
+  measured shrinks to 99%, and 95% would be possible in the same way.
+- *E-books.* EPUB files are 32% smaller at Balanced and 43% at Maximum, because they are opened and their pictures packed anew. Kindle files hold text in a packer of their own that Furl does not open: only their pictures shrink, 13% in all at Maximum.
+- *Drawings with layers.* Krita 46% and Paint.NET 59% smaller. GIMP packs its tiles in runs, Krita its own with LZF, and both stay as they are.
+- *Sounds.* AIFF is 17% smaller. Headers of CAF, AU and W64 files were not read: the same 22 recordings took 9 to 19% more in these than as WAV files.
+
+**For version 6 of the format**
+
+- *Slices with any number of bytes between them.* The format has slices for PNG files, always with 12 bytes in between. PostgreSQL has 5. Compound files (Inventor, Revit, old Office documents) have a table of 512 bytes after every 64 KB, and SQLite 4 bytes where something takes several of its pages, such as the tiles of offline maps. A number for each stream would do. The
+  backup that was measured has 49 MB of text in 7.5 MB, and the first 20 MB of it take 0.26 MB at Maximum.
+- *Snappy, LZ4 and LZF.* They have few ways to do things, so what a packer did follows from the content, as with DEFLATE. Parquet, Apple's Pages and Numbers, LevelDB in browsers, Krita, Redis.
+- *Runs of bytes* in GIMP, PSD and TIFF files, and the *LZW* of TIFF and PDF, which is that of GIF files with the bits the other way round.
+
 ### What comes next, and why (29 December)
 
 The list on the [dream sheet](DREAM-SHEET.md#what-comes-next), with its reasons. "Trial" is a number from a lab program that only adds up what symbols would cost, or from settings that no release has. The published numbers of others were not repeated here.

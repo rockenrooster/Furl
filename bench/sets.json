@@ -43,6 +43,8 @@
   "tables": {"path": "tables", "role": "tune", "each": true},
   "blind": {"path": "blind", "role": "blind", "each": true},
   "wide2": {"path": "wide2", "role": "tune", "each": true},
-  "blind2": {"path": "blind2", "role": "blind", "each": true}
+  "blind2": {"path": "blind2", "role": "blind", "each": true},
+  "wide3": {"path": "wide3", "role": "tune", "each": true},
+  "blind3": {"path": "blind3", "role": "blind", "each": true}
  }
 }

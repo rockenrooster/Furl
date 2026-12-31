@@ -1,0 +1,1582 @@
+{
+ "wide3/aiff": {
+  "files": 9,
+  "bytes": 2130080,
+  "Furl -1": 1661841,
+  "Furl -2": 1661078,
+  "Furl -3": 1661078,
+  "Furl -4": 1661050,
+  "7-Zip -mx9": 1993561,
+  "zstd": 2085199
+ },
+ "wide3/alembic": {
+  "files": 12,
+  "bytes": 647753,
+  "Furl -1": 76876,
+  "Furl -2": 64262,
+  "Furl -3": 65014,
+  "Furl -4": 59588,
+  "7-Zip -mx9": 66583,
+  "zstd": 79423
+ },
+ "wide3/appimage": {
+  "files": 1,
+  "bytes": 1500000,
+  "Furl -1": 1491558,
+  "Furl -2": 754511,
+  "Furl -3": 746250,
+  "Furl -4": 638354,
+  "7-Zip -mx9": 1482982,
+  "zstd": 1501304
+ },
+ "wide3/bigwig": {
+  "files": 9,
+  "bytes": 131916,
+  "Furl -1": 10927,
+  "Furl -2": 8440,
+  "Furl -3": 8438,
+  "Furl -4": 8056,
+  "7-Zip -mx9": 10818,
+  "zstd": 10947
+ },
+ "wide3/brain-waves": {
+  "files": 5,
+  "bytes": 1786784,
+  "Furl -1": 744635,
+  "Furl -2": 703824,
+  "Furl -3": 670912,
+  "Furl -4": 670912,
+  "7-Zip -mx9": 703146,
+  "zstd": 731399
+ },
+ "wide3/bson": {
+  "files": 11,
+  "bytes": 16794,
+  "Furl -1": 5637,
+  "Furl -2": 5615,
+  "Furl -3": 5619,
+  "Furl -4": 5147,
+  "7-Zip -mx9": 5601,
+  "zstd": 6203
+ },
+ "wide3/bufr": {
+  "files": 12,
+  "bytes": 880344,
+  "Furl -1": 684616,
+  "Furl -2": 648592,
+  "Furl -3": 648254,
+  "Furl -4": 638149,
+  "7-Zip -mx9": 659676,
+  "zstd": 701591
+ },
+ "wide3/business-records": {
+  "files": 13,
+  "bytes": 1065505,
+  "Furl -1": 16224,
+  "Furl -2": 14781,
+  "Furl -3": 14739,
+  "Furl -4": 12548,
+  "7-Zip -mx9": 14803,
+  "zstd": 17617
+ },
+ "wide3/caf": {
+  "files": 6,
+  "bytes": 835455,
+  "Furl -1": 26530,
+  "Furl -2": 24338,
+  "Furl -3": 23330,
+  "Furl -4": 22985,
+  "7-Zip -mx9": 24570,
+  "zstd": 26182
+ },
+ "wide3/car-logs": {
+  "files": 5,
+  "bytes": 1241968,
+  "Furl -1": 269575,
+  "Furl -2": 143590,
+  "Furl -3": 146020,
+  "Furl -4": 96386,
+  "7-Zip -mx9": 196325,
+  "zstd": 328181
+ },
+ "wide3/android-apk": {
+  "files": 4,
+  "bytes": 2370495,
+  "Furl -1": 1919703,
+  "Furl -2": 1477897,
+  "Furl -3": 1462689,
+  "Furl -4": 1213115,
+  "7-Zip -mx9": 1865915,
+  "zstd": 1922364
+ },
+ "wide3/cdf-space": {
+  "files": 12,
+  "bytes": 1301325,
+  "Furl -1": 449280,
+  "Furl -2": 284052,
+  "Furl -3": 285995,
+  "Furl -4": 219303,
+  "7-Zip -mx9": 401926,
+  "zstd": 452856
+ },
+ "wide3/chess": {
+  "files": 10,
+  "bytes": 36248,
+  "Furl -1": 11651,
+  "Furl -2": 10466,
+  "Furl -3": 10466,
+  "Furl -4": 7993,
+  "7-Zip -mx9": 10987,
+  "zstd": 13598
+ },
+ "wide3/chip-layouts": {
+  "files": 12,
+  "bytes": 1748423,
+  "Furl -1": 652753,
+  "Furl -2": 552519,
+  "Furl -3": 550837,
+  "Furl -4": 495995,
+  "7-Zip -mx9": 571164,
+  "zstd": 686132
+ },
+ "wide3/chip-libraries": {
+  "files": 6,
+  "bytes": 2199633,
+  "Furl -1": 239880,
+  "Furl -2": 187868,
+  "Furl -3": 187583,
+  "Furl -4": 101063,
+  "7-Zip -mx9": 185132,
+  "zstd": 283540
+ },
+ "wide3/collada": {
+  "files": 7,
+  "bytes": 2198721,
+  "Furl -1": 169041,
+  "Furl -2": 124073,
+  "Furl -3": 122445,
+  "Furl -4": 93655,
+  "7-Zip -mx9": 126125,
+  "zstd": 211759
+ },
+ "wide3/console-roms": {
+  "files": 4,
+  "bytes": 2195456,
+  "Furl -1": 506021,
+  "Furl -2": 404006,
+  "Furl -3": 401072,
+  "Furl -4": 350489,
+  "7-Zip -mx9": 403843,
+  "zstd": 511075
+ },
+ "wide3/dbase": {
+  "files": 5,
+  "bytes": 2199447,
+  "Furl -1": 161619,
+  "Furl -2": 114114,
+  "Furl -3": 114026,
+  "Furl -4": 92256,
+  "7-Zip -mx9": 121848,
+  "zstd": 159511
+ },
+ "wide3/deb-rpm": {
+  "files": 5,
+  "bytes": 1347048,
+  "Furl -1": 1317089,
+  "Furl -2": 1306875,
+  "Furl -3": 1306855,
+  "Furl -4": 1305268,
+  "7-Zip -mx9": 1306960,
+  "zstd": 1313021
+ },
+ "wide3/djvu": {
+  "files": 5,
+  "bytes": 2199217,
+  "Furl -1": 1865898,
+  "Furl -2": 1865757,
+  "Furl -3": 1865801,
+  "Furl -4": 1865803,
+  "7-Zip -mx9": 1863261,
+  "zstd": 1857250
+ },
+ "wide3/duckdb": {
+  "files": 7,
+  "bytes": 2183168,
+  "Furl -1": 538760,
+  "Furl -2": 538054,
+  "Furl -3": 538058,
+  "Furl -4": 538058,
+  "7-Zip -mx9": 538074,
+  "zstd": 538536
+ },
+ "wide3/dwg": {
+  "files": 6,
+  "bytes": 2199627,
+  "Furl -1": 870789,
+  "Furl -2": 765881,
+  "Furl -3": 764601,
+  "Furl -4": 750863,
+  "7-Zip -mx9": 772480,
+  "zstd": 864489
+ },
+ "wide3/embroidery": {
+  "files": 8,
+  "bytes": 60514,
+  "Furl -1": 27136,
+  "Furl -2": 28076,
+  "Furl -3": 28082,
+  "Furl -4": 23332,
+  "7-Zip -mx9": 28643,
+  "zstd": 36082
+ },
+ "wide3/epub": {
+  "files": 9,
+  "bytes": 5871110,
+  "Furl -1": 5239723,
+  "Furl -2": 3524428,
+  "Furl -3": 2972378,
+  "Furl -4": 2885321,
+  "7-Zip -mx9": 5193429,
+  "zstd": 5233670
+ },
+ "wide3/flight-logs": {
+  "files": 2,
+  "bytes": 1408368,
+  "Furl -1": 522070,
+  "Furl -2": 444920,
+  "Furl -3": 446240,
+  "Furl -4": 386650,
+  "7-Zip -mx9": 469365,
+  "zstd": 539589
+ },
+ "wide3/flow-cytometry": {
+  "files": 4,
+  "bytes": 1993931,
+  "Furl -1": 705054,
+  "Furl -2": 687369,
+  "Furl -3": 683641,
+  "Furl -4": 647870,
+  "7-Zip -mx9": 781313,
+  "zstd": 1003113
+ },
+ "wide3/flv-wmv": {
+  "files": 2,
+  "bytes": 1671739,
+  "Furl -1": 1555063,
+  "Furl -2": 1555058,
+  "Furl -3": 1555058,
+  "Furl -4": 1555058,
+  "7-Zip -mx9": 1556417,
+  "zstd": 1558123
+ },
+ "wide3/fpga": {
+  "files": 1,
+  "bytes": 1000000,
+  "Furl -1": 317826,
+  "Furl -2": 297201,
+  "Furl -3": 297325,
+  "Furl -4": 287987,
+  "7-Zip -mx9": 305930,
+  "zstd": 326127
+ },
+ "wide3/game-replays": {
+  "files": 12,
+  "bytes": 1557112,
+  "Furl -1": 1532690,
+  "Furl -2": 1532518,
+  "Furl -3": 1532569,
+  "Furl -4": 1532569,
+  "7-Zip -mx9": 1531974,
+  "zstd": 1528616
+ },
+ "wide3/gaussian-splats": {
+  "files": 1,
+  "bytes": 1000000,
+  "Furl -1": 570339,
+  "Furl -2": 609744,
+  "Furl -3": 608820,
+  "Furl -4": 586334,
+  "7-Zip -mx9": 653328,
+  "zstd": 810551
+ },
+ "wide3/gems-apk": {
+  "files": 1,
+  "bytes": 646144,
+  "Furl -1": 643265,
+  "Furl -2": 442132,
+  "Furl -3": 449293,
+  "Furl -4": 401259,
+  "7-Zip -mx9": 643857,
+  "zstd": 645306
+ },
+ "wide3/genetic-variants": {
+  "files": 12,
+  "bytes": 164341,
+  "Furl -1": 21006,
+  "Furl -2": 18528,
+  "Furl -3": 18502,
+  "Furl -4": 12719,
+  "7-Zip -mx9": 17737,
+  "zstd": 27349
+ },
+ "wide3/geotiff": {
+  "files": 12,
+  "bytes": 635961,
+  "Furl -1": 441558,
+  "Furl -2": 309901,
+  "Furl -3": 304703,
+  "Furl -4": 292348,
+  "7-Zip -mx9": 444365,
+  "zstd": 459083
+ },
+ "wide3/gimp": {
+  "files": 12,
+  "bytes": 333471,
+  "Furl -1": 79406,
+  "Furl -2": 73578,
+  "Furl -3": 73606,
+  "Furl -4": 65210,
+  "7-Zip -mx9": 77041,
+  "zstd": 89819
+ },
+ "wide3/health-records": {
+  "files": 12,
+  "bytes": 1592862,
+  "Furl -1": 138488,
+  "Furl -2": 108738,
+  "Furl -3": 108656,
+  "Furl -4": 92873,
+  "7-Zip -mx9": 125979,
+  "zstd": 141528
+ },
+ "wide3/ifc": {
+  "files": 6,
+  "bytes": 2198131,
+  "Furl -1": 356663,
+  "Furl -2": 243392,
+  "Furl -3": 244754,
+  "Furl -4": 132369,
+  "7-Zip -mx9": 251460,
+  "zstd": 446435
+ },
+ "wide3/iges": {
+  "files": 6,
+  "bytes": 1219258,
+  "Furl -1": 187013,
+  "Furl -2": 147347,
+  "Furl -3": 147407,
+  "Furl -4": 117387,
+  "7-Zip -mx9": 159132,
+  "zstd": 232564
+ },
+ "wide3/illustrator": {
+  "files": 2,
+  "bytes": 303304,
+  "Furl -1": 259217,
+  "Furl -2": 241294,
+  "Furl -3": 241204,
+  "Furl -4": 232527,
+  "7-Zip -mx9": 252889,
+  "zstd": 257909
+ },
+ "wide3/inventor": {
+  "files": 7,
+  "bytes": 2195968,
+  "Furl -1": 1936840,
+  "Furl -2": 1345848,
+  "Furl -3": 1341030,
+  "Furl -4": 1239112,
+  "7-Zip -mx9": 1859147,
+  "zstd": 1915048
+ },
+ "wide3/iwork": {
+  "files": 3,
+  "bytes": 2199099,
+  "Furl -1": 1077972,
+  "Furl -2": 980573,
+  "Furl -3": 889789,
+  "Furl -4": 865574,
+  "7-Zip -mx9": 993285,
+  "zstd": 1082505
+ },
+ "wide3/kicad": {
+  "files": 12,
+  "bytes": 371929,
+  "Furl -1": 40540,
+  "Furl -2": 33822,
+  "Furl -3": 33778,
+  "Furl -4": 23451,
+  "7-Zip -mx9": 34685,
+  "zstd": 48528
+ },
+ "wide3/krita": {
+  "files": 11,
+  "bytes": 1762875,
+  "Furl -1": 445123,
+  "Furl -2": 232222,
+  "Furl -3": 230181,
+  "Furl -4": 208943,
+  "7-Zip -mx9": 429399,
+  "zstd": 445447
+ },
+ "wide3/leveldb": {
+  "files": 4,
+  "bytes": 1520608,
+  "Furl -1": 129744,
+  "Furl -2": 83920,
+  "Furl -3": 84218,
+  "Furl -4": 36357,
+  "7-Zip -mx9": 102247,
+  "zstd": 181652
+ },
+ "wide3/map-tiles": {
+  "files": 7,
+  "bytes": 2199319,
+  "Furl -1": 1981283,
+  "Furl -2": 1541520,
+  "Furl -3": 1506256,
+  "Furl -4": 1268130,
+  "7-Zip -mx9": 1945908,
+  "zstd": 1997410
+ },
+ "wide3/mass-spectra": {
+  "files": 3,
+  "bytes": 2199747,
+  "Furl -1": 901325,
+  "Furl -2": 647621,
+  "Furl -3": 647195,
+  "Furl -4": 618833,
+  "7-Zip -mx9": 879294,
+  "zstd": 893962
+ },
+ "wide3/maya": {
+  "files": 8,
+  "bytes": 2198137,
+  "Furl -1": 189944,
+  "Furl -2": 138755,
+  "Furl -3": 136765,
+  "Furl -4": 113943,
+  "7-Zip -mx9": 143261,
+  "zstd": 193186
+ },
+ "wide3/minified-js": {
+  "files": 3,
+  "bytes": 961368,
+  "Furl -1": 249473,
+  "Furl -2": 214005,
+  "Furl -3": 213063,
+  "Furl -4": 175120,
+  "7-Zip -mx9": 223660,
+  "zstd": 278035
+ },
+ "wide3/mobi-azw3": {
+  "files": 2,
+  "bytes": 2375202,
+  "Furl -1": 2169145,
+  "Furl -2": 2140829,
+  "Furl -3": 1861470,
+  "Furl -4": 1848649,
+  "7-Zip -mx9": 2148374,
+  "zstd": 2198254
+ },
+ "wide3/models-3ds": {
+  "files": 12,
+  "bytes": 872702,
+  "Furl -1": 226112,
+  "Furl -2": 180457,
+  "Furl -3": 176107,
+  "Furl -4": 137333,
+  "7-Zip -mx9": 229994,
+  "zstd": 388859
+ },
+ "wide3/mpeg-ts": {
+  "files": 3,
+  "bytes": 1551676,
+  "Furl -1": 1191534,
+  "Furl -2": 1173869,
+  "Furl -3": 1171815,
+  "Furl -4": 1152189,
+  "7-Zip -mx9": 1183450,
+  "zstd": 1210329
+ },
+ "wide3/ms-project": {
+  "files": 6,
+  "bytes": 2160128,
+  "Furl -1": 189240,
+  "Furl -2": 116814,
+  "Furl -3": 117713,
+  "Furl -4": 105531,
+  "7-Zip -mx9": 119274,
+  "zstd": 174366
+ },
+ "wide3/music-projects": {
+  "files": 5,
+  "bytes": 2198555,
+  "Furl -1": 1166757,
+  "Furl -2": 794818,
+  "Furl -3": 381367,
+  "Furl -4": 249155,
+  "7-Zip -mx9": 1079350,
+  "zstd": 1186924
+ },
+ "wide3/mysql-ibd": {
+  "files": 4,
+  "bytes": 2195456,
+  "Furl -1": 388741,
+  "Furl -2": 147869,
+  "Furl -3": 147131,
+  "Furl -4": 136702,
+  "7-Zip -mx9": 168871,
+  "zstd": 225421
+ },
+ "wide3/neural-gguf": {
+  "files": 2,
+  "bytes": 3000000,
+  "Furl -1": 2929798,
+  "Furl -2": 2932723,
+  "Furl -3": 2932987,
+  "Furl -4": 2932987,
+  "7-Zip -mx9": 2955411,
+  "zstd": 2949168
+ },
+ "wide3/neural-pytorch": {
+  "files": 1,
+  "bytes": 2269612,
+  "Furl -1": 1982817,
+  "Furl -2": 1653113,
+  "Furl -3": 1651774,
+  "Furl -4": 1648415,
+  "7-Zip -mx9": 1825650,
+  "zstd": 1924723
+ },
+ "wide3/neural-safetensors": {
+  "files": 1,
+  "bytes": 2500000,
+  "Furl -1": 1734924,
+  "Furl -2": 1693680,
+  "Furl -3": 1692608,
+  "Furl -4": 1692608,
+  "7-Zip -mx9": 1804974,
+  "zstd": 1958185
+ },
+ "wide3/old-word-processors": {
+  "files": 12,
+  "bytes": 658249,
+  "Furl -1": 110199,
+  "Furl -2": 96990,
+  "Furl -3": 96892,
+  "Furl -4": 91753,
+  "7-Zip -mx9": 96142,
+  "zstd": 117532
+ },
+ "wide3/openvdb": {
+  "files": 1,
+  "bytes": 2000000,
+  "Furl -1": 1547134,
+  "Furl -2": 868251,
+  "Furl -3": 860603,
+  "Furl -4": 860603,
+  "7-Zip -mx9": 879139,
+  "zstd": 1304780
+ },
+ "wide3/osm-pbf": {
+  "files": 1,
+  "bytes": 2000000,
+  "Furl -1": 2000196,
+  "Furl -2": 1792928,
+  "Furl -3": 1789180,
+  "Furl -4": 1626388,
+  "7-Zip -mx9": 2000327,
+  "zstd": 2001223
+ },
+ "wide3/paint-net": {
+  "files": 3,
+  "bytes": 976421,
+  "Furl -1": 860354,
+  "Furl -2": 339528,
+  "Furl -3": 298333,
+  "Furl -4": 269193,
+  "7-Zip -mx9": 831041,
+  "zstd": 870368
+ },
+ "wide3/postgres-dumps": {
+  "files": 1,
+  "bytes": 7508866,
+  "Furl -1": 7508075,
+  "Furl -2": 8061577,
+  "Furl -3": 8513487,
+  "Furl -4": 8491918,
+  "7-Zip -mx9": 7196541,
+  "zstd": 7508361
+ },
+ "wide3/redis": {
+  "files": 10,
+  "bytes": 336676,
+  "Furl -1": 146725,
+  "Furl -2": 145675,
+  "Furl -3": 145759,
+  "Furl -4": 140296,
+  "7-Zip -mx9": 129470,
+  "zstd": 162636
+ },
+ "wide3/revit": {
+  "files": 2,
+  "bytes": 2174976,
+  "Furl -1": 2093823,
+  "Furl -2": 1353446,
+  "Furl -3": 1348149,
+  "Furl -4": 1319674,
+  "7-Zip -mx9": 2052816,
+  "zstd": 2106376
+ },
+ "wide3/rhino": {
+  "files": 6,
+  "bytes": 1786862,
+  "Furl -1": 1096952,
+  "Furl -2": 828129,
+  "Furl -3": 683025,
+  "Furl -4": 624791,
+  "7-Zip -mx9": 995889,
+  "zstd": 1091890
+ },
+ "wide3/robots": {
+  "files": 12,
+  "bytes": 1512317,
+  "Furl -1": 528551,
+  "Furl -2": 411301,
+  "Furl -3": 408599,
+  "Furl -4": 394344,
+  "7-Zip -mx9": 434582,
+  "zstd": 509304
+ },
+ "wide3/root": {
+  "files": 6,
+  "bytes": 2199886,
+  "Furl -1": 2029686,
+  "Furl -2": 1692817,
+  "Furl -3": 1688918,
+  "Furl -4": 1577219,
+  "7-Zip -mx9": 2032440,
+  "zstd": 2061640
+ },
+ "wide3/search-indexes": {
+  "files": 12,
+  "bytes": 225872,
+  "Furl -1": 180718,
+  "Furl -2": 41593,
+  "Furl -3": 41599,
+  "Furl -4": 41078,
+  "7-Zip -mx9": 179628,
+  "zstd": 181387
+ },
+ "wide3/seismic": {
+  "files": 4,
+  "bytes": 2199982,
+  "Furl -1": 1077271,
+  "Furl -2": 1015377,
+  "Furl -3": 1014227,
+  "Furl -4": 916411,
+  "7-Zip -mx9": 1211795,
+  "zstd": 1651787
+ },
+ "wide3/sketchup": {
+  "files": 1,
+  "bytes": 28285,
+  "Furl -1": 9885,
+  "Furl -2": 9037,
+  "Furl -3": 8615,
+  "Furl -4": 7389,
+  "7-Zip -mx9": 9894,
+  "zstd": 10949
+ },
+ "wide3/sound-cinema": {
+  "files": 3,
+  "bytes": 656970,
+  "Furl -1": 615845,
+  "Furl -2": 611256,
+  "Furl -3": 611168,
+  "Furl -4": 611168,
+  "7-Zip -mx9": 614629,
+  "zstd": 620481
+ },
+ "wide3/sound-lossless": {
+  "files": 3,
+  "bytes": 2197152,
+  "Furl -1": 2197430,
+  "Furl -2": 2197421,
+  "Furl -3": 2197421,
+  "Furl -4": 2197421,
+  "7-Zip -mx9": 2197548,
+  "zstd": 2198959
+ },
+ "wide3/source2-games": {
+  "files": 12,
+  "bytes": 2165018,
+  "Furl -1": 1775401,
+  "Furl -2": 1569529,
+  "Furl -3": 1566114,
+  "Furl -4": 1534937,
+  "7-Zip -mx9": 1591781,
+  "zstd": 1803557
+ },
+ "wide3/squashfs": {
+  "files": 1,
+  "bytes": 1500000,
+  "Furl -1": 1500188,
+  "Furl -2": 1500178,
+  "Furl -3": 1500178,
+  "Furl -4": 1500178,
+  "7-Zip -mx9": 1500299,
+  "zstd": 1501304
+ },
+ "wide3/tdms": {
+  "files": 2,
+  "bytes": 58387,
+  "Furl -1": 24174,
+  "Furl -2": 23266,
+  "Furl -3": 23288,
+  "Furl -4": 21974,
+  "7-Zip -mx9": 27370,
+  "zstd": 28554
+ },
+ "wide3/video-studio": {
+  "files": 2,
+  "bytes": 2082360,
+  "Furl -1": 314812,
+  "Furl -2": 309304,
+  "Furl -3": 299735,
+  "Furl -4": 280027,
+  "7-Zip -mx9": 339587,
+  "zstd": 405632
+ },
+ "wide3/virtual-disks": {
+  "files": 1,
+  "bytes": 2000000,
+  "Furl -1": 1991334,
+  "Furl -2": 1993982,
+  "Furl -3": 1994001,
+  "Furl -4": 1994001,
+  "7-Zip -mx9": 1993782,
+  "zstd": 1994304
+ },
+ "wide3/vtk": {
+  "files": 7,
+  "bytes": 2199784,
+  "Furl -1": 895588,
+  "Furl -2": 627285,
+  "Furl -3": 623969,
+  "Furl -4": 566895,
+  "7-Zip -mx9": 841441,
+  "zstd": 952724
+ },
+ "wide3/waveforms": {
+  "files": 5,
+  "bytes": 2199924,
+  "Furl -1": 570760,
+  "Furl -2": 450476,
+  "Furl -3": 448768,
+  "Furl -4": 378881,
+  "7-Zip -mx9": 406486,
+  "zstd": 761483
+ },
+ "wide3/wma": {
+  "files": 4,
+  "bytes": 301796,
+  "Furl -1": 252767,
+  "Furl -2": 252186,
+  "Furl -3": 252140,
+  "Furl -4": 252140,
+  "7-Zip -mx9": 252600,
+  "zstd": 253119
+ },
+ "wide3/xbrl": {
+  "files": 12,
+  "bytes": 260452,
+  "Furl -1": 27040,
+  "Furl -2": 26462,
+  "Furl -3": 26274,
+  "Furl -4": 22974,
+  "7-Zip -mx9": 26381,
+  "zstd": 32054
+ },
+ "blind3/aiff": {
+  "files": 6,
+  "bytes": 424176,
+  "Furl -1": 115498,
+  "Furl -2": 114400,
+  "Furl -3": 114388,
+  "Furl -4": 114014,
+  "7-Zip -mx9": 248663,
+  "zstd": 341503
+ },
+ "blind3/alembic": {
+  "files": 2,
+  "bytes": 18373,
+  "Furl -1": 4173,
+  "Furl -2": 4173,
+  "Furl -3": 4175,
+  "Furl -4": 3633,
+  "7-Zip -mx9": 4404,
+  "zstd": 6392
+ },
+ "blind3/android-apk": {
+  "files": 1,
+  "bytes": 3712830,
+  "Furl -1": 2433384,
+  "Furl -2": 1831197,
+  "Furl -3": 1752879,
+  "Furl -4": 1472147,
+  "7-Zip -mx9": 2316850,
+  "zstd": 2463086
+ },
+ "blind3/appimage": {
+  "files": 1,
+  "bytes": 1500000,
+  "Furl -1": 1500192,
+  "Furl -2": 1500182,
+  "Furl -3": 1500182,
+  "Furl -4": 1500182,
+  "7-Zip -mx9": 1500140,
+  "zstd": 1501304
+ },
+ "blind3/bigwig": {
+  "files": 12,
+  "bytes": 1497431,
+  "Furl -1": 459337,
+  "Furl -2": 292154,
+  "Furl -3": 289055,
+  "Furl -4": 209616,
+  "7-Zip -mx9": 427953,
+  "zstd": 479623
+ },
+ "blind3/brain-waves": {
+  "files": 5,
+  "bytes": 2195336,
+  "Furl -1": 539718,
+  "Furl -2": 438442,
+  "Furl -3": 438568,
+  "Furl -4": 403705,
+  "7-Zip -mx9": 520194,
+  "zstd": 720104
+ },
+ "blind3/bson": {
+  "files": 5,
+  "bytes": 20488,
+  "Furl -1": 2603,
+  "Furl -2": 2585,
+  "Furl -3": 2579,
+  "Furl -4": 2267,
+  "7-Zip -mx9": 2735,
+  "zstd": 3188
+ },
+ "blind3/bufr": {
+  "files": 12,
+  "bytes": 1971134,
+  "Furl -1": 627596,
+  "Furl -2": 538190,
+  "Furl -3": 537282,
+  "Furl -4": 478782,
+  "7-Zip -mx9": 543208,
+  "zstd": 651290
+ },
+ "blind3/business-records": {
+  "files": 1,
+  "bytes": 1576,
+  "Furl -1": 659,
+  "Furl -2": 663,
+  "Furl -3": 663,
+  "Furl -4": 604,
+  "7-Zip -mx9": 691,
+  "zstd": 646
+ },
+ "blind3/caf": {
+  "files": 4,
+  "bytes": 195541,
+  "Furl -1": 155917,
+  "Furl -2": 156389,
+  "Furl -3": 156383,
+  "Furl -4": 151547,
+  "7-Zip -mx9": 155930,
+  "zstd": 162456
+ },
+ "blind3/car-logs": {
+  "files": 12,
+  "bytes": 144079,
+  "Furl -1": 12545,
+  "Furl -2": 10065,
+  "Furl -3": 10065,
+  "Furl -4": 6915,
+  "7-Zip -mx9": 9975,
+  "zstd": 14614
+ },
+ "blind3/cdf-space": {
+  "files": 3,
+  "bytes": 262733,
+  "Furl -1": 132233,
+  "Furl -2": 93437,
+  "Furl -3": 93361,
+  "Furl -4": 73850,
+  "7-Zip -mx9": 120665,
+  "zstd": 136887
+ },
+ "blind3/chess": {
+  "files": 6,
+  "bytes": 243347,
+  "Furl -1": 56066,
+  "Furl -2": 38683,
+  "Furl -3": 38683,
+  "Furl -4": 33725,
+  "7-Zip -mx9": 47512,
+  "zstd": 62127
+ },
+ "blind3/chip-layouts": {
+  "files": 11,
+  "bytes": 427910,
+  "Furl -1": 43996,
+  "Furl -2": 34406,
+  "Furl -3": 36258,
+  "Furl -4": 21435,
+  "7-Zip -mx9": 32776,
+  "zstd": 102180
+ },
+ "blind3/chip-libraries": {
+  "files": 13,
+  "bytes": 1123155,
+  "Furl -1": 188319,
+  "Furl -2": 148587,
+  "Furl -3": 148611,
+  "Furl -4": 125942,
+  "7-Zip -mx9": 157871,
+  "zstd": 214044
+ },
+ "blind3/collada": {
+  "files": 2,
+  "bytes": 2144267,
+  "Furl -1": 699851,
+  "Furl -2": 576718,
+  "Furl -3": 573020,
+  "Furl -4": 533014,
+  "7-Zip -mx9": 619130,
+  "zstd": 831134
+ },
+ "blind3/console-roms": {
+  "files": 3,
+  "bytes": 1146880,
+  "Furl -1": 174079,
+  "Furl -2": 141245,
+  "Furl -3": 140585,
+  "Furl -4": 124075,
+  "7-Zip -mx9": 139716,
+  "zstd": 177114
+ },
+ "blind3/dbase": {
+  "files": 3,
+  "bytes": 1927874,
+  "Furl -1": 104548,
+  "Furl -2": 66585,
+  "Furl -3": 64925,
+  "Furl -4": 62936,
+  "7-Zip -mx9": 67406,
+  "zstd": 100065
+ },
+ "blind3/deb-rpm": {
+  "files": 5,
+  "bytes": 1325396,
+  "Furl -1": 1293748,
+  "Furl -2": 1287676,
+  "Furl -3": 1287662,
+  "Furl -4": 1283708,
+  "7-Zip -mx9": 1290330,
+  "zstd": 1295848
+ },
+ "blind3/djvu": {
+  "files": 10,
+  "bytes": 1039255,
+  "Furl -1": 1025954,
+  "Furl -2": 1028968,
+  "Furl -3": 1029024,
+  "Furl -4": 1029024,
+  "7-Zip -mx9": 1028055,
+  "zstd": 1027458
+ },
+ "blind3/duckdb": {
+  "files": 10,
+  "bytes": 1962625,
+  "Furl -1": 273191,
+  "Furl -2": 273406,
+  "Furl -3": 273430,
+  "Furl -4": 273430,
+  "7-Zip -mx9": 273837,
+  "zstd": 272938
+ },
+ "blind3/dwg": {
+  "files": 6,
+  "bytes": 1758512,
+  "Furl -1": 405939,
+  "Furl -2": 377490,
+  "Furl -3": 377164,
+  "Furl -4": 377164,
+  "7-Zip -mx9": 377559,
+  "zstd": 399139
+ },
+ "blind3/embroidery": {
+  "files": 3,
+  "bytes": 39867,
+  "Furl -1": 27860,
+  "Furl -2": 29868,
+  "Furl -3": 29846,
+  "Furl -4": 26402,
+  "7-Zip -mx9": 29470,
+  "zstd": 37139
+ },
+ "blind3/epub": {
+  "files": 2,
+  "bytes": 772408,
+  "Furl -1": 757157,
+  "Furl -2": 590978,
+  "Furl -3": 511278,
+  "Furl -4": 503381,
+  "7-Zip -mx9": 759055,
+  "zstd": 766494
+ },
+ "blind3/flight-logs": {
+  "files": 2,
+  "bytes": 1065536,
+  "Furl -1": 521170,
+  "Furl -2": 439129,
+  "Furl -3": 439049,
+  "Furl -4": 367351,
+  "7-Zip -mx9": 454397,
+  "zstd": 576154
+ },
+ "blind3/flow-cytometry": {
+  "files": 7,
+  "bytes": 1110637,
+  "Furl -1": 479710,
+  "Furl -2": 474563,
+  "Furl -3": 474405,
+  "Furl -4": 463927,
+  "7-Zip -mx9": 571814,
+  "zstd": 725868
+ },
+ "blind3/flv-wmv": {
+  "files": 2,
+  "bytes": 1037385,
+  "Furl -1": 1037291,
+  "Furl -2": 1037213,
+  "Furl -3": 1037213,
+  "Furl -4": 1037213,
+  "7-Zip -mx9": 1037546,
+  "zstd": 1040421
+ },
+ "blind3/fpga": {
+  "files": 1,
+  "bytes": 1000000,
+  "Furl -1": 422691,
+  "Furl -2": 393967,
+  "Furl -3": 393959,
+  "Furl -4": 373194,
+  "7-Zip -mx9": 407735,
+  "zstd": 441303
+ },
+ "blind3/game-replays": {
+  "files": 4,
+  "bytes": 2197335,
+  "Furl -1": 1775620,
+  "Furl -2": 1655839,
+  "Furl -3": 1651619,
+  "Furl -4": 1622106,
+  "7-Zip -mx9": 1666083,
+  "zstd": 1775268
+ },
+ "blind3/gaussian-splats": {
+  "files": 1,
+  "bytes": 268154,
+  "Furl -1": 268333,
+  "Furl -2": 257016,
+  "Furl -3": 268333,
+  "Furl -4": 268333,
+  "7-Zip -mx9": 256897,
+  "zstd": 259875
+ },
+ "blind3/gems-apk": {
+  "files": 3,
+  "bytes": 2448706,
+  "Furl -1": 2443699,
+  "Furl -2": 2302763,
+  "Furl -3": 2301816,
+  "Furl -4": 2255565,
+  "7-Zip -mx9": 2442292,
+  "zstd": 2453063
+ },
+ "blind3/genetic-variants": {
+  "files": 10,
+  "bytes": 1044985,
+  "Furl -1": 162275,
+  "Furl -2": 133338,
+  "Furl -3": 132968,
+  "Furl -4": 96669,
+  "7-Zip -mx9": 136121,
+  "zstd": 191961
+ },
+ "blind3/geotiff": {
+  "files": 4,
+  "bytes": 1150224,
+  "Furl -1": 104758,
+  "Furl -2": 96696,
+  "Furl -3": 96982,
+  "Furl -4": 94896,
+  "7-Zip -mx9": 98838,
+  "zstd": 107397
+ },
+ "blind3/gimp": {
+  "files": 4,
+  "bytes": 2199840,
+  "Furl -1": 335148,
+  "Furl -2": 305879,
+  "Furl -3": 305995,
+  "Furl -4": 276538,
+  "7-Zip -mx9": 306376,
+  "zstd": 353904
+ },
+ "blind3/health-records": {
+  "files": 12,
+  "bytes": 1263361,
+  "Furl -1": 53432,
+  "Furl -2": 40447,
+  "Furl -3": 40447,
+  "Furl -4": 30341,
+  "7-Zip -mx9": 45588,
+  "zstd": 57311
+ },
+ "blind3/ifc": {
+  "files": 4,
+  "bytes": 487470,
+  "Furl -1": 86314,
+  "Furl -2": 69392,
+  "Furl -3": 69264,
+  "Furl -4": 47531,
+  "7-Zip -mx9": 72096,
+  "zstd": 108481
+ },
+ "blind3/iges": {
+  "files": 2,
+  "bytes": 143244,
+  "Furl -1": 32346,
+  "Furl -2": 28331,
+  "Furl -3": 28183,
+  "Furl -4": 20315,
+  "7-Zip -mx9": 27926,
+  "zstd": 38136
+ },
+ "blind3/illustrator": {
+  "files": 3,
+  "bytes": 1526496,
+  "Furl -1": 1077845,
+  "Furl -2": 1055647,
+  "Furl -3": 1055711,
+  "Furl -4": 1046309,
+  "7-Zip -mx9": 1065215,
+  "zstd": 1076025
+ },
+ "blind3/inventor": {
+  "files": 5,
+  "bytes": 2145280,
+  "Furl -1": 1952738,
+  "Furl -2": 1601976,
+  "Furl -3": 1593125,
+  "Furl -4": 1505931,
+  "7-Zip -mx9": 1893521,
+  "zstd": 1938162
+ },
+ "blind3/iwork": {
+  "files": 5,
+  "bytes": 2193349,
+  "Furl -1": 1916856,
+  "Furl -2": 1450915,
+  "Furl -3": 1353066,
+  "Furl -4": 1344393,
+  "7-Zip -mx9": 1893944,
+  "zstd": 1917275
+ },
+ "blind3/kicad": {
+  "files": 6,
+  "bytes": 2198813,
+  "Furl -1": 331133,
+  "Furl -2": 236504,
+  "Furl -3": 234152,
+  "Furl -4": 170160,
+  "7-Zip -mx9": 244752,
+  "zstd": 346483
+ },
+ "blind3/krita": {
+  "files": 4,
+  "bytes": 2168372,
+  "Furl -1": 1316540,
+  "Furl -2": 1287477,
+  "Furl -3": 1284199,
+  "Furl -4": 1261027,
+  "7-Zip -mx9": 1288655,
+  "zstd": 1342333
+ },
+ "blind3/leveldb": {
+  "files": 1,
+  "bytes": 1065807,
+  "Furl -1": 42770,
+  "Furl -2": 31459,
+  "Furl -3": 31483,
+  "Furl -4": 22207,
+  "7-Zip -mx9": 30303,
+  "zstd": 48467
+ },
+ "blind3/map-tiles": {
+  "files": 12,
+  "bytes": 746050,
+  "Furl -1": 484196,
+  "Furl -2": 427973,
+  "Furl -3": 427459,
+  "Furl -4": 380729,
+  "7-Zip -mx9": 437599,
+  "zstd": 491683
+ },
+ "blind3/mass-spectra": {
+  "files": 12,
+  "bytes": 1615339,
+  "Furl -1": 1295817,
+  "Furl -2": 997609,
+  "Furl -3": 997468,
+  "Furl -4": 983342,
+  "7-Zip -mx9": 1234906,
+  "zstd": 1260086
+ },
+ "blind3/maya": {
+  "files": 2,
+  "bytes": 471122,
+  "Furl -1": 65426,
+  "Furl -2": 56095,
+  "Furl -3": 56011,
+  "Furl -4": 46119,
+  "7-Zip -mx9": 55333,
+  "zstd": 72754
+ },
+ "blind3/minified-js": {
+  "files": 4,
+  "bytes": 1572714,
+  "Furl -1": 498286,
+  "Furl -2": 414337,
+  "Furl -3": 412805,
+  "Furl -4": 348614,
+  "7-Zip -mx9": 423293,
+  "zstd": 523253
+ },
+ "blind3/mobi-azw3": {
+  "files": 2,
+  "bytes": 2045642,
+  "Furl -1": 1730112,
+  "Furl -2": 1679012,
+  "Furl -3": 1515760,
+  "Furl -4": 1493987,
+  "7-Zip -mx9": 1687223,
+  "zstd": 1779092
+ },
+ "blind3/models-3ds": {
+  "files": 2,
+  "bytes": 379521,
+  "Furl -1": 176315,
+  "Furl -2": 129790,
+  "Furl -3": 129628,
+  "Furl -4": 109733,
+  "7-Zip -mx9": 139161,
+  "zstd": 193550
+ },
+ "blind3/mpeg-ts": {
+  "files": 3,
+  "bytes": 2624360,
+  "Furl -1": 2408419,
+  "Furl -2": 2359889,
+  "Furl -3": 2359041,
+  "Furl -4": 2344108,
+  "7-Zip -mx9": 2394216,
+  "zstd": 2448832
+ },
+ "blind3/music-projects": {
+  "files": 12,
+  "bytes": 994663,
+  "Furl -1": 662365,
+  "Furl -2": 194491,
+  "Furl -3": 193068,
+  "Furl -4": 144861,
+  "7-Zip -mx9": 649034,
+  "zstd": 672163
+ },
+ "blind3/mysql-ibd": {
+  "files": 5,
+  "bytes": 2195456,
+  "Furl -1": 334187,
+  "Furl -2": 118998,
+  "Furl -3": 134210,
+  "Furl -4": 54406,
+  "7-Zip -mx9": 129027,
+  "zstd": 306068
+ },
+ "blind3/neural-gguf": {
+  "files": 2,
+  "bytes": 3000000,
+  "Furl -1": 2961654,
+  "Furl -2": 2960908,
+  "Furl -3": 2964700,
+  "Furl -4": 2964700,
+  "7-Zip -mx9": 2974078,
+  "zstd": 2973066
+ },
+ "blind3/neural-pytorch": {
+  "files": 1,
+  "bytes": 5534328,
+  "Furl -1": 5052884,
+  "Furl -2": 4695769,
+  "Furl -3": 4696695,
+  "Furl -4": 4696695,
+  "7-Zip -mx9": 5105186,
+  "zstd": 5127339
+ },
+ "blind3/neural-safetensors": {
+  "files": 2,
+  "bytes": 3000000,
+  "Furl -1": 1829009,
+  "Furl -2": 1650208,
+  "Furl -3": 1661774,
+  "Furl -4": 1652928,
+  "7-Zip -mx9": 1774530,
+  "zstd": 2046917
+ },
+ "blind3/old-word-processors": {
+  "files": 9,
+  "bytes": 249555,
+  "Furl -1": 114614,
+  "Furl -2": 111414,
+  "Furl -3": 111218,
+  "Furl -4": 105261,
+  "7-Zip -mx9": 111624,
+  "zstd": 128800
+ },
+ "blind3/openvdb": {
+  "files": 3,
+  "bytes": 2829636,
+  "Furl -1": 1447625,
+  "Furl -2": 1044862,
+  "Furl -3": 1041366,
+  "Furl -4": 896018,
+  "7-Zip -mx9": 1042188,
+  "zstd": 1298457
+ },
+ "blind3/osm-pbf": {
+  "files": 1,
+  "bytes": 709454,
+  "Furl -1": 709628,
+  "Furl -2": 627302,
+  "Furl -3": 612177,
+  "Furl -4": 544869,
+  "7-Zip -mx9": 709685,
+  "zstd": 710600
+ },
+ "blind3/paint-net": {
+  "files": 1,
+  "bytes": 20104,
+  "Furl -1": 14021,
+  "Furl -2": 13747,
+  "Furl -3": 9701,
+  "Furl -4": 8137,
+  "7-Zip -mx9": 13937,
+  "zstd": 15238
+ },
+ "blind3/postgres-dumps": {
+  "files": 1,
+  "bytes": 4903550,
+  "Furl -1": 4903783,
+  "Furl -2": 4903773,
+  "Furl -3": 5011430,
+  "Furl -4": 4986873,
+  "7-Zip -mx9": 4881970,
+  "zstd": 4904647
+ },
+ "blind3/redis": {
+  "files": 1,
+  "bytes": 1060,
+  "Furl -1": 871,
+  "Furl -2": 891,
+  "Furl -3": 895,
+  "Furl -4": 829,
+  "7-Zip -mx9": 912,
+  "zstd": 883
+ },
+ "blind3/revit": {
+  "files": 1,
+  "bytes": 1347584,
+  "Furl -1": 1296454,
+  "Furl -2": 789573,
+  "Furl -3": 787598,
+  "Furl -4": 734791,
+  "7-Zip -mx9": 1265085,
+  "zstd": 1302467
+ },
+ "blind3/rhino": {
+  "files": 2,
+  "bytes": 1253168,
+  "Furl -1": 708885,
+  "Furl -2": 477132,
+  "Furl -3": 473948,
+  "Furl -4": 423606,
+  "7-Zip -mx9": 526197,
+  "zstd": 697311
+ },
+ "blind3/robots": {
+  "files": 12,
+  "bytes": 912052,
+  "Furl -1": 116872,
+  "Furl -2": 68694,
+  "Furl -3": 69040,
+  "Furl -4": 47326,
+  "7-Zip -mx9": 72671,
+  "zstd": 123331
+ },
+ "blind3/root": {
+  "files": 12,
+  "bytes": 932199,
+  "Furl -1": 187983,
+  "Furl -2": 130102,
+  "Furl -3": 140331,
+  "Furl -4": 131999,
+  "7-Zip -mx9": 175507,
+  "zstd": 201610
+ },
+ "blind3/search-indexes": {
+  "files": 11,
+  "bytes": 197032,
+  "Furl -1": 156800,
+  "Furl -2": 30063,
+  "Furl -3": 30155,
+  "Furl -4": 29279,
+  "7-Zip -mx9": 155985,
+  "zstd": 156960
+ },
+ "blind3/seismic": {
+  "files": 12,
+  "bytes": 369179,
+  "Furl -1": 145458,
+  "Furl -2": 145882,
+  "Furl -3": 145826,
+  "Furl -4": 139769,
+  "7-Zip -mx9": 146951,
+  "zstd": 159912
+ },
+ "blind3/sketchup": {
+  "files": 1,
+  "bytes": 69413,
+  "Furl -1": 28034,
+  "Furl -2": 23839,
+  "Furl -3": 22575,
+  "Furl -4": 19246,
+  "7-Zip -mx9": 26075,
+  "zstd": 28410
+ },
+ "blind3/sound-cinema": {
+  "files": 2,
+  "bytes": 1301176,
+  "Furl -1": 1198746,
+  "Furl -2": 1194903,
+  "Furl -3": 1196927,
+  "Furl -4": 1191484,
+  "7-Zip -mx9": 1202769,
+  "zstd": 1205170
+ },
+ "blind3/sound-lossless": {
+  "files": 3,
+  "bytes": 2913882,
+  "Furl -1": 2903549,
+  "Furl -2": 2903534,
+  "Furl -3": 2903534,
+  "Furl -4": 2903534,
+  "7-Zip -mx9": 2911747,
+  "zstd": 2915572
+ },
+ "blind3/source2-games": {
+  "files": 12,
+  "bytes": 2180747,
+  "Furl -1": 1046315,
+  "Furl -2": 840834,
+  "Furl -3": 755307,
+  "Furl -4": 730040,
+  "7-Zip -mx9": 851118,
+  "zstd": 1231950
+ },
+ "blind3/squashfs": {
+  "files": 1,
+  "bytes": 1500000,
+  "Furl -1": 1500189,
+  "Furl -2": 1500179,
+  "Furl -3": 1500179,
+  "Furl -4": 1500179,
+  "7-Zip -mx9": 1500298,
+  "zstd": 1501304
+ },
+ "blind3/tdms": {
+  "files": 2,
+  "bytes": 58461,
+  "Furl -1": 32052,
+  "Furl -2": 29768,
+  "Furl -3": 29588,
+  "Furl -4": 29588,
+  "7-Zip -mx9": 32548,
+  "zstd": 39862
+ },
+ "blind3/video-studio": {
+  "files": 3,
+  "bytes": 1639191,
+  "Furl -1": 595847,
+  "Furl -2": 579664,
+  "Furl -3": 579216,
+  "Furl -4": 563255,
+  "7-Zip -mx9": 594754,
+  "zstd": 633396
+ },
+ "blind3/virtual-disks": {
+  "files": 3,
+  "bytes": 983040,
+  "Furl -1": 2047,
+  "Furl -2": 1631,
+  "Furl -3": 1627,
+  "Furl -4": 1627,
+  "7-Zip -mx9": 1856,
+  "zstd": 1910
+ },
+ "blind3/vtk": {
+  "files": 5,
+  "bytes": 1574649,
+  "Furl -1": 669348,
+  "Furl -2": 538571,
+  "Furl -3": 542418,
+  "Furl -4": 485490,
+  "7-Zip -mx9": 643766,
+  "zstd": 767372
+ },
+ "blind3/waveforms": {
+  "files": 4,
+  "bytes": 2199886,
+  "Furl -1": 201854,
+  "Furl -2": 109646,
+  "Furl -3": 109289,
+  "Furl -4": 82839,
+  "7-Zip -mx9": 116677,
+  "zstd": 188536
+ },
+ "blind3/wma": {
+  "files": 3,
+  "bytes": 77363,
+  "Furl -1": 66646,
+  "Furl -2": 66686,
+  "Furl -3": 66688,
+  "Furl -4": 66688,
+  "7-Zip -mx9": 66756,
+  "zstd": 66779
+ }
+}

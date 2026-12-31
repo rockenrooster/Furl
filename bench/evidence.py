@@ -14,7 +14,6 @@ import behind, chart
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DOCS = os.path.join(ROOT, "docs")
-MORE = "benchmarks-kinds2.json"  # the kinds that were collected later, once they have been measured
 # what methods are chosen with (`wide` since 28 December 2026), and what is only measured once a change is finished
 MADE_WITH = ["py", "silesia.tar", "packages", "x64", "media", "bigfolder", "wide"]
 CONFIRMED = behind.KEPT_ASIDE
@@ -62,15 +61,32 @@ GROUPS = {group: dict(kind.split("=") for kind in kinds.split("; ")) for group, 
     "Databases, science, maps": "sqlite=SQLite, of programs; sqlite-made=SQLite, large tables; parquet=Parquet; hdf5=HDF5; numpy=NumPy; float-fields=Fields of numbers (.fits, .mat); dat-of-any-kind=Files called .dat; bin-of-any-kind=Files called .bin; genomes=Genomes; sequencing=Sequencing; elevation=Elevation; maps-osm=OpenStreetMap; maps-shapes=Maps (shapefiles); neural-onnx=Neural networks (ONNX); neural-others=Neural networks, others; network-captures=Recorded network traffic",
     "Fonts and translations": "ttf=TrueType (.ttf); otf=OpenType (.otf); ttc=Collections (.ttc); woff=For the web (.woff); bitmap-fonts=Bitmap fonts; font-metrics=Font metrics (.afm); dictionaries=Dictionaries for spelling; language-models=Language models of Windows; locale-tables=Language tables (ICU, NLS); translations-mo=Translations (.mo); translations-mui=Translations of Windows (.mui); translations-qm=Translations of Qt (.qm); time-zones=Time zones",
 }.items()}
-# The same for `wide2` and `blind2`, which were collected later. They have their own part of the page, so that the numbers above stay comparable.
-MORE_GROUPS = {group: dict(kind.split("=") for kind in kinds.split("; ")) for group, kinds in {
+def named(groups):
+    return {group: dict(kind.split("=") for kind in kinds.split("; ")) for group, kinds in groups.items()}
+
+
+# Kinds that were collected later. Each collection has its own part of the page, so that older numbers stay comparable: its file, once it has been measured, where the data is from, and its groups.
+MORE = [("benchmarks-kinds2.json", "on 29 December 2026 from the test data of other open-source projects", named({
     "3D models and CAD": "cad-dxf=AutoCAD drawings (DXF); cad-step=CAD models (STEP); gcode=G-code for 3D printers; gerber=Circuit boards (Gerber); models-3mf=3D printing (3MF); models-glb=glTF, binary (GLB); models-off-ply=PLY, OFF, OBJ; models-stl=STL",
     "More science and maps": "arrow=Apache Arrow; avro=Apache Avro; fits=Astronomy (FITS); geojson=GeoJSON; gpx-kml=GPS tracks (GPX, KML); grib=Weather (GRIB); matlab=MATLAB; molecules=Molecules (PDB, SDF); netcdf=NetCDF; neural-tflite=TensorFlow Lite; nifti=Brain scans (NIfTI); orc=Apache ORC; point-clouds=Laser scans (LAS); point-clouds-packed=Laser scans, packed (LAZ); r-data=R; sas=SAS; spss=SPSS; stata=Stata",
     "Databases and system files": "access=Access; crash-dumps=Crash dumps (.dmp); event-logs=Windows event logs; firmware-hex=Firmware (Intel HEX); git-packs=Git packs; minecraft=Minecraft worlds; outlook-pst=Outlook mailboxes (.pst); registry-hives=Windows registry; windows-databases=Windows databases (ESE)",
     "More programs": "programs-linux-arm64=Whole Linux programs, ARM64; programs-linux-x64=Whole Linux programs, 64 bits; spir-v=Shaders for Vulkan (SPIR-V); swf=Flash (SWF); verilog-vhdl=Verilog, VHDL",
     "More office files, music, notes": "calendars-contacts=Calendars and contacts; excel-old=Excel up to 2003; music-scores=Music scores (MXL); music-xml-krn=Music as text; notebooks=Jupyter notebooks; opendocument=OpenDocument; outlook-letters=Outlook messages (.msg); powerpoint-old=PowerPoint up to 2003; subtitles=Subtitles; visio-publisher=Visio, Publisher",
     "More pictures": "avif=AVIF; dicom=Medical pictures (DICOM); heic=HEIC; jpeg-xl=JPEG XL; ktx2=Textures (KTX2); psd=Photoshop",
-}.items()}
+})), ("benchmarks-kinds3.json", "on 30 December 2026 from open-source projects, public libraries and download pages", named({
+    "AI models": "neural-gguf=Language models (GGUF); neural-safetensors=Safetensors; neural-pytorch=PyTorch",
+    "E-books and older office files": "epub=EPUB; mobi-azw3=Kindle (MOBI, AZW3); djvu=DjVu; iwork=Numbers, Pages, Keynote; ms-project=Microsoft Project; old-word-processors=WordPerfect, Works, Lotus",
+    "Drawings with layers": "gimp=GIMP (XCF); krita=Krita; illustrator=Adobe Illustrator; paint-net=Paint.NET; embroidery=Embroidery",
+    "More sound and video": "aiff=AIFF; caf=Core Audio (CAF); wma=WMA; sound-lossless=WavPack, APE, ALS; sound-cinema=AC-3, DTS, TrueHD; music-projects=Ableton, FL Studio, LMMS; mpeg-ts=MPEG-TS, VOB; flv-wmv=FLV, VC-1; video-studio=MXF, ProRes, DV",
+    "More packages and disks": "appimage=AppImage; squashfs=Router firmware (SquashFS); virtual-disks=Virtual disks (QCOW2, VHDX, VMDK); deb-rpm=DEB, RPM; gems-apk=Ruby gems, Alpine packages; android-apk=Android apps (APK)",
+    "More databases": "leveldb=LevelDB, of browsers; mysql-ibd=MySQL; bson=MongoDB (BSON); redis=Redis; duckdb=DuckDB; search-indexes=Search indexes (Lucene); postgres-dumps=PostgreSQL dumps; dbase=dBase",
+    "More maps": "osm-pbf=OpenStreetMap (PBF); map-tiles=Map tiles (MBTiles, PMTiles); geotiff=GeoTIFF",
+    "Buildings and machines": "ifc=Buildings (IFC); dwg=AutoCAD (DWG); rhino=Rhino; revit=Revit; iges=IGES; inventor=Inventor; sketchup=SketchUp; collada=COLLADA; models-3ds=3D Studio (3DS); alembic=Alembic; maya=Maya; gaussian-splats=Gaussian splats; openvdb=OpenVDB; vtk=VTK",
+    "Chips and circuits": "chip-layouts=Chip layouts (GDSII, OASIS); chip-libraries=Chip libraries (Liberty, LEF, DEF); waveforms=Waveforms (VCD, FST); kicad=KiCad; fpga=FPGA bitstreams",
+    "Measurements": "mass-spectra=Mass spectrometry (mzML); flow-cytometry=Flow cytometry (FCS); brain-waves=Brain waves (EDF); seismic=Seismic data (SEG-Y); root=Particle physics (ROOT); cdf-space=Space physics (CDF); bufr=Weather reports (BUFR); bigwig=Genome tracks (bigWig); genetic-variants=Genetic variants (VCF); robots=Robots (ROS, MCAP); flight-logs=Drone logs; car-logs=Car logs (MDF4, BLF); tdms=LabVIEW (TDMS)",
+    "More games": "source2-games=Source 2; game-replays=Replays; console-roms=Game Boy games; chess=Chess games (PGN)",
+    "Records and scripts": "business-records=OFX, EDIFACT, X12; xbrl=XBRL; health-records=Health records (FHIR); minified-js=Minified JavaScript",
+}))]
 
 
 def mean(proportions):
@@ -102,7 +118,8 @@ class Numbers:
 
     def __init__(self, load):
         self.own, self.kinds, self.threads = load("benchmarks.json")["inputs"], load("benchmarks-kinds.json"), load("benchmarks-threads.json")
-        self.more = load(MORE) if os.path.exists(os.path.join(DOCS, MORE)) else {}
+        self.more = [(load(file), where, groups) for file, where, groups in MORE if os.path.exists(os.path.join(DOCS, file))]
+        self.all_kinds = {**self.kinds, **{at: k for kinds, *_ in self.more for at, k in kinds.items()}}
         with open(os.path.join(ROOT, "bench", "public.json"), encoding="utf-8") as f:
             self.about = json.load(f)
         public = load("benchmarks-public.json")["inputs"]
@@ -129,16 +146,15 @@ class Numbers:
     def sizes(self, results, sets, levels):
         return [self.against(results, sets, name, REFERENCE) - 1 for name, _ in levels]
 
-    def groups(self, levels, more=False):
-        """How much smaller or larger than with 7-Zip Ultra each group of kinds gets, in the mean of its folders, the best one first. `more`: of the kinds that were collected later."""
-        groups = MORE_GROUPS if more else GROUPS
-        if strange := {name.split("/")[1] for name in (self.more if more else self.kinds)} ^ {kind for kinds in groups.values() for kind in kinds}:
+    def groups(self, levels, measured=None, groups=GROUPS):
+        """How much smaller or larger than with 7-Zip Ultra each group of kinds gets, in the mean of its folders, the best one first. `measured`, `groups`: of the kinds that were collected later."""
+        if strange := {name.split("/")[1] for name in measured or self.kinds} ^ {kind for kinds in groups.values() for kind in kinds}:
             sys.exit(f"evidence.py: the groups and the measured kinds do not agree: {sorted(strange)}")
         return sorted(((group, self.of_folders(kinds, levels)) for group, kinds in groups.items()), key=lambda row: row[1][0])
 
     def of_folders(self, kinds, levels):
         """The same for some kinds. There are two folders of most, collected on different days."""
-        return [mean(k[name.split(" (")[0]] / k[REFERENCE] for at, k in {**self.kinds, **self.more}.items() if at.split("/")[1] in kinds) - 1 for name, _ in levels]
+        return [mean(k[name.split(" (")[0]] / k[REFERENCE] for at, k in self.all_kinds.items() if at.split("/")[1] in kinds) - 1 for name, _ in levels]
 
     def results(self, results, s, programs):
         """A row for each program that a set was measured with, the smallest archive first."""
@@ -191,7 +207,7 @@ def graphs(n):
     single = {f"own/{slug(s)}": partial(chart.beside, title=OWN[s][0], below=f"{large(n.own[s]['bytes'])}, smallest archive first", heads=three, rows=n.results(n.own, s, OWN_PROGRAMS)) for s in OWN if s in n.own}
     single |= {f"public/{slug(s)}": partial(chart.beside, title=PUBLIC_NAMES[s], below=f"{large(x['bytes'])}, smallest archive first", heads=three, rows=n.results(n.public, s, ALL_PROGRAMS)) for s, x in n.public.items()}
     single |= {f"kinds/{slug(group)}": partial(chart.both_sides, title=group, below=f"Size against 7-Zip Ultra, {len(kinds)} kinds of files", series=called(of_kinds), left=212,
-                                               rows=sorted(((what, n.of_folders([kind], of_kinds)) for kind, what in kinds.items()), key=lambda row: row[1][0])) for group, kinds in {**GROUPS, **(MORE_GROUPS if n.more else {})}.items()}
+                                               rows=sorted(((what, n.of_folders([kind], of_kinds)) for kind, what in kinds.items()), key=lambda row: row[1][0])) for groups in (GROUPS, *(x[2] for x in n.more)) for group, kinds in groups.items()}
     return {
         **single,
         "own": lambda t: chart.both_sides(t, title, f"Our own {len(own)} sets", own, called(of_own), left=236),
@@ -391,23 +407,23 @@ def kinds_page(n, pictures):
         cells = [share(k[t.split(" (")[0]] / k[REFERENCE]) for t in ("zstd", *(x for x, _ in levels))]
         return f"| {what} | {at.split('/')[1]}{' (2)' if at.startswith('blind') else ''} | {k['files']:,} | {k['bytes']:,} | {k[REFERENCE]:,} | " + " | ".join(cells) + " |"
 
-    def of_all(measured, names, more):
+    def of_all(measured, names, shown=False):
         each = []
-        for group, (size,) in n.groups([LEVELS[1]], more):
+        for group, (size,) in n.groups([LEVELS[1]], measured, names):
             kinds = sorted(names[group], key=lambda kind: n.of_folders([kind], [LEVELS[1]]))
             lines = [folder(names[group][kind], at, k) for kind in kinds for at, k in measured.items() if at.split("/")[1] == kind]
-            each.append(folded(f"<b>{group}</b>, {len(kinds)} kinds: {than(size)} than 7-Zip Ultra at Balanced", pictures[f"kinds/{slug(group)}"] + "\n", *head, *lines, shown=not each and not more))
+            each.append(folded(f"<b>{group}</b>, {len(kinds)} kinds: {than(size)} than 7-Zip Ultra at Balanced", pictures[f"kinds/{slug(group)}"] + "\n", *head, *lines, shown=shown and not each))
         return "\n\n".join(each)
     better = lambda name, of=n.kinds: sum(k[name] < k[REFERENCE] * .9995 for k in of.values())
-    more = "" if not n.more else f"""
-## {len({at.split('/')[1] for at in n.more})} more kinds
+    more = "".join(f"""
+## {len({at.split('/')[1] for at in measured})} more kinds
 
-{len(n.more)} folders with {total('bytes', n.more) / 1e6:,.0f} MB in {total('files', n.more):,} files, collected on 29 December 2026 from the test data of other open-source projects. They are kept apart from the ones above, so that those stay comparable from version to version.
+{len(measured)} folders with {total('bytes', measured) / 1e6:,.0f} MB in {total('files', measured):,} files, collected {where}. They are kept apart from the ones above, so that those stay comparable from version to version.
 
-Balanced makes {better('Furl -2', n.more)} of them smaller than 7-Zip Ultra, Maximum {better('Furl -3', n.more)}.
+Balanced makes {better('Furl -2', measured)} of them smaller than 7-Zip Ultra, Maximum {better('Furl -3', measured)}.
 
-{of_all(n.more, MORE_GROUPS, True)}
-"""
+{of_all(measured, groups)}
+""" for measured, where, groups in n.more)
     return f"""# Benchmarks by file type
 
 {len(n.kinds)} folders, each with a single type of file.
@@ -424,7 +440,7 @@ We collected the files on 27 and 28 December 2026 from installed programs, devel
 
 {total('bytes') / 1e6:,.0f} MB in {total('files'):,} files. Sizes are compared with 7-Zip Ultra: below zero means smaller. The graphs show the average of both folders. The tables list each of them, and (2) marks the second one.
 
-{of_all(n.kinds, GROUPS, False)}
+{of_all(n.kinds, GROUPS, True)}
 {more}"""
 
 

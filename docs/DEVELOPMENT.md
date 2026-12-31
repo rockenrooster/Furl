@@ -153,6 +153,7 @@ So there are more, made by `tools/wide.py` from 600 installed programs and devel
 | `micro` | The same with one file of each kind, 12 MB. Two seconds, for trying things out |
 | `blind` | The same kinds, 246 MB, but other files from other sources. Only for finished changes: you have to name it, `blind.txt` next to the data records who did, and the tools only show the result for all of them together |
 | `wide2`, `blind2` | 56 more kinds, 85 and 60 MB, collected on 29 December 2026 from public test files with free licenses: 3D models, scientific formats, databases, event logs, old Office files, whole Linux programs with symbols and more. They follow the same rules as `wide` and `blind`, and are separate so that older numbers for those stay comparable |
+| `wide3`, `blind3` | 80 more kinds, 128 and 105 MB, collected on 30 December 2026: language models, e-books, drawings with layers, databases, chips, buildings, measurements, packages, disks, maps and more. They follow the same rules. Some folders only have parts of large files, as `bench/downloads.json` says |
 | `tables` | What `bench/tables.py` makes |
 
 Name the folder with the data once for all worktrees with `git config furl.data FOLDER`, or set `FURL_DATA`. Master copies are in `corpora\`. `python tools/corpora.py check` tells you whether the data is unchanged, and `restore` brings it back. The data isn't public, because other people have rights to some of it. [BENCHMARKS.md](BENCHMARKS.md) describes the sets well enough to build similar ones.

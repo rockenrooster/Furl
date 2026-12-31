@@ -702,3 +702,323 @@ Balanced makes 80 of them smaller than 7-Zip Ultra, Maximum 83.
 | JPEG XL | jpeg-xl (2) | 2 | 4,897 | 2,257 | +4.0% | −0.1% | +1.6% | +1.6% | −6.6% |
 
 </details>
+
+## 80 more kinds
+
+158 folders with 233 MB in 867 files, collected on 30 December 2026 from open-source projects, public libraries and download pages. They are kept apart from the ones above, so that those stay comparable from version to version.
+
+Balanced makes 125 of them smaller than 7-Zip Ultra, Maximum 129.
+
+<details>
+<summary><b>More databases</b>, 8 kinds: 19% smaller than 7-Zip Ultra at Balanced</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/kinds/more-databases-dark.svg">
+  <img alt="More databases. The table below has the numbers." src="images/kinds/more-databases-light.svg">
+</picture>
+
+| Kind | Folder | Files | Bytes | 7-Zip Ultra | zstd | Fast | Balanced | Maximum | Ultra |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Search indexes (Lucene) | search-indexes | 12 | 225,872 | 179,628 | +1.0% | +0.6% | −76.8% | −76.8% | −77.1% |
+| Search indexes (Lucene) | search-indexes (2) | 11 | 197,032 | 155,985 | +0.6% | +0.5% | −80.7% | −80.7% | −81.2% |
+| MySQL | mysql-ibd | 4 | 2,195,456 | 168,871 | +33.5% | +130.2% | −12.4% | −12.9% | −19.0% |
+| MySQL | mysql-ibd (2) | 5 | 2,195,456 | 129,027 | +137.2% | +159.0% | −7.8% | +4.0% | −57.8% |
+| LevelDB, of browsers | leveldb | 4 | 1,520,608 | 102,247 | +77.7% | +26.9% | −17.9% | −17.6% | −64.4% |
+| LevelDB, of browsers | leveldb (2) | 1 | 1,065,807 | 30,303 | +59.9% | +41.1% | +3.8% | +3.9% | −26.7% |
+| dBase | dbase | 5 | 2,199,447 | 121,848 | +30.9% | +32.6% | −6.3% | −6.4% | −24.3% |
+| dBase | dbase (2) | 3 | 1,927,874 | 67,406 | +48.5% | +55.1% | −1.2% | −3.7% | −6.6% |
+| MongoDB (BSON) | bson | 11 | 16,794 | 5,601 | +10.7% | +0.6% | +0.2% | +0.3% | −8.1% |
+| MongoDB (BSON) | bson (2) | 5 | 20,488 | 2,735 | +16.6% | −4.8% | −5.5% | −5.7% | −17.1% |
+| DuckDB | duckdb | 7 | 2,183,168 | 538,074 | +0.1% | +0.1% | same | same | same |
+| DuckDB | duckdb (2) | 10 | 1,962,625 | 273,837 | −0.3% | −0.2% | −0.2% | −0.1% | −0.1% |
+| Redis | redis | 10 | 336,676 | 129,470 | +25.6% | +13.3% | +12.5% | +12.6% | +8.4% |
+| Redis | redis (2) | 1 | 1,060 | 912 | −3.2% | −4.5% | −2.3% | −1.9% | −9.1% |
+| PostgreSQL dumps | postgres-dumps | 1 | 7,508,866 | 7,196,541 | +4.3% | +4.3% | +12.0% | +18.3% | +18.0% |
+| PostgreSQL dumps | postgres-dumps (2) | 1 | 4,903,550 | 4,881,970 | +0.5% | +0.4% | +0.4% | +2.7% | +2.1% |
+
+</details>
+
+<details>
+<summary><b>Drawings with layers</b>, 5 kinds: 15% smaller than 7-Zip Ultra at Balanced</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/kinds/drawings-with-layers-dark.svg">
+  <img alt="Drawings with layers. The table below has the numbers." src="images/kinds/drawings-with-layers-light.svg">
+</picture>
+
+| Kind | Folder | Files | Bytes | 7-Zip Ultra | zstd | Fast | Balanced | Maximum | Ultra |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Paint.NET | paint-net | 3 | 976,421 | 831,041 | +4.7% | +3.5% | −59.1% | −64.1% | −67.6% |
+| Paint.NET | paint-net (2) | 1 | 20,104 | 13,937 | +9.3% | +0.6% | −1.4% | −30.4% | −41.6% |
+| Krita | krita | 11 | 1,762,875 | 429,399 | +3.7% | +3.7% | −45.9% | −46.4% | −51.3% |
+| Krita | krita (2) | 4 | 2,168,372 | 1,288,655 | +4.2% | +2.2% | −0.1% | −0.3% | −2.1% |
+| Adobe Illustrator | illustrator | 2 | 303,304 | 252,889 | +2.0% | +2.5% | −4.6% | −4.6% | −8.1% |
+| Adobe Illustrator | illustrator (2) | 3 | 1,526,496 | 1,065,215 | +1.0% | +1.2% | −0.9% | −0.9% | −1.8% |
+| GIMP (XCF) | gimp | 12 | 333,471 | 77,041 | +16.6% | +3.1% | −4.5% | −4.5% | −15.4% |
+| GIMP (XCF) | gimp (2) | 4 | 2,199,840 | 306,376 | +15.5% | +9.4% | −0.2% | −0.1% | −9.7% |
+| Embroidery | embroidery | 8 | 60,514 | 28,643 | +26.0% | −5.3% | −2.0% | −2.0% | −18.5% |
+| Embroidery | embroidery (2) | 3 | 39,867 | 29,470 | +26.0% | −5.5% | +1.4% | +1.3% | −10.4% |
+
+</details>
+
+<details>
+<summary><b>More sound and video</b>, 9 kinds: 14% smaller than 7-Zip Ultra at Balanced</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/kinds/more-sound-and-video-dark.svg">
+  <img alt="More sound and video. The table below has the numbers." src="images/kinds/more-sound-and-video-light.svg">
+</picture>
+
+| Kind | Folder | Files | Bytes | 7-Zip Ultra | zstd | Fast | Balanced | Maximum | Ultra |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Ableton, FL Studio, LMMS | music-projects | 5 | 2,198,555 | 1,079,350 | +10.0% | +8.1% | −26.4% | −64.7% | −76.9% |
+| Ableton, FL Studio, LMMS | music-projects (2) | 12 | 994,663 | 649,034 | +3.6% | +2.1% | −70.0% | −70.3% | −77.7% |
+| AIFF | aiff | 9 | 2,130,080 | 1,993,561 | +4.6% | −16.6% | −16.7% | −16.7% | −16.7% |
+| AIFF | aiff (2) | 6 | 424,176 | 248,663 | +37.3% | −53.6% | −54.0% | −54.0% | −54.1% |
+| MXF, ProRes, DV | video-studio | 2 | 2,082,360 | 339,587 | +19.4% | −7.3% | −8.9% | −11.7% | −17.5% |
+| MXF, ProRes, DV | video-studio (2) | 3 | 1,639,191 | 594,754 | +6.5% | +0.2% | −2.5% | −2.6% | −5.3% |
+| MPEG-TS, VOB | mpeg-ts | 3 | 1,551,676 | 1,183,450 | +2.3% | +0.7% | −0.8% | −1.0% | −2.6% |
+| MPEG-TS, VOB | mpeg-ts (2) | 3 | 2,624,360 | 2,394,216 | +2.3% | +0.6% | −1.4% | −1.5% | −2.1% |
+| AC-3, DTS, TrueHD | sound-cinema | 3 | 656,970 | 614,629 | +1.0% | +0.2% | −0.5% | −0.6% | −0.6% |
+| AC-3, DTS, TrueHD | sound-cinema (2) | 2 | 1,301,176 | 1,202,769 | +0.2% | −0.3% | −0.7% | −0.5% | −0.9% |
+| Core Audio (CAF) | caf | 6 | 835,455 | 24,570 | +6.6% | +8.0% | −0.9% | −5.0% | −6.5% |
+| Core Audio (CAF) | caf (2) | 4 | 195,541 | 155,930 | +4.2% | same | +0.3% | +0.3% | −2.8% |
+| WavPack, APE, ALS | sound-lossless | 3 | 2,197,152 | 2,197,548 | +0.1% | same | same | same | same |
+| WavPack, APE, ALS | sound-lossless (2) | 3 | 2,913,882 | 2,911,747 | +0.1% | −0.3% | −0.3% | −0.3% | −0.3% |
+| WMA | wma | 4 | 301,796 | 252,600 | +0.2% | +0.1% | −0.2% | −0.2% | −0.2% |
+| WMA | wma (2) | 3 | 77,363 | 66,756 | same | −0.2% | −0.1% | −0.1% | −0.1% |
+| FLV, VC-1 | flv-wmv | 2 | 1,671,739 | 1,556,417 | +0.1% | −0.1% | −0.1% | −0.1% | −0.1% |
+| FLV, VC-1 | flv-wmv (2) | 2 | 1,037,385 | 1,037,546 | +0.3% | same | same | same | same |
+
+</details>
+
+<details>
+<summary><b>More maps</b>, 3 kinds: 14% smaller than 7-Zip Ultra at Balanced</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/kinds/more-maps-dark.svg">
+  <img alt="More maps. The table below has the numbers." src="images/kinds/more-maps-light.svg">
+</picture>
+
+| Kind | Folder | Files | Bytes | 7-Zip Ultra | zstd | Fast | Balanced | Maximum | Ultra |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| GeoTIFF | geotiff | 12 | 635,961 | 444,365 | +3.3% | −0.6% | −30.3% | −31.4% | −34.2% |
+| GeoTIFF | geotiff (2) | 4 | 1,150,224 | 98,838 | +8.7% | +6.0% | −2.2% | −1.9% | −4.0% |
+| Map tiles (MBTiles, PMTiles) | map-tiles | 7 | 2,199,319 | 1,945,908 | +2.6% | +1.8% | −20.8% | −22.6% | −34.8% |
+| Map tiles (MBTiles, PMTiles) | map-tiles (2) | 12 | 746,050 | 437,599 | +12.4% | +10.6% | −2.2% | −2.3% | −13.0% |
+| OpenStreetMap (PBF) | osm-pbf | 1 | 2,000,000 | 2,000,327 | same | same | −10.4% | −10.6% | −18.7% |
+| OpenStreetMap (PBF) | osm-pbf (2) | 1 | 709,454 | 709,685 | +0.1% | same | −11.6% | −13.7% | −23.2% |
+
+</details>
+
+<details>
+<summary><b>More packages and disks</b>, 6 kinds: 13% smaller than 7-Zip Ultra at Balanced</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/kinds/more-packages-and-disks-dark.svg">
+  <img alt="More packages and disks. The table below has the numbers." src="images/kinds/more-packages-and-disks-light.svg">
+</picture>
+
+| Kind | Folder | Files | Bytes | 7-Zip Ultra | zstd | Fast | Balanced | Maximum | Ultra |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| AppImage | appimage | 1 | 1,500,000 | 1,482,982 | +1.2% | +0.6% | −49.1% | −49.7% | −57.0% |
+| AppImage | appimage (2) | 1 | 1,500,000 | 1,500,140 | +0.1% | same | same | same | same |
+| Android apps (APK) | android-apk | 4 | 2,370,495 | 1,865,915 | +3.0% | +2.9% | −20.8% | −21.6% | −35.0% |
+| Android apps (APK) | android-apk (2) | 1 | 3,712,830 | 2,316,850 | +6.3% | +5.0% | −21.0% | −24.3% | −36.5% |
+| Ruby gems, Alpine packages | gems-apk | 1 | 646,144 | 643,857 | +0.2% | −0.1% | −31.3% | −30.2% | −37.7% |
+| Ruby gems, Alpine packages | gems-apk (2) | 3 | 2,448,706 | 2,442,292 | +0.4% | +0.1% | −5.7% | −5.8% | −7.6% |
+| Virtual disks (QCOW2, VHDX, VMDK) | virtual-disks | 1 | 2,000,000 | 1,993,782 | same | −0.1% | same | same | same |
+| Virtual disks (QCOW2, VHDX, VMDK) | virtual-disks (2) | 3 | 983,040 | 1,856 | +2.9% | +10.3% | −12.1% | −12.3% | −12.3% |
+| DEB, RPM | deb-rpm | 5 | 1,347,048 | 1,306,960 | +0.5% | +0.8% | same | same | −0.1% |
+| DEB, RPM | deb-rpm (2) | 5 | 1,325,396 | 1,290,330 | +0.4% | +0.3% | −0.2% | −0.2% | −0.5% |
+| Router firmware (SquashFS) | squashfs | 1 | 1,500,000 | 1,500,299 | +0.1% | same | same | same | same |
+| Router firmware (SquashFS) | squashfs (2) | 1 | 1,500,000 | 1,500,298 | +0.1% | same | same | same | same |
+
+</details>
+
+<details>
+<summary><b>Measurements</b>, 13 kinds: 13% smaller than 7-Zip Ultra at Balanced</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/kinds/measurements-dark.svg">
+  <img alt="Measurements. The table below has the numbers." src="images/kinds/measurements-light.svg">
+</picture>
+
+| Kind | Folder | Files | Bytes | 7-Zip Ultra | zstd | Fast | Balanced | Maximum | Ultra |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Genome tracks (bigWig) | bigwig | 9 | 131,916 | 10,818 | +1.2% | +1.0% | −22.0% | −22.0% | −25.5% |
+| Genome tracks (bigWig) | bigwig (2) | 12 | 1,497,431 | 427,953 | +12.1% | +7.3% | −31.7% | −32.5% | −51.0% |
+| Space physics (CDF) | cdf-space | 12 | 1,301,325 | 401,926 | +12.7% | +11.8% | −29.3% | −28.8% | −45.4% |
+| Space physics (CDF) | cdf-space (2) | 3 | 262,733 | 120,665 | +13.4% | +9.6% | −22.6% | −22.6% | −38.8% |
+| Mass spectrometry (mzML) | mass-spectra | 3 | 2,199,747 | 879,294 | +1.7% | +2.5% | −26.3% | −26.4% | −29.6% |
+| Mass spectrometry (mzML) | mass-spectra (2) | 12 | 1,615,339 | 1,234,906 | +2.0% | +4.9% | −19.2% | −19.2% | −20.4% |
+| Particle physics (ROOT) | root | 6 | 2,199,886 | 2,032,440 | +1.4% | −0.1% | −16.7% | −16.9% | −22.4% |
+| Particle physics (ROOT) | root (2) | 12 | 932,199 | 175,507 | +14.9% | +7.1% | −25.9% | −20.0% | −24.8% |
+| Flow cytometry (FCS) | flow-cytometry | 4 | 1,993,931 | 781,313 | +28.4% | −9.8% | −12.0% | −12.5% | −17.1% |
+| Flow cytometry (FCS) | flow-cytometry (2) | 7 | 1,110,637 | 571,814 | +26.9% | −16.1% | −17.0% | −17.0% | −18.9% |
+| Car logs (MDF4, BLF) | car-logs | 5 | 1,241,968 | 196,325 | +67.2% | +37.3% | −26.9% | −25.6% | −50.9% |
+| Car logs (MDF4, BLF) | car-logs (2) | 12 | 144,079 | 9,975 | +46.5% | +25.8% | +0.9% | +0.9% | −30.7% |
+| LabVIEW (TDMS) | tdms | 2 | 58,387 | 27,370 | +4.3% | −11.7% | −15.0% | −14.9% | −19.7% |
+| LabVIEW (TDMS) | tdms (2) | 2 | 58,461 | 32,548 | +22.5% | −1.5% | −8.5% | −9.1% | −9.1% |
+| Seismic data (SEG-Y) | seismic | 4 | 2,199,982 | 1,211,795 | +36.3% | −11.1% | −16.2% | −16.3% | −24.4% |
+| Seismic data (SEG-Y) | seismic (2) | 12 | 369,179 | 146,951 | +8.8% | −1.0% | −0.7% | −0.8% | −4.9% |
+| Brain waves (EDF) | brain-waves | 5 | 1,786,784 | 703,146 | +4.0% | +5.9% | +0.1% | −4.6% | −4.6% |
+| Brain waves (EDF) | brain-waves (2) | 5 | 2,195,336 | 520,194 | +38.4% | +3.8% | −15.7% | −15.7% | −22.4% |
+| Robots (ROS, MCAP) | robots | 12 | 1,512,317 | 434,582 | +17.2% | +21.6% | −5.4% | −6.0% | −9.3% |
+| Robots (ROS, MCAP) | robots (2) | 12 | 912,052 | 72,671 | +69.7% | +60.8% | −5.5% | −5.0% | −34.9% |
+| Drone logs | flight-logs | 2 | 1,408,368 | 469,365 | +15.0% | +11.2% | −5.2% | −4.9% | −17.6% |
+| Drone logs | flight-logs (2) | 2 | 1,065,536 | 454,397 | +26.8% | +14.7% | −3.4% | −3.4% | −19.2% |
+| Weather reports (BUFR) | bufr | 12 | 880,344 | 659,676 | +6.4% | +3.8% | −1.7% | −1.7% | −3.3% |
+| Weather reports (BUFR) | bufr (2) | 12 | 1,971,134 | 543,208 | +19.9% | +15.5% | −0.9% | −1.1% | −11.9% |
+| Genetic variants (VCF) | genetic-variants | 12 | 164,341 | 17,737 | +54.2% | +18.4% | +4.5% | +4.3% | −28.3% |
+| Genetic variants (VCF) | genetic-variants (2) | 10 | 1,044,985 | 136,121 | +41.0% | +19.2% | −2.0% | −2.3% | −29.0% |
+
+</details>
+
+<details>
+<summary><b>Buildings and machines</b>, 14 kinds: 10% smaller than 7-Zip Ultra at Balanced</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/kinds/buildings-and-machines-dark.svg">
+  <img alt="Buildings and machines. The table below has the numbers." src="images/kinds/buildings-and-machines-light.svg">
+</picture>
+
+| Kind | Folder | Files | Bytes | 7-Zip Ultra | zstd | Fast | Balanced | Maximum | Ultra |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Revit | revit | 2 | 2,174,976 | 2,052,816 | +2.6% | +2.0% | −34.1% | −34.3% | −35.7% |
+| Revit | revit (2) | 1 | 1,347,584 | 1,265,085 | +3.0% | +2.5% | −37.6% | −37.7% | −41.9% |
+| Inventor | inventor | 7 | 2,195,968 | 1,859,147 | +3.0% | +4.2% | −27.6% | −27.9% | −33.4% |
+| Inventor | inventor (2) | 5 | 2,145,280 | 1,893,521 | +2.4% | +3.1% | −15.4% | −15.9% | −20.5% |
+| VTK | vtk | 7 | 2,199,784 | 841,441 | +13.2% | +6.4% | −25.5% | −25.8% | −32.6% |
+| VTK | vtk (2) | 5 | 1,574,649 | 643,766 | +19.2% | +4.0% | −16.3% | −15.7% | −24.6% |
+| 3D Studio (3DS) | models-3ds | 12 | 872,702 | 229,994 | +69.1% | −1.7% | −21.5% | −23.4% | −40.3% |
+| 3D Studio (3DS) | models-3ds (2) | 2 | 379,521 | 139,161 | +39.1% | +26.7% | −6.7% | −6.9% | −21.1% |
+| Rhino | rhino | 6 | 1,786,862 | 995,889 | +9.6% | +10.1% | −16.8% | −31.4% | −37.3% |
+| Rhino | rhino (2) | 2 | 1,253,168 | 526,197 | +32.5% | +34.7% | −9.3% | −9.9% | −19.5% |
+| SketchUp | sketchup | 1 | 28,285 | 9,894 | +10.7% | −0.1% | −8.7% | −12.9% | −25.3% |
+| SketchUp | sketchup (2) | 1 | 69,413 | 26,075 | +9.0% | +7.5% | −8.6% | −13.4% | −26.2% |
+| Alembic | alembic | 12 | 647,753 | 66,583 | +19.3% | +15.5% | −3.5% | −2.4% | −10.5% |
+| Alembic | alembic (2) | 2 | 18,373 | 4,404 | +45.1% | −5.2% | −5.2% | −5.2% | −17.5% |
+| COLLADA | collada | 7 | 2,198,721 | 126,125 | +67.9% | +34.0% | −1.6% | −2.9% | −25.7% |
+| COLLADA | collada (2) | 2 | 2,144,267 | 619,130 | +34.2% | +13.0% | −6.9% | −7.4% | −13.9% |
+| Buildings (IFC) | ifc | 6 | 2,198,131 | 251,460 | +77.5% | +41.8% | −3.2% | −2.7% | −47.4% |
+| Buildings (IFC) | ifc (2) | 4 | 487,470 | 72,096 | +50.5% | +19.7% | −3.8% | −3.9% | −34.1% |
+| Gaussian splats | gaussian-splats | 1 | 1,000,000 | 653,328 | +24.1% | −12.7% | −6.7% | −6.8% | −10.3% |
+| Gaussian splats | gaussian-splats (2) | 1 | 268,154 | 256,897 | +1.2% | +4.5% | same | +4.5% | +4.5% |
+| IGES | iges | 6 | 1,219,258 | 159,132 | +46.1% | +17.5% | −7.4% | −7.4% | −26.2% |
+| IGES | iges (2) | 2 | 143,244 | 27,926 | +36.6% | +15.8% | +1.5% | +0.9% | −27.3% |
+| Maya | maya | 8 | 2,198,137 | 143,261 | +34.8% | +32.6% | −3.1% | −4.5% | −20.5% |
+| Maya | maya (2) | 2 | 471,122 | 55,333 | +31.5% | +18.2% | +1.4% | +1.2% | −16.7% |
+| OpenVDB | openvdb | 1 | 2,000,000 | 879,139 | +48.4% | +76.0% | −1.2% | −2.1% | −2.1% |
+| OpenVDB | openvdb (2) | 3 | 2,829,636 | 1,042,188 | +24.6% | +38.9% | +0.3% | −0.1% | −14.0% |
+| AutoCAD (DWG) | dwg | 6 | 2,199,627 | 772,480 | +11.9% | +12.7% | −0.9% | −1.0% | −2.8% |
+| AutoCAD (DWG) | dwg (2) | 6 | 1,758,512 | 377,559 | +5.7% | +7.5% | same | −0.1% | −0.1% |
+
+</details>
+
+<details>
+<summary><b>E-books and older office files</b>, 6 kinds: 8% smaller than 7-Zip Ultra at Balanced</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/kinds/e-books-and-older-office-files-dark.svg">
+  <img alt="E-books and older office files. The table below has the numbers." src="images/kinds/e-books-and-older-office-files-light.svg">
+</picture>
+
+| Kind | Folder | Files | Bytes | 7-Zip Ultra | zstd | Fast | Balanced | Maximum | Ultra |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| EPUB | epub | 9 | 5,871,110 | 5,193,429 | +0.8% | +0.9% | −32.1% | −42.8% | −44.4% |
+| EPUB | epub (2) | 2 | 772,408 | 759,055 | +1.0% | −0.3% | −22.1% | −32.6% | −33.7% |
+| Numbers, Pages, Keynote | iwork | 3 | 2,199,099 | 993,285 | +9.0% | +8.5% | −1.3% | −10.4% | −12.9% |
+| Numbers, Pages, Keynote | iwork (2) | 5 | 2,193,349 | 1,893,944 | +1.2% | +1.2% | −23.4% | −28.6% | −29.0% |
+| Microsoft Project | ms-project | 6 | 2,160,128 | 119,274 | +46.2% | +58.7% | −2.1% | −1.3% | −11.5% |
+| Kindle (MOBI, AZW3) | mobi-azw3 | 2 | 2,375,202 | 2,148,374 | +2.3% | +1.0% | −0.4% | −13.4% | −14.0% |
+| Kindle (MOBI, AZW3) | mobi-azw3 (2) | 2 | 2,045,642 | 1,687,223 | +5.4% | +2.5% | −0.5% | −10.2% | −11.5% |
+| DjVu | djvu | 5 | 2,199,217 | 1,863,261 | −0.3% | +0.1% | +0.1% | +0.1% | +0.1% |
+| DjVu | djvu (2) | 10 | 1,039,255 | 1,028,055 | −0.1% | −0.2% | +0.1% | +0.1% | +0.1% |
+| WordPerfect, Works, Lotus | old-word-processors | 12 | 658,249 | 96,142 | +22.2% | +14.6% | +0.9% | +0.8% | −4.6% |
+| WordPerfect, Works, Lotus | old-word-processors (2) | 9 | 249,555 | 111,624 | +15.4% | +2.7% | −0.2% | −0.4% | −5.7% |
+
+</details>
+
+<details>
+<summary><b>AI models</b>, 3 kinds: 5% smaller than 7-Zip Ultra at Balanced</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/kinds/ai-models-dark.svg">
+  <img alt="AI models. The table below has the numbers." src="images/kinds/ai-models-light.svg">
+</picture>
+
+| Kind | Folder | Files | Bytes | 7-Zip Ultra | zstd | Fast | Balanced | Maximum | Ultra |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| PyTorch | neural-pytorch | 1 | 2,269,612 | 1,825,650 | +5.4% | +8.6% | −9.5% | −9.5% | −9.7% |
+| PyTorch | neural-pytorch (2) | 1 | 5,534,328 | 5,105,186 | +0.4% | −1.0% | −8.0% | −8.0% | −8.0% |
+| Safetensors | neural-safetensors | 1 | 2,500,000 | 1,804,974 | +8.5% | −3.9% | −6.2% | −6.2% | −6.2% |
+| Safetensors | neural-safetensors (2) | 2 | 3,000,000 | 1,774,530 | +15.3% | +3.1% | −7.0% | −6.4% | −6.9% |
+| Language models (GGUF) | neural-gguf | 2 | 3,000,000 | 2,955,411 | −0.2% | −0.9% | −0.8% | −0.8% | −0.8% |
+| Language models (GGUF) | neural-gguf (2) | 2 | 3,000,000 | 2,974,078 | same | −0.4% | −0.4% | −0.3% | −0.3% |
+
+</details>
+
+<details>
+<summary><b>Records and scripts</b>, 4 kinds: 5% smaller than 7-Zip Ultra at Balanced</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/kinds/records-and-scripts-dark.svg">
+  <img alt="Records and scripts. The table below has the numbers." src="images/kinds/records-and-scripts-light.svg">
+</picture>
+
+| Kind | Folder | Files | Bytes | 7-Zip Ultra | zstd | Fast | Balanced | Maximum | Ultra |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Health records (FHIR) | health-records | 12 | 1,592,862 | 125,979 | +12.3% | +9.9% | −13.7% | −13.8% | −26.3% |
+| Health records (FHIR) | health-records (2) | 12 | 1,263,361 | 45,588 | +25.7% | +17.2% | −11.3% | −11.3% | −33.4% |
+| Minified JavaScript | minified-js | 3 | 961,368 | 223,660 | +24.3% | +11.5% | −4.3% | −4.7% | −21.7% |
+| Minified JavaScript | minified-js (2) | 4 | 1,572,714 | 423,293 | +23.6% | +17.7% | −2.1% | −2.5% | −17.6% |
+| OFX, EDIFACT, X12 | business-records | 13 | 1,065,505 | 14,803 | +19.0% | +9.6% | −0.1% | −0.4% | −15.2% |
+| OFX, EDIFACT, X12 | business-records (2) | 1 | 1,576 | 691 | −6.5% | −4.6% | −4.1% | −4.1% | −12.6% |
+| XBRL | xbrl | 12 | 260,452 | 26,381 | +21.5% | +2.5% | +0.3% | −0.4% | −12.9% |
+
+</details>
+
+<details>
+<summary><b>More games</b>, 4 kinds: 3% smaller than 7-Zip Ultra at Balanced</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/kinds/more-games-dark.svg">
+  <img alt="More games. The table below has the numbers." src="images/kinds/more-games-light.svg">
+</picture>
+
+| Kind | Folder | Files | Bytes | 7-Zip Ultra | zstd | Fast | Balanced | Maximum | Ultra |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Chess games (PGN) | chess | 10 | 36,248 | 10,987 | +23.8% | +6.0% | −4.7% | −4.7% | −27.3% |
+| Chess games (PGN) | chess (2) | 6 | 243,347 | 47,512 | +30.8% | +18.0% | −18.6% | −18.6% | −29.0% |
+| Source 2 | source2-games | 12 | 2,165,018 | 1,591,781 | +13.3% | +11.5% | −1.4% | −1.6% | −3.6% |
+| Source 2 | source2-games (2) | 12 | 2,180,747 | 851,118 | +44.7% | +22.9% | −1.2% | −11.3% | −14.2% |
+| Replays | game-replays | 12 | 1,557,112 | 1,531,974 | −0.2% | same | same | same | same |
+| Replays | game-replays (2) | 4 | 2,197,335 | 1,666,083 | +6.6% | +6.6% | −0.6% | −0.9% | −2.6% |
+| Game Boy games | console-roms | 4 | 2,195,456 | 403,843 | +26.6% | +25.3% | same | −0.7% | −13.2% |
+| Game Boy games | console-roms (2) | 3 | 1,146,880 | 139,716 | +26.8% | +24.6% | +1.1% | +0.6% | −11.2% |
+
+</details>
+
+<details>
+<summary><b>Chips and circuits</b>, 5 kinds: 1% smaller than 7-Zip Ultra at Balanced</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/kinds/chips-and-circuits-dark.svg">
+  <img alt="Chips and circuits. The table below has the numbers." src="images/kinds/chips-and-circuits-light.svg">
+</picture>
+
+| Kind | Folder | Files | Bytes | 7-Zip Ultra | zstd | Fast | Balanced | Maximum | Ultra |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| FPGA bitstreams | fpga | 1 | 1,000,000 | 305,930 | +6.6% | +3.9% | −2.9% | −2.8% | −5.9% |
+| FPGA bitstreams | fpga (2) | 1 | 1,000,000 | 407,735 | +8.2% | +3.7% | −3.4% | −3.4% | −8.5% |
+| KiCad | kicad | 12 | 371,929 | 34,685 | +39.9% | +16.9% | −2.5% | −2.6% | −32.4% |
+| KiCad | kicad (2) | 6 | 2,198,813 | 244,752 | +41.6% | +35.3% | −3.4% | −4.3% | −30.5% |
+| Chip libraries (Liberty, LEF, DEF) | chip-libraries | 6 | 2,199,633 | 185,132 | +53.2% | +29.6% | +1.5% | +1.3% | −45.4% |
+| Chip libraries (Liberty, LEF, DEF) | chip-libraries (2) | 13 | 1,123,155 | 157,871 | +35.6% | +19.3% | −5.9% | −5.9% | −20.2% |
+| Chip layouts (GDSII, OASIS) | chip-layouts | 12 | 1,748,423 | 571,164 | +20.1% | +14.3% | −3.3% | −3.6% | −13.2% |
+| Chip layouts (GDSII, OASIS) | chip-layouts (2) | 11 | 427,910 | 32,776 | +211.8% | +34.2% | +5.0% | +10.6% | −34.6% |
+| Waveforms (VCD, FST) | waveforms | 5 | 2,199,924 | 406,486 | +87.3% | +40.4% | +10.8% | +10.4% | −6.8% |
+| Waveforms (VCD, FST) | waveforms (2) | 4 | 2,199,886 | 116,677 | +61.6% | +73.0% | −6.0% | −6.3% | −29.0% |
+
+</details>

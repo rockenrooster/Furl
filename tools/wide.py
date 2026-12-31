@@ -43,6 +43,24 @@ FETCHED |= {kind: family for family, kinds in {
     "3d-games": "minecraft swf",
     "databases": "access outlook-pst windows-databases",
 }.items() for kind in kinds.split()}
+# And 2 more sets of the same sort: `wide3` and `blind3`.
+FETCHED |= {kind: family for family, kinds in {
+    "3d-games": "console-roms game-replays source2-games",
+    "code": "minified-js",
+    "data": "business-records health-records xbrl",
+    "databases": "bson dbase duckdb leveldb mysql-ibd postgres-dumps redis search-indexes",
+    "documents": "djvu embroidery epub iwork mobi-azw3 ms-project music-projects old-word-processors",
+    "maps": "geotiff map-tiles osm-pbf",
+    "models": "alembic chip-layouts chip-libraries collada dwg gaussian-splats ifc iges inventor kicad maya models-3ds openvdb revit rhino sketchup",
+    "packed": "android-apk appimage deb-rpm gems-apk",
+    "pictures": "gimp illustrator krita paint-net",
+    "programs": "fpga",
+    "science": "bigwig brain-waves bufr car-logs cdf-space flight-logs flow-cytometry genetic-variants mass-spectra neural-gguf neural-pytorch neural-safetensors robots root seismic tdms vtk waveforms",
+    "sound": "aiff caf sound-cinema sound-lossless wma",
+    "system": "squashfs virtual-disks",
+    "text": "chess",
+    "video": "flv-wmv mpeg-ts video-studio",
+}.items() for kind in kinds.split()}
 # never of use, or about somebody
 NOT = ("$recycle", "/logs/", "/log/", "crash", "dump", "userdata", "/cache", "cookies", "history", "/temp/", "/saved/", "serviceprofiles", "system32/config", "logfiles", "winevt",
        "/sru/", "system32/tasks", "/spool/", "catroot2", "/wdi/", "steam/config", "steam/appcache", "steam/depotcache", "installshield installation information", "/panther/")
@@ -626,7 +644,7 @@ def make_micro(only=None):
 
 
 def show():
-    for side in ("wide", "blind", "wide2", "blind2", "micro"):
+    for side in ("wide", "blind", "wide2", "blind2", "wide3", "blind3", "micro"):
         root, families = os.path.join(data.DATA, side), collections.defaultdict(list)
         if not os.path.isdir(root):
             continue

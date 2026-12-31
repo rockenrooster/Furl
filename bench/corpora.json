@@ -1,6 +1,7 @@
 {
  "blind": {"files": 2859, "bytes": 246436748, "sha256": "47e4ee4a1e7deabc87ce18b5c140a1f9122c90eb5a5da3b43375d6a9cc3ca08f", "master": "c77167aa8c73449e3c4fb919bdd5fea1e1b669d952267e78508fee13cfbb6d67", "master_bytes": 251566080},
  "blind2": {"files": 264, "bytes": 59535864, "sha256": "c388f638dda617cd988b902152f3fe36305f58bdd094dff94a4fab8b836a1d02", "master": "08925c27958caede19b333a5ec061d7b70064583b578a66fab629f33b3910271", "master_bytes": 60006400},
+ "blind3": {"files": 382, "bytes": 104971763, "sha256": "85a232b223d619d00738dd2ced2d597e240519b078cf0124c3bd4018713f4c9e", "master": "e41b5e3d547af607f76da15b2ac084839327cb330e531e28c704492fec132227", "master_bytes": 105646080},
  "check/bigfolder2": {"files": 6027, "bytes": 3707870022, "sha256": "3383967b7ced1ea8056e4d426b296f6c9a2610c7c8c40a6e823a5ff363a3d715", "master": "12d9b756257c5df51440bbf8e72e904c53fbc4349e5ead4bd76d24ab0a7758a8", "master_bytes": 3719219200},
  "check/go": {"files": 11476, "bytes": 127490340, "sha256": "b50c68fc7103bdbc66c99a677f8b1e5a7bef4027ed8d9104d9c83886cf68dd3f", "master": "6f60ef15703888ccd9ccb559d641b46dfa4541171434172b577656a39f17415e", "master_bytes": 147988480},
  "check/go.tar": {"files": 1, "bytes": 136908800, "sha256": "64bb5b3e2c19a3edfb3b078c009a4fdd26af0ae1c9dccdbf227f630f753d5972", "master": "f200c60bb47a345406920a2a828d890e35c8c1ec9a43efbffde357a0f476f78a", "master_bytes": 136919040},
@@ -21,5 +22,6 @@
  "micro": {"files": 173, "bytes": 12029680, "sha256": "74bd11d53ec6f403596e864043df0a27998ebf22ec31e180d6cd3878866bccb2", "master": "c5645dab3196ef5aeb142bbdf349c599fa189eb25b3285d0168f324687dca14d", "master_bytes": 12339200},
  "tables": {"files": 13, "bytes": 36800000, "sha256": "d54452b058b044d30b774adb2cccda7ebd1165690a8e7b3a264140a20cf9759b", "master": "59083b8b7acf3226cf08b9fbcc48e55fe89730d95f13092a1e99a71fa9ff8034", "master_bytes": 36833280},
  "wide": {"files": 3444, "bytes": 278804414, "sha256": "08bb47e51245cc954d08dab1d4a4824f8fc04a14977965661b9ec7668b3e1801", "master": "15525eb0e806fe0041296ca691d4fec36cf51410f0563b2b481d0686c22a5b70", "master_bytes": 284979200},
- "wide2": {"files": 378, "bytes": 85287581, "sha256": "32c0dd3ffed840db621c77795eb31c5358829b339b9a856dadf01caa7c6f53a3", "master": "ce0f8ce9b3ca5c1d108209bfa34d203a6d1d298133c4960bcdb66c09797bed7f", "master_bytes": 85964800}
+ "wide2": {"files": 378, "bytes": 85287581, "sha256": "32c0dd3ffed840db621c77795eb31c5358829b339b9a856dadf01caa7c6f53a3", "master": "ce0f8ce9b3ca5c1d108209bfa34d203a6d1d298133c4960bcdb66c09797bed7f", "master_bytes": 85964800},
+ "wide3": {"files": 485, "bytes": 128034269, "sha256": "95c4a591d5bfe0561417c699321bcabe6be563f7459e85d7f55eb93566cbe954", "master": "40f6c6988c66d905b2d57ca5465d6981cc42db43afd54a9a38c635223539a58c", "master_bytes": 128901120}
 }
