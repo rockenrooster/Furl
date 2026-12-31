@@ -48,7 +48,7 @@ pub struct Catalog {
     /// Bytes of all files.
     total: u64,
 }
-/// Stands for a name that is missing.
+/// Stands for a name that is missing. No tidy name begins like this, so what does is no name of any file.
 const NO_NAME: &str = "/";
 impl Catalog {
     /// Entries have to be added in their order. An error if there is more in them than anybody can have.
@@ -77,6 +77,16 @@ impl Catalog {
         self.belongs.add(Belongs::To(self.items.len() as u32));
         self.items.add(item);
         self.packed.add(packed);
+        Ok(())
+    }
+
+    /// The same for one whose name nobody can read. `shown`: as much of it as there is. Another file can really be called like that, and it is no other version of this one.
+    pub fn add_unreadable(&mut self, shown: &str, item: Item, packed: u64) -> Res {
+        let before = self.items.len();
+        self.add(shown, false, item, packed)?;
+        if self.items.len() > before {
+            *self.originals.names.last_mut().unwrap() = format!("{NO_NAME}{}", self.belongs.len());
+        }
         Ok(())
     }
 
@@ -166,7 +176,7 @@ impl Catalog {
                     }
                 }
             }
-            if name == NO_NAME {
+            if name.starts_with(NO_NAME) {
                 name.clear();
             }
             moved[i] = k;

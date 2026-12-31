@@ -800,7 +800,7 @@ fn a_hundred_thousand_versions_of_a_file() {
     }
 }
 
-/// The files get names with numbers then, and these have to stay when an update leaves something out in front of them.
+/// People see what can be read of such a name. It has to stay the same when an update leaves something out in front of the file, and a file that is really called like that is another one.
 #[test]
 fn names_that_nobody_can_read() {
     let s = Scratch::new("unreadable");
@@ -822,6 +822,21 @@ fn names_that_nobody_can_read() {
     good(change(&file, &u, &CreateOptions::default()), "update");
     want.insert("more.txt".into(), "more".into());
     same_files(&there(), &want, "after an update");
+    if cfg!(windows) {
+        return; // Windows can read every name
+    }
+    let shown: Vec<&String> = want.keys().filter(|x| !x.ends_with(".txt")).collect();
+    assert!(shown.len() == 2 && shown.iter().all(|x| x.contains('\u{fffd}')), "{shown:?}");
+    let real: Vec<TarMember> = shown.iter().map(|x| entry(x, format!("really called {x}"))).collect();
+    let others = [unreadable(0x84, "one"), unreadable(0x85, "two")].concat();
+    for all in [[&real[..], &others].concat(), [&others[..], &real].concat()] {
+        save(&file, tar(&all));
+        let mut want = there();
+        assert_eq!(want.len(), 4, "{:?}", want.keys());
+        good(change(&file, &u, &CreateOptions::default()), "update");
+        want.insert("more.txt".into(), "more".into());
+        same_files(&there(), &want, "with files that are really called like that");
+    }
 }
 
 #[test]

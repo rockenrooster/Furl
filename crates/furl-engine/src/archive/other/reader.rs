@@ -958,6 +958,11 @@ impl Reader {
                 .or_else(|| text_at((self.lib.entry_pathname)(self.entry)).and_then(from_utf8))
         }
     }
+    /// What can be read of a name that is no text in any alphabet that anybody here knows, with a sign in place of the rest. Empty if there is nothing.
+    pub fn unreadable_name(&self) -> String {
+        let bytes = unsafe { text_at((self.lib.entry_pathname)(self.entry)) };
+        bytes.map_or_else(String::new, |s| String::from_utf8_lossy(s).into_owned())
+    }
     /// An earlier entry that this is another name of.
     pub fn twin(&self) -> Option<String> {
         unsafe {

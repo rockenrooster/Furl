@@ -159,7 +159,7 @@ fn read_list(
     };
     // For further names of the same file: the entry, and the one that its content comes with; links have none.
     let mut by_name: HashMap<String, (u32, Option<u32>)> = HashMap::new();
-    let (mut trying, mut unnamed) = (Trying::default(), 0);
+    let mut trying = Trying::default();
     while next_of_damaged(&mut r, !a.sizes.is_empty(), &mut a.damage)? {
         let encrypted = r.is_encrypted();
         info.encrypted |= encrypted;
@@ -173,16 +173,15 @@ fn read_list(
         if found.is_none() && !manner.old_names {
             return Ok(Err(Manner { old_names: true, ..manner }));
         }
-        // What nobody can read is not the same name. These have numbers of their own: an update leaves out files that are there twice, and then all others are to be called what they were called.
-        let mut name = found.unwrap_or_else(|| {
-            unnamed += 1;
-            format!("unnamed {unnamed}")
-        });
+        let is_readable = found.is_some() || r.is_single_file();
+        let mut name = found.unwrap_or_else(|| r.unreadable_name());
         if r.is_single_file() {
             name = name_without_ending(path);
         }
         by_name.make_room();
-        let mut remember = |content| by_name.insert(tidy_name(&name, false), (entry, content));
+        // whoever refers to a file by its name does not mean one whose name nobody can read
+        let key = if is_readable { tidy_name(&name, false) } else { format!("/{entry}") };
+        let mut remember = |content| by_name.insert(key.clone(), (entry, content));
         if folder {
         } else if let Some(twin) = r.twin() {
             let first = by_name.get(&tidy_name(&twin, false)).copied();
@@ -202,7 +201,7 @@ fn read_list(
                     a.links.insert(entry, if first.is_some() { link_error() } else { missing });
                 }
             }
-            by_name.insert(tidy_name(&name, false), (entry, content));
+            by_name.insert(key, (entry, content));
         } else if let Some(to) = r.link() {
             item.size = to.len() as u64;
             a.targets.make_room();
@@ -253,7 +252,10 @@ fn read_list(
         a.sizes.add(item.size);
         a.begins.add(r.begin());
         // in TAR archives a backslash is a letter like any other
-        a.catalog.add(&name, !is_tar(r.format()), item, 0)?;
+        match is_readable {
+            true => a.catalog.add(&name, !is_tar(r.format()), item, 0)?,
+            false => a.catalog.add_unreadable(&name, item, 0)?,
+        }
     }
     trying.verdict()?;
     a.begins.add(r.begin());
