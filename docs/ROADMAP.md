@@ -20,12 +20,13 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 - **Open more:** ZPAQ archives with all their versions, and [virtual disks and images of drives](GUIDE.md#open-disk-images), with a folder for each partition. Furl also shows what's inside an archive before you type its password.
 - **Smaller archives** for small folders, tables, backups of PostgreSQL and more kinds of sound files: over 309 kinds of files, 0.35% at Balanced and 0.7% at Maximum. Maximum is larger than 7-Zip Ultra for 27 of them, down from 44.
 - **Get more back** from damaged CAB and XAR archives, and from downloads whose end is missing. Disks that are failing give back more files, too.
-- **Backups:** a filter for the changes between two versions, and right dates for files with several names. Large files that hardly change are saved up to 9x faster.
+- **CPUs without AVX2** work with the same download: Intel since 2009, AMD since 2011, and many cheap laptops of today. Archives are the same, and Furl is 10 to 20% slower there.
+- **Backups:** keep fewer old versions the longer ago they are, such as one a day for a week and one a month for a year. There's a filter for the changes between two versions, and files with several names keep their right dates. Large files that hardly change are saved up to 9x faster.
 - **The app** says when there's an update, without slowing down.
 
 Still to come, these first:
 
-- [ ] [#18](https://github.com/rockenrooster/Furl/issues/18): processors without AVX2, with the same download. That goes back to 2009, and many cheap laptops of today have none either. Furl looks at the processor and loads a second build of itself. Archives are the same, and most things take 10 to 20% longer there. Most of it is built. Before it is released, somebody has to try it on such a PC
+- [ ] [#18](https://github.com/rockenrooster/Furl/issues/18), CPUs without AVX2: it's built and tested in virtual PCs. Somebody still has to try it on a real one, and the author of #16 has offered to
 - [ ] **Furl Backup** (the owner on 31 December): a simple app of its own that backs up drives and folders on a schedule, for everyone.
   1. Choose what to back up, where to and how often. Only the first backup has everything, each later one just adds what's new. You decide how many old versions stay.
   2. **Furl Backup Server** runs on the PC that keeps the backups. Your other PCs find it on the network and connect with a passcode. They can add and restore backups, but not delete any, so old backups survive if one of these PCs is hacked. Backups to a USB drive or a shared folder work too, but without that protection.
