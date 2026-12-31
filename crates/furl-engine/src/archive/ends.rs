@@ -52,8 +52,7 @@ impl Look<'_> {
             () if begins(&SIGNATURE) => self.own(),
             () if begins(b"PK\x03\x04") => self.zip(),
             () if begins(b"7z\xbc\xaf\x27\x1c") => self.seven_zip(),
-            // the last two bytes, with zeros behind them if somebody has put some there
-            () if begins(b"\xfd7zXZ\0") => Ok(!self.ends_with(b"YZ")?),
+            () if begins(b"\xfd7zXZ\0") => self.xz(),
             () if begins(b"BZh") => self.bzip2(),
             () if begins(b"\x1f\x8b") => Ok(self.size <= MOST_GZIP && gzip_ends_early(self.file.path(), self.stop)?),
             () if tar::begins(head) => self.tar(),
@@ -101,12 +100,13 @@ impl Look<'_> {
         // Not if this number is wrong itself. No archive is a thousand times as large as what there is of it.
         Ok(end > self.size && end / 1000 <= self.size)
     }
-    fn ends_with(&self, with: &[u8]) -> Res<bool> {
+    /// The last two bytes are always the same, with zeros behind them if somebody has put some there. One cut in 65,536 has them by chance, so the two in front of them count as well: a zero, and which checksum it has.
+    fn xz(&self) -> Res<bool> {
         let from = self.size.saturating_sub(4096);
         let mut tail = heap::filled(0, (self.size - from) as usize);
         self.file.read_at(from, &mut tail)?;
         let end = tail.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
-        Ok(tail[..end].ends_with(with))
+        Ok(!matches!(tail[..end], [.., 0, 0..=15, b'Y', b'Z']))
     }
     fn tar(&self) -> Res<bool> {
         let mut at = 0u64;

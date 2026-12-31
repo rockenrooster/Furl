@@ -1748,6 +1748,11 @@ fn archives_that_end_early() {
             let at_a_border = name == "a.tar" && part % 512 == 0;
             assert!(ends(name, &whole[..part]) || at_a_border, "{name}: {part} of {} bytes", whole.len());
         }
+        if name.ends_with(".xz") {
+            // by chance the last bytes of a part can be those that such a file ends with
+            let part = [&whole[..whole.len() / 2], b"YZ"].concat();
+            assert!(ends(name, &part), "{name}: half of it, and it ends like a whole one");
+        }
         for part in 1..20 {
             let mut bad = whole.clone();
             bad[whole.len() * part / 20] ^= 0x41;
