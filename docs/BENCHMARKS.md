@@ -70,6 +70,55 @@ Furl uses several times as much memory as zstd, and a few gigabytes for very lar
 
 Furl does more work on your files than zstd, and gets its speed from using all cores at once. The fewer cores you have, the further zstd is ahead.
 
+## From one file to a million
+
+<!-- evidence: graph-scale -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/scale-dark.svg">
+  <img alt="From 10 MB to 100 GB, and up to a million files. 10 MB; Furl Balanced: time to pack 8.60 s, time to unpack 2.60 s; zstd: time to pack 3.90 s, time to unpack 1.60 s; 7-Zip: time to pack 124 s, time to unpack 6.50 s; 1 GB; Furl Balanced: time to pack 0.95 s, time to unpack 0.64 s; zstd: time to pack 0.57 s, time to unpack 0.69 s; 7-Zip: time to pack 24.4 s, time to unpack 1.52 s; 10 GB; Furl Balanced: time to pack 0.96 s, time to unpack 0.70 s; zstd: time to pack 1.79 s, time to unpack 2.16 s; 7-Zip: time to pack 23.0 s, time to unpack 2.16 s; 100 GB; Furl Balanced: time to pack 3.73 s; 10,000 files, 48 MB; Furl Balanced: time to pack 5.34 s, time to unpack 44.9 s; zstd: time to pack 17.2 s, time to unpack 80.6 s; 7-Zip: time to pack 204 s, time to unpack 181 s; 100,000 files, 1.5 GB; Furl Balanced: time to pack 3.00 s, time to unpack 14.6 s; zstd: time to pack 6.07 s, time to unpack 26.3 s; 7-Zip: time to pack 33.7 s, time to unpack 59.1 s; 1,000,000 files, 17 GB; Furl Balanced: time to pack 5.82 s" src="images/scale-light.svg">
+</picture>
+<!-- end -->
+
+Large amounts of data don't slow Furl down. On this PC, it packed a file of 100 GB in 6 minutes and a million files (17 GB) in 100 seconds, and never needed more than 2 GB of memory. For 100 GB, the SSD was the limit.
+
+<details>
+<summary><b>The table</b></summary>
+
+Source code of Linux and the programs of VLC, with Furl 1.7.1. To get enough data, copies were made in which all letters have changed places with each other. For the two largest sets, Furl tested the archive instead of unpacking it.
+
+<!-- evidence: scale -->
+| | | Archive | Time to pack | Time to unpack | Memory to pack | Memory to unpack |
+|---|---|---:|---:|---:|---:|---:|
+| 1 KB | Furl Balanced | 274 bytes | 0.011 s | 0.009 s | 8 MB | 6 MB |
+|  | zstd | 150 bytes | 0.007 s | 0.007 s | 4 MB | 4 MB |
+|  | 7-Zip | 255 bytes | 0.012 s | 0.011 s | 9 MB | 7 MB |
+| 100 KB | Furl Balanced | 27,492 bytes | 0.016 s | 0.010 s | 12 MB | 7 MB |
+|  | zstd | 31,737 bytes | 0.007 s | 0.007 s | 5 MB | 4 MB |
+|  | 7-Zip | 28,070 bytes | 0.019 s | 0.012 s | 12 MB | 8 MB |
+| 10 MB | Furl Balanced | 1.7 MB | 0.086 s | 0.026 s | 69 MB | 41 MB |
+|  | zstd | 2.4 MB | 0.039 s | 0.016 s | 20 MB | 8 MB |
+|  | 7-Zip | 1.9 MB | 1.2 s | 0.065 s | 138 MB | 19 MB |
+| 1 GB | Furl Balanced | 95.4 MB | 0.955 s | 0.641 s | 788 MB | 559 MB |
+|  | zstd | 142.2 MB | 0.568 s | 0.691 s | 87 MB | 9 MB |
+|  | 7-Zip | 90.1 MB | 24.4 s | 1.5 s | 3,829 MB | 1,099 MB |
+| 10 GB | Furl Balanced | 1,018.1 MB | 9.6 s | 7.0 s | 1,174 MB | 917 MB |
+|  | zstd | 1,962.3 MB | 17.9 s | 21.6 s | 92 MB | 9 MB |
+|  | 7-Zip | 1,250.1 MB | 229.8 s | 21.6 s | 6,071 MB | 3,813 MB |
+| 100 GB | Furl Balanced | 10,340.8 MB | 372.8 s | 57.2 s (test) | 1,405 MB | 973 MB |
+| 1,000 files, 6 MB | Furl Balanced | 1.1 MB | 0.097 s | 0.257 s | 59 MB | 29 MB |
+|  | zstd | 1.5 MB | 0.115 s | 0.399 s | 21 MB | 15 MB |
+|  | 7-Zip | 1.2 MB | 0.658 s | 0.813 s | 88 MB | 15 MB |
+| 10,000 files, 48 MB | Furl Balanced | 8.5 MB | 0.259 s | 2.2 s | 263 MB | 192 MB |
+|  | zstd | 12.4 MB | 0.832 s | 3.9 s | 71 MB | 15 MB |
+|  | 7-Zip | 9.1 MB | 9.9 s | 8.8 s | 407 MB | 67 MB |
+| 100,000 files, 1.5 GB | Furl Balanced | 150.3 MB | 4.6 s | 22.5 s | 1,313 MB | 812 MB |
+|  | zstd | 236.2 MB | 9.4 s | 40.7 s | 77 MB | 16 MB |
+|  | 7-Zip | 160.2 MB | 52.2 s | 91.5 s | 5,883 MB | 1,735 MB |
+| 1,000,000 files, 17 GB | Furl Balanced | 1,629.2 MB | 99.8 s | 10.4 s (test) | 1,896 MB | 1,533 MB |
+<!-- end -->
+
+</details>
+
 ## Was Furl made to fit its benchmarks?
 
 <!-- evidence: graph-fit -->

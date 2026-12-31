@@ -1,0 +1,340 @@
+{
+ "inputs": {
+  "1 KB": {
+   "bytes": 1000,
+   "files": 1,
+   "furl": "furl 1.7.1",
+   "day": "2026-12-31",
+   "threads": 24,
+   "scanner": "off",
+   "tools": {
+    "Furl -2": {
+     "size": 274,
+     "pack": 0.011,
+     "unpack": 0.009,
+     "memory": [
+      8,
+      6
+     ]
+    },
+    "zstd": {
+     "size": 150,
+     "pack": 0.007,
+     "unpack": 0.007,
+     "memory": [
+      4,
+      4
+     ]
+    },
+    "7-Zip": {
+     "size": 255,
+     "pack": 0.012,
+     "unpack": 0.011,
+     "memory": [
+      9,
+      7
+     ]
+    }
+   }
+  },
+  "100 KB": {
+   "bytes": 100000,
+   "files": 1,
+   "furl": "furl 1.7.1",
+   "day": "2026-12-31",
+   "threads": 24,
+   "scanner": "off",
+   "tools": {
+    "Furl -2": {
+     "size": 27492,
+     "pack": 0.016,
+     "unpack": 0.01,
+     "memory": [
+      12,
+      7
+     ]
+    },
+    "zstd": {
+     "size": 31737,
+     "pack": 0.007,
+     "unpack": 0.007,
+     "memory": [
+      5,
+      4
+     ]
+    },
+    "7-Zip": {
+     "size": 28070,
+     "pack": 0.019,
+     "unpack": 0.012,
+     "memory": [
+      12,
+      8
+     ]
+    }
+   }
+  },
+  "10 MB": {
+   "bytes": 10000000,
+   "files": 1,
+   "furl": "furl 1.7.1",
+   "day": "2026-12-31",
+   "threads": 24,
+   "scanner": "off",
+   "tools": {
+    "Furl -2": {
+     "size": 1746458,
+     "pack": 0.086,
+     "unpack": 0.026,
+     "memory": [
+      69,
+      41
+     ]
+    },
+    "zstd": {
+     "size": 2353429,
+     "pack": 0.039,
+     "unpack": 0.016,
+     "memory": [
+      20,
+      8
+     ]
+    },
+    "7-Zip": {
+     "size": 1852211,
+     "pack": 1.243,
+     "unpack": 0.065,
+     "memory": [
+      138,
+      19
+     ]
+    }
+   }
+  },
+  "1 GB": {
+   "bytes": 1000000000,
+   "files": 1,
+   "furl": "furl 1.7.1",
+   "day": "2026-12-31",
+   "threads": 24,
+   "scanner": "off",
+   "tools": {
+    "Furl -2": {
+     "size": 95386871,
+     "pack": 0.955,
+     "unpack": 0.641,
+     "memory": [
+      788,
+      559
+     ]
+    },
+    "zstd": {
+     "size": 142212556,
+     "pack": 0.568,
+     "unpack": 0.691,
+     "memory": [
+      87,
+      9
+     ]
+    },
+    "7-Zip": {
+     "size": 90100709,
+     "pack": 24.42,
+     "unpack": 1.523,
+     "memory": [
+      3829,
+      1099
+     ]
+    }
+   }
+  },
+  "10 GB": {
+   "bytes": 10000000000,
+   "files": 1,
+   "furl": "furl 1.7.1",
+   "day": "2026-12-31",
+   "threads": 24,
+   "scanner": "off",
+   "tools": {
+    "Furl -2": {
+     "size": 1018143377,
+     "pack": 9.645,
+     "unpack": 6.982,
+     "memory": [
+      1174,
+      917
+     ]
+    },
+    "zstd": {
+     "size": 1962285312,
+     "pack": 17.926,
+     "unpack": 21.619,
+     "memory": [
+      92,
+      9
+     ]
+    },
+    "7-Zip": {
+     "size": 1250062719,
+     "pack": 229.829,
+     "unpack": 21.644,
+     "memory": [
+      6071,
+      3813
+     ]
+    }
+   }
+  },
+  "100 GB": {
+   "bytes": 100000000000,
+   "files": 1,
+   "furl": "furl 1.7.1",
+   "day": "2026-12-31",
+   "threads": 24,
+   "scanner": "off",
+   "tools": {
+    "Furl -2": {
+     "size": 10340764246,
+     "pack": 372.838,
+     "unpack": 57.247,
+     "memory": [
+      1405,
+      973
+     ],
+     "tested": true
+    }
+   }
+  },
+  "1,000 files": {
+   "bytes": 6194500,
+   "files": 1000,
+   "furl": "furl 1.7.1",
+   "day": "2026-12-31",
+   "threads": 24,
+   "scanner": "off",
+   "tools": {
+    "Furl -2": {
+     "size": 1087668,
+     "pack": 0.097,
+     "unpack": 0.257,
+     "memory": [
+      59,
+      29
+     ]
+    },
+    "tar + zstd": {
+     "size": 1521798,
+     "pack": 0.115,
+     "unpack": 0.399,
+     "memory": [
+      21,
+      15
+     ]
+    },
+    "7-Zip": {
+     "size": 1198534,
+     "pack": 0.658,
+     "unpack": 0.813,
+     "memory": [
+      88,
+      15
+     ]
+    }
+   }
+  },
+  "10,000 files": {
+   "bytes": 48477657,
+   "files": 10000,
+   "furl": "furl 1.7.1",
+   "day": "2026-12-31",
+   "threads": 24,
+   "scanner": "off",
+   "tools": {
+    "Furl -2": {
+     "size": 8537499,
+     "pack": 0.259,
+     "unpack": 2.179,
+     "memory": [
+      263,
+      192
+     ]
+    },
+    "tar + zstd": {
+     "size": 12397004,
+     "pack": 0.832,
+     "unpack": 3.907,
+     "memory": [
+      71,
+      15
+     ]
+    },
+    "7-Zip": {
+     "size": 9054291,
+     "pack": 9.906,
+     "unpack": 8.78,
+     "memory": [
+      407,
+      67
+     ]
+    }
+   }
+  },
+  "100,000 files": {
+   "bytes": 1548417833,
+   "files": 99987,
+   "furl": "furl 1.7.1",
+   "day": "2026-12-31",
+   "threads": 24,
+   "scanner": "off",
+   "tools": {
+    "Furl -2": {
+     "size": 150342607,
+     "pack": 4.643,
+     "unpack": 22.549,
+     "memory": [
+      1313,
+      812
+     ]
+    },
+    "tar + zstd": {
+     "size": 236163536,
+     "pack": 9.397,
+     "unpack": 40.689,
+     "memory": [
+      77,
+      16
+     ]
+    },
+    "7-Zip": {
+     "size": 160236701,
+     "pack": 52.24,
+     "unpack": 91.455,
+     "memory": [
+      5883,
+      1735
+     ]
+    }
+   }
+  },
+  "1,000,000 files": {
+   "bytes": 17154458452,
+   "files": 999857,
+   "furl": "furl 1.7.1",
+   "day": "2026-12-31",
+   "threads": 24,
+   "scanner": "off",
+   "tools": {
+    "Furl -2": {
+     "size": 1629150982,
+     "pack": 99.813,
+     "unpack": 10.4,
+     "memory": [
+      1896,
+      1533
+     ],
+     "tested": true
+    }
+   }
+  }
+ }
+}

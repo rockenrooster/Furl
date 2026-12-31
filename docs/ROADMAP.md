@@ -83,7 +83,7 @@ Still to come, these first:
 **Numbers that people believe.** Done: data that Furl was not made with, 14 public collections, 13 programs, memory, processor time, few cores.
 
 - [ ] What each part of Furl brings, switched off one at a time
-- [ ] From 1 KB to 100 GB, and a million files (`bench/scale.py`)
+- [x] From 1 KB to 100 GB, and a million files ([numbers](BENCHMARKS.md#from-one-file-to-a-million)): time and memory grow no faster than the data
 - [ ] Repeat the public benchmark on a PC that has nothing of ours
 - [ ] Results of others, good and bad ones
 

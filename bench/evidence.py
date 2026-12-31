@@ -3,7 +3,7 @@
     python bench/evidence.py        all of docs/images/**/*.svg, docs/BENCHMARKS-KINDS.md, docs/BENCHMARKS-PUBLIC.md, and what stands between "<!-- evidence: NAME -->" and "<!-- end -->" in the other pages
 
 It takes docs/benchmarks.json (our own sets), docs/benchmarks-public.json (the public sets of bench/public.py), docs/benchmarks-threads.json (some of them with one thread and with four), all three from bench/compare.py --json, and
-docs/benchmarks-kinds.json: for each folder with one kind of files the size that every program makes of it. Each set counts the same in a mean, however large it is, and all means are geometric ones of proportions. Ultra appears as soon as
+docs/benchmarks-kinds.json: for each folder with one kind of files the size that every program makes of it. docs/benchmarks-scale.json comes from bench/scale.py: up to 100 GB and a million files. Each set counts the same in a mean, however large it is, and all means are geometric ones of proportions. Ultra appears as soon as
 all of a kind of numbers have it ("Furl -4"). Graphs come first on every page, and tables are folded away: people want to see, and some want to check. So whatever has a table has a graph above it. Two tables in docs/BENCHMARKS.md
 are written by hand, as nobody measures them again with every version: their graphs are drawn from what stands there.
 """
@@ -118,6 +118,7 @@ class Numbers:
 
     def __init__(self, load):
         self.own, self.kinds, self.threads = load("benchmarks.json")["inputs"], load("benchmarks-kinds.json"), load("benchmarks-threads.json")
+        self.scale = load("benchmarks-scale.json")["inputs"]
         self.more = [(load(file), where, groups) for file, where, groups in MORE if os.path.exists(os.path.join(DOCS, file))]
         self.all_kinds = {**self.kinds, **{at: k for kinds, *_ in self.more for at, k in kinds.items()}}
         with open(os.path.join(ROOT, "bench", "public.json"), encoding="utf-8") as f:
@@ -197,6 +198,10 @@ def graphs(n):
     each_of_few = lambda what: [row for s in few for row in [(PUBLIC_NAMES[s], False, None)] + [(c, c.startswith("Furl"), [tool(x, s, name)[what][0] for x in ways.values()]) for name, c in ((BALANCED, "Furl Balanced"), (ZSTD, "zstd"), (REFERENCE, "7-Zip Ultra"))]]
     cores = n.by_hand("| | 8 cores | 12 cores | 16 cores |")
     of_cores = lambda i: [(name, [float(cell.split(" / ")[i]) - 1 for cell in cells]) for name, cells in cores]
+    # for a gigabyte each time; what is smaller than 10 MB only shows how long a program takes to start, and a test writes nothing
+    each = lambda x, t: [t["pack"] / x["bytes"] * 1e9, None if t.get("tested") else t["unpack"] / x["bytes"] * 1e9]
+    scale = [row for name, x in n.scale.items() if x["bytes"] >= 1e7 for row in [(size_in_words(name, x), False, None)]
+             + [(called, called.startswith("Furl"), each(x, x["tools"][of])) for of, called in SCALED if of in x["tools"]]]
     formats = []
     for name, (size, pack, _, test, _) in n.by_hand("| | size | pack | MB/s | test | MB/s |"):
         kind, by = name.split(", ")
@@ -225,6 +230,7 @@ def graphs(n):
         "memory": lambda t: chart.beside(t, "Memory usage", f"Average of {len(n.public)} public datasets", [("To pack", "MB"), ("To unpack", "MB")], memory),
         "threads-pack": lambda t: chart.beside(t, "Compression with fewer threads", f"Seconds for 100 MB, average of {len(few)} public datasets", [(w, "s") for w in ways], with_threads("pack")),
         "threads-unpack": lambda t: chart.beside(t, "Extraction with fewer threads", f"Seconds for 100 MB, average of {len(few)} public datasets", [(w, "s") for w in ways], with_threads("unpack")),
+        "scale": lambda t: chart.beside(t, "From 10 MB to 100 GB, and up to a million files", "Seconds for 1 GB, with the default settings of each program", [("Time to pack", "s"), ("Time to unpack", "s")], scale, left=144),
         "fit": lambda t: chart.both_sides(t, "Data used during development, and other data", "Size against 7-Zip Ultra", fit, called(of_own)),
     }
 
@@ -323,6 +329,28 @@ def few_threads(results):
     for name in next(iter(results.values())):
         for threads, x in results.items():
             lines.append(f"| {name} | {threads} | " + " | ".join(f"{tool(x, name, p)[what][0]:.2f}" for what in ("pack", "unpack") for p in programs) + " |")
+    return "\n".join(lines)
+
+
+# what bench/scale.py calls them, and what people do
+SCALED = [("Furl -2", "Furl Balanced"), ("zstd", "zstd"), ("tar + zstd", "zstd"), ("7-Zip", "7-Zip")]
+
+
+def size_in_words(name, x):
+    size = lambda b: f"{b / 1e9:,.0f} GB" if b >= 9.95e9 else f"{b / 1e9:.1f} GB" if b >= 1e9 else f"{b / 1e6:,.0f} MB"
+    return f"{name}, {size(x['bytes'])}" if name.endswith("files") else name
+
+
+def all_sizes(scale):
+    lines = ["| | | Archive | Time to pack | Time to unpack | Memory to pack | Memory to unpack |", "|---|---|---:|---:|---:|---:|---:|"]
+    for name, x in scale.items():
+        first = size_in_words(name, x)
+        for of, called in SCALED:
+            if t := x["tools"].get(of):
+                size = f"{t['size']:,} bytes" if t["size"] < 1e6 else f"{t['size'] / 1e6:,.1f} MB"
+                took = lambda s: f"{s:.3f} s" if s < 1 else f"{s:,.1f} s"
+                lines.append(f"| {first} | {called} | {size} | {took(t['pack'])} | {took(t['unpack'])}{' (test)' if t.get('tested') else ''} | {t['memory'][0]:,} MB | {t['memory'][1]:,} MB |")
+                first = ""
     return "\n".join(lines)
 
 
@@ -455,7 +483,7 @@ def everything():
     pictures = {folder: {name: picture(name, draw("light"), folder) for name, draw in drawn.items()} for folder in ("", "docs/")}
     made[os.path.join(DOCS, "BENCHMARKS-KINDS.md")] = kinds_page(n, pictures[""])
     made[os.path.join(DOCS, "BENCHMARKS-PUBLIC.md")] = public_page(n, pictures[""])
-    written = {"levels": in_words(n), "own-tables": own_tables(n, pictures[""]), "threads": few_threads(n.threads), "measured-with": f"Our own sets, with {next(iter(n.own.values()))['furl'].replace('furl', 'Furl')}, 7-Zip 26.06 and zstd 1.5.7.", **behind.tables(load), **in_the_explanation(n)}
+    written = {"levels": in_words(n), "own-tables": own_tables(n, pictures[""]), "threads": few_threads(n.threads), "scale": all_sizes(n.scale), "measured-with": f"Our own sets, with {next(iter(n.own.values()))['furl'].replace('furl', 'Furl')}, 7-Zip 26.06 and zstd 1.5.7.", **behind.tables(load), **in_the_explanation(n)}
     for path, folder in ((os.path.join(ROOT, "README.md"), "docs/"), (os.path.join(DOCS, "BENCHMARKS.md"), ""), (os.path.join(DOCS, "DREAM-SHEET.md"), ""), (os.path.join(DOCS, "HOW-IT-WORKS.md"), ""), (os.path.join(DOCS, "GUIDE.md"), "")):
         with open(path, encoding="utf-8") as f:
             page = f.read()
