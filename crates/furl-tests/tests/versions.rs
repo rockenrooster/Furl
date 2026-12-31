@@ -4614,6 +4614,48 @@ fn links_in_shadow_copies() {
     ]);
     same_files(&files_in(&to), &want, "links");
 }
+/// Somebody changes a link after the copy was made. What it leads to now is not from that moment, so nobody takes it for that: the link is named, and what the version before has stays.
+#[test]
+fn links_that_change_after_the_shadow_copy() {
+    let _alone = alone();
+    let (s, o) = (Scratch::new("shadow-changed"), CreateOptions { shadow_copy: true, ..at_level(Level::Fast) });
+    let (drive, copy, archive) = (s.join("drive"), s.join("copy"), s.join("a.furl"));
+    let link = |to: &str, at: &Path| assert!(junction_to(&drive.join(to), at), "{at:?}");
+    for place in [&drive, &copy] {
+        save(place.join("work/own.txt"), "own");
+        for name in ["old", "new"] {
+            save(place.join(name).join("x.txt"), name);
+        }
+        // one that leads there at once, and one that goes by another link
+        link("old", &place.join("work/link"));
+        link("old", &place.join("between"));
+        link("between", &place.join("work/two"));
+    }
+    let real = |path: &Path| io::usual_path(&real(path).unwrap());
+    let shot = || {
+        pretend_copies(Some(vec![(real(&drive), fs::canonicalize(&copy).unwrap().join(""))]));
+        let r = snapshot(&archive, &[drive.join("work").into()], &o, NO_PROGRESS, &never());
+        pretend_copies(None);
+        let (r, to) = (good(r, "a version"), s.fresh());
+        good(good(open_with(&archive, ""), "open").extract_all(&to), "extract");
+        (r, files_in(&to))
+    };
+    let want = files([("work/own.txt", "own"), ("work/link/x.txt", "old"), ("work/two/x.txt", "old")]);
+    let (r, there) = shot();
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    same_files(&there, &want, "nothing has changed");
+    for (changed, named) in [("work/link", vec!["work/link"]), ("between", vec!["work/link", "work/two"])] {
+        fs::remove_dir(drive.join(changed)).or_else(|_| fs::remove_file(drive.join(changed))).unwrap();
+        link("new", &drive.join(changed));
+        let (r, there) = shot();
+        let mut skipped: Vec<_> = r.skipped.iter().map(|x| x.path.clone()).collect();
+        skipped.sort();
+        assert_eq!(skipped, named.iter().map(|x| drive.join(x)).collect::<Vec<_>>(), "{changed}");
+        assert!(r.skipped.iter().all(|x| x.reason.detail.contains("changed during the backup")), "{:?}", r.skipped);
+        assert!(r.stale.is_some(), "no earlier version may go");
+        same_files(&there, &want, changed);
+    }
+}
 /// Of all that could not be read people hear why, and which of it the new version has as it was the last time.
 #[test]
 fn what_stays_is_named() {

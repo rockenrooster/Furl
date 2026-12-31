@@ -94,6 +94,9 @@ pub struct Copies {
     /// Inputs, and places that links led to, on other drives.
     others: Mutex<BTreeSet<PathBuf>>,
 }
+/// Nobody follows more of them one after the other, and Windows does not either.
+const MOST_LINKS: u32 = 63;
+const LINK_HAS_CHANGED: &str = "This link was changed during the backup, so Furl left out what it leads to.";
 /// How to get from a file or folder to its copy, and to those of all that lies in there.
 #[derive(Debug)]
 pub struct Way {
@@ -111,6 +114,43 @@ impl Copies {
     /// The drive on which that lies, and where its copy is. `own`: where the drive begins. It can be seen in a folder of another one, and have no copy although that one has.
     fn copy_of(&self, real: &Path, own: &Path) -> Option<&(PathBuf, PathBuf)> {
         self.drives.iter().find(|(drive, _)| real.starts_with(drive) && (own == drive || !own.starts_with(drive)))
+    }
+    /// Whether all links on the way to this place, and those on the way to where they lead, say the same on the drives as in their copies. Windows follows them on the drives, and there somebody can have
+    /// changed them since the copies were made.
+    fn leads_as_before(&self, path: &Path) -> bool {
+        // from its beginning on, the first part last
+        let parts = |path: &Path| -> Vec<OsString> { path.components().rev().map(|x| x.as_os_str().into()).collect() };
+        let (mut rest, mut at) = (parts(&std::path::absolute(path).unwrap_or(path.into())), PathBuf::new());
+        let mut links = 0;
+        while let Some(part) = rest.pop() {
+            if part == ".." {
+                at.pop();
+                continue;
+            }
+            let folder = at.clone();
+            at.push(part);
+            if at.parent().is_none() {
+                // a drive can be another name for a folder
+                at = std::fs::canonicalize(&at).map_or(at, |real| usual_path(&real));
+                continue;
+            }
+            let to = std::fs::read_link(&at).ok();
+            if let Some((drive, copy)) = self.copy_of(&at, &drive_with(&at))
+                && let Ok(inside) = at.strip_prefix(drive)
+                && std::fs::read_link(below(copy, inside)).ok() != to
+            {
+                return false;
+            }
+            // a drive that is seen in a folder is no link, although it looks like one
+            let Some(to) = to.filter(|to| !to.to_string_lossy().contains("Volume{")) else { continue };
+            links += 1;
+            if links > MOST_LINKS {
+                return true; // they lead in circles, and whoever follows them says so
+            }
+            rest.extend(parts(&folder.join(usual_path(&to))));
+            at = PathBuf::new();
+        }
+        true
     }
     /// None if there is no copy of the drive on which that really lies.
     fn way(&self, path: &Path) -> Option<Arc<Way>> {
@@ -444,6 +484,18 @@ impl<'a> Scan<'a> {
                     l.problems.add((Skipped { path, reason }, name));
                     return true;
                 }
+            };
+            let has_changed = facts.link
+                && !matches!(lead, Some(Ok(Lead::Nowhere) | Err(_)))
+                && self.copies.is_some_and(|copies| !copies.leads_as_before(&path));
+            let changed = || Error::new(Errc::Io, LINK_HAS_CHANGED, &path);
+            let lead = match lead {
+                Some(_) if has_changed => Some(Err(changed())),
+                None if has_changed => {
+                    l.problems.add((Skipped { reason: changed(), path }, name));
+                    return true;
+                }
+                lead => lead,
             };
             let mut x = Found::new(path, name, &facts);
             x.way = match (self.copies, &lead) {
