@@ -24,12 +24,13 @@ pub use refused::{
     set_patience,
 };
 pub use scan::{
-    Agreed, Entered, Found, Lead, Links, Missed, Outward, Places, Scanned, is_excluded, name_of, of_a_link, refresh,
-    scan, source_of,
+    Agreed, Entered, Found, Lead, Links, Missed, Outward, Places, Scanned, identify, is_excluded, name_of, of_a_link,
+    refresh, scan, source_of,
 };
 pub use system::*;
 
 use crate::base::Sent;
+use crate::base::hash::hash_leaf;
 use crate::base::heap;
 use crate::base::pool::{lock, wait};
 use crate::{Errc, Error, Result, numbered_archive};
@@ -77,6 +78,12 @@ pub const MADE_UP: &str =
 pub fn same_file(a: &Path, b: &Path) -> bool {
     let a = identity(a);
     a.is_some() && a == identity(b)
+}
+
+/// Tells files apart on one disk and on several, whatever they are called and wherever they are moved: made of the number that a disk has for each file, and of what tells the disk from others. A version of an archive keeps a part of it
+/// (`attributes::with_mark`), so if this ever gives other numbers, all files are read once more. Only for disks that keep these numbers when they are away for a while.
+pub fn which_of(disk: u64, number: u64) -> u64 {
+    hash_leaf([disk, number].map(u64::to_le_bytes).as_flattened(), 0).max(1)
 }
 
 /// What stands where a new file is wanted: enough to notice when it is another one, or has other contents.

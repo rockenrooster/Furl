@@ -13,7 +13,7 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 ## Now
 
-**1.7 is out** since 30 December 2026: smaller archives for many kinds of files, backups that notice more changes, and more intact files from damaged archives and failing disks. The format is still version 5.
+**1.7 is out** since 30 December 2026: smaller archives for many kinds of files, backups that notice more changes, and more intact files from damaged archives and failing disks. The format is still version 5. 1.7.1 adds one correction: a backup now notices if you swap a folder for another one that looks the same.
 
 **1.8 is being made.** Ready so far: opening ZPAQ archives, looking into archives before typing their password, a filter for the changes between two versions, clear messages about incomplete downloads, which now also give the readable part of a `.gz` file, more intact files from damaged CAB and XAR archives, and WAV files that pack as fast as in 1.6 again. Still to come, these first:
 
@@ -40,7 +40,6 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 - [ ] **Recipes** (the owner on 29 December). An archive says itself, for each block, with which simple steps its data has been taken apart: records into columns, numbers into bytes, differences to the neighbour, to the row above or to the picture before, some fifteen in all. Furl looks for the best recipe by itself. One mechanism for many kinds, and later versions can learn new ones without a new format. First a trial with some twenty kinds, [what it has to show](DREAM-SHEET.md#recipes)
 - [ ] Photographs at Balanced, textures of games, tables with prices
-- [ ] Note which folder each file of a backup came from, see [known limitations](#known-limitations)
 
 **Damaged and incomplete archives**
 
@@ -72,8 +71,8 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 **Backups with several folders of the same name**
 
 - If one of them is away while files of the same name change again and again in the other one, at most twice as many old copies stay in the newest version as there are folders. The others are in earlier versions, which `--keep` leaves alone as long as that lasts.
-- Furl can still take one file for another with the same name, size and date in a few cases: you give a different folder with the same name, or rename another folder to that name, and something in it was added or removed since the last version; you give several folders with the same name and exchange one that isn't the first, or any of them while another one is away; you give a second folder with the same name, right after a file was deleted from the first; or you give single files instead of folders. With `--keep`, the right copy can then be deleted along with the older versions. This only concerns files that are older than the last version. `--read-all` reads every file again. Version 6 of the format could note which folder each file came from.
-- On FAT, exFAT and network drives, Furl can miss a change if size and date stay the same. `--read-all` finds it.
+- Since 1.7.1, each version notes which file on the drive it saw, so Furl notices if another file with the same name, size and date has taken its place. There are two exceptions: the first version that you add to an archive from an older Furl, and drives that don't number their files reliably, such as FAT, exFAT, ReFS, network drives and drive pools. If you swap a folder for another one there, use `--read-all` once to read every file again.
+- On FAT, exFAT, network drives and drive pools, Furl can also miss a change to a file if its size and date stay the same. `--read-all` finds it.
 
 **Other programs that change something at just the wrong moment**
 

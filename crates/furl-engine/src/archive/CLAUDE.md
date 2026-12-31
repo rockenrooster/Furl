@@ -294,6 +294,9 @@ What old ZIP files are written in, and passwords for them, is ANSI and OEM (`old
   other names (hard links) are ordinary files from then on. An ordinary archive that begins to keep versions is a new one.
 - What a folder says about its files on Windows can be older than they are: it only follows when a file is closed, and only under the name by which it was open. Whoever takes a file for unchanged asks the file
   itself (`look_again`, `Fresh`), and one that cannot answer is read (`Found::unsure`).
+- Neither the date of a file nor that of its folder says that somebody has put another folder in its place. The number that the disk has for a file does (`Facts::which`, 0 if nobody knows). Versions keep a mark of it in the attributes
+  (`with_mark`), and `sort_out` reads whatever has another one, with all that lies beside it. Only disks whose numbers stay the same when they are away for a while may give any: otherwise every backup would read everything. So NTFS by its driver,
+  not by its name, and a list of disks on Linux. For all others the dates of folders have to do (`other_folders`, `Twins`, `Shared`).
 - Files that are not mapped are written from front to back (`io::FrontToBack`): a write behind a gap makes NTFS fill it with zeros first.
 - Map files only through `File`, `View` and `Mapping` in `io`. They ask which driver runs the disk and leave everything that is not NTFS, ReFS, exFAT or FAT by Microsoft
   unmapped. Never make sections of one file from several threads at once: StableBit DrivePool says it is NTFS, loses a lock then, and hangs the whole PC. The test

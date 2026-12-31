@@ -20,8 +20,9 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 use windows_sys::core::{s, w};
 
 use super::super::scan::Facts;
+use super::super::which_of;
 use super::mapping::run_by;
-use super::{File, facts_of, name_for};
+use super::{File, Identity, facts_of, id_of, name_for};
 use crate::Result;
 use crate::base::heap;
 
@@ -69,6 +70,8 @@ fn query() -> Option<Query> {
 pub struct Fresh {
     /// None: they are asked one by one in the usual way. Only the drivers of Windows itself are asked in the other one: those of others get rarer ways wrong.
     folder: Option<(OwnedHandle, Query)>,
+    /// What tells the disk from others, if it is one whose numbers for files can be relied on.
+    disk: Option<u64>,
 }
 impl Fresh {
     pub fn new(folder: &Path) -> Self {
@@ -77,9 +80,20 @@ impl Fresh {
             let flags = FILE_FLAG_BACKUP_SEMANTICS;
             let folder = File::open_handle(&name_for(folder), FILE_TRAVERSE, File::ALL, OPEN_EXISTING, flags)?;
             let is_known = |driver| run_by(folder.as_raw_handle(), driver);
-            (is_known(r"\FileSystem\Ntfs") || is_known(r"\FileSystem\ReFS")).then_some((folder, query))
+            let is_ntfs = is_known(r"\FileSystem\Ntfs");
+            // on ReFS these numbers have twice as many bits as there is room for here
+            let disk = match id_of(folder.as_raw_handle(), Path::new("")) {
+                Identity::Number(disk, _) if is_ntfs => Some(disk),
+                _ => None,
+            };
+            (is_ntfs || is_known(r"\FileSystem\ReFS")).then_some(((folder, query), disk))
         };
-        Self { folder: open() }
+        let (folder, disk) = open().unzip();
+        Self { folder, disk: disk.flatten() }
+    }
+    /// Which file it is, see `which_of`. 0 if that is not certain, or would take longer.
+    pub fn which(&self, path: &Path) -> u64 {
+        self.disk.and_then(|_| self.ask_quickly(path)).map_or(0, |facts| facts.which)
     }
     /// About a file in there, or what a link leads to.
     pub fn ask(&self, path: &Path) -> Result<Facts> {
@@ -111,6 +125,7 @@ impl Fresh {
             size: stat.size as u64,
             modified: stat.times[2] as u64,
             since: since as u64,
+            which: self.disk.filter(|_| !matches!(stat.id, 0 | -1)).map_or(0, |disk| which_of(disk, stat.id as u64)),
             attributes: stat.attributes,
             ..Default::default()
         })
@@ -143,7 +158,7 @@ mod tests {
         assert_eq!(want.size, 30);
         set_folder_times(&other, 131_000_000_000_000_000).unwrap();
         let want = Facts { modified: 131_000_000_000_000_000, ..want };
-        for fresh in [fresh, Fresh { folder: None }] {
+        for fresh in [fresh, Fresh { folder: None, disk: None }] {
             let now = fresh.ask(&one).unwrap();
             assert_eq!((now.size, now.modified), (want.size, want.modified));
             assert!(now.since >= began, "it has come since then, whatever its date is");

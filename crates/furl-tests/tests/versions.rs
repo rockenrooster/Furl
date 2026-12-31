@@ -2772,6 +2772,7 @@ fn the_same_name_size_and_date() {
 /// another one. Whatever a version of the archive or the date of a folder gives away has to be used, and nothing may be read that nobody doubts.
 #[test]
 fn other_folders_than_before() {
+    #[derive(Clone, Copy)]
     enum Step<'a> {
         /// Saves a version of these, and keeps no other one if so.
         Save(&'a [&'a str], bool),
@@ -2782,6 +2783,7 @@ fn other_folders_than_before() {
         Alike(&'a [&'a str]),
         /// Somebody puts another file into that folder, and it gets the date of now.
         Touch(&'a str),
+        Delete(&'a str),
     }
     use Step::*;
     let _alone = alone();
@@ -2789,11 +2791,11 @@ fn other_folders_than_before() {
     let (a, b) = (["A/jobs/item.txt", "alpha"], ["B/jobs/item.txt", "bravo"]);
     let c = ["C/jobs/item.txt", "charl"];
     // `aged`: the folders have not changed for long. If something has come or gone in all of them, only the archive can say that something is wrong.
-    let check = |what: &str, aged: bool, files: &[[&str; 2]], steps: &[Step]| {
+    let check_with = |times: usize, what: &str, aged: bool, files: &[[&str; 2]], steps: &[Step]| {
         let s = Scratch::new("others");
         let (archive, options) = (s.join("a.furl"), at_level(Level::Fast));
         for [name, text] in files {
-            save(s.join(name), text);
+            save(s.join(name), text.repeat(times));
             fs::File::options().write(true).open(s.join(name)).unwrap().set_modified(date(0)).unwrap();
         }
         let mut folders: Vec<PathBuf> =
@@ -2828,6 +2830,7 @@ fn other_folders_than_before() {
                 Rename(from, to) => fs::rename(s.join(from), s.join(to)).unwrap(),
                 Alike(folders) => folders.iter().for_each(|x| io::set_folder_times(&s.join(x), YEAR_2020).unwrap()),
                 Touch(folder) => save(s.join(folder).join("more"), "m"),
+                Delete(file) => fs::remove_file(s.join(file)).unwrap(),
             }
         }
         let to = s.fresh();
@@ -2841,13 +2844,22 @@ fn other_folders_than_before() {
             for (name, want) in files {
                 let want = String::from_utf8(want).unwrap();
                 let place = there.iter().position(|x| *x == want);
-                let place = place
-                    .unwrap_or_else(|| panic!("{what}: {input}/{name} is {want:?}, and the archive has {there:?}"));
+                let short = |x: &str| x[..x.len().min(20)].to_string();
+                let place = place.unwrap_or_else(|| {
+                    let there: Vec<String> = there.iter().map(|x| short(x)).collect();
+                    panic!("{what}: {input}/{name} is {}, and the archive has {there:?}", short(&want))
+                });
                 there.remove(place);
                 let own = to.join(own_name(input)).join(&name);
                 let own = if name.is_empty() { to.join(own_name(input)) } else { own };
                 assert!(has_twin || load(&own) == want.as_bytes(), "{what}: {name} has something else in the archive");
             }
+        }
+    };
+    // Small files are read as soon as there is any doubt, and larger ones are not.
+    let check = |what: &str, aged: bool, files: &[[&str; 2]], steps: &[Step]| {
+        for times in [1, 250_000] {
+            check_with(times, &format!("{what}, {times} times"), aged, files, steps);
         }
     };
     let (ab, only_a, only_b) = (["A/jobs", "B/jobs"], ["A/jobs"], ["B/jobs"]);
@@ -2949,6 +2961,29 @@ fn other_folders_than_before() {
     // the second one has nothing like it, and the third one has changed since the first one was there
     let third = [a, other("B/jobs/x"), c, other("C/jobs/more")];
     check("a third one", false, &third, &[Save(&only_a, false), Save(&only_b, false), Save(&["C/jobs"], true)]);
+    // From here on no date says anything, neither those of the files nor those of the folders. But the disk knows which file is which, and so do the versions.
+    let alike = Alike(&["A/jobs", "B/jobs", "C/jobs"]);
+    let all = [a, b, c];
+    check("as old as the other", true, &all, &[alike, Save(&only_a, false), Save(&only_b, true)]);
+    check("added, as old as the other", true, &all, &[alike, Save(&only_a, false), Add(&only_b)]);
+    let steps = [alike, Save(&only_a, false), Rename("A", "gone"), Rename("B", "A"), Save(&only_a, true)];
+    check("what is above it has another name", true, &all, &steps);
+    check("something has come", true, &all, &[Save(&only_a, false), Touch("B/jobs"), Save(&only_b, true)]);
+    let two = [["all/app/v", "1.0.0"], ["all/next/v", "1.0.1"]];
+    let renamed = [Rename("all/app", "all/old"), Rename("all/next", "all/app"), Touch("all/app")];
+    let steps = [&[Save(&["all"], false)][..], &renamed, &[Save(&["all"], true)]].concat();
+    check("one inside, and something has come", true, &two, &steps);
+    let others = ["A/jobs", "C/jobs"];
+    check("another second one", true, &all, &[alike, Save(&ab, false), Save(&others, true)]);
+    check("another second one, changed", true, &all, &[Save(&ab, false), Touch("C/jobs"), Save(&others, true)]);
+    let steps = [alike, Save(&only_a, false), Delete("A/jobs/item.txt"), Save(&ab, true)];
+    check("a second one, and the first has lost a file", true, &[a, b, c, other("A/jobs/x")], &steps);
+    let files = [["A/item", "alpha"], ["B/item", "bravo"]];
+    check("another file is given", true, &files, &[Save(&["A/item"], false), Save(&["B/item"], true)]);
+    let deep = [["A/jobs/x/y/item", "alpha"], ["B/jobs/x/y/item", "bravo"]];
+    let steps =
+        [Alike(&["A/jobs", "A/jobs/x", "A/jobs/x/y", "B/jobs", "B/jobs/x", "B/jobs/x/y"]), Save(&only_a, false)];
+    check("deep inside, as old as the other", true, &deep, &[&steps[..], &[Save(&only_b, true)]].concat());
     // whatever else there is in the folder changes nothing
     check(
         "and something new",
@@ -3344,6 +3379,88 @@ fn what_an_older_furl_has_missed() {
         good(open_with(&archive, "").and_then(|a| a.extract_all(&to)), "extract");
         assert_eq!(files_in(&to.join("in")), files_in(&s.join("in")), "{what}");
     }
+}
+/// Two folders with the same name, and never more than one of them is there: one drive or the other. The files of both have the same names, sizes and dates. What nobody can look at stays as it was, and what is there is never taken for it.
+#[test]
+fn one_of_two_folders_at_a_time() {
+    let _alone = alone();
+    let s = Scratch::new("one-at-a-time");
+    for (name, text) in [("A", "alpha"), ("B", "bravo")] {
+        for file in ["item", "deep/er/item"].map(|x| format!("{name}/jobs/{x}")) {
+            save(s.join(&file), text);
+            io::set_folder_times(&s.join(&file), YEAR_2020).unwrap();
+        }
+        for folder in ["jobs/deep/er", "jobs/deep", "jobs"] {
+            io::set_folder_times(&s.join(name).join(folder), YEAR_2020).unwrap();
+        }
+    }
+    let (archive, inputs) = (s.join("a.furl"), ["A/jobs", "B/jobs"].map(|x| Input::from(s.join(x))));
+    let options = CreateOptions { skip_unreadable: true, ..at_level(Level::Fast) };
+    let away = |name: &str| fs::rename(s.join(name), s.join(format!("away {name}"))).unwrap();
+    let back = |name: &str| fs::rename(s.join(format!("away {name}")), s.join(name)).unwrap();
+    a_moment_later();
+    away("B");
+    let mut read = Vec::new();
+    for there in ["A", "B", "A", "B", "A", "B", "A", "B", "both"] {
+        read.push(good(snapshot(&archive, &inputs, &options, NO_PROGRESS, &never()), there).version.unwrap().read);
+        let to = s.fresh();
+        good(open_with(&archive, "").and_then(|a| a.extract_all(&to)), there);
+        let texts: Vec<Vec<u8>> = files_in(&to).into_values().collect();
+        let count = |text: &str| texts.iter().filter(|x| **x == text.as_bytes()).count();
+        // Whose the one that stays is, nobody knows. So there can be one more of them, but not more and more.
+        let (alpha, bravo, round) = (count("alpha"), count("bravo"), read.len());
+        println!("round {round}, {there}: {alpha} and {bravo}, {} bytes read", read[round - 1]);
+        let is_right =
+            if round == 1 { (alpha, bravo) == (2, 0) } else { alpha >= 2 && bravo >= 2 && alpha + bravo <= 8 };
+        assert!(is_right, "only {there} is there, round {round}: {alpha} and {bravo}");
+        match round {
+            8 => ((), back("A")),
+            9 => ((), ()),
+            _ if there == "A" => (away("A"), back("B")),
+            _ => (away("B"), back("A")),
+        };
+    }
+    assert_eq!(read[..2], [10, 10], "each of them is new once");
+}
+/// The disk knows which file is which, whatever its folders are called and whatever date they have. So a folder that is somewhere else now is not read again, and another one in its place is, once.
+#[test]
+fn files_have_numbers() {
+    let _alone = alone();
+    let s = Scratch::new("numbers");
+    let mut c = Content::new("numbers");
+    let (archive, options) = (s.join("a.furl"), at_level(Level::Fast));
+    for folder in ["live", "next"] {
+        for i in 0..40 {
+            let file = s.join(folder).join("jobs").join(format!("{}/{i}", i % 3));
+            save(&file, c.make(Kind::Text, 1000));
+            io::set_folder_times(&file, YEAR_2020).unwrap();
+        }
+    }
+    let shot = |folder: &str, what: &str| {
+        let inputs = [Input::from(s.join(folder).join("jobs"))];
+        for x in ["jobs/0", "jobs/1", "jobs/2", "jobs"] {
+            io::set_folder_times(&s.join(folder).join(x), YEAR_2020).unwrap();
+        }
+        a_moment_later();
+        let r = good(snapshot(&archive, &inputs, &options, NO_PROGRESS, &never()), what);
+        let to = s.fresh();
+        good(open_with(&archive, "").and_then(|a| a.extract_all(&to)), what);
+        assert!(files_in(&to.join("jobs")) == files_in(&s.join(folder).join("jobs")), "{what}: it has others");
+        remove_all(&to).unwrap();
+        a_moment_later();
+        r.version.unwrap().read
+    };
+    assert_eq!(shot("live", "the first time"), 40_000);
+    assert_eq!(shot("live", "nothing has changed"), 0);
+    fs::rename(s.join("live"), s.join("moved")).unwrap();
+    assert_eq!(shot("moved", "it is somewhere else"), 0);
+    fs::rename(s.join("next"), s.join("live")).unwrap();
+    assert_eq!(shot("live", "another one is in its place"), 40_000);
+    // who reads everything knows them the next time as well
+    let all = CreateOptions { read_all: true, ..options.clone() };
+    let inputs = [Input::from(s.join("live/jobs"))];
+    good(snapshot(&archive, &inputs, &all, NO_PROGRESS, &never()), "read all");
+    assert_eq!(shot("moved", "back to the first one"), 40_000);
 }
 /// Thousands of files of another folder can look like those that the version has, every single one. If the folder may be another one, all of them are read, and only once. That goes for folders deep inside as well, whatever has a number in
 /// its name elsewhere. But if one of several inputs is just away for some time, nobody reads the others again.

@@ -705,6 +705,7 @@ fn behind(path: &Path) -> Result<Facts> {
         size: if folder { 0 } else { joined(d.nFileSizeHigh, d.nFileSizeLow) },
         modified: ticks(d.ftLastWriteTime),
         since: ticks(d.ftCreationTime),
+        which: 0, // only `Fresh` asks for that
         attributes: d.dwFileAttributes,
         folder,
         go_inside: folder,
@@ -738,6 +739,7 @@ fn own_facts_of(path: &Path) -> Result<Facts> {
         size: if folder { 0 } else { joined(d.nFileSizeHigh, d.nFileSizeLow) },
         modified: ticks(d.ftLastWriteTime),
         since: ticks(d.ftCreationTime),
+        which: 0, // only `Fresh` asks for that
         attributes: d.dwFileAttributes,
         folder,
         go_inside: folder,
@@ -801,6 +803,7 @@ pub fn list_folder(path: &Path, mut f: impl FnMut(OsString, Result<Facts>) -> bo
                 size: if folder { 0 } else { joined(d.nFileSizeHigh, d.nFileSizeLow) },
                 modified: ticks(d.ftLastWriteTime),
                 since: ticks(d.ftCreationTime),
+                which: 0, // only `Fresh` asks for that
                 attributes: d.dwFileAttributes,
                 folder,
                 go_inside: folder && !link,

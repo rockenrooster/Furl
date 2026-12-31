@@ -25,7 +25,7 @@ pub use names::{
 };
 
 use super::scan::Facts;
-use super::{Disk, MADE_UP, MadeUp, Occupant, Sector, error_of, is_only_a, refused};
+use super::{Disk, MADE_UP, MadeUp, Occupant, Sector, error_of, is_only_a, refused, which_of};
 use crate::archive::attributes::{self, READ_ONLY, from_mode, mode_of};
 use crate::base::heap::Roomy;
 use crate::{Errc, Error, Result};
@@ -517,29 +517,55 @@ pub fn set_web_mark(_path: &Path, _mark: &[u8]) {}
 
 // ---- what is on the disk
 
-/// /proc, /sys and the like: nothing there is on a disk. The system makes up what is in a file when somebody reads it, and says before that it has 0 or 4096 bytes. So nobody
-/// can tell whether it was read as a whole, and in archives such files would be empty.
-fn is_made_up(path: &Path) -> bool {
+/// What a file or folder lies on.
+#[derive(Default)]
+struct Ground {
+    /// /proc, /sys and the like: nothing there is on a disk. The system makes up what is in a file when somebody reads it, and says before that it has 0 or 4096 bytes. So nobody
+    /// can tell whether it was read as a whole, and in archives such files would be empty.
+    is_made_up: bool,
+    /// What tells the disk from others, as far as that is known. None if files have another number whenever the disk has been away, as on FAT, or if that is up to somebody else, as on network drives and with FUSE.
+    disk: Option<u64>,
+}
+fn ground_of(path: &Path) -> Ground {
     const PROC: i64 = 0x9fa0;
     const SYS: i64 = 0x6265_6572;
     const CGROUP: i64 = 0x0027_e0eb;
     const CGROUP_2: i64 = 0x6367_7270;
     const DEBUG: i64 = 0x6462_6720;
     const TRACE: i64 = 0x7472_6163;
+    const EXT: i64 = 0xef53;
+    const XFS: i64 = 0x5846_5342;
+    const BTRFS: i64 = 0x9123_683e;
+    const F2FS: i64 = 0xf2f5_2010;
+    const ZFS: i64 = 0x2fc1_2fc1;
+    const BCACHEFS: i64 = 0xca45_1a4e;
+    const IN_MEMORY: i64 = 0x0102_1994;
     let mut about: libc::statfs = unsafe { core::mem::zeroed() };
-    let done = again(|| unsafe { libc::statfs(name_for(path).as_ptr(), &mut about) });
-    done == 0 && matches!(about.f_type as i64, PROC | SYS | CGROUP | CGROUP_2 | DEBUG | TRACE)
+    if again(|| unsafe { libc::statfs(name_for(path).as_ptr(), &mut about) }) != 0 {
+        return Ground::default();
+    }
+    // The kernel has this as a number of 32 bits, which can come with a sign.
+    let kind = about.f_type as i64 & 0xffff_ffff;
+    let disk = match kind {
+        EXT => Some(unsafe { core::mem::transmute_copy::<_, u64>(&about.f_fsid) }),
+        // Theirs is another one for every snapshot, or for every place where the disk is plugged in. The number of a file is not.
+        XFS | BTRFS | F2FS | ZFS | BCACHEFS | IN_MEMORY => Some(0),
+        _ => None,
+    };
+    Ground { is_made_up: matches!(kind, PROC | SYS | CGROUP | CGROUP_2 | DEBUG | TRACE), disk }
 }
 fn made_up(path: &Path) -> Error {
     Error::new(Errc::Unsupported, MADE_UP, path)
 }
 
-fn facts(m: &fs::Metadata) -> Option<Facts> {
+/// `disk`: see `Ground`.
+fn facts(m: &fs::Metadata, disk: Option<u64>) -> Option<Facts> {
     let (attributes, folder) = (from_mode(m.mode())?, m.is_dir());
     Some(Facts {
         size: if folder { 0 } else { m.len() },
         modified: ticks(m.mtime(), m.mtime_nsec()),
         since: ticks(m.ctime(), m.ctime_nsec()),
+        which: disk.map_or(0, |disk| which_of(disk, m.ino())),
         attributes,
         folder,
         go_inside: folder,
@@ -552,10 +578,11 @@ pub fn facts_of(path: &Path) -> Result<Facts> {
     let there = fs::metadata(path);
     let there = there.or_else(|e| if leads_nowhere(&e) { fs::symlink_metadata(path).map_err(|_| e) } else { Err(e) });
     let m = there.map_err(|e| error_of(e.raw_os_error().unwrap_or(EIO) as u32, path))?;
-    if is_made_up(path) {
+    let ground = ground_of(path);
+    if ground.is_made_up {
         return Err(made_up(path));
     }
-    facts(&m).ok_or_else(|| no_file(path))
+    facts(&m, ground.disk).ok_or_else(|| no_file(path))
 }
 /// What a new file would replace, with its size and time.
 pub fn in_the_way(path: &Path) -> Option<(u64, u64)> {
@@ -580,18 +607,23 @@ impl Fresh {
     pub fn ask(&self, path: &Path) -> Result<Facts> {
         facts_of(path)
     }
+    pub fn which(&self, path: &Path) -> u64 {
+        facts_of(path).map_or(0, |facts| facts.which)
+    }
 }
 /// Calls f for all that is in a folder, until it returns false; also for what is there but cannot go into an archive, with the reason. An error if the folder cannot
 /// be listed, or only in part.
 pub fn list_folder(path: &Path, mut f: impl FnMut(OsString, Result<Facts>) -> bool) -> Result {
     let failed = |e: std::io::Error| error_of(e.raw_os_error().unwrap_or(EIO) as u32, path);
+    let (disk, mounted) = (ground_of(path).disk, fs::metadata(path).ok().map(|m| m.dev()));
     for entry in fs::read_dir(path).map_err(failed)? {
         let entry = entry.map_err(failed)?;
         let own = || path.join(entry.file_name());
         let facts = match entry.metadata() {
             // whoever is in there already has named it, and has heard of it
-            Ok(m) if m.is_dir() && is_made_up(&own()) => Err(made_up(&own())),
-            Ok(m) => facts(&m).ok_or_else(|| no_file(&own())),
+            Ok(m) if m.is_dir() && ground_of(&own()).is_made_up => Err(made_up(&own())),
+            // a single file can be of another disk as well
+            Ok(m) => facts(&m, disk.filter(|_| Some(m.dev()) == mounted)).ok_or_else(|| no_file(&own())),
             Err(e) if e.kind() == ErrorKind::NotFound => continue, // it has just gone
             Err(e) => Err(error_of(e.raw_os_error().unwrap_or(EIO) as u32, &own())),
         };

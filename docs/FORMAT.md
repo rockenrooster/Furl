@@ -217,6 +217,9 @@ they are.
   stream; before that come all folders, then all empty files, both by name.
   Bit 3 of the attributes (`8`), which no file has on Windows, says that nobody has looked at this file for this version, or at anything in this folder, because it was out of reach: everything there is as in the version before (from Furl 1.7 on). Whoever
   adds the next version compares it with the last one that has looked. A reader ignores that bit.
+  From Furl 1.7.1 on, files with something in them have a mark that says which file on the disk that was (`io::which_of`). If there is a mode, it stands in the bits 6 to 14, from 1 to 511. Otherwise it is the upper half: 170000 octal, which is no
+  kind of file, and 12 bits. Whoever adds the next version reads a file if it is another one than before, and all files in a folder in which most are others, whatever size and date say. Without a mark, nobody knows which file it was. How a mark is
+  made is up to the program that writes it: if two of them do that in different ways, some files are read once more than necessary. A reader ignores marks.
 - *Groups:* like the first half of an index, without what stands there in front of the groups. The first group of a sheet counts its place in memory from 0.
 - *Fingerprints:* how many, the gaps between them (in the memory of all groups, see "Contents behind files"), their sizes, and of each the first 24 bytes of SHA-256. A fingerprint stands for a piece of a group, 64 KB on average, that is the
   group's own from the first byte to the last, so that a later group can copy it. Pieces are cut at places that depend on the content alone, and at every multiple of

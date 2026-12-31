@@ -22,6 +22,8 @@ pub struct Facts {
     pub modified: u64,
     /// Since when it has been there as it is, as far as the system knows. A file that was copied, unpacked or renamed can have a much older date. 0: nobody knows.
     pub since: u64,
+    /// Which file it is, see `which_of`. 0: nobody knows.
+    pub which: u64,
     pub attributes: u32,
     pub folder: bool,
     /// What is in the folder goes into the archive as well.
@@ -39,6 +41,7 @@ pub struct Found {
     pub modified: u64,
     /// See `Facts`.
     pub since: u64,
+    pub which: u64,
     pub attributes: u32,
     pub folder: bool,
     /// What an earlier version of the archive has of it: where that begins in the stream, and its size.
@@ -51,8 +54,8 @@ pub struct Found {
 
 impl Found {
     fn new(source: PathBuf, name: String, facts: &Facts) -> Self {
-        let Facts { size, modified, since, attributes, folder, .. } = *facts;
-        Self { source, name, size, modified, since, attributes, folder, older: None, made: None, unsure: false }
+        let Facts { size, modified, since, which, attributes, folder, .. } = *facts;
+        Self { source, name, size, modified, since, which, attributes, folder, older: None, made: None, unsure: false }
     }
     /// The file, or where the link leads.
     pub fn open(&self) -> Result<File> {
@@ -86,16 +89,23 @@ pub fn of_a_link(e: Error) -> Error {
 
 /// Asks for size and date of the files themselves instead of what their folders say about them. It is quickest if those of the same folder come one after the other.
 pub fn refresh<'a>(files: impl Iterator<Item = &'a mut Found>) {
+    ask_each(files, |fresh, file| match fresh.ask(&file.source) {
+        Ok(now) => (file.size, file.modified, file.since, file.which) = (now.size, now.modified, now.since, now.which),
+        Err(_) => file.unsure = true,
+    });
+}
+/// Only finds out which files these are, and only where that takes next to no time.
+pub fn identify<'a>(files: impl Iterator<Item = &'a mut Found>) {
+    ask_each(files, |fresh, file| file.which = fresh.which(&file.source));
+}
+fn ask_each<'a>(files: impl Iterator<Item = &'a mut Found>, ask: impl Fn(&Fresh, &mut Found)) {
     let mut last: Option<(PathBuf, Fresh)> = None;
     for file in files.filter(|f| !f.folder && f.made.is_none() && !is_link(f.attributes)) {
         let folder = file.source.parent().unwrap_or(Path::new(""));
         if last.as_ref().is_none_or(|(at, _)| at != folder) {
             last = Some((folder.into(), Fresh::new(folder)));
         }
-        match last.as_ref().unwrap().1.ask(&file.source) {
-            Ok(now) => (file.size, file.modified, file.since) = (now.size, now.modified, now.since),
-            Err(_) => file.unsure = true,
-        }
+        ask(&last.as_ref().unwrap().1, file);
     }
 }
 

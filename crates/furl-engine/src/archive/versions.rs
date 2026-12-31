@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use super::attributes::NOT_SEEN;
+use super::attributes::{NOT_SEEN, is_same_file, with_mark};
 use super::container::{Container, Header};
 use super::contents::{Family, thread_count};
 use super::create::{Going, kind_of_new, leave_out_itself, leave_out_names, look_around, make_unique, refuse_password};
@@ -382,6 +382,24 @@ fn leave_out_closed(found: &mut Vec<Found>, places: &[(String, PathBuf)]) {
     if !several.is_empty() {
         found.iter_mut().filter(|f| !f.folder).for_each(|f| f.unsure |= several.has(&io::key_of(&f.name)));
     }
+}
+/// Folders in which most files are others than before, although nothing has happened to these files since then: somebody has put another folder there, or given another one. `is_same`: None if nobody knows, or if a file has only
+/// come there now. A mark has few bits, so one of these files can look like the one that was there. But it does not lie alone, and so all in there are read. Of several folders with the same name some files can take turns, while most others
+/// stay what they are.
+fn exchanged_folders(files: &[(String, Found)], is_same: impl Fn(&str, &Found) -> Option<bool>) -> HashSet<String> {
+    let mut all: HashMap<&str, i64> = HashMap::new();
+    for (key, f) in files {
+        if let Some(is_same) = is_same(key, f) {
+            all.make_room();
+            *all.entry(folder_of(key)).or_default() += if is_same { 1 } else { -1 };
+        }
+    }
+    let mut exchanged = HashSet::new();
+    for (folder, _) in all.into_iter().filter(|x| x.1 < 0) {
+        exchanged.make_room();
+        exchanged.insert(folder.to_string());
+    }
+    exchanged
 }
 /// What nobody has looked at for a version with these files.
 fn not_seen(list: &[Item]) -> Family {
@@ -880,12 +898,17 @@ impl Work<'_> {
     }
 
     /// Whoever goes by size and date has to know what they are now: a file that was written through another of its names, or that somebody still has open to write, looks in its folder as it was before.
-    fn look_again(&self, found: &mut [Found], pool: &Pool) -> Res {
+    /// `only_which`: which files these are, and nothing else. That is for the next version, if there is nothing yet that they can be compared with.
+    fn look_again(&self, found: &mut [Found], only_which: bool, pool: &Pool) -> Res {
         let _span = trace::span("(look again)");
         let bytes = |all: &[Found]| all.iter().map(|f| f.size).fold(0, u64::wrapping_add);
         let mut parts: Vec<&mut [Found]> = heap::gather(found.chunks_mut(128));
         pool.each_of(&mut parts, Priority::Normal, |_, part| {
             self.check()?;
+            if only_which {
+                io::identify(part.iter_mut());
+                return Ok(());
+            }
             let before = bytes(part);
             io::refresh(part.iter_mut());
             self.status.bytes_total.fetch_add(bytes(part).wrapping_sub(before), Ordering::Relaxed);
@@ -1061,6 +1084,11 @@ impl Work<'_> {
             // What lies in another folder is another one as well, even if it was made in the same moment, or somebody has given all of them the same date. It can look like what the version has, file by file. So all of it is read, however long
             // that takes, but only once: the next version knows this folder.
             let mut others = Work::other_folders(&dates, created);
+            // The same for each file, if both versions know which one it is. This finds folders that have been exchanged whatever their dates say.
+            let exchanged = exchanged_folders(&open, |key, f| {
+                let x = &list[*by_path.get(key)?];
+                is_same_file(x.attributes, f.which).filter(|_| x.size != 0 && f.since < seen(f, x))
+            });
             let is_in_one = |others: &HashSet<String>, key: &str| {
                 !others.is_empty() && ways_to(folder_of(key)).any(|x| others.contains(x))
             };
@@ -1125,6 +1153,8 @@ impl Work<'_> {
                 hits += 1;
                 let looks_as_before = (x.size, x.modified) == (f.size, f.modified);
                 let is_certain = !f.unsure
+                    && is_same_file(x.attributes, f.which) != Some(false)
+                    && !exchanged.contains(folder_of(&key))
                     && x.modified.saturating_add(TWO_SECONDS) < seen(&f, x)
                     && f.since < seen(&f, x)
                     && shared.is_certain(&key, x, &looks, lacks, in_doubt)
@@ -1261,12 +1291,15 @@ impl Work<'_> {
             let of_several = |x: &&Item| x.size != 0 && unread.shared.has(&io::key_of(&x.path));
             previous.iter().filter(of_several).for_each(|x| older.reserve(x.start));
         }
-        if io::LISTINGS_LAG && book.is_some() && !options.read_all && !matches!(self.what, What::Made(_)) {
-            self.look_again(&mut found, &pool)?;
+        if io::LISTINGS_LAG && !matches!(self.what, What::Made(_)) {
+            self.look_again(&mut found, book.is_none() || options.read_all, &pool)?;
             unread.shared.look_again(&found);
         }
         // Some systems always answer with the time of now, and that says nothing.
         found.iter_mut().filter(|f| f.since >= began).for_each(|f| f.since = 0);
+        // the next version wants to know which files these were
+        let with_contents = found.iter_mut().filter(|f| !f.folder && f.size != 0);
+        with_contents.for_each(|f| f.attributes = with_mark(f.attributes, f.which));
         // In a version of Furl up to 1.5.6 a file can have the contents of another one that had the same name in another input, and the same size and date. Nothing in there tells. So all files with such names are read
         // once, but not every time because a drive is away: the new version vouches for all of them as soon as nothing of that is out of reach, and what comes from such a version is as good. If just a single file cannot be
         // read, it does as well: that may be one that is always open.

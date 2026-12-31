@@ -2,6 +2,12 @@
 
 What's new in each version. The app shows these lines when it offers an update.
 
+## 1.7.1
+
+### Important
+
+- Important if you keep backups in an archive with versions: Furl now notices if you swap a folder for another one whose files have the same names, sizes and dates. Until now, the backup could keep the old files. If you've ever done that, save a new version once with `--read-all`.
+
 ## 1.7.0
 
 ### Important
