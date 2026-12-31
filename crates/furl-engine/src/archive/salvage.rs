@@ -25,7 +25,7 @@ use crate::base::heap::{self, Roomy, RoomyTable};
 use crate::base::pool::lock;
 use crate::*;
 
-/// How often files are tried apart from others at most, if something is wrong although every block has its checksum. An archive that somebody has made up can do that, and maybe a stored block with wrong bytes that something is to be made of.
+/// How often a group is looked at again because the disk has refused more of it, and files are tried apart from others at most, if something is wrong although every block has its checksum. An archive that somebody has made up can do that, and maybe a stored block with wrong bytes that something is to be made of.
 const MOST_TRIES: usize = 200;
 /// How often that has happened so far. Tests look at it.
 pub static TRIES: AtomicUsize = AtomicUsize::new(0);
@@ -132,6 +132,8 @@ struct Damage<'a> {
     groups: Vec<Group>,
     /// Of every group that has been looked at: what is lost with its own blocks. In the bytes of the group.
     own: Vec<Option<Ranges>>,
+    /// Of every group that has been looked at: what `Refused::changes` said then.
+    seen: Vec<u32>,
     /// Of every group: all that is lost, also because of others.
     all: Vec<Ranges>,
     /// Of every group that has been looked at: whether there is a block whose checksum does not agree.
@@ -144,11 +146,16 @@ impl<'a> Damage<'a> {
         let groups = heap::gather(c.index.groups.iter().map(Group::copy));
         let count = groups.len();
         let (own, all) = (heap::filled(None, count), heap::filled(Ranges::default(), count));
-        Self { c, groups, own, all, is_wrong: heap::filled(false, count), stored: Vec::new() }
+        let (seen, is_wrong) = (heap::filled(0, count), heap::filled(false, count));
+        Self { c, groups, own, seen, all, is_wrong, stored: Vec::new() }
+    }
+    /// Whether everything is known that is wrong with a group. A disk that dies may have refused something since then that it could read before.
+    fn knows(&self, k: usize) -> bool {
+        self.own[k].is_some() && self.seen[k] == self.c.refused.changes()
     }
     /// Reads all of a group to find out what is wrong with it. False if that is known.
     fn look_at(&mut self, k: usize, job: Job) -> Res<bool> {
-        if self.own[k].is_some() {
+        if self.knows(k) {
             return Ok(false);
         }
         let g = &self.c.index.groups[k];
@@ -175,7 +182,7 @@ impl<'a> Damage<'a> {
                 live.each(p.offset, p.size.into(), |at, n| own.add(at, n));
             }
         }
-        self.own[k] = Some(own);
+        (self.own[k], self.seen[k]) = (Some(own), self.c.refused.changes());
         if !stored.is_empty() {
             let groups = &self.c.index.groups;
             let mut all = heap::filled(Ranges::default(), groups.len());
@@ -295,6 +302,7 @@ pub fn decode(c: &Container, items: &[Item], chained: bool, request: Request) ->
         let again = watch.judge(&damage, items)?;
         files.retain(is_open);
         let k = at.load(Ordering::Relaxed);
+        let is_new = damage.own.get(k).is_some_and(|own| own.is_none());
         // A file that has come out wrong instead is no better than the mistake before: what is made again from the wrong contents ends one pass, and in the next one it is made as far as that goes.
         if unexplained.take().is_some_and(|before| before != k) && again.is_empty() {
             watch.memory_fails(); // it was right this time
@@ -303,7 +311,8 @@ pub fn decode(c: &Container, items: &[Item], chained: bool, request: Request) ->
             // Every group was good. Those that get no other try never got complete: a part of them belongs to nobody.
             files.drain(..).filter(|i| again.binary_search(i).is_err()).try_for_each(refuse)?;
             todo.add(again);
-        } else if damage.look_at(k, job)? {
+        } else if (is_new || tries < MOST_TRIES) && damage.look_at(k, job)? {
+            tries += usize::from(!is_new);
             unexplained = (!damage.is_wrong[k]).then_some(k);
             damage.look_ahead(k, ahead, job);
             damage.follow(k);

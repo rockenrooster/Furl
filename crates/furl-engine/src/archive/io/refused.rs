@@ -26,12 +26,8 @@ pub const NOTHING: u8 = 0xff;
 const LEAP: u64 = 16 << 20;
 /// So many refusals in a row, and somebody looks whether the drive is still there.
 const MANY: u32 = 8;
-/// Of milliseconds without anything that could be read.
-static PATIENCE: AtomicU64 = AtomicU64::new(60_000);
-/// For tests: a minute is long.
-pub fn set_patience(time: Duration) {
-    PATIENCE.store(time.as_millis() as u64, Ordering::Relaxed);
-}
+/// So long without anything that could be read, and somebody passes over what comes next.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// What is known of a file.
 #[derive(Default)]
@@ -39,6 +35,10 @@ pub struct Refused {
     /// In order, and apart from each other.
     places: Mutex<Vec<Range<u64>>>,
     any: AtomicBool,
+    /// What somebody has read, in the same way. Whoever needs both locks takes this one first.
+    known: Mutex<Vec<Range<u64>>>,
+    /// How often the places have changed.
+    changes: AtomicU32,
     /// Since when it has refused everything, and how much is passed over next.
     now: Mutex<Option<(Instant, u64)>>,
     waits: AtomicBool,
@@ -115,17 +115,42 @@ impl Refused {
         let next = all.get(all.partition_point(|x| x.end <= part.start))?;
         (next.start < part.end).then_some(next.start.max(part.start))
     }
+    /// As long as this is the same, a stretch that is read again has the same contents as before.
+    pub fn changes(&self) -> u32 {
+        self.changes.load(Ordering::Acquire)
+    }
     fn add(&self, part: Range<u64>) {
         let mut all = lock(&self.places);
-        let first = all.partition_point(|x| x.end < part.start);
-        let last = all.partition_point(|x| x.start <= part.end);
-        let mut whole = part;
-        for x in &all[first..last] {
-            whole = whole.start.min(x.start)..whole.end.max(x.end);
+        let next = all.get(all.partition_point(|x| x.end < part.end));
+        if next.is_none_or(|x| part.start < x.start) {
+            join(&mut all, part);
+            self.any.store(true, Ordering::Relaxed);
+            self.changes.fetch_add(1, Ordering::Release);
         }
-        all.make_room(1);
-        all.splice(first..last, [whole]);
-        self.any.store(true, Ordering::Relaxed);
+    }
+    /// This can be read.
+    fn knows(&self, part: Range<u64>) {
+        let mut known = lock(&self.known);
+        join(&mut known, part.clone());
+        // somebody else can have passed over it meanwhile
+        if self.touches(&part) {
+            leave_out(&mut lock(&self.places), &part);
+            self.changes.fetch_add(1, Ordering::Release);
+        }
+    }
+    /// Nobody looks at this any more, but for what somebody has read already. Otherwise the same place would have other contents all of a sudden.
+    fn pass_over(&self, part: Range<u64>) {
+        let known = lock(&self.known);
+        let mut at = part.start;
+        for x in known[known.partition_point(|x| x.end <= at)..].iter().take_while(|x| x.start < part.end) {
+            if at < x.start {
+                self.add(at..x.start);
+            }
+            at = x.end;
+        }
+        if at < part.end {
+            self.add(at..part.end);
+        }
     }
 
     /// Reads like `File::read()`, but what the disk refuses becomes `NOTHING`. An error if it has gone, or if that is something else. `whole`: a part of it is of no use to anybody, so nobody looks for one.
@@ -133,19 +158,16 @@ impl Refused {
         if self.strict {
             return file.read(at, to, self.together).map_err(nothing_was_changed);
         }
-        let mut leap = None;
-        if !self.touches(&(at..at + to.len() as u64)) {
-            match self.ask(file, at, to, false, stop)? {
-                Got::Read(n) => return Ok(n),
-                Got::Enough(n) => leap = Some(n),
-                Got::Refused => {}
-            }
+        if !self.touches(&(at..at + to.len() as u64))
+            && let Some(n) = self.request(file, at, to, false, stop)?
+        {
+            return Ok(n);
         }
         // Whoever asks for more than there is has to hear where the file ends, also if something in front of that is refused.
         let there = file.size().map_or(to.len() as u64, |size| size.saturating_sub(at).min(to.len() as u64));
         let to = &mut to[..there as usize];
-        if whole || leap.is_some() {
-            self.add(at..at + there.max(leap.unwrap_or(0)));
+        if whole {
+            self.add(at..at + there);
             to.fill(NOTHING);
             return Ok(to.len());
         }
@@ -158,12 +180,10 @@ impl Refused {
         let borders = |x: u64| (x / step as u64 * step as u64).max(at)..((x / step as u64 + 1) * step as u64).min(end);
         let one = |part: &Range<u64>, to: &mut [u8], between: bool| -> Res<Option<usize>> {
             let to = &mut to[(part.start - at) as usize..(part.end - at) as usize];
-            if !self.touches(part) {
-                match self.ask(file, part.start, to, between, stop)? {
-                    Got::Read(n) => return Ok(Some(n)),
-                    Got::Enough(leap) => self.add(part.start..part.end.max(part.start + leap)),
-                    Got::Refused => {}
-                }
+            if !self.touches(part)
+                && let Some(n) = self.request(file, part.start, to, between, stop)?
+            {
+                return Ok(Some(n));
             }
             if step == FINE {
                 // also what lies beside a place that is known already: whoever asks later has to hear of everything that nobody has read
@@ -206,7 +226,7 @@ impl Refused {
                 break;
             }
         }
-        while front < back && self.between.load(Ordering::Relaxed) < 1000 * PATIENCE.load(Ordering::Relaxed) {
+        while front < back && self.between.load(Ordering::Relaxed) < PATIENCE.as_micros() as u64 {
             let part = front..borders(front).end.min(back);
             front = part.end;
             end_at(&part, one(&part, to, true)?);
@@ -218,7 +238,20 @@ impl Refused {
         Ok(there)
     }
 
-    /// One request. `between`: see `pick`.
+    /// None if the disk refuses that. If it has done so for too long, what comes next is passed over, but only from a place on that is refused itself: a large request can begin long before the first bad sector.
+    fn request(&self, file: &File, at: u64, to: &mut [u8], between: bool, stop: &StopToken) -> Res<Option<usize>> {
+        let leap = match self.ask(file, at, to, between, stop)? {
+            Got::Read(n) => return Ok(Some(n)),
+            Got::Refused => return Ok(None),
+            Got::Enough(leap) => leap,
+        };
+        let sector = FINE - (at % FINE as u64) as usize;
+        if to.len() <= sector || !matches!(self.ask(file, at, &mut to[..sector], false, stop)?, Got::Read(_)) {
+            self.pass_over(at..at + leap);
+        }
+        Ok(None)
+    }
+    /// `between`: see `pick`.
     fn ask(&self, file: &File, at: u64, to: &mut [u8], between: bool, stop: &StopToken) -> Res<Got> {
         if stop.stopped() {
             return Err(Fault::Cancelled);
@@ -226,10 +259,13 @@ impl Refused {
         if let Some(e) = self.gone.get() {
             return Err(e.clone().into());
         }
-        let began = Instant::now();
+        let began = clock(file);
         match file.read(at, to, self.together) {
             Ok(n) => {
                 self.has_read(at);
+                if n != 0 {
+                    self.knows(at..at + n as u64);
+                }
                 if self.waits.swap(false, Ordering::Relaxed) {
                     *lock(&self.now) = None;
                 }
@@ -245,7 +281,7 @@ impl Refused {
             }
             Err(e) if is_refusal(e.os_code) && between => {
                 // The ends of such a place are known, so nothing is passed over. Nor does the time that it takes say anything about what lies behind it.
-                let took = began.elapsed();
+                let took = clock(file).saturating_duration_since(began);
                 self.between.fetch_add(took.as_micros() as u64, Ordering::Relaxed);
                 if let Some((since, _)) = &mut *lock(&self.now) {
                     *since += took;
@@ -257,17 +293,17 @@ impl Refused {
         }
     }
     fn refusal(&self, file: &File, part: Range<u64>, e: Error) -> Res<Got> {
-        let patience = Duration::from_millis(PATIENCE.load(Ordering::Relaxed));
+        let time = clock(file);
         let mut now = lock(&self.now);
         let (is_first, leap) = match &mut *now {
             None => {
-                *now = Some((Instant::now(), LEAP));
+                *now = Some((time, LEAP));
                 self.waits.store(true, Ordering::Relaxed);
                 (true, 0)
             }
-            Some((since, leap)) if since.elapsed() >= patience => {
+            Some((since, leap)) if time.saturating_duration_since(*since) >= PATIENCE => {
                 let this = *leap;
-                (*since, *leap) = (Instant::now(), 2 * this);
+                (*since, *leap) = (time, 2 * this);
                 (false, this)
             }
             Some(_) => return Ok(Got::Refused),
@@ -296,6 +332,28 @@ impl Refused {
     }
 }
 
+/// Adds a stretch to others that are in order, and apart from each other.
+fn join(all: &mut Vec<Range<u64>>, part: Range<u64>) {
+    let first = all.partition_point(|x| x.end < part.start);
+    let last = all.partition_point(|x| x.start <= part.end);
+    let mut whole = part;
+    for x in &all[first..last] {
+        whole = whole.start.min(x.start)..whole.end.max(x.end);
+    }
+    all.make_room(1);
+    all.splice(first..last, [whole]);
+}
+/// Takes it out of them.
+fn leave_out(all: &mut Vec<Range<u64>>, part: &Range<u64>) {
+    let first = all.partition_point(|x| x.end <= part.start);
+    let last = all.partition_point(|x| x.start < part.end);
+    if first < last {
+        let rest = [all[first].start..part.start, part.end..all[last - 1].end];
+        all.make_room(1);
+        all.splice(first..last, rest.into_iter().filter(|x| x.start < x.end));
+    }
+}
+
 // ---- for tests
 
 /// A disk that does not read everything.
@@ -304,9 +362,11 @@ pub struct BadDisk {
     /// The one that has this file.
     pub file: PathBuf,
     pub places: Vec<Range<u64>>,
+    /// After so many requests this place is bad as well.
+    pub later: Option<(usize, Range<u64>)>,
     /// What it says, as the system counts that.
     pub code: u32,
-    /// How long each refusal takes.
+    /// How long each refusal takes, by the clock of this disk: nobody really waits.
     pub takes: Duration,
     /// After so many of them it is gone.
     pub lasts: Option<usize>,
@@ -344,7 +404,8 @@ pub(super) fn refuses(file: &Path, at: u64, n: usize) -> Option<u32> {
     let disk = all.iter_mut().find(|x| x.file == file)?;
     let is_gone = disk.lasts.is_some_and(|n| disk.refused.len() >= n) || disk.away.contains(&disk.asked);
     disk.asked += 1;
-    if !is_gone && !disk.places.iter().any(|x| x.start < part.end && part.start < x.end) {
+    let later = disk.later.iter().filter(|x| disk.asked > x.0).map(|x| &x.1);
+    if !is_gone && !disk.places.iter().chain(later).any(|x| x.start < part.end && part.start < x.end) {
         return None;
     }
     disk.refused.push(part);
@@ -353,16 +414,79 @@ pub(super) fn refuses(file: &Path, at: u64, n: usize) -> Option<u32> {
     {
         stop.stop();
     }
-    let (code, takes) = (disk.code, disk.takes);
-    drop(all);
-    std::thread::sleep(takes);
-    Some(code)
+    Some(disk.code)
+}
+/// What time it is for whoever measures how long the disk of a file takes. One that is pretended has a clock of its own, which only goes on when it refuses something: what else this PC has to do meanwhile says nothing about the disk.
+fn clock(file: &File) -> Instant {
+    static BEGIN: OnceLock<Instant> = OnceLock::new();
+    if HAS_BAD_DISKS.load(Ordering::Relaxed)
+        && let Some(disk) = lock(&BAD_DISKS).iter().find(|x| x.file == file.path())
+    {
+        return *BEGIN.get_or_init(Instant::now) + disk.takes * disk.refused.len() as u32;
+    }
+    Instant::now()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A real disk takes as long as it takes, and a pretended one as long as it says.
+    #[test]
+    fn clocks_of_disks() {
+        let path = std::env::temp_dir().join(format!("furl-clocks-{}", std::process::id()));
+        std::fs::write(&path, [1u8; 100]).unwrap();
+        let (file, some) = (File::open(&path).unwrap(), Duration::from_millis(5));
+        let passes = |f: &dyn Fn()| {
+            let before = clock(&file);
+            f();
+            clock(&file) - before
+        };
+        assert!(passes(&|| std::thread::sleep(some)) >= some, "it stands still");
+        let (code, takes, bad) = (if cfg!(windows) { 23 } else { 5 }, Duration::from_secs(40), 50..60);
+        pretend_bad(BadDisk { file: path.clone(), places: Vec::from([bad]), code, takes, ..Default::default() });
+        let read = |at| file.read(at, &mut [0; 10], false).is_ok();
+        assert_eq!(passes(&|| std::thread::sleep(some)), Duration::ZERO);
+        assert_eq!(passes(&|| assert!(read(0) && !read(50) && !read(55) && read(60))), 2 * takes);
+        repair(&path);
+        assert!(passes(&|| std::thread::sleep(some)) >= some, "it stands still");
+        drop(file);
+        std::fs::remove_file(&path).unwrap();
+    }
+    /// If nothing at all could be read for a minute, 16 MB are passed over, and twice as much after the next one. But as long as somebody else still reads something, nobody does that.
+    #[test]
+    fn a_minute_without_anything() {
+        const MB: u64 = 1 << 20;
+        let path = std::env::temp_dir().join(format!("furl-minute-{}", std::process::id()));
+        std::fs::File::create(&path).unwrap().set_len(100 * MB).unwrap();
+        let (code, stop, takes) = (if cfg!(windows) { 23 } else { 5 }, StopToken::new(), Duration::from_secs(12));
+        let (sector, bad) = (|at: u64| at..at + FINE as u64, 4 * MB..90 * MB);
+        for others_read in [false, true] {
+            let places = Vec::from([bad.clone()]);
+            pretend_bad(BadDisk { file: path.clone(), places, code, takes, ..Default::default() });
+            let (file, r, mut some) = (File::open(&path).unwrap(), Refused::default(), [0; FINE]);
+            let mut read = |at: u64| r.read(&file, at, &mut some, true, &stop).is_ok_and(|n| n == FINE);
+            for at in (4..90).map(|n| n * MB) {
+                assert!(read(at) && (!others_read || read(at % (3 * MB) + 91 * MB)), "{at}");
+            }
+            let asked: Vec<u64> = repair(&path).unwrap().refused.iter().map(|x| x.start / MB).collect();
+            let known = Vec::from_iter(lock(&r.places).iter().cloned());
+            if others_read {
+                assert!(asked.iter().copied().eq(4..90), "{asked:?}");
+                assert!(known.iter().cloned().eq((4..90).map(|n| sector(n * MB))), "{known:?}");
+            } else {
+                // the first one, and five more take a minute
+                assert!(asked.iter().copied().eq((4..10).chain(25..30).chain(61..66)), "{asked:?}");
+                let sectors = |n: Range<u64>| n.map(|n| sector(n * MB));
+                // what is refused right behind such a stretch belongs to it
+                let (first, second) = (9 * MB..sector(25 * MB).end, 29 * MB..sector(61 * MB).end);
+                let want = sectors(4..9).chain([first]).chain(sectors(26..29)).chain([second]);
+                let want = want.chain(sectors(62..65)).chain(core::iter::once(65 * MB..129 * MB));
+                assert!(known.iter().cloned().eq(want), "{known:?}");
+            }
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
     /// Whatever has been filled up is known afterwards, also if somebody has begun in the middle of a sector before.
     #[test]
     fn all_that_was_not_read_is_known() {
@@ -538,6 +662,44 @@ mod tests {
         drop(file);
         std::fs::remove_file(&path).unwrap();
     }
+    /// Whatever is passed over begins with something that the disk refuses, and never has anything in it that somebody has read.
+    #[test]
+    fn what_is_good_is_not_passed_over() {
+        const MB: u64 = 1 << 20;
+        let path = std::env::temp_dir().join(format!("furl-passed-over-{}", std::process::id()));
+        std::fs::File::create(&path).unwrap().set_len(100 * MB).unwrap();
+        // the third one in a row ends the minute
+        let (code, stop, takes) = (if cfg!(windows) { 23 } else { 5 }, StopToken::new(), Duration::from_secs(30));
+        let begins = 6 * MB + 5000;
+        for size in [4 * MB, 2 * MB + 5001, 2 * MB + 9000] {
+            let places = Vec::from([begins..20 * MB, 21 * MB..40 * MB]);
+            pretend_bad(BadDisk { file: path.clone(), places, code, takes, ..Default::default() });
+            let (file, r) = (File::open(&path).unwrap(), Refused::default());
+            // how many bytes are those of the file
+            let read = |at: u64, n: u64, whole: bool| {
+                let mut some = vec![7; n as usize];
+                assert_eq!(r.read(&file, at, &mut some, whole, &stop).ok(), Some(some.len()), "from {at}");
+                some.iter().filter(|x| **x == 0).count() as u64
+            };
+            let refused = |mb: u64| assert_eq!(read(mb * MB, FINE as u64, true), 0);
+            assert_eq!(read(20 * MB, MB, false), MB);
+            // others have used up the minute when a large one comes whose front is good
+            (30..32).for_each(refused);
+            assert_eq!(read(4 * MB, size, false), begins / FINE as u64 * FINE as u64 - 4 * MB, "{size} bytes");
+            // what has been read stays as it was, also in the middle of what is passed over
+            assert_eq!(read(60 * MB, 10, false), 10);
+            (13..16).for_each(refused);
+            assert!(r.touches(&(19 * MB..19 * MB + 1)) && r.touches(&(22 * MB..22 * MB + 1)), "nothing is passed over");
+            assert_eq!(read(20 * MB, MB, false), MB);
+            // and it was good if somebody comes back with it a little later
+            r.pass_over(70 * MB..80 * MB);
+            r.knows(72 * MB..73 * MB);
+            let touched = [71, 72, 73].map(|mb| r.touches(&(mb * MB..mb * MB + 1)));
+            assert_eq!((touched, read(72 * MB, MB, false)), ([true, false, true], MB));
+        }
+        repair(&path);
+        std::fs::remove_file(&path).unwrap();
+    }
     #[test]
     fn places_are_kept_together() {
         let r = Refused::default();
@@ -549,6 +711,18 @@ mod tests {
         r.add(24..41);
         r.add(100..101);
         assert_eq!(*lock(&r.places), [5..7, 10..50, 100..101]);
+        for (part, rest) in [
+            (7..10, vec![0..7, 10..20, 30..40]),
+            (0..7, vec![10..20, 30..40]),
+            (5..10, vec![0..5, 10..20, 30..40]),
+            (3..4, vec![0..3, 4..7, 10..20, 30..40]),
+            (3..35, vec![0..3, 35..40]),
+            (0..40, vec![]),
+        ] {
+            let mut all = vec![0..7, 10..20, 30..40];
+            leave_out(&mut all, &part);
+            assert_eq!(all, rest, "{part:?}");
+        }
         for (part, is) in
             [(0..5, false), (0..6, true), (7..10, false), (49..60, true), (50..100, false), (100..200, true)]
         {

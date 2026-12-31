@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -15,10 +16,11 @@ use furl_engine::archive::group::PATIENCE;
 use furl_engine::archive::index::{Codec, TARGETS, Vintage, WITH_SIDE};
 use furl_engine::archive::io::{
     BadDisk, CASE_MATTERS, Disk, File, HAS_LINKS, IN_USE, View, never_map, part_size, pretend, pretend_bad, repair,
-    set_part_size, set_patience,
+    set_part_size,
 };
 use furl_engine::archive::program::{MARK, PLACE, Settings, settings_of};
 use furl_engine::archive::read::{FAULTY, KEEP_AT_MOST};
+use furl_engine::archive::salvage;
 use furl_engine::base::SLACK;
 use furl_engine::base::hash::hash_leaf;
 use furl_engine::card::{Program, has_failed};
@@ -2668,24 +2670,31 @@ fn a_disk_that_takes_its_time() {
     }
     let all = files_in(&folder);
     good(pack(&archive, &folder, &Store.options()), "create");
-    let (takes, refused) = (Duration::from_millis(20), 8 << 20..24 << 20);
+    // five refusals take a minute
+    let (takes, refused) = (Duration::from_secs(12), 8 << 20..24 << 20);
     let disk = BadDisk { file: archive.clone(), places: vec![refused], code: BAD_SECTOR, takes, ..Default::default() };
-    // a tenth of a second instead of a minute
-    set_patience(Duration::from_millis(100));
-    pretend_bad(disk.clone());
-    let (a, to) = (good(open_with(&archive, ""), "open"), s.fresh());
-    let r = good(a.extract_all(&to), "extract");
-    let asked = repair(&archive).unwrap().refused.len();
-    set_patience(Duration::from_secs(60));
-    let there = files_in(&to);
-    assert!(there.iter().all(|(name, data)| all[name] == *data) && r.disk_fails);
-    // what lies before it, and behind it as well but for what may have been passed over
-    for (i, name) in all.keys().enumerate() {
-        let is_near = (7..42).contains(&i);
-        assert!(is_near || there.contains_key(name), "{name} is far from it and did not come out");
+    let to = s.join("out");
+    let tries = salvage::TRIES.load(Relaxed);
+    for threads in [1, 0, 0, 2, 4, 8] {
+        pretend_bad(disk.clone());
+        let a = good(open_with(&archive, ""), "open");
+        let options = ExtractOptions { threads, ..Default::default() };
+        let r = good(a.extract(&[], &to, &options, NO_PROGRESS, &never()), "extract");
+        let asked = repair(&archive).unwrap().refused.len();
+        let there = files_in(&to);
+        assert!(there.iter().all(|(name, data)| all[name] == *data) && r.disk_fails);
+        // the same place never has other contents than before, so nobody has to look for whoever is to blame
+        assert_eq!(salvage::TRIES.load(Relaxed), tries, "{threads} threads");
+        // What lies before it, and behind it as well but for what may have been passed over. With many threads, that is up to chance: all of them can ask for something bad before one of them has read something good.
+        for (i, name) in all.keys().enumerate() {
+            let is_near = if threads == 1 { (7..28).contains(&i) } else { i >= 7 };
+            assert!(is_near || there.contains_key(name), "{name} is far from it and did not come out");
+        }
+        let most = if threads == 1 { 20 } else { 150 };
+        let is = format!("{} files are there, and the disk was asked {asked} times", there.len());
+        assert!(there.len() <= 48 && asked < most, "{threads} threads: {is}");
+        remove_all(&to).unwrap();
     }
-    assert!(there.len() <= 48 && asked < 150, "{} files are there, and the disk was asked {asked} times", there.len());
-    remove_all(&to).unwrap();
 
     // Whoever cancels does not have to wait until the disk has refused everything: each thread hears of it after the place that it is asking for.
     let stop = StopToken::new();
@@ -2695,6 +2704,44 @@ fn a_disk_that_takes_its_time() {
     let asked = repair(&archive).unwrap().refused.len();
     let threads = thread::available_parallelism().map_or(1, |n| n.get());
     assert!((3..=3 + threads).contains(&asked), "the disk was asked {asked} times, with {threads} threads");
+}
+
+/// A disk that dies reads a place now, and refuses it a moment later. Whenever that happens, no other files are lost than if the place had been bad from the start.
+#[test]
+fn a_disk_that_gets_worse() {
+    let _alone = alone();
+    let (s, mut c) = (Scratch::new("worse"), Content::new("worse"));
+    let (folder, archive) = (s.join("in"), s.join("a.furl"));
+    let tries = salvage::TRIES.load(Relaxed);
+    // of a stored block only some bytes are lost, of all others the whole
+    for (kind, way, password) in [(Kind::Random, Store, ""), (Kind::Text, Fast, ""), (Kind::Random, Store, "secret")] {
+        for i in 0..3000 {
+            save(folder.join(format!("{i:04}")), c.make(kind, 4000));
+        }
+        let options = CreateOptions { password: password.into(), ..way.options() };
+        good(pack(&archive, &folder, &options), "create");
+        let size = load(&archive).len() as u64;
+        let sector = |at: u64| at / 4096 * 4096..(at / 4096 + 1) * 4096;
+        let (first, second) = (sector(size / 10), sector(size / 10 * 6));
+        let test = |places: &[&Range<u64>], later: Option<(usize, Range<u64>)>| {
+            let places = places.iter().copied().cloned().collect();
+            pretend_bad(BadDisk { file: archive.clone(), places, later, code: BAD_SECTOR, ..Default::default() });
+            let r = open_with(&archive, password).and_then(|a| a.test_with_threads(1, NO_PROGRESS, &never()));
+            let asked = repair(&archive).unwrap().asked;
+            let lost: BTreeSet<PathBuf> = good(r, "test").skipped.into_iter().map(|x| x.path).collect();
+            (lost, asked)
+        };
+        let (most, asked) = test(&[&first, &second], None);
+        let few = test(&[&first], None).0;
+        assert!(few.len() < most.len() && few.is_subset(&most) && most.len() < 3000, "{way:?}: this says nothing");
+        for after in (0..asked).step_by(asked / 25 + 1) {
+            let lost = test(&[&first], Some((after, second.clone()))).0;
+            let is =
+                format!("{way:?}, after {after} of {asked}: {} files are lost, and not {}", lost.len(), most.len());
+            assert!(lost.is_subset(&most) && few.is_subset(&lost), "{is}");
+        }
+    }
+    assert_eq!(salvage::TRIES.load(Relaxed), tries, "it was not known which files are lost");
 }
 
 /// A larger bad place can take a minute by itself, sector by sector. That says nothing about what lies behind it, so none of that is passed over.
@@ -2708,26 +2755,27 @@ fn a_larger_bad_place_on_a_slow_disk() {
     }
     let all = files_in(&folder);
     good(pack(&archive, &folder, &Store.options()), "create");
-    // 16 sectors, and ten of them take as long as a disk may refuse everything
-    let (takes, refused) = (Duration::from_millis(20), 8 << 20..(8 << 20) + (64 << 10));
-    set_patience(Duration::from_millis(200));
-    pretend_bad(BadDisk {
-        file: archive.clone(),
-        places: vec![refused],
-        code: BAD_SECTOR,
-        takes,
-        ..Default::default()
-    });
-    let (a, to) = (good(open_with(&archive, ""), "open"), s.fresh());
-    // one thread, as others that read somewhere else at the same time would show that the disk still works
-    let options = ExtractOptions { threads: 1, ..Default::default() };
-    good(a.extract(&[], &to, &options, NO_PROGRESS, &never()), "extract");
-    let asked = repair(&archive).unwrap().refused.len();
-    set_patience(Duration::from_secs(60));
-    let there = files_in(&to);
-    assert!(there.iter().all(|(name, data)| all[name] == *data));
-    assert!(there.len() >= 38, "only {} of 40 files are there, and a place of 64 KB is bad", there.len());
-    assert!(asked < 20, "the disk was asked {asked} times for what it cannot read");
+    // Ten sectors take as long as a disk may refuse everything. The second place goes on in the next block, so nothing good is read after most of it.
+    let takes = Duration::from_secs(6);
+    for refused in [8 << 20..(8 << 20) + (64 << 10), (12 << 20) - (64 << 10)..(12 << 20) + (64 << 10)] {
+        pretend_bad(BadDisk {
+            file: archive.clone(),
+            places: vec![refused.clone()],
+            code: BAD_SECTOR,
+            takes,
+            ..Default::default()
+        });
+        let (a, to) = (good(open_with(&archive, ""), "open"), s.fresh());
+        // one thread, as others that read somewhere else at the same time would show that the disk still works
+        let options = ExtractOptions { threads: 1, ..Default::default() };
+        good(a.extract(&[], &to, &options, NO_PROGRESS, &never()), "extract");
+        let asked = repair(&archive).unwrap().refused.len();
+        let there = files_in(&to);
+        assert!(there.iter().all(|(name, data)| all[name] == *data));
+        assert!(there.len() >= 38, "only {} of 40 files are there, and only {refused:?} is bad", there.len());
+        assert!(asked < 30, "the disk was asked {asked} times for what it cannot read");
+        remove_all(&to).unwrap();
+    }
 }
 
 /// Sets it off after some time, up to that many microseconds.
