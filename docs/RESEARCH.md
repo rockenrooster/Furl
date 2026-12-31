@@ -979,6 +979,20 @@ A volume of 8.59 GB with NTFS, made by Linux, with 5,715 files (1.12 GB) and a p
 - **Who says that it is right.** 7-Zip finds 612 of 612 files and folders in the virtual disk as they were, with clusters of 512, 4,096 and 65,536 bytes. With sectors of 4,096 bytes, which it cannot read in the original either, ntfs-3g does. Windows opens the disk, says the
   same about its size and its sectors, and copies it into another one with the same contents.
 
+### Files out of an image in an archive (31 December)
+
+`furl l backup.furl/C.vhdx` reads an image where it lies in the archive (`archive/inside.rs`). For the list of a complete Windows 11 (16.5 GB, 152,929 files) that means 129 places in the image, 318 MB together.
+
+| | Balanced | Maximum |
+|---|---:|---:|
+| archive | 6.12 GB | 5.63 GB |
+| time for the list, against the same image as a file on the disk | 3 times | 30 times |
+
+- **At Maximum each place takes 0.1 to 1 second.** Blocks go on where others have ended, so everything in front of a place has to be unpacked first, and the strongest methods for programs only unpack some 20 MB/s with each thread.
+- **Larger parts don't help.** With 4, 8, 16 or 32 MB at a time instead of 1 MB, fewer places are read (down to 46), but each takes longer. The list came 5% sooner with 4 MB, and 3%, 18% and 26% later with the others.
+- **Nor do whole groups**, unpacked once and then kept in memory, although the places lie in only 20 groups: 41% later.
+- So an archive with images from which people want single files belongs to Balanced. Maximum only makes this one 8% smaller.
+
 ### A disk that a PC starts from (27 December)
 
 An image of `C:` alone does not start: the programs that begin, and the list of what can be started, lie in other partitions. So `furl m system.furl C: --disk` takes all of the disk. What was decided, and why:

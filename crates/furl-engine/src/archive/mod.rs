@@ -25,6 +25,7 @@ pub mod ends;
 pub mod forget;
 pub mod group;
 pub mod index;
+pub mod inside;
 pub mod io;
 pub mod keep;
 pub mod ledger;
@@ -80,40 +81,40 @@ fn not_proven(path: &Path) -> Fault {
     Error::new(Errc::Io, what, path).into()
 }
 
-/// Reads the list of what is in an archive of any kind.
+/// Reads the list of what is in an archive of any kind. One that lies in an archive of Furl's own is opened where it lies, like one in a folder: "backup.furl/C.vhdx".
 pub fn open(path: &Path, password: &str, stop: &StopToken) -> Result<Box<dyn Archive>> {
-    open_any(path, password, stop, other::open)
+    open_any(path, password, None, stop, other::open)
 }
 /// The same without a password, too, if the archive only encrypts its files and not their names. Then everything can be seen, but not read: `ArchiveInfo::locked`.
 pub fn look_into(path: &Path, password: &str, stop: &StopToken) -> Result<Box<dyn Archive>> {
-    open_any(path, password, stop, other::look_into)
+    open_any(path, password, None, stop, other::look_into)
 }
 fn open_any(
-    path: &Path, password: &str, stop: &StopToken,
+    path: &Path, password: &str, version: Option<u32>, stop: &StopToken,
     other: fn(&Path, &str, Option<u32>, &StopToken) -> Res<contents::Contents<other::Other>>,
 ) -> Result<Box<dyn Archive>> {
-    open_with(path, stop, || match read::open(path, password, None, Some(&VERSIONS), stop) {
-        Err(Fault::Error(e)) if e.code == Errc::NotAnArchive => Ok(Box::new(other(path, password, None, stop)?)),
-        // The disk cannot read how it begins, and many other kinds do not need that. But one of Furl's own must not pass for what happens to lie at its end.
-        Err(Fault::Error(e)) if io::is_about_refused(&e) && format_of(path) != Some(Format::Furl) => {
-            match other(path, password, None, stop) {
-                Err(Fault::Error(x)) if !matches!(x.code, Errc::PasswordRequired | Errc::WrongPassword) => {
-                    Err(Fault::Error(e))
+    let open = |path: &Path, version| -> Res<Box<dyn Archive>> {
+        match read::open(path, password, version, Some(&VERSIONS), stop) {
+            Err(Fault::Error(e)) if e.code == Errc::NotAnArchive => Ok(Box::new(other(path, password, version, stop)?)),
+            // The disk cannot read how it begins, and many other kinds do not need that. But one of Furl's own must not pass for what happens to lie at its end.
+            Err(Fault::Error(e))
+                if version.is_none() && io::is_about_refused(&e) && format_of(path) != Some(Format::Furl) =>
+            {
+                match other(path, password, None, stop) {
+                    Err(Fault::Error(x)) if !matches!(x.code, Errc::PasswordRequired | Errc::WrongPassword) => {
+                        Err(Fault::Error(e))
+                    }
+                    other => Ok(Box::new(other?)),
                 }
-                other => Ok(Box::new(other?)),
             }
+            own => Ok(Box::new(own?)),
         }
-        own => Ok(Box::new(own?)),
-    })
+    };
+    open_with(path, stop, || inside::open_there(path, password, version, stop, &open))
 }
-/// The same for one of the versions that an archive keeps, see `ArchiveInfo::versions`.
+/// The same for one of the versions that an archive keeps, see `ArchiveInfo::versions`. If the path leads to something that lies in an archive, it is a version of that one.
 pub fn open_version(path: &Path, password: &str, number: u32, stop: &StopToken) -> Result<Box<dyn Archive>> {
-    open_with(path, stop, || match read::open(path, password, Some(number), Some(&VERSIONS), stop) {
-        Err(Fault::Error(e)) if e.code == Errc::NotAnArchive => {
-            Ok(Box::new(other::open(path, password, Some(number), stop)?))
-        }
-        own => Ok(Box::new(own?)),
-    })
+    open_any(path, password, Some(number), stop, other::open)
 }
 /// The same for Furl's own kind alone, and not for archives that keep versions. A program that uses this instead does not have to have all the
 /// others inside.

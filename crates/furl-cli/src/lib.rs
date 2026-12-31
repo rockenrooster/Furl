@@ -31,6 +31,9 @@ const HELP: &str = "Furl {version} - rolls files up tight
                                            (.vhdx, .img) as a new version. It extracts to a virtual disk (.vhdx),
                                            which Windows opens like a drive. With --disk, a PC can start from it
 
+Images and archives in a .furl archive don't have to be extracted first. For x, l, t and i, write the name after the
+archive: furl x backup.furl/C.vhdx Users/Anna/letter.docx
+
 The file extension sets the archive format: .furl (small and quick), .furl.exe (self-extracting, for people without
 Furl), .zip, .7z, .tar, .tar.gz, .tar.bz2, .tar.xz, .tar.zst. Furl can also open RAR, ISO, CAB, LZH and many others,
 but not create them.

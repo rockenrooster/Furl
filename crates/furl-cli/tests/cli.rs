@@ -1674,6 +1674,41 @@ fn versions_of_zpaq() {
     assert!(code == 1 && err.contains("doesn't keep versions"), "{err}");
 }
 
+/// What lies in an archive in an archive comes out without extracting that one first, also from an earlier version. Nobody can change it in there.
+#[test]
+fn archives_in_an_archive() {
+    let s = Scratch::new("cli-inside");
+    let run = |args: &[&str]| furl(s.path(), args);
+    save(s.join("in/deep/two.txt"), "two");
+    std::fs::create_dir_all(s.join("all/more")).unwrap();
+    for n in ["first", "second"] {
+        save(s.join("in/one.txt"), n);
+        for args in [["a", "all/more/inner.furl", "in", "-q"], ["s", "outer.furl", "all", "-q"]] {
+            let (code, _, complaint) = run(&args);
+            assert_eq!(code, 0, "{args:?}: {complaint}");
+        }
+    }
+    let inner = "outer.furl/all/more/inner.furl";
+    let (code, said, complaint) = run(&["l", inner]);
+    assert!(code == 0 && said.contains("in/deep/two.txt") && said.contains("in/one.txt"), "{said}{complaint}");
+    for (number, want) in [("1", "first"), ("2", "second")] {
+        let to = format!("to {number}");
+        let (code, said, complaint) = run(&["x", inner, "in/one.txt", "-v", number, "-o", &to]);
+        assert_eq!(code, 0, "{said}{complaint}");
+        let there = files_in(&s.join(&to));
+        assert_eq!(there.into_iter().collect::<Vec<_>>(), [("in/one.txt".to_string(), want.as_bytes().to_vec())]);
+    }
+    assert_eq!((run(&["t", inner]).0, run(&["i", inner]).0), (0, 0));
+    let before = load(s.join("outer.furl"));
+    for args in [["d", inner, "in/one.txt"], ["a", inner, "in"], ["s", inner, "in"]] {
+        let (code, said, complaint) = run(&args);
+        assert!(code == 1 && complaint.contains("Extract it first"), "{args:?}: {said}{complaint}");
+    }
+    let (code, _, complaint) = run(&["l", "outer.furl/all/none.furl"]);
+    assert!(code == 1 && complaint.contains("none.furl"), "{complaint}");
+    assert!(load(s.join("outer.furl")) == before);
+}
+
 /// Names from an old version say nothing about the latest one, which is what deleting changes.
 #[test]
 fn versions_can_only_be_read() {

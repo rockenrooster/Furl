@@ -9,6 +9,7 @@ use super::attributes::is_link;
 use super::container::{Container, SIGNATURE};
 use super::contents::{Family, thread_count};
 use super::index::{Item, group_at, path_is_plain};
+use super::inside::as_heard;
 use super::io::{self, Agreed, File, Found, Original, Outward, Scanned, There};
 use super::other;
 use super::program;
@@ -536,7 +537,8 @@ fn write_archive(
 ) -> Result<Stats> {
     let status = Status::new(Phase::Scanning, stop);
     let work = Work { target, options, status: &status, stop, request };
-    reporting(&status, progress, || attempt(|| work.run(inputs))).map_err(|e| e.into_error(target))
+    let done = reporting(&status, progress, || attempt(|| work.run(inputs)));
+    done.map_err(|e| as_heard(e.into_error(target), target))
 }
 
 /// Makes an archive. An existing file is replaced when the new one is complete.

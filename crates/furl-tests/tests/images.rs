@@ -452,8 +452,19 @@ fn fat_of(files: &Files) -> Vec<u8> {
 fn below(folder: &str, files: Files) -> impl Iterator<Item = (String, Vec<u8>)> {
     files.into_iter().map(move |(name, data)| (format!("{folder}/{name}"), data))
 }
-/// Everything that is wanted comes out as it should be, all at once and one by one. Of the others Furl says why it does not have them.
+/// Everything that is wanted comes out as it should be, on the disk as in an archive, where nobody extracts the image itself.
 fn expect(s: &Scratch, path: &Path, want: &Files, left_out: &[(&str, &str)], what: &str) -> Box<dyn Archive> {
+    let around = s.fresh().join("around.furl");
+    good(make(&around, &[path.to_path_buf().into()], &at_level(Level::Balanced)), what);
+    let inside = around.join(path.file_name().unwrap());
+    let a = expect_at(s, &inside, want, left_out, &format!("{what}, in an archive"));
+    assert_eq!(a.path(), inside);
+    drop(a);
+    fs::remove_file(&around).unwrap(); // or somebody still has it open
+    expect_at(s, path, want, left_out, what)
+}
+/// The same at one place: all at once and one by one. Of the others Furl says why it does not have them.
+fn expect_at(s: &Scratch, path: &Path, want: &Files, left_out: &[(&str, &str)], what: &str) -> Box<dyn Archive> {
     let a = good(open_with(path, ""), what);
     let info = a.info();
     assert!(info.is_disk && !info.can_change && !info.has_checksums && !info.damaged && !info.encrypted, "{what}");
@@ -621,12 +632,12 @@ fn virtual_disks_in_several_files() {
     let (all, one, two) = (disk.len() / 512, half / 512, (disk.len() - half) / 512);
     save(s.join("one/a-flat.vmdk"), &disk);
     save(s.join("one/a.vmdk"), about(&format!("RW {all} FLAT \"a-flat.vmdk\" 0\n")));
-    expect(&s, &s.join("one/a.vmdk"), &files, &[], "a disk and what it is about");
+    expect_at(&s, &s.join("one/a.vmdk"), &files, &[], "a disk and what it is about");
     save(s.join("two/a-f001.vmdk"), &disk[..half]);
     save(s.join("two/a-f002.vmdk"), &disk[half..]);
     let both = format!("RW {one} FLAT \"a-f001.vmdk\" 0\nRW {two} FLAT \"a-f002.vmdk\" 0\n");
     save(s.join("two/a.vmdk"), about(&both));
-    expect(&s, &s.join("two/a.vmdk"), &files, &[], "a disk in two files");
+    expect_at(&s, &s.join("two/a.vmdk"), &files, &[], "a disk in two files");
     // one of them is not there, or somewhere where nobody looks
     let is_missing = |file: &str| {
         let e = fails(open_with(s.join("two/a.vmdk"), ""), Errc::NotFound, file);
@@ -638,7 +649,7 @@ fn virtual_disks_in_several_files() {
     is_missing("a-flat.vmdk");
     // what was in another folder once may lie beside it now
     save(s.join("two/a-flat.vmdk"), &disk);
-    expect(&s, &s.join("two/a.vmdk"), &files, &[], "both in one folder");
+    expect_at(&s, &s.join("two/a.vmdk"), &files, &[], "both in one folder");
 }
 /// A snapshot only has what has changed since. If the disk that it belongs to lies beside it, both are read as one.
 #[cfg(windows)]
@@ -672,7 +683,7 @@ fn snapshots_of_windows() {
         CloseHandle(disk);
     }
     let left_out = [("link", LINKS), ("by Windows.txt", "compressed or deduplicated"), ("locked.txt", "encrypted")];
-    expect(&s, &child, &on_ntfs(), &left_out, "a snapshot");
+    expect_at(&s, &child, &on_ntfs(), &left_out, "a snapshot");
     fs::rename(s.join("base.vhdx"), s.join("elsewhere.vhdx")).unwrap();
     let e = fails(open_with(&child, ""), Errc::NotFound, "on its own");
     assert!(e.to_string().contains("base.vhdx"), "{e}");
@@ -863,6 +874,224 @@ fn drives_with_bad_sectors() {
         println!("{name}: {costs} of {} sectors cost something", used.len());
         assert!(faults.is_empty(), "{name}: {} faults:\n{}", faults.len(), faults.join("\n"));
         assert!(costs > 20, "{name}: {costs}");
+    }
+}
+/// Every version of an image can be looked into without extracting it, also two of them at the same time, and also if there is a password.
+#[test]
+fn versions_of_an_image_in_its_archive() {
+    if !with_7zip() {
+        return;
+    }
+    let (s, mut c) = (Scratch::new("in-its-archive"), Content::new("in-its-archive"));
+    let (disk, archive) = (s.join("disk.img"), s.join("backup.furl"));
+    let options = CreateOptions { password: "secret".into(), ..at_level(Level::Balanced) };
+    let mut all = Vec::new();
+    for i in 0..3 {
+        let mut files = on_fat(&mut c);
+        files.insert(format!("only in {i}.txt"), c.make(Kind::Text, 90_000));
+        files.insert("large.bin".into(), c.make(Kind::Random, 2_500_000));
+        save(&disk, fat_of(&files));
+        good(image(&archive, std::slice::from_ref(&disk), &options, NO_PROGRESS, &never()), "an image");
+        all.push(files);
+    }
+    let inside = archive.join("disk.vhdx");
+    fails(open_with(&inside, ""), Errc::PasswordRequired, "without the password");
+    let open = |n: u32| good(open_version(&inside, "secret", n, &never()), "a version");
+    let opened: Vec<_> = (1..=3).map(open).collect();
+    std::thread::scope(|scope| {
+        for (a, want) in opened.iter().zip(&all) {
+            let s = &s;
+            scope.spawn(move || {
+                let to = s.fresh();
+                assert!(good(a.extract_all(&to), "all of it").skipped.is_empty());
+                same_files(&files_in(&to), want, "a version");
+            });
+        }
+    });
+    let newest = good(open_with(&inside, "secret"), "the newest one");
+    assert!(newest.entries().iter().any(|e| e.path == "only in 2.txt"));
+    // nobody can do anything to it in there
+    let request = UpdateRequest { remove: vec!["only in 2.txt".into()], ..Default::default() };
+    assert!(change(&inside, &request, &options).is_err());
+    fails(open_version(&inside, "secret", 4, &never()), Errc::InvalidArgument, "one that is not there");
+    fails(open_with(archive.join("other.vhdx"), "secret"), Errc::NotFound, "another file");
+    fails(open_with(s.join("none.furl/disk.vhdx"), "secret"), Errc::NotFound, "another archive");
+    fails(open_with(disk.join("x"), "secret"), Errc::Unsupported, "what is no archive");
+}
+/// Any archive can lie in one of Furl's, not only a disk, and what comes from the internet is still known as that. In archives of other kinds nobody can go to any place without unpacking all that comes before.
+#[test]
+fn archives_in_an_archive() {
+    let (s, mut c) = (Scratch::new("in-another"), Content::new("in-another"));
+    some_files(&s.join("in"), &mut c, 8, 200_000);
+    let want = files_in(&s.join("in"));
+    let kinds: Vec<&str> =
+        ["a.furl", "a.zip", "a.7z", "a.tar", "a.tar.gz"].into_iter().filter(|x| can_be_made(x)).collect();
+    fs::create_dir_all(s.join("all/sub")).unwrap();
+    for name in &kinds {
+        good(pack(s.join("all/sub").join(name), &s.join("in"), &at_level(Level::Fast)), name);
+    }
+    let around = s.join("around.furl");
+    good(pack(&around, &s.join("all"), &at_level(Level::Balanced)), "around them");
+    let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+    furl_engine::archive::io::set_web_mark(&around, mark);
+    for name in kinds {
+        let a = good(open_with(around.join("sub").join(name), ""), name);
+        assert!(!a.info().can_change, "{name}");
+        good(a.check(), name);
+        let to = s.fresh();
+        assert!(good(a.extract_all(&to), name).skipped.is_empty());
+        same_files(&files_in(&to), &want, name);
+        let first = to.join(want.keys().next().unwrap());
+        assert_eq!(furl_engine::archive::io::web_mark(&first), if cfg!(windows) { &mark[..] } else { b"" }, "{name}");
+    }
+    let zip = s.join("around.zip");
+    good(pack(&zip, &s.join("all"), &at_level(Level::Fast)), "a ZIP file");
+    let e = fails(open_with(zip.join("sub/a.zip"), ""), Errc::Unsupported, "in a ZIP file");
+    assert!(e.detail.contains("Extract this one first"), "{e}");
+}
+/// Whoever has two versions of the same archive open gets out of each what belongs to it, also when one of them is closed. Some kinds are opened once more whenever something comes out.
+#[test]
+fn two_versions_of_an_archive_at_once() {
+    let (s, o) = (Scratch::new("two-at-once"), at_level(Level::Fast));
+    let around = s.join("around.furl");
+    let kinds: Vec<&str> =
+        ["a.furl", "a.zip", "a.7z", "a.tar", "a.tar.gz"].into_iter().filter(|x| can_be_made(x)).collect();
+    fs::create_dir_all(s.join("all")).unwrap();
+    for text in ["the first one", "another one"] {
+        save(s.join("in/a.txt"), text);
+        for name in &kinds {
+            good(pack(s.join("all").join(name), &s.join("in"), &o), name);
+        }
+        good(snapshot(&around, &[s.join("all").into()], &o, NO_PROGRESS, &never()), "a version");
+    }
+    for name in kinds {
+        let open = |n: u32| good(open_version(&around.join("all").join(name), "", n, &never()), name);
+        let (first, second) = (open(1), open(2));
+        let text = |a: &dyn Archive| {
+            let to = s.fresh();
+            assert!(good(a.extract_all(&to), name).skipped.is_empty());
+            String::from_utf8(load(to.join("a.txt"))).unwrap()
+        };
+        assert_eq!((&*text(&*first), &*text(&*second)), ("the first one", "another one"), "{name}");
+        drop(second);
+        assert_eq!(text(&*first), "the first one", "{name}");
+    }
+}
+/// If something is damaged in the archive around an image, that costs the files that lie there and no others, as with a disk that does not read some places. What comes out is right, somebody hears of the rest, and nobody blames the disk.
+#[test]
+fn images_in_a_damaged_archive() {
+    if !with_7zip() {
+        return;
+    }
+    let (s, mut c) = (Scratch::new("damaged-around"), Content::new("damaged-around"));
+    let drives: Vec<Files> = (0..6)
+        .map(|_| {
+            let mut files = on_fat(&mut c);
+            for i in 0..12 {
+                let kind = *c.rng.pick(&[Kind::Random, Kind::Text, Kind::Table]);
+                files.insert(format!("some {}/{i}.dat", i / 8), c.make(kind, 80_000));
+            }
+            files
+        })
+        .collect();
+    let fats: Vec<Vec<u8>> = drives.iter().map(fat_of).collect();
+    let parts: Vec<_> = fats.iter().map(|fat| disks::partition(disks::WINDOWS, "", fat)).collect();
+    let (disk, around) = (s.join("disk.img"), s.join("around.furl"));
+    save(&disk, disks::gpt(&parts, 512));
+    let mut files = Files::new();
+    (1..).zip(drives).for_each(|(i, drive)| files.extend(below(&format!("{i} FURL"), drive)));
+    let _small = SmallGroups::of(1);
+    good(make(&around, &[disk.into()], &at_level(Level::Fast)), "an archive");
+    let sound = load(&around);
+    let end = u64::from_le_bytes(sound[16..24].try_into().unwrap()) as usize;
+    let places: Vec<(usize, u8)> = (0..36).map(|_| (64 + c.rng.below(end - 64), 1 << c.rng.below(8))).collect();
+    let (next, lost) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    let look = |at: usize, bit: u8| {
+        let mut bytes = sound.clone();
+        bytes[at] ^= bit;
+        let to = s.fresh();
+        let around = to.join("around.furl");
+        save(&around, &bytes);
+        let a = match open_with(around.join("disk.img"), "") {
+            Ok(a) => a,
+            // the table of partitions, for example
+            Err(e) => return assert!(matches!(e.code, Errc::Corrupt | Errc::NotAnArchive), "{at}: {e:?}"),
+        };
+        let r = a.extract_all(&to.join("out"));
+        match &r {
+            Ok(r) => assert!(!r.skipped.is_empty() && !r.disk_fails, "{at}: {r:?}"),
+            Err(e) => assert_eq!(e.code, Errc::Corrupt, "{at}: {e:?}"),
+        }
+        let there = files_in(&to.join("out"));
+        for (name, data) in &there {
+            let is_told = r.iter().flat_map(|r| &r.skipped).any(|x| x.path.ends_with(name));
+            assert!(is_told || files.get(name) == Some(data), "{at}: {name}");
+        }
+        lost.lock().unwrap().push(files.iter().filter(|(name, data)| there.get(*name) != Some(*data)).count());
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| {
+                while let Some(&(at, bit)) = places.get(next.fetch_add(1, Relaxed)) {
+                    look(at, bit);
+                }
+            });
+        }
+    });
+    // A damaged block has two or three of these files in it, or the beginning of a drive with all that is on it.
+    let mut lost = lost.into_inner().unwrap();
+    lost.sort_unstable();
+    println!("{lost:?} of {} files", files.len());
+    assert!(lost.iter().filter(|n| **n <= 6).count() > 12, "{lost:?} of {} files", files.len());
+}
+/// Whatever somebody wants of a file in an archive is what the file has there, wherever that lies and however little it is.
+#[test]
+fn any_place_of_a_file_in_an_archive() {
+    use furl_engine::archive::inside::Inside;
+    use furl_engine::archive::io::MadeUp;
+    let (s, mut c) = (Scratch::new("any-place"), Content::new("any-place"));
+    // streams that are opened, copies of what is far away, and all kinds of contents
+    let text = c.make(Kind::Text, 700_000);
+    let packed = Wrap::Gzip.around(&Packer::usual(3).pack(&text, &mut c.rng), &text, &mut c.rng);
+    let mut data = Vec::new();
+    for kind in [Kind::Random, Kind::Code, Kind::Table, Kind::Mixed, Kind::Program] {
+        data.extend(c.make(kind, 900_000));
+        data.extend(&packed);
+        data.extend(&text[c.rng.below(300_000)..][..300_000]);
+    }
+    save(s.join("in/before.txt"), &text);
+    save(s.join("in/large.bin"), &data);
+    for level in Level::ALL {
+        let _small = SmallGroups::of(1);
+        let archive = s.join(format!("{level:?}.furl"));
+        good(pack(&archive, &s.join("in"), &at_level(level)), "pack");
+        let open = |name: &str| Inside::open(&archive, name, "", None, &never()).unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(open("large").is_none());
+        let mut file = open("large.bin").unwrap();
+        assert_eq!(file.size(), data.len() as u64);
+        if level != Level::Balanced {
+            file.room = 3 << 20;
+        }
+        let is_right = |at: usize, size: usize| {
+            let mut to = vec![0x5a; size];
+            let n = good(file.read_at(at as u64, &mut to), "read");
+            let want = &data[at.min(data.len())..(at + size).min(data.len())];
+            assert!(to[..n] == *want && to[n..].iter().all(|x| *x == 0x5a), "{level:?}: {size} bytes at {at}");
+        };
+        let places: Vec<(usize, usize)> =
+            (0..300).map(|_| (c.rng.below(data.len() + 1000), c.rng.size(3_000_000))).collect();
+        std::thread::scope(|scope| {
+            for some in places.chunks(75) {
+                scope.spawn(|| some.iter().for_each(|&(at, size)| is_right(at, size)));
+            }
+        });
+        // from the front to the back, as somebody copies it
+        (0..data.len()).step_by(70_001).for_each(|at| is_right(at, 70_001));
+        is_right(0, data.len() + 5);
+        is_right(usize::MAX >> 1, 5);
+        // no part lies over another one
+        let most = if level == Level::Balanced { data.len() as u64 } else { 3 << 20 };
+        assert!(file.kept() <= most, "{level:?}: {} bytes", file.kept());
     }
 }
 /// The last file on a disk can be a ZIP file. The disk is a disk all the same.

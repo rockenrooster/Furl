@@ -39,6 +39,8 @@ pub const IN_USE: [u32; 2] = [EAGAIN as u32, ETXTBSY as u32];
 pub const NAME_TOO_LONG: u32 = ENAMETOOLONG as u32;
 pub const NO_SUCH_NAME: u32 = EINVAL as u32;
 pub const NO_SUCH_FOLDER: u32 = ENOENT as u32;
+/// For something that is damaged in a file that is no file of the system. A refusal like that of a disk, see `is_refusal`.
+pub const DAMAGED: u32 = EUCLEAN as u32;
 pub const NOT_A_NAME: &str = "The disk does not take this name for a file.";
 /// Whether links can be made of what archives say about them.
 pub const HAS_LINKS: bool = true;

@@ -124,10 +124,12 @@ Run `furl` without arguments for the full command list. The examples use Windows
 
 ### Disk images on Windows
 
-Disk imaging is experimental and requires administrator privileges for physical drives. Furl extracts the image as a virtual disk (`.vhdx`), which you can [open to get single files](#open-disk-images).
+Disk imaging is experimental and requires administrator privileges for physical drives. Furl extracts the image as a virtual disk (`.vhdx`), but you can [get single files](#open-disk-images) without extracting it.
 
 - `furl m backup.furl D:` saves an image of drive D.
 - `furl m system.furl C: --disk` saves the entire physical disk that contains drive C.
+- `furl l backup.furl/D.vhdx` lists the files on the saved drive D.
+- `furl x backup.furl/D.vhdx Users/Anna/letter.docx` gets one of them back. Add `-v 3` to get it from version 3 of the backup.
 
 ## Supported formats
 
@@ -162,6 +164,7 @@ Furl opens virtual disks and images of drives like archives, so you can get sing
 - **Some files have to stay behind:** those that Windows has encrypted (EFS), deduplicated, compressed in its own way or keeps in the cloud. In a fresh Windows 11, that's about 500 of 150,000 files, for example the program files of OneDrive. Furl names each of them.
 - **Snapshots** only contain the changes since another disk. Keep that disk in the same folder, and Furl shows the files as they were in the snapshot. That works for Hyper-V (VHD and VHDX), but not for VMware, VirtualBox and QCOW2.
 - **VMware disks in several files:** keep them in one folder and open the one without a number, such as `Server.vmdk`.
+- **Images in a `.furl` archive** don't have to be extracted first. In the command line tool, write the name of the image after the archive: `furl l backup.furl/D.vhdx`. That works for `l`, `x`, `t` and `i`, and for other archives in a `.furl` archive too. It takes a few seconds if the archive was made at the default level. With Maximum or Ultra, it can take a minute. If the archive has a password, `-p` is used for both. Snapshots and disks in several files have to be extracted before you can open them.
 - Drives have no checksums. **Test** can tell whether Furl could read all files, but not whether they're intact.
 
 ## Links

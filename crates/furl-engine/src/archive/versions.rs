@@ -15,6 +15,7 @@ use super::create::{
 };
 use super::decode::Ranges;
 use super::index::{Group, Index, Item, any_between};
+use super::inside::as_heard;
 use super::io::{self, File, Found, Original, Refused, Scanned, There};
 use super::ledger::{
     Book, Edition, FIRST_DATA, Fresh, Ledger, MOST_SCATTERED, MOST_SHEETS, Scribe, Undo, VERSIONS, begin, nothing_yet,
@@ -1627,7 +1628,8 @@ fn work_on(
 ) -> Result<Stats> {
     let status = Status::new(Phase::Scanning, stop);
     let work = Work { target: archive, options, status: &status, stop, what };
-    reporting(&status, progress, || attempt(|| work.run(inputs))).map_err(|e| e.into_error(archive))
+    let done = reporting(&status, progress, || attempt(|| work.run(inputs)));
+    done.map_err(|e| as_heard(e.into_error(archive), archive))
 }
 /// Adds a version with these files to an archive that keeps versions, or makes a new one. Files whose size and date are as in an earlier
 /// version are not read again, unless `CreateOptions::read_all` says so. An archive of Furl's own kind that does not keep versions

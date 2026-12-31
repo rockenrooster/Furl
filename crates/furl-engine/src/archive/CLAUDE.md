@@ -147,6 +147,14 @@ flag for each file that is opened.
 - What the disk of this PC has under the same path is something else: whoever looks at the file of an archive in another way than through `File` asks `is_elsewhere` first.
 - `tests/elsewhere.rs` runs all tests of `versions.rs` on such archives, and `versions/on_another_pc.rs` breaks the connection at every single request. Nothing else is needed for a new test: `pretend_elsewhere` takes every archive that keeps versions.
 
+## An archive or an image of a drive in an archive (`inside.rs`)
+
+`backup.furl/C.vhdx` is a path like any other: if nothing is found there, `open_there` looks whether a file lies on the way, and opens that as an archive. `Inside` reads one file of it at any place, without extracting all of it: it restores a part of 1 MB, and larger ones as long as somebody goes on where he has
+been. It's mounted under a path of its own for as long as somebody has it open, so every kind of archive can be read from there.
+- `limit` in `Request` means that nobody checks the file as a whole. But every block of an archive has a checksum of its own, and `decode.rs` looks at it.
+- If something is damaged in the archive around it, the part that somebody wants is restored alone, as the rest may be good. What can't be restored looks like a bad place on a disk (`io::DAMAGED`), so everything else still comes out (`refused.rs`). `Within` translates all that people hear: the path, and that no disk is to blame.
+- Only a `.furl` can be around it: in other kinds nobody gets to a place in the middle without unpacking everything before it. Disks that consist of several files aren't found there, as only one of them is mounted.
+
 ## Self-extracting archives (`program.rs`)
 
 They are a program with an archive behind it; `Container::start` says where that begins, and all positions in the index count from there. The program has a mark inside with
