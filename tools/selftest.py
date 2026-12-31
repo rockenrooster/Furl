@@ -163,7 +163,7 @@ def linux(work):
 
 
 def check_all(work):
-    """tools/check.py only shows the last line of what is good. That one of the tests has failed at first must be seen all the same."""
+    """tools/check.py only shows the last line of what is good. That one of the tests has failed at first must be seen all the same, also in its own last line."""
     for what, said, right in ("good", "5 passed, 1 s", False), ("a test that went well alone", "unit: a went well alone\n5 passed, 1 s", True):
         real, words, code, out = subprocess.run, sys.argv, None, io.StringIO()
         subprocess.run, sys.argv = lambda *_, **__: subprocess.CompletedProcess([], 0, said + "\n", ""), ["check.py", "--only", "unit"]
@@ -174,7 +174,8 @@ def check_all(work):
             code = e.code
         finally:
             subprocess.run, sys.argv = real, words
-        check(f"check.py, {what}: {code}, {out.getvalue()!r}", not code and "all good" in out.getvalue() and ("a went well alone" in out.getvalue()) == right)
+        last = out.getvalue().splitlines()[-1]
+        check(f"check.py, {what}: {code}, {out.getvalue()!r}", not code and ("all good" in last) != right and ("second try: " in last) == right == ("a went well alone" in out.getvalue()))
     # the lints run in a thread of their own, and what goes wrong with that must not pass for lints that are good
     real, words, code, out = subprocess.run, sys.argv, None, io.StringIO()
 
