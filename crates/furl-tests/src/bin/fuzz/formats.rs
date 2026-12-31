@@ -1,4 +1,4 @@
-//! Hostile archives of other kinds: ZIP, TAR, GZIP and 7z files put together from random parts. Their checksums are right,
+//! Hostile archives of other kinds: ZIP, TAR, GZIP, ZPAQ and 7z files put together from random parts. Their checksums are right,
 //! but sizes, offsets, names, kinds and flags often are not. The engine may refuse them. It must not crash or hang, list
 //! names that lead elsewhere or come twice, write outside the chosen folder, keep quiet about files that are missing, or
 //! change or lose anything in an update that only adds a file. All of that goes for a disk that does not read some places as well, and there
@@ -572,6 +572,13 @@ fn is_endless(file: &[u8]) -> bool {
     look() == Some(true)
 }
 
+fn has_programs(file: &Path) -> bool {
+    file.extension().is_some_and(|e| e == "zpaq")
+}
+fn zpaq(rng: &mut Rng) -> Bytes {
+    crate::zpaq::archive(rng, some_name, some_data)
+}
+
 // ---- what the engine makes of them
 
 /// Whether a path stays below the folder it is put into, and means nothing special to Windows.
@@ -599,6 +606,9 @@ fn list_of(a: &dyn Archive) -> Vec<(String, u64)> {
 }
 /// `right`: what is in there according to a disk that reads everything. `cut`: what comes out if the file ends where the disk refuses to go on, for what is packed as a whole.
 fn examine(base: &Path, file: &Path, bytes: &[u8], right: &Known, cut: &Option<Files>) {
+    if has_programs(file) && !crate::zpaq::ends(file) {
+        return tally("a program in there never ends");
+    }
     note("open");
     let a = match open_with(file, "") {
         Ok(a) => a,
@@ -692,8 +702,15 @@ fn examine(base: &Path, file: &Path, bytes: &[u8], right: &Known, cut: &Option<F
 
 pub fn run(seconds: f64) {
     type Make = fn(&mut Rng) -> Bytes;
-    const KINDS: [(&str, Make); 5] =
-        [("a.zip", zip), ("a.tar", tar), ("a.tar.gz", gzip), ("a.tar.lz4", lz4), ("a.7z", seven_zip)];
+    const KINDS: [(&str, Make); 7] = [
+        ("a.zip", zip),
+        ("a.tar", tar),
+        ("a.tar.gz", gzip),
+        ("a.tar.lz4", lz4),
+        ("a.7z", seven_zip),
+        ("a.zpaq", zpaq),
+        ("a.zpaq", zpaq),
+    ];
     let base = literal(&options().folder).join("formats");
     fs::create_dir_all(&base).unwrap();
     save_file(&base.join("more.txt"), b"xxxxx");
@@ -703,7 +720,11 @@ pub fn run(seconds: f64) {
         note(name);
         tally(name);
         // 7-Zip's library takes as much for its dictionary as the archive says, and that may be up to 4 GB
-        allow_more_memory(if name == "a.7z" { 4200 } else { 0 });
+        allow_more_memory(match name {
+            "a.7z" => 4200,
+            "a.zpaq" => crate::zpaq::memory(&bytes),
+            _ => 0,
+        });
         let file = base.join(name);
         save_file(&file, &bytes);
         if options().keep {
@@ -716,6 +737,9 @@ pub fn run(seconds: f64) {
             let size = |a: &dyn Archive| a.entries().iter().fold(0u64, |n, e| n.saturating_add(e.size));
             let known = |bytes: &[u8]| {
                 save_file(&file, bytes);
+                if has_programs(&file) && !crate::zpaq::ends(&file) {
+                    return None;
+                }
                 let a = open_with(&file, "").ok().filter(|a| size(&**a) < 50_000_000 && !is_endless(bytes));
                 a.map(|a| (list_of(&*a), contents_of(&*a)))
             };

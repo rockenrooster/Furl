@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use furl_engine::{
-    DISK_FAILS, Errc, MEMORY_FAILS, NOTHING_RECOVERED, OLDER_ONES_STAY, Phase, Progress, Result, Skipped, Stats,
+    DISK_FAILS, END_IS_MISSING, Errc, MEMORY_FAILS, NOTHING_RECOVERED, OLDER_ONES_STAY, Phase, Progress, Result,
+    Skipped, Stats,
 };
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::ID2D1PathGeometry1;
@@ -604,8 +605,10 @@ impl JobView {
         if name.is_empty() { folder.display().to_string() } else { name }
     }
     fn fail(&self, e: &furl_engine::Error) {
+        // what else may stand behind it says `words::of_error`
+        let detail = e.detail.strip_suffix(END_IS_MISSING).unwrap_or(&e.detail).trim_end();
         // that need not be damage, and only what is newer than all that is listed is concerned
-        let is_flaw = e.code == Errc::Corrupt && !self.flaw.is_empty() && e.detail == self.flaw;
+        let is_flaw = e.code == Errc::Corrupt && !self.flaw.is_empty() && detail == self.flaw;
         let headline = match self.kind {
             JobKind::Create => t!("The archive was not created"),
             JobKind::Snapshot if !self.archive.borrow().exists() => t!("The archive was not created"),
@@ -623,10 +626,10 @@ impl JobView {
         };
         if self.kind == JobKind::Extract && matches!(e.code, Errc::Corrupt | Errc::DiskFull) {
             // The engine has written all that it could read, or that there was room for, before it gave up on the rest.
-            let has_none = e.code == Errc::Corrupt && e.detail == NOTHING_RECOVERED;
+            let has_none = e.code == Errc::Corrupt && detail == NOTHING_RECOVERED;
             summary += "\n";
             summary += &match e.code {
-                Errc::Corrupt if has_none || e.detail == OLDER_ONES_STAY => words::of_any(&e.detail),
+                Errc::Corrupt if has_none || detail == OLDER_ONES_STAY => words::of_any(detail),
                 // some kinds have no checksums for single files, so nobody can say which of them are right
                 Errc::Corrupt => {
                     let folder = self.folder();

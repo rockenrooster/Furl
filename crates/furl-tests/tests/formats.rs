@@ -14,6 +14,9 @@ use furl_tests::packers::{Packer, Wrap};
 use furl_tests::system::{add_peculiar_files, make_sparse, odd_names, set_attributes, write_at};
 use furl_tests::*;
 
+#[path = "formats/zpaq.rs"]
+mod zpaq_files;
+
 // ---- looking at them
 
 /// Opens an archive, compares what it lists, reads single files, extracts everything, tests it.
@@ -551,6 +554,29 @@ fn entries_that_mean_something_else_without_others() {
     let bytes = tar(&[of_all(), entry("b", "2"), holes, hard(""), entry("c", "3")]);
     update(&bytes, "a", &[("b", b"2"), ("hard", b"2"), ("c", b"3")], "a link without contents");
 }
+/// What can be seen of an archive without its password: everything but the contents, if the `names` are not encrypted as well.
+fn look_without(s: &Scratch, path: &Path, password: &str, want: &Files, names: bool, what: &str) {
+    let what = &format!("{what}: a look inside");
+    let a = look_into(path, "", &never());
+    if !names {
+        fails(a, Errc::PasswordRequired, what);
+        return;
+    }
+    let (a, open) = (good(a, what), good(look_into(path, password, &never()), what));
+    assert_eq!((a.info().locked, a.info().encrypted), (true, true), "{what}");
+    assert_eq!((open.info().locked, open.info().encrypted), (false, true), "{what}");
+    let list =
+        |a: &dyn Archive| -> Vec<(String, u64)> { a.entries().iter().map(|e| (e.path.clone(), e.size)).collect() };
+    assert_eq!(list(&*a), list(&*open), "{what}: every file has the same place in the list");
+    let files = a.entries().iter().filter(|e| !e.is_folder());
+    let sizes: std::collections::BTreeMap<_, _> = files.map(|e| (e.path.clone(), e.size as usize)).collect();
+    assert_eq!(sizes, want.iter().map(|(name, data)| (name.clone(), data.len())).collect(), "{what}");
+    let to = s.fresh();
+    fails(a.extract_all(&to), Errc::PasswordRequired, what);
+    fails(a.check(), Errc::PasswordRequired, what);
+    fails(a.whole(0), Errc::PasswordRequired, what);
+    assert!(files_in(&to).is_empty(), "{what}: something came out");
+}
 
 #[test]
 fn passwords() {
@@ -572,6 +598,7 @@ fn passwords() {
                 let what = format!("{name}, {level:?}, \"{password}\"");
                 good(pack(&archive, &folder, &options), &what);
                 fails(open_with(&archive, ""), Errc::PasswordRequired, &format!("{what}: without the password"));
+                look_without(&s, &archive, password, &want, format == Format::Zip, &what);
                 fails(open_with(&archive, "wrong"), Errc::WrongPassword, &format!("{what}: with a wrong password"));
                 let a = expect(&s, &archive, Expected { password, ..of(&want, format) }, &what);
                 assert!(a.info().encrypted, "{what}: it does not say that it is encrypted");
@@ -821,7 +848,10 @@ fn hostile_names() {
     save(s.join("a.zip"), zip(&names.iter().map(|(name, data)| member(name, data)).collect::<Vec<_>>()));
     save(s.join("a.tar"), &in_tar);
     save(s.join("a.tar.gz"), gzip(&in_tar));
-    for name in ["a.zip", "a.tar", "a.tar.gz"] {
+    let all: Vec<(&str, &[u8])> = names.iter().map(|(name, data)| (*name, data.as_bytes())).collect();
+    save(s.join("a.zpaq"), zpaq::one_version(&all));
+    save(s.join("older.zpaq"), zpaq::one_by_one(&all));
+    for name in ["a.zip", "a.tar", "a.tar.gz", "a.zpaq", "older.zpaq"] {
         let a = good(open_with(s.join(name), ""), name);
         for e in a.entries() {
             let fine = !e.path.is_empty()
@@ -1004,7 +1034,10 @@ fn damaged_7z_files_with_a_password() {
     save(&path, &sound);
     let a = good(open_with(&path, "secret"), "as it is");
     assert_eq!((a.entries().len(), files_of(&*a)), (4, vec![true; 4]));
+    let to = s.fresh();
+    good(a.extract_all(&to), "as it is");
     drop(a);
+    look_without(&s, &path, "secret", &files_in(&to), true, "7z with names that can be read");
     // the first block has 176 bytes, the second one 208
     for (at, left) in [
         (32 + 3, [false, false, true, true]),
@@ -1564,6 +1597,64 @@ fn archives_behind_something_to_skip() {
         }
     }
 }
+/// Interrupted downloads and copies: people hear that the end is missing, and not just that the archive is damaged. That is not said if it is only damaged.
+#[test]
+fn archives_that_end_early() {
+    let s = Scratch::new("ends-early");
+    let mut c = Content::new("ends-early");
+    let folder = s.join("in");
+    for (name, kind, size) in
+        [("text", Kind::Text, 90_000), ("noise", Kind::Random, 70_000), ("small", Kind::Text, 100)]
+    {
+        save(folder.join(name), c.make(kind, size));
+    }
+    let secret = CreateOptions { password: "secret".into(), ..Default::default() };
+    let mut all: Vec<(String, Vec<u8>)> = Vec::new();
+    for name in ["a.furl", "a.zip", "a.7z", "a.tar", "a.tar.gz", "a.tar.bz2", "a.tar.xz", "a.tar.zst"] {
+        if can_be_made(name) {
+            good(pack(s.join(name), &folder, &CreateOptions::default()), name);
+            all.push((name.into(), load(s.join(name))));
+        }
+    }
+    good(pack(s.join("secret.furl"), &folder, &secret), "with a password");
+    all.push(("secret.furl".into(), load(s.join("secret.furl"))));
+    for i in 0..3 {
+        save(folder.join("changes"), c.make(Kind::Text, 3000 + i));
+        good(
+            snapshot(
+                &s.join("v.furl"),
+                &[Input::from(folder.clone())],
+                &CreateOptions::default(),
+                NO_PROGRESS,
+                &never(),
+            ),
+            "a version",
+        );
+    }
+    all.push(("v.furl".into(), load(s.join("v.furl"))));
+    all.push(("a.tar.lz4".into(), lz4(&load(s.join("a.tar")), Lz4 { flags: 0x3c, blocks: 4 })));
+    let ends = |name: &str, bytes: &[u8]| {
+        let path = s.join("cut").join(name);
+        save(&path, bytes);
+        ends_early(&path, &never())
+    };
+    for (name, whole) in &all {
+        assert!(!ends(name, whole), "{name} is all there");
+        // a TAR archive has nothing but zeros at its end, and nobody misses these
+        let last = if name == "a.tar" { whole.iter().rposition(|b| *b != 0).unwrap() } else { whole.len() - 1 };
+        for part in
+            (1..40).map(|i| whole.len() * i / 40).chain([last - 9, last - 1, last]).filter(|n| *n > 600 && *n <= last)
+        {
+            let at_a_border = name == "a.tar" && part % 512 == 0;
+            assert!(ends(name, &whole[..part]) || at_a_border, "{name}: {part} of {} bytes", whole.len());
+        }
+        for part in 1..20 {
+            let mut bad = whole.clone();
+            bad[whole.len() * part / 20] ^= 0x41;
+            assert!(!ends(name, &bad), "{name}: only byte {} is wrong", whole.len() * part / 20);
+        }
+    }
+}
 /// With one thread: many of these tests run side by side, and the archives are small.
 fn check_alone(a: &dyn Archive) -> Result<()> {
     a.test_with_threads(1, NO_PROGRESS, &never())?.skipped.pop().map_or(Ok(()), |s| Err(s.reason))
@@ -1958,6 +2049,9 @@ fn archives_on_a_disk_with_bad_sectors() {
     all.push(("a.tar.lz4".into(), "", lz4(&tar(&members), Lz4 { flags: 0x3c, blocks: 4 }), want.clone()));
     all.push(("a.rar".into(), "", rar(&list), want.clone()));
     all.push(("a.txt.gz".into(), "", gzip(&text), one("a.txt", &text)));
+    all.push(("a.zpaq".into(), "", zpaq::one_version(&list), want.clone()));
+    all.push(("a.zpaq".into(), "secret", zpaq::encrypted(&zpaq::one_version(&list), "secret"), want.clone()));
+    all.push(("older.zpaq".into(), "", zpaq::one_by_one(&list), want.clone()));
     if with_library() {
         all.push(("a.iso".into(), "", iso(&list), want.clone()));
         all.push(("a.cpio".into(), "", cpio(&list), want.clone()));
@@ -2536,12 +2630,14 @@ fn devices() {
     }
 }
 
+/// How a block of ZPAQ begins, up to where it says how long its head is.
+const SIGNATURE_OF_ZPAQ: &[u8] = b"7kSt\xa0\x31\x83\xd3\x8c\xb2\x28\xb0\xd3zPQ\x02\x01";
 /// Files that are no archives at all, or only look like some.
 #[test]
 fn strangers() {
     let s = Scratch::new("strangers");
     let mut content = Content::new("strangers");
-    let cases: [(&str, Vec<u8>); 14] = [
+    let cases: [(&str, Vec<u8>); 15] = [
         ("empty.zip", b"".into()),
         ("text.zip", b"This is not an archive.".into()),
         ("random.7z", content.make(Kind::Random, 5000)),
@@ -2556,6 +2652,7 @@ fn strangers() {
         ("head.gz", b"\x1f\x8b\x08".into()),
         ("head.xz", b"\xfd7zXZ\0\0\x04".into()),
         ("head.zst", b"\x28\xb5\x2f\xfd".into()),
+        ("head.zpaq", SIGNATURE_OF_ZPAQ.into()),
         ("picture.iso", content.make(Kind::Dense, 60_000)),
     ];
     for (name, bytes) in cases {
@@ -2573,7 +2670,8 @@ fn strangers() {
     save(s.join("nothing.zip"), zip(&[]));
     expect(&s, &s.join("nothing.zip"), of(&Files::new(), Format::Zip), "ZIP without files");
     // anything at all
-    let heads: [&[u8]; 12] = [
+    let heads: [&[u8]; 13] = [
+        SIGNATURE_OF_ZPAQ,
         b"PK\x03\x04",
         b"PK\x05\x06",
         b"7z\xbc\xaf\x27\x1c\0\x04",
@@ -2617,6 +2715,7 @@ fn behind_a_program() {
         ("7z with settings", ";!@Install@!UTF-8!\nTitle=\"x\"\n;!@InstallEnd@!", handmade::seven_zip(&members)),
         ("RAR", "", handmade::rar(&stored)),
         ("ZIP", "", handmade::zip(&members)),
+        ("ZPAQ", "", zpaq::one_version(&stored)),
     ] {
         let file = s.join(format!("{name}.exe"));
         let all = [&program[..], between.as_bytes(), &archive].concat();

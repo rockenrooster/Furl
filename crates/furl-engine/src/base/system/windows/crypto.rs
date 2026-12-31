@@ -46,13 +46,13 @@ struct Key {
 unsafe impl Send for Key {}
 unsafe impl Sync for Key {}
 impl Key {
-    fn new(raw: &[u8; 32], gcm: bool) -> Res<Self> {
-        // chaining blocks (CBC) is what CNG does unless it is told otherwise
+    /// `mode`: how blocks depend on each other. Chaining them (CBC) is what CNG does unless it is told otherwise.
+    fn new(raw: &[u8; 32], mode: Option<&str>) -> Res<Self> {
         let algorithm = Algorithm::open(BCRYPT_AES_ALGORITHM, 0)?;
         let mut key = null_mut();
         unsafe {
-            if gcm {
-                let mode: Vec<u16> = "ChainingModeGCM\0".encode_utf16().collect();
+            if let Some(mode) = mode {
+                let mode: Vec<u16> = mode.encode_utf16().chain([0]).collect();
                 let size = size_of_val(&mode[..]) as u32;
                 check(BCryptSetProperty(algorithm.0, BCRYPT_CHAINING_MODE, mode.as_ptr().cast(), size, 0))?;
             }
@@ -71,7 +71,7 @@ impl Drop for Key {
 pub struct Gcm(Key);
 impl Gcm {
     pub fn new(raw: &[u8; 32]) -> Res<Self> {
-        Key::new(raw, true).map(Self)
+        Key::new(raw, Some("ChainingModeGCM")).map(Self)
     }
     fn info(nonce: *const u8, tag: *const u8, context: &[u8]) -> BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO {
         BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO {
@@ -135,7 +135,7 @@ impl Gcm {
 pub struct Cbc(Key);
 impl Cbc {
     pub fn new(raw: &[u8; 32]) -> Res<Self> {
-        Key::new(raw, false).map(Self)
+        Key::new(raw, None).map(Self)
     }
     /// `data` must be a multiple of 16 bytes. `vector` is ready for more of the same stream afterwards.
     pub fn encrypt(&self, vector: &mut [u8; 16], data: &mut [u8]) -> Res {
@@ -143,6 +143,25 @@ impl Cbc {
             let (n, mut done) = (part.len() as u32, 0);
             let p = part.as_mut_ptr();
             check(unsafe { BCryptEncrypt(self.0.key, p, n, null(), vector.as_mut_ptr(), 16, p, n, &mut done, 0) })?;
+            if done != n {
+                return Err(Fault::NoMemory);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// AES-256 for each block by itself (ECB). By itself that hides little: it is there to make a stream of numbers with.
+pub struct Ecb(Key);
+impl Ecb {
+    pub fn new(raw: &[u8; 32]) -> Res<Self> {
+        Key::new(raw, Some("ChainingModeECB")).map(Self)
+    }
+    pub fn encrypt(&self, blocks: &mut [[u8; 16]]) -> Res {
+        for part in blocks.as_flattened_mut().chunks_mut(1 << 30) {
+            let (n, mut done) = (part.len() as u32, 0);
+            let p = part.as_mut_ptr();
+            check(unsafe { BCryptEncrypt(self.0.key, p, n, null(), null_mut(), 0, p, n, &mut done, 0) })?;
             if done != n {
                 return Err(Fault::NoMemory);
             }

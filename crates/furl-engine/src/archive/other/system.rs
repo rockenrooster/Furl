@@ -158,9 +158,7 @@ fn read_list(
     while next_of_damaged(&mut r, !a.sizes.is_empty(), &mut a.damage)? {
         let encrypted = r.is_encrypted();
         info.encrypted |= encrypted;
-        if encrypted && password.is_empty() {
-            return Err(Error::new(Errc::PasswordRequired, "", path).into());
-        }
+        info.locked |= encrypted && password.is_empty();
         let folder = r.is_folder();
         a.links.make_room();
         a.twins.make_room();
@@ -210,7 +208,10 @@ fn read_list(
             let read = match r.size() {
                 Some(size) => {
                     item.size = size;
-                    if encrypted && size != 0 { trying.look(&mut r, size) } else { Ok(()) }
+                    if encrypted && size != 0 && !password.is_empty() { trying.look(&mut r, size) } else { Ok(()) }
+                }
+                None if encrypted && password.is_empty() => {
+                    return Err(Error::new(Errc::PasswordRequired, "", path).into());
                 }
                 // nobody knows before everything has been unpacked
                 None => r.content(|at, data| {

@@ -151,7 +151,13 @@ impl Work<'_> {
 
     fn run(&self, target: &Path, numbers: &[u32]) -> Res<Stats> {
         // nobody may be reading: what is there is going to move
-        let c = Container::to_change(File::open_to_change(target, true)?, &self.options.password, self.stop)?;
+        let file = File::open_to_change(target, true)?;
+        let c = Container::to_change(file, &self.options.password, self.stop).map_err(|e| match e {
+            Fault::Error(e) if e.code == Errc::NotAnArchive => {
+                refused("Furl can only delete versions from .furl archives.", target)
+            }
+            e => e,
+        })?;
         let Some(book) = c.book.as_deref() else {
             return Err(refused("This archive has no version history.", target));
         };

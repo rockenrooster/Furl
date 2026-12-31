@@ -234,6 +234,20 @@ impl Unpacker for Gunzip {
         self.broken.clone().map_or(Ok(&[]), Err)
     }
 }
+/// Whether a GZIP file ends in the middle of what is packed.
+pub fn gzip_ends_early(path: &Path, stop: &StopToken) -> Res<bool> {
+    let file = Arc::new(Volumes::single(path, &Arc::default())?);
+    let (at, buffer) = (Arc::default(), heap::filled(0, 256 << 10));
+    let mut gunzip = Gunzip::new(Input { file, at, buffer, stop: stop.clone(), ends_at_refused: true });
+    loop {
+        match gunzip.next() {
+            Ok([]) => return Ok(false),
+            Ok(_) => {}
+            Err(Fault::Damaged) => return Ok(gunzip.input.has_ended()),
+            Err(fault) => return Err(fault),
+        }
+    }
+}
 
 /// Windows' library unpacks XZ and BZIP2 with a single thread, if at all, that of 7-Zip with many. It hands over what it has, while the
 /// reader wants to fetch it. So it works on a thread of its own, some way ahead.

@@ -7,10 +7,12 @@ use super::lz4::is_lz4;
 use super::seven_zip::SevenZip;
 use super::volumes::{Known, Volumes};
 use super::zip::{Without, ZipDirectory};
-use super::{Originals, Receiver, borrowed, library, seven_zip, system, volumes, zip_archive};
+use super::{Originals, Receiver, borrowed, library, seven_zip, system, volumes, zip_archive, zpaq};
 use crate::archive::contents::{Contents, Kind, Listing, Request};
+use crate::archive::index::Item;
 use crate::archive::io;
 use crate::archive::program::archive_behind;
+use crate::archive::same::{Content, Same};
 use crate::base::{Fault, Res};
 use crate::{Errc, Error, StopToken};
 
@@ -19,6 +21,7 @@ pub enum Other {
     Zip(zip_archive::ZipArchive),
     Library(system::LibraryArchive),
     Borrowed(borrowed::BorrowedArchive),
+    Zpaq(zpaq::ZpaqArchive),
 }
 impl Other {
     fn kind(&self) -> &dyn Kind {
@@ -26,6 +29,7 @@ impl Other {
             Other::Zip(a) => a,
             Other::Library(a) => a,
             Other::Borrowed(a) => a,
+            Other::Zpaq(a) => a,
         }
     }
     fn catalog(&self) -> &Catalog {
@@ -33,6 +37,7 @@ impl Other {
             Other::Zip(a) => &a.catalog,
             Other::Library(a) => &a.catalog,
             Other::Borrowed(a) => &a.catalog,
+            Other::Zpaq(a) => &a.catalog,
         }
     }
     pub fn originals(&self) -> &Originals {
@@ -45,7 +50,7 @@ impl Other {
     /// Goes through the items that are `wanted` (one flag for each), folders among them, in the order of the archive.
     pub fn walk(&self, list: &Listing, wanted: &[bool], receiver: &mut dyn Receiver, stop: &StopToken) -> Res {
         match self {
-            Other::Zip(_) => Err(Errc::Unsupported.into()),
+            Other::Zip(_) | Other::Zpaq(_) => Err(Errc::Unsupported.into()),
             Other::Library(a) => a.walk(list, wanted, receiver, stop),
             Other::Borrowed(a) => a.walk(list, wanted, receiver, stop),
         }
@@ -70,6 +75,15 @@ impl Kind for Other {
     fn sizes_are_certain(&self) -> bool {
         self.kind().sizes_are_certain()
     }
+    fn data_stays(&self) -> bool {
+        self.kind().data_stays()
+    }
+    fn same(&self, files: Vec<Content>, stop: &StopToken) -> Res<Same> {
+        self.kind().same(files, stop)
+    }
+    fn all_there_is(&self) -> Res<Option<Vec<Item>>> {
+        self.kind().all_there_is()
+    }
     fn more_files(&self) -> Vec<PathBuf> {
         self.kind().more_files()
     }
@@ -87,8 +101,14 @@ fn other<K>(c: Contents<K>, which: fn(K) -> Other) -> Contents<Other> {
     Contents { list: c.list, kind: which(c.kind) }
 }
 
-pub fn open(path: &Path, password: &str, stop: &StopToken) -> Res<Contents<Other>> {
-    open_what_is_there(path, password, stop).map_err(|fault| match fault {
+/// `version`: if one is wanted that is not the latest, which only ZPAQ archives have.
+pub fn open(path: &Path, password: &str, version: Option<u32>, stop: &StopToken) -> Res<Contents<Other>> {
+    let a = look_into(path, password, version, stop)?;
+    if a.list.info.locked { Err(Error::new(Errc::PasswordRequired, "", path).into()) } else { Ok(a) }
+}
+/// The same without a password, too, if the archive only encrypts its files and not their names. See `ArchiveInfo::locked`.
+pub fn look_into(path: &Path, password: &str, version: Option<u32>, stop: &StopToken) -> Res<Contents<Other>> {
+    open_what_is_there(path, password, version, stop).map_err(|fault| match fault {
         // without one of its parts an archive looks damaged, which it is not
         Fault::Error(e) if matches!(e.code, Errc::Corrupt | Errc::NotAnArchive) => match volumes::missing(path) {
             Some(part) => Error::new(Errc::NotFound, "", &part).into(),
@@ -99,19 +119,45 @@ pub fn open(path: &Path, password: &str, stop: &StopToken) -> Res<Contents<Other
 }
 /// The same for whoever is going to change it: what the disk does not read would be missing in the new one.
 pub fn open_to_change(path: &Path, password: &str, stop: &StopToken) -> Res<Contents<Other>> {
-    let old = open(path, password, stop).map_err(io::nothing_was_changed)?;
+    let old = open(path, password, None, stop).map_err(io::nothing_was_changed)?;
     // or it would look like one that cannot be changed at all
     if old.kind.disk_fails() { Err(io::cannot_be_changed(path).into()) } else { Ok(old) }
 }
-fn open_what_is_there(path: &Path, password: &str, stop: &StopToken) -> Res<Contents<Other>> {
+fn open_what_is_there(path: &Path, password: &str, version: Option<u32>, stop: &StopToken) -> Res<Contents<Other>> {
     let known = &Arc::<Known>::default();
     // All its parts, before anybody looks at how it ends: the first one can end with an archive that lies in this one.
     let file = Volumes::open(path, known)?;
-    // takes a few milliseconds to load, which ZIP files hardly ever need
-    let seven = SevenZip::get;
-    let mut head = [0; 6];
+    let mut head = [0; 18];
     // programs that unpack themselves are what lies in them
     file.read(archive_behind(&file)?.map_or(0, |b| b.start), &mut head, stop)?;
+    // before anybody looks at how it ends, as it can end with a file that is a ZIP archive
+    if zpaq::is_beginning(&head) {
+        return Ok(other(zpaq::open(path, password, version, known, stop)?, Other::Zpaq));
+    }
+    if zpaq::is_locked_by_zpaqfranz(&head) {
+        let detail =
+            "This archive was encrypted with zpaqfranz's -franzen option. Furl can't open it, but zpaqfranz can.";
+        return Err(Error::new(Errc::Unsupported, detail, path).into());
+    }
+    let found = open_others(path, file, &head, password, known, stop);
+    // An encrypted one looks like nothing at all.
+    let is_called_zpaq = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zpaq"));
+    match (found, version) {
+        (Err(Fault::Error(e)), _) if is_called_zpaq && matches!(e.code, Errc::NotAnArchive | Errc::Unsupported) => {
+            Ok(other(zpaq::open(path, password, version, known, stop)?, Other::Zpaq))
+        }
+        (Ok(_), Some(n)) => {
+            let detail = format!("Can't open version {n}. This archive has no version history.");
+            Err(Error::new(Errc::InvalidArgument, detail, path).into())
+        }
+        (found, _) => found,
+    }
+}
+fn open_others(
+    path: &Path, file: Volumes, head: &[u8; 18], password: &str, known: &Arc<Known>, stop: &StopToken,
+) -> Res<Contents<Other>> {
+    // takes a few milliseconds to load, which ZIP files hardly ever need
+    let seven = SevenZip::get;
     let mut rare = false;
     let directory = ZipDirectory::look_for(&file);
     let another = matches!(directory, Err(Without::Another));
@@ -139,7 +185,7 @@ fn open_what_is_there(path: &Path, password: &str, stop: &StopToken) -> Res<Cont
     }
     drop(file);
     // 7-Zip knows its own archives and RAR best, and unpacks them with several threads.
-    let first = rare || head == *b"7z\xbc\xaf\x27\x1c" || head == *b"Rar!\x1a\x07";
+    let first = rare || head.starts_with(b"7z\xbc\xaf\x27\x1c") || head.starts_with(b"Rar!\x1a\x07");
     let borrow = |library| Ok(other(borrowed::open(library, path, password, known, stop)?, Other::Borrowed));
     if first && let Some(library) = seven() {
         match borrow(library) {

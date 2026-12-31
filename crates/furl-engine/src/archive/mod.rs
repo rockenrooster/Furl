@@ -21,6 +21,7 @@ pub mod decode;
 pub mod direct;
 pub mod earlier;
 pub mod encode;
+pub mod ends;
 pub mod forget;
 pub mod group;
 pub mod index;
@@ -80,11 +81,21 @@ fn not_proven(path: &Path) -> Fault {
 
 /// Reads the list of what is in an archive of any kind.
 pub fn open(path: &Path, password: &str, stop: &StopToken) -> Result<Box<dyn Archive>> {
+    open_any(path, password, stop, other::open)
+}
+/// The same without a password, too, if the archive only encrypts its files and not their names. Then everything can be seen, but not read: `ArchiveInfo::locked`.
+pub fn look_into(path: &Path, password: &str, stop: &StopToken) -> Result<Box<dyn Archive>> {
+    open_any(path, password, stop, other::look_into)
+}
+fn open_any(
+    path: &Path, password: &str, stop: &StopToken,
+    other: fn(&Path, &str, Option<u32>, &StopToken) -> Res<contents::Contents<other::Other>>,
+) -> Result<Box<dyn Archive>> {
     open_with(path, stop, || match read::open(path, password, None, Some(&VERSIONS), stop) {
-        Err(Fault::Error(e)) if e.code == Errc::NotAnArchive => Ok(Box::new(other::open(path, password, stop)?)),
+        Err(Fault::Error(e)) if e.code == Errc::NotAnArchive => Ok(Box::new(other(path, password, None, stop)?)),
         // The disk cannot read how it begins, and many other kinds do not need that. But one of Furl's own must not pass for what happens to lie at its end.
         Err(Fault::Error(e)) if io::is_about_refused(&e) && format_of(path) != Some(Format::Furl) => {
-            match other::open(path, password, stop) {
+            match other(path, password, None, stop) {
                 Err(Fault::Error(x)) if !matches!(x.code, Errc::PasswordRequired | Errc::WrongPassword) => {
                     Err(Fault::Error(e))
                 }
@@ -96,7 +107,12 @@ pub fn open(path: &Path, password: &str, stop: &StopToken) -> Result<Box<dyn Arc
 }
 /// The same for one of the versions that an archive keeps, see `ArchiveInfo::versions`.
 pub fn open_version(path: &Path, password: &str, number: u32, stop: &StopToken) -> Result<Box<dyn Archive>> {
-    open_with(path, stop, || Ok(Box::new(read::open(path, password, Some(number), Some(&VERSIONS), stop)?)))
+    open_with(path, stop, || match read::open(path, password, Some(number), Some(&VERSIONS), stop) {
+        Err(Fault::Error(e)) if e.code == Errc::NotAnArchive => {
+            Ok(Box::new(other::open(path, password, Some(number), stop)?))
+        }
+        own => Ok(Box::new(own?)),
+    })
 }
 /// The same for Furl's own kind alone, and not for archives that keep versions. A program that uses this instead does not have to have all the
 /// others inside.

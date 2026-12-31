@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 
-use furl_engine::Version;
+use furl_engine::{Format, Version};
 
 use super::dialogs::confirm;
 use crate::base::format;
@@ -61,6 +61,8 @@ pub struct VersionList {
     band_base: RefCell<Vec<bool>>,
     /// The number of the one whose files are on screen.
     shown: u32,
+    /// Archives of other kinds stay as they are.
+    can_change: bool,
     /// It has a place, so that rows can be brought into view.
     placed: Cell<bool>,
     open: Handler,
@@ -69,7 +71,7 @@ pub struct VersionList {
     delete: Handler,
 }
 impl VersionList {
-    fn new(versions: &[Version], shown: u32) -> Rc<Self> {
+    fn new(versions: &[Version], shown: u32, can_change: bool) -> Rc<Self> {
         let list = Rc::new_cyclic(|me: &Weak<Self>| Self {
             me: me.clone(),
             base: Base::new(me),
@@ -78,6 +80,7 @@ impl VersionList {
             picked: RefCell::new(vec![false; versions.len()]),
             band_base: RefCell::default(),
             shown,
+            can_change,
             placed: Cell::default(),
             open: Handler::default(),
             compare: Handler::default(),
@@ -94,7 +97,7 @@ impl VersionList {
         self.rows.iter().zip(&*picked).filter(|x| *x.1).map(|x| x.0.number).collect()
     }
     fn can_delete(&self) -> bool {
-        (1..self.rows.len()).contains(&self.chosen().len())
+        self.can_change && (1..self.rows.len()).contains(&self.chosen().len())
     }
     /// Two versions to compare: those that are selected, or the one that is and what was there before it.
     fn to_compare(&self) -> Option<(u32, u32)> {
@@ -174,19 +177,23 @@ impl List for VersionList {
         }
         let one = self.wanted().is_some();
         let run = |what: fn(&Self) -> &Handler| when(&self.me, move |list: &Self| what(list).call());
-        let entries = vec![
+        let mut entries = vec![
             MenuItem::new(t!("Open"), Icon::OpenFile, run(|list| &list.open)).shortcut("Enter").enabled(one),
             MenuItem::new(t!("What has changed"), Icon::Edit, run(|list| &list.compare))
                 .enabled(self.to_compare().is_some()),
             MenuItem::new(t!("Unfurl to..."), Icon::Extract, run(|list| &list.extract))
                 .help(t!("Extract to a folder"))
                 .enabled(one),
-            MenuItem::line(),
-            MenuItem::new(t!("Delete"), Icon::Delete, run(|list| &list.delete))
-                .shortcut("Del")
-                .enabled(self.can_delete())
-                .danger(),
         ];
+        if self.can_change {
+            entries.push(MenuItem::line());
+            entries.push(
+                MenuItem::new(t!("Delete"), Icon::Delete, run(|list| &list.delete))
+                    .shortcut("Del")
+                    .enabled(self.can_delete())
+                    .danger(),
+            );
+        }
         open_menu(&self.ui(), at, entries);
     }
 
@@ -269,8 +276,8 @@ impl Widget for VersionList {
     }
 }
 
-/// What to do with those that are selected is up to the buttons, so the list comes to them as well.
-pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) -> Rc<Dialog> {
+/// What to do with those that are selected is up to the buttons, so the list comes to them as well. `picked`: the numbers of those that are selected at first, or none for the one on screen.
+pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel, picked: &[u32]) -> Rc<Dialog> {
     let (info, name, app) = (model.info(), name_of(&session.path), &Rc::downgrade(app));
     let next = when(app, |app: &App| app.new_version());
     if info.versions.is_empty() {
@@ -292,9 +299,11 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) ->
     if !info.flaw.is_empty() {
         note += &format!(" {}", words::of_any(&info.flaw));
     }
-    let dialog = Dialog::new(t!("Versions of {}", name), note, 680.0);
+    let dialog = Dialog::new(t!("Versions of {}", name), note.clone(), 680.0);
     dialog.set_tag("versions-sheet");
-    let list = dialog.set_body(VersionList::new(&info.versions, info.version));
+    // an older one that is open cannot be changed, but all of them can still come and go
+    let can_change = info.format == Format::Furl;
+    let list = dialog.set_body(VersionList::new(&info.versions, info.version, can_change));
     dialog.set_first_focus(&*list);
 
     let me = Rc::downgrade(&list);
@@ -315,13 +324,34 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) ->
             }
         }),
     );
-    let (us, sheet) = (app.clone(), Rc::downgrade(&dialog));
-    let rows = me.clone();
-    let compare = dialog.add_staying_button(t!("Changes"), Look::Plain, move || {
-        if let (Some(app), Some((first, second))) = (us.upgrade(), rows.upgrade().and_then(|list| list.to_compare())) {
-            app.show_changes(first, second, sheet.clone());
+    let compare = dialog.add_staying_button(t!("Changes"), Look::Plain, || {});
+    compare.may_say([t!("Changes"), t!("Cancel")]);
+    // Large archives take a while. Then the line above the list says what is going on, and the button stops it.
+    let say = {
+        let (sheet, button) = (Rc::downgrade(&dialog), Rc::downgrade(&compare));
+        Rc::new(move |comparing: bool| {
+            if let (Some(sheet), Some(button)) = (sheet.upgrade(), button.upgrade()) {
+                sheet.set_message(if comparing { t!("Comparing these versions...") } else { &note[..] });
+                button.set_text(if comparing { t!("Cancel") } else { t!("Changes") });
+            }
+        })
+    };
+    let (us, rows, sheet, button) = (app.clone(), me.clone(), Rc::downgrade(&dialog), Rc::downgrade(&compare));
+    compare.on_click(move || {
+        let (Some(app), Some(list), Some(button)) = (us.upgrade(), rows.upgrade(), button.upgrade()) else { return };
+        if app.comparing() {
+            // a double click is no wish to stop
+            if button.text() == t!("Cancel") {
+                app.stop_comparing();
+                say(false);
+                list.notify();
+            }
+        } else if let Some((first, second)) = list.to_compare() {
+            let say = say.clone();
+            app.show_changes(first, second, list.chosen(), sheet.clone(), move || say(true));
         }
     });
+    dialog.on_closed.set(when(app, |app: &App| app.stop_comparing()));
     let extract = dialog.add_button(
         t!("Unfurl to..."),
         Look::Plain,
@@ -332,8 +362,10 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) ->
         }),
     );
     let delete = dialog.add_button(t!("Delete"), Look::Plain, with(|app, list| ask_to_delete(app, list.chosen())));
+    delete.show(can_change);
     dialog.add_button(t!("Close"), Look::Plain, || {}).set_tag("cancel");
     let new = dialog.set_corner(Button::plain(t!("New version...")));
+    new.show(can_change);
     let sheet = Rc::downgrade(&dialog);
     new.on_click(move || {
         if let Some(sheet) = sheet.upgrade() {
@@ -361,14 +393,14 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) ->
             }
         });
     }
-    let buttons = [&open, &compare, &extract, &delete].map(Rc::downgrade);
+    let (buttons, us) = ([&open, &compare, &extract, &delete].map(Rc::downgrade), app.clone());
     let changed = when(&me, move |list: &VersionList| {
         let [Some(open), Some(compare), Some(extract), Some(delete)] = [0, 1, 2, 3].map(|i| buttons[i].upgrade())
         else {
             return;
         };
         open.enable(list.wanted().is_some());
-        compare.enable(list.to_compare().is_some());
+        compare.enable(list.to_compare().is_some() || us.upgrade().is_some_and(|app| app.comparing()));
         extract.enable(list.wanted().is_some());
         delete.enable(list.can_delete());
         let all = list.chosen().len() == list.count();
@@ -379,9 +411,13 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel) ->
         });
     });
     list.list.on_selection.set(changed);
+    let wanted: Vec<usize> = (0..list.count()).filter(|&row| picked.contains(&list.rows[row].number)).collect();
     let shown = list.rows.iter().position(|v| v.number == list.shown).unwrap_or(0);
-    list.select_only(shown);
-    list.set_focus_row(Some(shown), false);
+    let ends = [wanted.first(), wanted.last()].map(|row| row.copied().unwrap_or(shown));
+    list.select_only(ends[0]);
+    wanted.iter().for_each(|&row| list.picked.borrow_mut()[row] = true);
+    // Shift goes on from there, as if they had just been selected
+    ends.iter().for_each(|&row| list.set_focus_row(Some(row), false));
     list.notify();
     dialog
 }

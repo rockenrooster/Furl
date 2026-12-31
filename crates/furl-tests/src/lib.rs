@@ -17,6 +17,7 @@ pub mod relatives;
 pub mod system;
 pub mod terminal;
 pub mod typists;
+pub mod zpaq;
 
 pub use content::*;
 pub use folders::*;

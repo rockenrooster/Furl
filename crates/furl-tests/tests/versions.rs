@@ -2610,6 +2610,48 @@ fn one_of_two_folders_with_the_same_name_is_away() {
         }
     }
 }
+/// The same folder on two drives, with names that have a number themselves, as Windows gives them. Up to 1.6.1 nothing of it was read again as long as nothing changed.
+#[test]
+fn copies_with_numbers_in_their_names() {
+    let _alone = alone();
+    let s = Scratch::new("copies-with-numbers");
+    let names = ["a (1)", "a (2)", "a (3)", "a (2) (1)", "b (7).txt", "b.txt", "c", "sub/d (1)"];
+    // each name has its own date
+    let date = |name: &str| YEAR_2020 + 20_000_000 * names.iter().position(|x| *x == name).unwrap() as u64;
+    let write = |folder: &str, name: &str, text: &str| {
+        let path = s.join(folder).join("jobs").join(name);
+        save(&path, text);
+        io::set_folder_times(&path, date(name)).unwrap();
+    };
+    for name in names {
+        write("first", name, name);
+        write("second", name, name);
+    }
+    let inputs = ["first", "second"].map(|x| Input::from(s.join(x).join("jobs")));
+    let shot = || {
+        a_moment_later();
+        let r = good(snapshot(&s.join("a.furl"), &inputs, &at_level(Level::Fast), NO_PROGRESS, &never()), "a version");
+        let to = s.fresh();
+        good(open_with(s.join("a.furl"), "").and_then(|a| a.extract_all(&to)), "extract");
+        let mut texts: Vec<_> = files_in(&to).into_values().map(|x| String::from_utf8(x).unwrap()).collect();
+        texts.sort();
+        (r.version.unwrap().read, texts)
+    };
+    let bytes = 2 * names.iter().map(|x| x.len() as u64).sum::<u64>();
+    let mut all: Vec<String> = names.iter().flat_map(|x| [x.to_string(), x.to_string()]).collect();
+    all.sort();
+    assert_eq!(shot(), (bytes, all.clone()));
+    assert_eq!(shot(), (0, all.clone()));
+    // one of them changes, and looks as before
+    write("second", "a (2)", "A (2)");
+    let at = all.iter().position(|x| x == "a (2)").unwrap();
+    all[at] = "A (2)".into();
+    all.sort();
+    for _ in 0..2 {
+        let (read, texts) = shot();
+        assert!(read < bytes / 2 && texts == all, "{read} of {bytes}, {texts:?}");
+    }
+}
 /// Two files of the same name that are equally large and have the same date: which name each of them has in the archive depends on what the other inputs have, so by size and date alone one could pass for the other.
 #[test]
 fn the_same_name_size_and_date() {

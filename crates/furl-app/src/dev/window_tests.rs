@@ -868,13 +868,10 @@ impl<'a> Test<'a> {
         self.until(5.0, || self.shows("locked.furl"));
         r.check(self.shows("locked.furl") && !self.modal(), "the right one opens it");
         app.open_archive(Path::new("D:\\Backups\\locked.zip"));
-        self.until(5.0, || self.modal());
-        self.type_in("furl");
-        self.key(key::ENTER);
         self.until(5.0, || self.shows("locked.zip"));
         r.check(
-            self.shows("locked.zip") && !self.modal() && self.model().info().encrypted,
-            "so does the one of a ZIP archive",
+            self.shows("locked.zip") && !self.modal() && self.model().info().locked,
+            "a ZIP archive shows its names without one",
         );
         app.open_archive(Path::new("D:\\Backups\\broken.furl"));
         self.until(5.0, || self.modal());
@@ -1619,7 +1616,7 @@ impl<'a> Test<'a> {
             self.pause(0.2);
             let menu = self.everything();
             r.check(
-                explained(&rar, "Unfurl", "Extract to a folder  (Ctrl+E)")
+                explained(&rar, "Unfurl all", "Extract to a folder  (Ctrl+E)")
                     && explained(&menu, "Unfurl here", "Extract to the same folder as the archive"),
                 "and so are Unfurl and what is in its menu",
             );

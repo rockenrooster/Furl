@@ -7,7 +7,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use furl_engine::{
-    CREATABLE_FORMATS, DISK_FAILS, Format, Level, MEMORY_FAILS, NOTHING_RECOVERED, OFFERS_ULTRA, OLDER_ONES_STAY,
+    CREATABLE_FORMATS, DISK_FAILS, END_IS_MISSING, Errc, Error, Format, Level, MEMORY_FAILS, NOTHING_RECOVERED,
+    OFFERS_ULTRA, OLDER_ONES_STAY,
 };
 
 use super::mock_engine;
@@ -19,7 +20,7 @@ use crate::base::words::{self, Language};
 use crate::core::app::Wishes;
 use crate::core::job::JobKind;
 use crate::core::names::folder_name;
-use crate::core::settings::Settings;
+use crate::core::settings::{Recent, Settings};
 use crate::gfx::density;
 use crate::gfx::icons::Icon;
 use crate::shell::explorer::pretend::Pretend;
@@ -36,7 +37,8 @@ use crate::views::archive_list::ArchiveList;
 use crate::views::archive_view::ArchiveView;
 use crate::views::changes_sheet::ChangeList;
 use crate::views::create_view::CreateView;
-use crate::views::home_view::HomeView;
+use crate::views::dialogs::password_dialog;
+use crate::views::home_view::{HomeView, RecentList};
 use crate::views::job_view::JobView;
 use crate::views::opening_view::OpeningView;
 use crate::views::unfurl_view::UnfurlView;
@@ -1221,8 +1223,12 @@ fn formats(r: &Report) {
     let protected = s.app.working() && s.app.last_work.borrow().options.password == "Slack water";
     r.check(protected && finished(&s).starts_with("Furled in"), "a ZIP archive gets its password");
     s.click("open");
+    s.wait_for(|| s.app.model().is_some());
+    let locked = s.app.model().is_some_and(|m| m.info().locked);
+    r.check(locked && !s.app.ui.modal(), "and shows what is in it without asking");
+    s.app.test_archive();
     s.wait_for(|| s.app.ui.modal());
-    r.check(s.find("password").is_some(), "and asks for it");
+    r.check(s.find("password").is_some(), "but not what is in the files");
     s.key(key::ESCAPE);
 
     // What Windows 10 cannot make
@@ -1532,7 +1538,35 @@ fn versions(r: &Report) {
     };
 
     open(&s, "D:\\Backups\\Harbour.zip");
-    r.check(!shows(&s, "versions"), "archives of other kinds have none");
+    r.check(!shows(&s, "versions"), "archives of most other kinds have none");
+    open(&s, "D:\\Backups\\quick clean versions.zpaq");
+    r.check(
+        facts().starts_with("ZPAQ: ") && facts().contains(", 14 versions packed to "),
+        "those of ZPAQ do, and say how many",
+    );
+    sheet();
+    r.check(
+        count() == 14 && enabled(&s, "open-version") && enabled(&s, "compare-versions"),
+        "they can be opened and compared",
+    );
+    r.check(!shows(&s, "new-version") && !shows(&s, "delete-versions"), "but none can be added or deleted");
+    s.key(key::DELETE);
+    r.check(!s.app.working() && shows(&s, "versions-sheet"), "also not with a key");
+    s.key(key::DOWN);
+    s.key(key::ENTER);
+    settle(13);
+    r.check(facts().starts_with("Version 13 from ") && !enabled(&s, "add"), "an older one opens");
+    r.check(s.find("add").unwrap().tooltip() == "ZPAQ archives are read-only", "and says that nothing can be added");
+    escape(&s);
+    settle(14);
+    let doubt = "The password is not correct, or \"a_1.zpaq\" is missing.";
+    let why = Error::new(Errc::WrongPassword, doubt, "a_2.zpaq");
+    s.app.ui.open(password_dialog("a_2.zpaq", &why, |_| {}, || {}));
+    r.check(
+        top(&s).is_some_and(|w| w.value().contains(doubt)),
+        "a question for the password says what else can be wrong",
+    );
+    escape(&s);
     open(&s, "D:\\Backups\\Harbour.furl");
     sheet();
     r.check(
@@ -1540,6 +1574,25 @@ fn versions(r: &Report) {
         "an archive without versions offers to begin with them",
     );
     escape(&s);
+    // Comparing two versions of a large archive takes a while.
+    open(&s, "D:\\Backups\\slow versions.furl");
+    sheet();
+    let button = || s.find("compare-versions").unwrap().as_a::<Button>().unwrap().text();
+    let line = || s.find("versions-sheet").unwrap().value();
+    let before = (button(), line());
+    s.click("compare-versions");
+    s.click("compare-versions");
+    s.advance(0.4);
+    r.check(
+        s.app.comparing() && button() == "Cancel" && line() == "Comparing these versions...",
+        "a comparison that takes long says so, and a double click does not stop it",
+    );
+    s.click("compare-versions");
+    s.advance(0.1);
+    r.check(!s.app.comparing() && (button(), line()) == before && enabled(&s, "compare-versions"), "it can be stopped");
+    s.click("compare-versions");
+    escape(&s);
+    r.check(!s.app.ui.modal() && !s.app.comparing(), "and nobody goes on with it when the list is closed");
     let path = "D:\\Backups\\quick clean versions.furl";
     open(&s, path);
     r.check(facts().contains(", 14 versions packed to "), "one that keeps them says how many");
@@ -1577,16 +1630,60 @@ fn versions(r: &Report) {
         has(&since_last, "New, ") && has(&since_last, "Changed, ") && since_last.iter().any(|x| x.contains(" before")),
         "Changes says which files are different from the version before",
     );
+    let choice = s.find("show-changes").unwrap();
+    let choices: Vec<String> = choice.items().map(|i| choice.item(i).name).collect();
+    choice.select_item(1);
+    s.advance(0.3);
+    let new = changes().unwrap_or_default();
+    r.check(
+        choices[..2] == [format!("All {}", since_last.len()), format!("{} new", new.len())]
+            && new.len() < since_last.len()
+            && new.iter().all(|x| x.starts_with("New, ")),
+        format!("or only some of them: {choices:?}"),
+    );
+    choice.select_item(0);
+    s.advance(0.3);
+    r.check(changes().unwrap_or_default() == since_last, "and then all of them again");
+    // names that are too long for the list
+    let wide = s.size();
+    s.resize(size(420.0, 640.0));
+    s.advance(0.3);
+    {
+        let list = s.find("change-list").unwrap();
+        let list = list.as_a::<ChangeList>().unwrap();
+        let cut = (0..list.count()).find(|&row| !list.row_tooltip(row).is_empty()).unwrap();
+        list.reveal_row(cut, true);
+        s.hover_at(list.row_rect(cut).centre());
+        s.advance(1.0);
+        let path = list.tooltip().lines().next().unwrap_or_default().to_string();
+        r.check(!path.is_empty() && list.row_label(cut).contains(&path), format!("a long path shows in full: {path}"));
+    }
+    s.resize(wide);
+    s.advance(0.3);
     s.click("back-to-versions");
     s.advance(0.3);
     r.check(
-        shows(&s, "versions-sheet") && s.app.model().is_some_and(|m| m.archive().is_some()),
+        shows(&s, "versions-sheet") && s.app.model().is_some_and(|m| m.archive().is_some()) && selected() == 1,
         "and leads back to the versions",
     );
     s.focus("version-list");
     let one_more = || _ = s.key_with(key::DOWN, Mods { shift: true, ..Default::default() });
     one_more();
+    one_more();
+    s.key(key::DOWN);
+    one_more();
     r.check(selected() == 2 && enabled(&s, "compare-versions"), "two of them can be compared");
+    let these = || {
+        let list = list();
+        let list = list.as_a::<VersionList>().unwrap();
+        (0..list.count()).filter(|&i| list.selected(i)).collect::<Vec<_>>()
+    };
+    let before = these();
+    compare();
+    s.click("back-to-versions");
+    s.advance(0.3);
+    r.check(before.len() == 2 && before[0] > 1 && these() == before, "and they are still selected afterwards");
+    s.focus("version-list");
     one_more();
     r.check(selected() == 3 && !enabled(&s, "compare-versions"), "but not three");
     escape(&s);
@@ -1630,6 +1727,23 @@ fn versions(r: &Report) {
     r.check(info().version == 14 && facts().contains("14 versions"), "Escape goes back to the latest one");
     escape(&s);
     r.check(s.app.view_as::<HomeView>().is_some(), "and then to the start page");
+    // two backups whose names only differ at the end
+    let long =
+        |day: u32| format!("D:\\Backups\\{}\\Backup of {} 2026-12-{day}.furl", "year/".repeat(9), "work ".repeat(20));
+    for path in [long(29), long(30), "D:\\short.furl".into()] {
+        let recent = s.app.settings.borrow().recent[0].clone();
+        s.app.settings.borrow_mut().recent.insert(0, Recent { path: path.into(), ..recent });
+    }
+    s.app.show_home();
+    s.advance(0.6);
+    let list = s.find("recent").unwrap();
+    let list = list.as_a::<RecentList>().unwrap();
+    s.hover_at(list.row_rect(1).centre());
+    s.advance(1.0);
+    r.check(list.tooltip() == long(30), "whoever points at a long name sees all of it, and where it is");
+    s.hover_at(list.row_rect(0).centre());
+    s.advance(1.0);
+    r.check(list.tooltip().is_empty(), "but nothing covers the list if there is room for the name");
 
     // Extracting without looking
     open(&s, path);
@@ -1886,12 +2000,23 @@ fn other_archives(r: &Report) {
     unfurl_menu(&s);
     let one = item_enabled(&s, "Unfurl selected here");
     escape(&s);
+    let says = || (s.find("extract").unwrap().as_a::<Button>().unwrap().text(), s.rect_of("add").x);
+    let for_one = says();
     s.focus("files");
     s.key_with(key::DOWN, Mods::SHIFT);
     s.key_with(key::DOWN, Mods::SHIFT);
     unfurl_menu(&s);
     r.check(one && item_enabled(&s, "Unfurl 3 selected to..."), "or what is selected in it");
     s.key(key::ESCAPE);
+    let for_three = says();
+    s.key(key::ESCAPE);
+    s.advance(0.3);
+    let for_all = says();
+    r.check(
+        [&for_one.0[..], &for_three.0, &for_all.0] == ["Unfurl 1", "Unfurl 3", "Unfurl all"],
+        format!("the button says how much that is: {}, {}, {}", for_one.0, for_three.0, for_all.0),
+    );
+    r.check(for_one.1 == for_all.1 && for_three.1 == for_all.1, "and the others stay where they are");
 
     // Only to be read
     open(&s, "D:\\Backups\\Harbour.rar");
@@ -2074,6 +2199,13 @@ fn other_archives(r: &Report) {
     );
     s.click("done");
     s.advance(0.3);
+    let cut = unfurl("D:\\Backups\\quick clean torn hopeless cut.zip");
+    r.check(
+        cut.label().contains(END_IS_MISSING) && cut.label().ends_with(NOTHING_RECOVERED),
+        "if the end is missing, people hear that they have to fetch it again",
+    );
+    s.click("done");
+    s.advance(0.3);
     r.check(s.app.view_as::<ArchiveView>().is_some() && !enabled(&s, "add"), "and leads back to it");
     let damaged = unfurl("D:\\Backups\\quick clean damaged.furl");
     r.check(
@@ -2168,13 +2300,37 @@ fn other_archives(r: &Report) {
         "something that nobody can read is explained",
     );
     s.key(key::ESCAPE);
+    open(&s, "D:\\Backups\\broken cut.furl");
+    let said = top(&s).unwrap().value();
+    r.check(said.ends_with(&format!("is damaged. {END_IS_MISSING}")), format!("and what can be done about it: {said}"));
+    s.key(key::ESCAPE);
     s.app.open_archive(Path::new("D:\\Backups\\locked.zip"));
-    s.wait_for(|| s.app.ui.modal());
-    s.type_in("furl");
-    s.key(key::ENTER);
     s.wait_for(|| session_path(&s).ends_with("locked.zip") && s.app.model().is_some());
     s.advance(0.3);
-    r.check(facts().ends_with(", protected"), "a ZIP archive with a password opens with it");
+    let is_locked = || s.app.model().is_some_and(|m| m.info().locked);
+    r.check(
+        !s.app.ui.modal() && is_locked() && facts().ends_with(", protected"),
+        "a ZIP archive with a password shows what is in it without asking",
+    );
+    s.app.test_archive();
+    s.wait_for(|| s.app.ui.modal());
+    s.key(key::ESCAPE);
+    s.advance(0.3);
+    r.check(!s.app.working() && is_locked(), "whoever does not know the password can still look around");
+    s.app.test_archive();
+    s.wait_for(|| s.app.ui.modal());
+    s.type_in("wrong");
+    s.key(key::ENTER);
+    s.advance(0.3);
+    s.wait_for(|| s.app.ui.modal());
+    r.check(!s.app.working() && is_locked(), "a wrong password is asked for again");
+    s.type_in("furl");
+    s.key(key::ENTER);
+    s.wait_for(|| s.app.working());
+    r.check(!is_locked(), "and after the right one, the test goes on by itself");
+    s.wait_for(|| !s.app.working());
+    s.app.open_archive(Path::new("D:\\Backups\\locked.zip"));
+    s.wait_for(|| s.app.model().is_some());
 
     for path in ["D:\\x\\a.txt", "D:\\x\\b.zip"] {
         s.app.show_home();
@@ -2413,7 +2569,7 @@ fn languages(r: &Report) {
     r.check(names[1..] == ["English", chinese], "each has its own name in the list, whatever is spoken now");
     r.check(s.app.settings.borrow().language == Some(Language::Chinese), "the choice is in the settings");
     r.check(
-        button("extract") == "\u{89e3}\u{538b}" && english == "Unfurl",
+        button("extract") == "\u{89e3}\u{538b}\u{5168}\u{90e8}" && english == "Unfurl all",
         "the archive that is open speaks it at once",
     );
     r.check(button("ok") == "\u{5b8c}\u{6210}", "and so do the settings, which stay open");
@@ -2574,7 +2730,7 @@ fn labels(r: &Report) {
         let expected = [
             "Furl files",
             "Furl",
-            "Unfurl",
+            "Unfurl all",
             "Unfurl 16 selected to \"quick clean\\\"",
             "Show in folder",
             "TAR.BZ2",

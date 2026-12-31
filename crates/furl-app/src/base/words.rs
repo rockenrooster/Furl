@@ -5,7 +5,7 @@ use std::fmt::Display;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use furl_engine::{Errc, Error};
+use furl_engine::{END_IS_MISSING, Errc, Error};
 
 use crate::EXTRACTOR;
 
@@ -150,8 +150,12 @@ pub fn with_keys(english: &'static str, keys: &str) -> String {
     format!("{}  ({keys})", of(english))
 }
 
-/// What an error says.
+/// What an error says, and that the end of the archive is missing if `engine::with_reason` has found that out.
 pub fn of_error(e: &Error) -> String {
+    let said = itself(e);
+    if e.detail.ends_with(END_IS_MISSING) { format!("{said} {}", of_any(END_IS_MISSING)) } else { said }
+}
+fn itself(e: &Error) -> String {
     let english = e.to_string();
     if table().is_none() || e.code == Errc::Io && !e.path.as_os_str().is_empty() {
         return match english.split_once(": ") {

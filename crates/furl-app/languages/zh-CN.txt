@@ -147,6 +147,12 @@ Root of {}
 Unfurl
 解压
 
+Unfurl all
+解压全部
+
+Unfurl {}
+解压 {} 项
+
 Add
 添加
 
@@ -200,6 +206,12 @@ no files
 
 . This archive is damaged. Some files may be missing
 。已损坏，内容可能不完整
+
+. The end of this archive is missing, so some files may be missing as well
+。压缩包末尾缺失，内容可能不完整
+
+The end of the archive is missing. Download or copy it again.
+压缩包的末尾缺失，请重新下载或复制。
 
 {} selected, {}
 已选择 {} 项，{}
@@ -1121,6 +1133,18 @@ Which files are different from the version before, or between two of them
 Changes in version {}
 版本 {} 中的更改
 
+Compared with version {} of {}.
+与版本 {0}（{1}）相比。
+
+Comparing these versions...
+正在比较这两个版本...
+
+All {}
+全部 {}
+
+Show
+显示
+
 Since version {} of {}: {}.
 与版本 {0}（{1}）相比：{2}。
 
@@ -1627,8 +1651,65 @@ Furl.sfx 属于其他版本的 Furl。
 Some file data is missing.
 部分内容缺失。
 
-Only .furl archives support version history.
-只有 Furl 自己的格式可以保留版本。
+Furl can only save versions in .furl archives.
+Furl 只能在 .furl 压缩包中保存版本。
+
+Furl can only delete versions from .furl archives.
+Furl 只能从 .furl 压缩包中删除版本。
+
+This archive ends too early, so a newer version is incomplete. The latest readable version is {}.
+此压缩包不完整，较新的版本缺少内容。可以读取的最新版本是 {}。
+
+"{}" doesn't continue this archive, so newer versions are missing.
+“{}”不是此压缩包的后续部分，因此缺少较新的版本。
+
+"{}" is missing, so newer versions can't be shown.
+缺少“{}”，因此无法显示较新的版本。
+
+"{}" can't be opened, so Furl can't tell whether newer versions are missing.
+无法打开“{}”，因此 Furl 无法判断是否缺少较新的版本。
+
+"{}" is encrypted or damaged, so Furl can't tell whether newer versions are missing.
+“{}”已加密或已损坏，因此 Furl 无法判断是否缺少较新的版本。
+
+"{}" isn't a valid archive, so Furl can't tell whether newer versions are missing.
+“{}”不是有效的压缩包，因此 Furl 无法判断是否缺少较新的版本。
+
+"{}" doesn't belong to this archive, so files and versions from the earlier parts are missing.
+“{}”不属于此压缩包，因此缺少前面部分中的文件和版本。
+
+The password is not correct, or "{}" is missing.
+密码不正确，或缺少“{}”。
+
+The password is not correct, or "{}" can't be opened.
+密码不正确，或无法打开“{}”。
+
+This is only the index of a ZPAQ archive, and "{}" can't be opened.
+这只是 ZPAQ 压缩包的索引，并且无法打开“{}”。
+
+This is only the index of a ZPAQ archive, and "{}" doesn't belong to it.
+这只是 ZPAQ 压缩包的索引，并且“{}”不属于它。
+
+This is only a later part of an archive. Files and versions from the earlier parts are missing.
+这只是压缩包的后续部分。缺少前面部分中的文件和版本。
+
+"{}" can't be opened, so newer versions can't be shown.
+无法打开“{}”，因此无法显示较新的版本。
+
+This is only the index of a ZPAQ archive. To extract files, open the archive itself.
+这只是 ZPAQ 压缩包的索引。要解压文件，请打开压缩包本身。
+
+This ZPAQ archive combines two formats, which Furl doesn't support.
+此 ZPAQ 压缩包混合了两种格式，Furl 不支持。
+
+This archive was encrypted with zpaqfranz's -franzen option. Furl can't open it, but zpaqfranz can.
+此压缩包使用 zpaqfranz 的 -franzen 选项加密。Furl 无法打开，但 zpaqfranz 可以。
+
+Extracting this file takes {} GB of memory, more than this PC can provide.
+解压此文件需要 {} GB 内存，超出了此电脑可提供的内存。
+
+Part of this file is missing from the archive.
+压缩包中缺少此文件的一部分。
 
 Self-extracting archives can't store multiple versions.
 自解压压缩包无法保留版本。

@@ -100,6 +100,10 @@ pub trait List: Widget {
     fn find_prefix(&self, _prefix: &str, _from: usize) -> Option<usize> {
         None
     }
+    /// What a row had to shorten, in full. It shows beside the pointer.
+    fn row_tooltip(&self, _row: usize) -> String {
+        String::new()
+    }
     /// Double click, Enter.
     fn activate(&self, _row: usize) {}
     fn row_menu(&self, _row: Option<usize>, _at: Point) {}
@@ -333,6 +337,8 @@ pub trait List: Widget {
         }
         let row = self.row_at(e.at);
         if s.hot.replace(row) != row {
+            self.set_tooltip(row.map_or_else(String::new, |row| self.row_tooltip(row)));
+            self.ui().tooltip_again();
             self.repaint();
         }
     }

@@ -20,6 +20,8 @@ mod segments;
 pub mod targets;
 pub mod text;
 pub mod weighed;
+pub mod zpaq;
+pub mod zstd;
 
 /// Now and then the codecs learn to expect something else of the data. What was made for older ones has to be read with these for
 /// ever, and an update of an archive keeps such groups as they are, next to new ones. Whatever is packed is of the latest vintage.

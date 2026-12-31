@@ -21,7 +21,7 @@ pub use claim::{Claim, Turn};
 pub use mapping::{Mapping, View, load_soon};
 pub use names::{
     CASE_MATTERS, Name, archive_name, disk_name, key_of, key_of_path, name_for, name_for_others, name_from_outside,
-    name_length, pattern_for, shown_path, usual_path, without_case,
+    name_length, pattern_for, shown_path, text_from_outside, usual_path, without_case,
 };
 
 use super::scan::Facts;
@@ -91,6 +91,10 @@ fn time_of(t: u64) -> timespec {
     timespec { tv_sec: t / SECOND - UNTIL_1970, tv_nsec: (t % SECOND * 100) as c_long }
 }
 const LEAVE_IT: timespec = timespec { tv_sec: 0, tv_nsec: UTIME_OMIT };
+/// What a file gets. 0 stands for a date that nobody knows, and then the file keeps the one it has, as with Windows.
+fn new_time(t: u64) -> timespec {
+    if t == 0 { LEAVE_IT } else { time_of(t) }
+}
 pub fn now() -> u64 {
     let t = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
     ticks(t.as_secs() as i64, t.subsec_nanos().into())
@@ -311,13 +315,24 @@ impl File {
         false
     }
     pub fn set_modified(&self, t: u64) -> Result {
-        let times = [LEAVE_IT, time_of(t)];
+        let times = [LEAVE_IT, new_time(t)];
         if unsafe { futimens(self.raw(), times.as_ptr()) } != 0 { Err(last_error(&self.path)) } else { Ok(()) }
     }
 }
 // Bytes that are locked. Whatever stands there can still be read and written.
 const WRITER: i64 = 0;
 const READERS: i64 = 1;
+
+/// Most systems let a program have 1024 open files if it does not ask for more, and an archive can have more parts than that.
+pub fn allow_many_files() {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < limit.rlim_max {
+            limit.rlim_cur = limit.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
 
 fn no_file(path: &Path) -> Error {
     Error::new(Errc::Unsupported, "This is neither a file nor a folder.", path)
@@ -335,7 +350,7 @@ pub fn has_other_names(path: &Path) -> bool {
 
 /// Of a file as well.
 pub fn set_folder_times(path: &Path, modified: u64) -> Result {
-    let times = [LEAVE_IT, time_of(modified)];
+    let times = [LEAVE_IT, new_time(modified)];
     let r = unsafe { utimensat(AT_FDCWD, name_for(path).as_ptr(), times.as_ptr(), AT_SYMLINK_NOFOLLOW) };
     if r != 0 { Err(last_error(path)) } else { Ok(()) }
 }
@@ -601,6 +616,21 @@ mod tests {
         }
         assert_eq!(ticks(i64::MIN, 0), 0);
         assert!(now() > 134_000_000_000_000_000);
+    }
+
+    /// Whoever extracts a file without one does not make it older than Linux.
+    #[test]
+    fn a_date_that_nobody_knows() {
+        let path = std::env::temp_dir().join(format!("furl-no-date-{}", std::process::id()));
+        fs::write(&path, "x").unwrap();
+        let date = || facts_of(&path).unwrap().modified;
+        let before = date();
+        File::open_to_change(&path, false).unwrap().set_modified(0).unwrap();
+        set_folder_times(&path, 0).unwrap();
+        assert_eq!(date(), before);
+        set_folder_times(&path, 1).unwrap();
+        assert_ne!(date(), before);
+        fs::remove_file(&path).unwrap();
     }
 
     /// What Linux makes up is said, and never taken for empty files.

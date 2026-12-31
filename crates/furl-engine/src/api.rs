@@ -345,7 +345,7 @@ pub fn find_format(format: Format) -> Option<&'static FormatInfo> {
 
 /// Extensions of all archives that can be opened, in lower case, Furl's own first. Two at once come before the
 /// single ones they end with.
-pub static ARCHIVE_EXTENSIONS: [(&str, Format); 43] = {
+pub static ARCHIVE_EXTENSIONS: [(&str, Format); 44] = {
     use Format::*;
     [
         (".furl", Furl),
@@ -387,6 +387,7 @@ pub static ARCHIVE_EXTENSIONS: [(&str, Format); 43] = {
         (".zipx", Other),
         (".wim", Other),
         (".arj", Other),
+        (".zpaq", Other),
         (".7z.001", Other),
         (".zip.001", Other),
         (".nupkg", Zip),
@@ -776,6 +777,8 @@ pub struct ArchiveInfo {
     pub program: String,
     pub level: Level,
     pub encrypted: bool,
+    /// Only what `look_into()` opens: there is no password yet, so everything can be seen and nothing can be read.
+    pub locked: bool,
     /// FILETIME, UTC
     pub created: u64,
     pub comment: String,
@@ -805,6 +808,7 @@ impl Default for ArchiveInfo {
             program: String::new(),
             level: Level::Balanced,
             encrypted: false,
+            locked: false,
             created: 0,
             comment: String::new(),
             methods: Vec::new(),

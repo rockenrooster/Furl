@@ -16,6 +16,7 @@ use super::index::LATEST_VERSION;
 use super::io::{File, Readable};
 use crate::base::heap::{self, Roomy};
 use crate::base::{Fault, Res};
+use crate::codec::zpaq::{TAG, is_beginning};
 use crate::{Errc, Error};
 
 /// Every copy of `Furl.sfx` has this inside. It has to understand what this version of Furl writes, so an archive that is changed gets
@@ -66,11 +67,16 @@ pub struct Behind {
     /// Where the program itself ends.
     program: u64,
 }
-/// Furl's, 7z and RAR archives. ZIP archives are found from their end.
+/// Furl's, 7z, RAR and ZPAQ archives. ZIP archives are found from their end.
 pub fn archive_behind(file: &impl Readable) -> Res<Option<Behind>> {
     let Some((_, program)) = sections(file)? else { return Ok(None) };
     let own = |b: &[u8]| b.starts_with(&SIGNATURE);
-    let known = |b: &[u8]| own(b) || b.starts_with(b"7z\xbc\xaf\x27\x1c") || b.starts_with(b"Rar!\x1a\x07");
+    let known = |b: &[u8]| {
+        own(b)
+            || b.starts_with(b"7z\xbc\xaf\x27\x1c")
+            || b.starts_with(b"Rar!\x1a\x07")
+            || (b.starts_with(&TAG) && is_beginning(b))
+    };
     let mut between = heap::filled(0u8, (file.size()? - program).min(MOST_BETWEEN) as usize);
     let n = file.read_at(program, &mut between)?;
     let between = &between[..n];

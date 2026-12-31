@@ -151,6 +151,20 @@ impl Ledger {
             number(0) == hash_leaf(&page[8..], 0) && number(8) > count
         })
     }
+    /// Whether the newest state goes on behind the end of the file. Nobody can tell without the password if there is one.
+    pub fn ends_early(file: &File, header: &Header) -> Res<bool> {
+        let (mut pages, size) = ([0; 2 * PAGE], file.size()?);
+        if file.read_at(PAGE as u64, &mut pages)? != pages.len() {
+            return Ok(true);
+        }
+        if header.encrypted {
+            return Ok(false);
+        }
+        let states: Vec<Self> = heap::gather(
+            pages.chunks(PAGE).filter_map(|page| Self::unpack(page, header, None, file.path()).ok().flatten()),
+        );
+        Ok(states.iter().max_by_key(|x| x.count).is_some_and(|x| x.end > size))
+    }
     /// None if this page was never written, or not completely. `header`: that of the archive.
     fn unpack(page: &[u8], header: &Header, cipher: Option<&Cipher>, path: &Path) -> Res<Option<Self>> {
         let number = |i: usize| u64::from_le_bytes(page[i..i + 8].try_into().unwrap());

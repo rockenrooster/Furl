@@ -210,7 +210,7 @@ impl ArchiveView {
             base: Base::new(me),
             app: app.clone(),
             session: session.clone(),
-            extract: Button::new(t!("Unfurl"), Icon::Extract, Look::Accent),
+            extract: Button::new(t!("Unfurl all"), Icon::Extract, Look::Accent),
             add: Button::new(t!("Add"), Icon::Add, Look::Ghost),
             delete: Button::new(t!("Delete"), Icon::Delete, Look::Ghost),
             test: Button::new(t!("Test"), Icon::Test, Look::Ghost),
@@ -257,6 +257,7 @@ impl ArchiveView {
             button.set_tooltip(&tip);
             button.on_click(when(me, action));
         }
+        self.extract.may_say([t!("Unfurl all"), ""]);
         self.extract.on_menu.set(when(me, |view: &Self| {
             open_menu_under(&view.ui(), view.extract.rect(), view.extract_entries(), 0);
         }));
@@ -338,7 +339,8 @@ impl ArchiveView {
         self.search.enable(something);
         self.add.enable(info.can_change && ready);
         self.info.enable(true);
-        self.versions.show(info.format == Format::Furl);
+        // Furl's own can always begin to keep some. Others have them or not.
+        self.versions.show(info.format == Format::Furl || !info.versions.is_empty());
         self.versions.enable(ready);
         let only_read = self.only_read();
         self.add.set_tooltip(if info.can_change { "" } else { &only_read });
@@ -347,7 +349,8 @@ impl ArchiveView {
         // What kind of archive it is goes without saying for Furl's own.
         let own = info.format == Format::Furl;
         let mut facts = if own { String::new() } else { format!("{}: ", info.format_name) };
-        if let Some(old) = self.old_version(&model) {
+        let old = self.old_version(&model);
+        if let Some(old) = &old {
             facts = t!("Version {} from {}: ", old.number, format::date(old.created));
         }
         if something {
@@ -361,7 +364,7 @@ impl ArchiveView {
                     facts += &t!(", packed to {}", format::size(after));
                     format::saved_text(before, after)
                 }
-                _ if !info.can_change => String::new(),
+                _ if old.is_some() || (own && !info.can_change) => String::new(),
                 _ => t!("{} packed to {}", versions, format::size(after)),
             };
             if !saved.is_empty() {
@@ -379,6 +382,8 @@ impl ArchiveView {
         }
         if !info.flaw.is_empty() {
             facts += t!(". Furl couldn't read the latest changes"); // why stands with the versions, and in the results
+        } else if model.ends_early {
+            facts += t!(". The end of this archive is missing, so some files may be missing as well");
         } else if info.damaged {
             facts += t!(". This archive is damaged. Some files may be missing");
         }
@@ -576,8 +581,10 @@ impl ArchiveView {
     fn selection_changed(&self) {
         let n = self.list.selected_count();
         self.delete.enable(n > 0 && self.ready() && self.can_change());
+        let number = format::count(n as u64);
+        self.extract.set_text(if n > 0 { t!("Unfurl {}", number) } else { t!("Unfurl all").into() });
         let bytes = || format::size(self.list.selection_totals().size);
-        let text = if n > 0 { t!("{} selected, {}", format::count(n as u64), bytes()) } else { String::new() };
+        let text = if n > 0 { t!("{} selected, {}", number, bytes()) } else { String::new() };
         self.texts.borrow_mut().selection = text;
         self.repaint();
     }
@@ -755,8 +762,12 @@ impl ArchiveView {
         }
     }
     pub fn show_versions(&self) {
+        self.show_versions_with(&[]);
+    }
+    /// `picked`: the numbers of those that are selected in the list, or none for the one on screen.
+    pub fn show_versions_with(&self, picked: &[u32]) {
         if let Some(model) = self.model().filter(|_| self.ready()) {
-            self.ui().open(versions_sheet(&self.app(), &self.session, &model));
+            self.ui().open(versions_sheet(&self.app(), &self.session, &model, picked));
         }
     }
     /// What is on screen is not the latest one.
@@ -771,11 +782,11 @@ impl ArchiveView {
     fn only_read(&self) -> String {
         let Some(model) = self.model() else { return String::new() };
         let info = model.info();
-        if self.old_version(&model).is_some() {
-            return t!("Only the latest version can be changed").into();
-        }
         if info.format == Format::Other {
             return t!("{} archives are read-only", info.format_name);
+        }
+        if self.old_version(&model).is_some() {
+            return t!("Only the latest version can be changed").into();
         }
         // Others of its kind can be changed. This one has something in it that would get lost.
         t!("This {} archive is read-only", info.format_name)

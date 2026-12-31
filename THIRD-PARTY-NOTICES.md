@@ -28,6 +28,12 @@ none of their code, but it follows their algorithms and settings step by step. S
 > 2. Altered source versions must be plainly marked as such, and must not be misrepresented as being the original software.
 > 3. This notice may not be removed or altered from any source distribution.
 
+## ZPAQ
+
+Furl opens ZPAQ archives. For that `crates/furl-engine/src/codec/zpaq` does what libzpaq does, which Matt Mahoney has put into the public domain (<https://mattmahoney.net/dc/zpaq.html>). It was written anew in Rust after his specification, and follows
+his models and their tables step by step. What the archives of zpaqfranz have besides, and what its programs for LZ4, Zstandard and others expect, comes from the source code of zpaqfranz, Copyright (c) 2022-2025 Franco Corbelli
+(<https://github.com/fcorbelli/zpaqfranz>), under the MIT License. Furl contains none of its code.
+
 ## Rust crates
 
 The programs for Windows are built from these crates, `furl.exe` only from ash, windows-sys and windows-link. Each is used under its MIT licence.

@@ -13,6 +13,7 @@ pub mod memory;
 pub mod per_thread;
 pub mod pool;
 pub mod processor;
+pub mod sha1;
 pub mod sha256;
 pub mod simd;
 pub mod system;

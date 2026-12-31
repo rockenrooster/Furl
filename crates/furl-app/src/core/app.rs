@@ -58,6 +58,8 @@ use crate::{EXTRACTOR, engine};
 const OPEN_PATIENCE: f64 = 0.12;
 /// The same for quiet jobs and the job view.
 const QUIET_PATIENCE: f64 = 0.30;
+/// Before the list of versions says that it compares two of them.
+const COMPARE_PATIENCE: f64 = 0.30;
 /// For what can wait until there is something to see.
 const AFTER_PICTURE: f64 = 0.2;
 /// Worth a flash in the taskbar when it ends in the background.
@@ -104,6 +106,8 @@ enum Then {
     Test,
     /// Of a program that has it behind itself.
     Unfurl,
+    /// What had to wait for the password, see `App::unlock`.
+    GoOn,
 }
 /// What a self-extracting archive has been told on its command line.
 #[derive(Clone, Default, Debug)]
@@ -196,6 +200,8 @@ pub struct App {
     went_well: Cell<bool>,
     /// To be opened when all is unpacked, with its size and time.
     open_after: RefCell<Option<(PathBuf, u64, u64)>>,
+    /// What somebody wants to do with files whose password nobody has given yet, see `unlock`.
+    waits_for_password: RefCell<Option<Box<dyn FnOnce(&App)>>>,
 
     opener: LatestWorker,
     load_timer: u32,
@@ -204,6 +210,7 @@ pub struct App {
     gather_timer: u32,
     drop_timer: u32,
     sheet_timer: u32,
+    compare_timer: u32,
     /// Files from Explorer that are to be packed at once.
     gathered: RefCell<Vec<PathBuf>>,
     /// All that is selected there, as soon as it has said so.
@@ -263,6 +270,7 @@ impl App {
             grown: Cell::default(),
             went_well: Cell::default(),
             open_after: RefCell::default(),
+            waits_for_password: RefCell::default(),
             opener: LatestWorker::default(),
             load_timer: next_id(),
             job_timer: next_id(),
@@ -270,6 +278,7 @@ impl App {
             gather_timer: next_id(),
             drop_timer: next_id(),
             sheet_timer: next_id(),
+            compare_timer: next_id(),
             gathered: RefCell::default(),
             selected: RefCell::default(),
             asker: LatestWorker::default(),
@@ -519,13 +528,26 @@ impl App {
         self.load_version(version, Then::ExtractAsk);
     }
     /// The sheet with all versions of the archive on the screen.
-    pub fn show_versions(&self) {
+    /// `picked`: the numbers of those that are selected in it.
+    pub fn show_versions_with(&self, picked: &[u32]) {
         if let Some(view) = self.view_as::<ArchiveView>() {
-            view.show_versions();
+            view.show_versions_with(picked);
         }
     }
-    /// What is different in one version from another one. `sheet` stays until that is known.
-    pub fn show_changes(&self, first: u32, second: u32, sheet: Weak<Dialog>) {
+    /// Another thread compares two versions.
+    pub fn comparing(&self) -> bool {
+        self.comparer.busy()
+    }
+    pub fn stop_comparing(&self) {
+        self.ui.cancel_timers(self.compare_timer);
+        if self.comparing() {
+            self.comparer.cancel();
+        }
+    }
+    /// What is different in one version from another one. `sheet` stays until that is known, and `takes_long` hears if that is not at once. `picked`: what is selected there.
+    pub fn show_changes(
+        &self, first: u32, second: u32, picked: Vec<u32>, sheet: Weak<Dialog>, takes_long: impl Fn() + 'static,
+    ) {
         let Some(s) = self.session.borrow().clone().filter(|_| !self.working()) else { return };
         let (file, secret) = (s.path.clone(), s.password.borrow().clone());
         let work = move |stop: &StopToken| {
@@ -544,13 +566,20 @@ impl App {
             sheet.close();
             match changes {
                 Ok(changes) => {
-                    app.ui.open(changes_sheet(&me, changes));
+                    app.ui.open(changes_sheet(&me, changes, picked.clone()));
                 }
                 Err(e) if e.code == Errc::Cancelled => {}
                 Err(e) => app.show_error(&e, ""),
             }
         };
+        self.stop_comparing();
         self.comparer.run(&*self.host(), work, done);
+        let still = when(&self.me, move |app: &Self| {
+            if app.comparing() {
+                takes_long();
+            }
+        });
+        self.ui.after(COMPARE_PATIENCE, self.compare_timer, still);
     }
     fn load_version(&self, version: Option<u32>, then: Then) {
         let session = self.session.borrow().clone();
@@ -622,8 +651,13 @@ impl App {
         // what will be on the screen: after a change that is the folder that people are in
         let folder = self.session.borrow().as_ref().filter(|s| s.path == path).map(|s| s.folder.borrow().clone());
         let (folder, sort) = (folder.unwrap_or_default(), self.settings.borrow().sort());
+        // for a look inside nobody needs the password, unless the names are encrypted as well
+        let is_a_look = then == Then::Browse && version.is_none();
+        let open: fn(&Path, &str, Option<u32>, &StopToken) -> Result<Box<dyn Archive>> =
+            if is_a_look { engine::look_into } else { engine::open };
         let work = move |stop: &StopToken| -> Option<Opened> {
-            let build = || Ok(ArchiveModel::build(engine::open(&file, &secret, version, stop)?, &folder, sort, stop));
+            let open = || open(&file, &secret, version, stop).map_err(|e| engine::with_reason(e, &file, stop));
+            let build = || Ok(ArchiveModel::build(open()?, &folder, sort, stop));
             or_error(build).transpose()
         };
         let (me, file, secret, toast) = (self.me.clone(), path.to_path_buf(), password.to_string(), toast.to_string());
@@ -702,6 +736,10 @@ impl App {
         if !toast.is_empty() {
             self.ui.toast(toast, Icon::Check);
         }
+        if then == Then::GoOn {
+            let waits = self.waits_for_password.take();
+            waits.into_iter().for_each(|go_on| go_on(self));
+        }
         if then == Then::ExtractAsk {
             // After the window had a chance to show what is about to be extracted.
             let what = name_of(path);
@@ -709,12 +747,32 @@ impl App {
             self.ui.after(0.05, self.load_timer, ask);
         }
     }
+    /// Does something that needs what is in the files of the open archive. If somebody has only looked inside so far, it asks for the password first. The files have the same places in the list afterwards.
+    fn unlock(&self, go_on: impl FnOnce(&Self) + 'static) {
+        let Some((path, model)) = self.open_model() else { return };
+        if !model.info().locked {
+            return go_on(self);
+        }
+        *self.waits_for_password.borrow_mut() = Some(Box::new(go_on));
+        let (me, name) = (self.me.clone(), name_of(&path));
+        let open = move |password: String| {
+            if let Some(app) = me.upgrade() {
+                app.load(&path, &password, None, Then::GoOn, "");
+            }
+        };
+        let why = Errc::PasswordRequired.into();
+        self.ui.open(password_dialog(&name, &why, open, when(&self.me, |app: &Self| app.forget_what_waits())));
+    }
+    fn forget_what_waits(&self) {
+        self.waits_for_password.take();
+    }
     fn load_failed(&self, e: &Error, path: &Path, version: Option<u32>, then: Then) {
         self.ui.cancel_timers(self.load_timer);
         let name = name_of(path);
         // A view that was waiting for this archive has nothing to show now. One that shows another archive stays, or another version.
         let place = path.to_path_buf();
         let give_up = when(&self.me, move |app: &Self| {
+            app.forget_what_waits();
             if app.one_task.get() {
                 app.host().close_window();
             } else if app.view().is_none() || (app.is_open(&place) && app.open_model().is_none()) {
@@ -728,7 +786,7 @@ impl App {
                     app.load(&path, &password, version, then, "");
                 }
             };
-            self.ui.open(password_dialog(&name, e.code == Errc::WrongPassword, again, give_up));
+            self.ui.open(password_dialog(&name, e, again, give_up));
             return;
         }
         if !self.one_task.get() {
@@ -984,6 +1042,9 @@ impl App {
 
     /// Asks where.
     pub fn extract_to(&self, which: Vec<u32>, strip_prefix: String, what: String) {
+        self.unlock(move |app| app.ask_where(which, strip_prefix, what));
+    }
+    fn ask_where(&self, which: Vec<u32>, strip_prefix: String, what: String) {
         let Some(session) = self.session.borrow().clone() else { return };
         let start = session.path.parent().unwrap_or(&session.path).to_path_buf();
         match self.host().pick_folder(&t!("Extract {} to", what), &start) {
@@ -1071,6 +1132,9 @@ impl App {
         is_it && self.host().open_file(&file)
     }
     pub fn extract_into(&self, which: Vec<u32>, strip_prefix: String, destination: PathBuf, what: String) {
+        self.unlock(move |app| app.extract(which, strip_prefix, destination, what));
+    }
+    fn extract(&self, which: Vec<u32>, strip_prefix: String, destination: PathBuf, what: String) {
         let Some((archive, model)) = self.open_model() else { return };
         self.start(JobPlan {
             stripes: model.stripes().to_vec(),
@@ -1094,6 +1158,9 @@ impl App {
         CreateOptions { threads: settings.threads, prove: settings.prove, ..Default::default() }
     }
     pub fn test_archive(&self) {
+        self.unlock(Self::test);
+    }
+    fn test(&self) {
         let Some((archive, model)) = self.open_model() else { return };
         self.start(JobPlan {
             stripes: model.stripes().to_vec(),
@@ -1131,6 +1198,9 @@ impl App {
         let Some(session) = self.session.borrow().clone() else { return };
         if self.working() || !(model.info().can_change || work.kind == JobKind::Forget) {
             return;
+        }
+        if model.info().locked {
+            return self.unlock(move |app| app.change_archive(work, toast));
         }
         let options =
             CreateOptions { level: model.info().level, password: session.password.borrow().clone(), ..self.options() };
@@ -1260,6 +1330,9 @@ impl App {
     }
     /// Extracts one file to a private temporary folder and opens it with whatever Windows uses for it.
     pub fn open_entry(&self, id: NodeId) {
+        self.unlock(move |app| app.open_one(id));
+    }
+    fn open_one(&self, id: NodeId) {
         let Some((archive, model)) = self.open_model() else { return };
         let n = model.node(id);
         let Some(entry) = n.entry else { return };
@@ -1302,6 +1375,9 @@ impl App {
     }
     pub fn drag_out(&self, nodes: Vec<NodeId>) {
         let Some((archive, model)) = self.open_model().filter(|_| !nodes.is_empty() && !self.working()) else { return };
+        if model.info().locked {
+            return self.unlock(|_| {}); // nobody can type while something is dragged
+        }
         // Things from one folder travel without it. Search results can come from all over; those keep their paths, and the target
         // still gets each of them as a single file.
         let parent = model.node(nodes[0]).parent;

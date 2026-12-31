@@ -93,7 +93,7 @@ because variants of a picture have to go the same way. Then the filters of all l
 
 What the head of a WAV or AIFF file says about its samples is taken as it is (`sounds::find`; `-3` looks everywhere, `-2` at the beginning of files and of what TAR files have
 inside), and `-2` does not even try anything else for them. A header that claims more samples than the file has only counts at the start of a file, because programs that record sound contain
-one. If LZ looks better for a sample of a sound, `-3` tries the whole piece (`classify::try_sound`). A sound can also end early (`sounds::end_at_photos`): every byte belongs to one lane,
+one. If LZ looks better for a sample of a sound, `-3` tries 256 KB from all over the piece (`classify::try_sound`). A sound can also end early (`sounds::end_at_photos`): every byte belongs to one lane,
 whatever headers say. As a safety net, a block of numbers that comes out much larger than its sample promised (`is_no_promise_kept`) is also packed with LZ, and the smaller result is kept. Pieces end where big files do, also those inside of TAR files (`tar.rs`, `Border`), and at `-2` no sample of
 one large file decides about another.
 
@@ -144,7 +144,8 @@ its version and that of the format (`program::MARK`), because no other one is ce
 - `zip_archive.rs` reads ZIP itself;
 - `system.rs` goes through the libarchive of Windows or Linux (`library.rs`, loaded when needed; GZIP is unpacked by `codec/deflate.rs`, LZ4 by `lz4.rs`, and both hand over everything in front of the place where a file is cut off or the disk refuses to go on);
 - `borrowed.rs` goes through 7z.dll (`seven_zip.rs`), which comes first for 7z and RAR: the one beside the program, as that is the one it was tested with, or else that
-  of an installed 7-Zip.
+  of an installed 7-Zip;
+- `zpaq/` reads ZPAQ archives all by itself, see below.
 
 libarchive has functions for filters that it was built without. These start a program of that name, from the current folder as well, and Furl up to 1.5.6 let that happen. `Library` tries each filter once and leaves out all that do not work by themselves
 (`leave_out_what_it_cannot`): whoever needs another filter adds it there. `no_other_program_is_started` in `crates/furl-cli/tests/cli.rs` watches over it.
@@ -159,6 +160,17 @@ front to back (`Manner::no_directory`). `archives_with_archives_in_them` cuts ar
 
 **Passwords and damage.** Encrypted ZIP entries go through libarchive, which stops for good at some damaged ones. Whatever it didn't get to is read entry by entry, each as a ZIP file of its own (`ZipArchive::reader_of`), so one bad
 file never costs the ones behind it. A damaged file also makes the right password look wrong. If the first test fails, ZIP (`check_password`) and 7z (`try_password`) try other files, and those have to be right to the last byte.
+
+**ZPAQ.** There are two kinds. Most archives keep versions (`journal.rs`): every one has a head with a jump over its data, the data, lists of the pieces in them, and lists of what has happened to files. Older ones are files one behind the other, and nothing says how many (`stream.rs`).
+`whole.rs` makes one of several files and undoes the encryption, which spans all of them. `same.rs` says whether files are the same, also if they are cut into other pieces. `Budget` lets as many blocks be unpacked at the same time as there is memory for, as each can take gigabytes.
+- Every version opens like those of Furl's own archives (`open_version`), and `info().versions` lists them. What is only left of the last one, without a list of files, is no version: somebody has stopped in the middle, or the archive has been cut off (`is_unfinished`, `is_cut`).
+- If a list is damaged, the blocks themselves tell which pieces they have, and everything that can still be put together comes out. A piece only counts if its SHA-1 fits.
+- **Files that belong together** (`parts.rs`): any number in a name may be the one that says which part it is (`Series::of`), and with `*` in the name that zpaq was given numbers have no zeros in front. So the name is only a guess. In each series the file has to have its own name again, or somebody gets an archive that he has not opened,
+  and each part has to go on where the one before it ends: the number of its first piece fits, and it is newer. Everything else is an archive by itself.
+- Whoever opens a part gets all that is there, or hears which file is missing, locked or belongs to something else. If nobody can tell whether a file belongs to an archive, that is said, too (`what_is_missed`). Only what is certainly the beginning of another archive is passed over in silence.
+- An encrypted archive has nothing that tells what it is, only its name. So `.zpaq` comes last, when nobody else knows it, and `Whole::new` makes sure that it is not one whose beginning is damaged.
+- zpaqfranz writes checksums and dates of its own behind the attributes of files. They are left out, as nobody needs them to be certain. `VCOMMENT` is the comment of a version. Whatever else begins with `V...` and says that a file is gone, which was never there, means nothing.
+- Records keep their place in the archive in `Item::start`, counted from 1, as `same()` and `all_there_is()` need it.
 
 `write.rs` creates and changes them. `ParallelPacker` (`pack.rs`) lets the library's single-threaded coders work on parts side by side and joins the results. What the library of the system does not
 have (`can_make`), as on Windows 10, the coders of 7z.dll pack in the same parts (`pack_with_7zip`); only ZSTD has nobody else.
@@ -230,6 +242,8 @@ What old ZIP files are written in, and passwords for them, is ANSI and OEM (`old
 - Disks differ, and the tests lie on one that can do everything. Pools of disks, memory cards and some network drives cannot replace a file while it is open, not even if Furl itself has it open; the folders of WSL have no locks.
   So Furl lets go of the old archive for just the moment in which it is replaced (`give_way`). On a busy PC even that moment was long enough for another Furl to finish, whose work was lost then, so only one at a time does that (`Turn`). And without locks the way in which it is opened keeps others away. `pretend` treats all disks like such ones in tests, and
   `python tools/disks.py FOLDER` tries the real ones: after every change to how files are opened, locked, made or replaced.
+- `ends_early` (`ends.rs`) tells an archive whose end is missing from one that is only damaged, by what it says about its own length. Programs ask it when they report damage; no format has to do anything for that. What isn't certain counts as no.
+- Without a password, `look_into` opens archives of other kinds that only encrypt their files and not the names (`ArchiveInfo::locked`): everything can be seen, and whatever needs contents says `PasswordRequired`. `open` stays strict, so nobody gets such an archive by accident.
 - Extracting never replaces a file that the archive lies in (`is_own`), whatever somebody has answered. A kind that opens more files than the first one names them (`more_files`).
 - What cannot be read stays in the next version as it was in the one before (`keep_unread`), even when an ordinary archive becomes version 1. The open index has that list.
   The base for storing differences may be much older. While a file may still need its previous copy, `Older` reserves that place in the stream for it alone. Links that lead to nothing count as unread:

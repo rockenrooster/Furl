@@ -1494,6 +1494,13 @@ fn no_memory(desk: &Desk, rng: &mut Rng) {
     let card = Pretended::card(Some(Mistake::None), 0, Program::GoesOn { note: None });
     attempt("test with a card", 400, &|| code(&opened.check()));
     drop(card);
+    for (name, bytes) in crate::zpaq::good_ones(&text[..60_000]) {
+        let path = desk.more.join("a.zpaq");
+        save_file(&path, &bytes);
+        let opened = open_with(&path, "").unwrap_or_else(|e| panic!("{name}: {}", full(&e)));
+        attempt(&format!("open {name}"), 200, &|| code(&open_with(&path, "")));
+        attempt(&format!("test {name}"), 200, &|| code(&opened.check()));
+    }
 
     // No memory is no damage: whoever looks for what is left of a damaged archive must not call more of it lost.
     let (folder, damaged) = (Inputs::new(desk), desk.more.join("damaged.furl"));

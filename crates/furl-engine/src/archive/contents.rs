@@ -30,7 +30,7 @@ pub trait Target: Sync {
     /// A stretch of the content of `item`. Called from many threads; stretches do not overlap.
     ///
     /// # Safety
-    /// If the sizes of the archive are certain, the data stays where it is until the item is closed.
+    /// If the sizes of the archive are certain, the data stays where it is until the item is closed, unless its kind says something else: `Kind::data_stays()`.
     unsafe fn write(&self, item: u32, offset: u64, data: &[u8]) -> Res;
     /// Memory that is the content of `item` from `offset` on, if there is such a thing. Data that is decoded right into it
     /// does not go through `write()`.
@@ -133,6 +133,10 @@ pub trait Kind: Send + Sync {
     }
     /// Whether files are sure to become as large as their items say. If not, no space is set aside for them.
     fn sizes_are_certain(&self) -> bool;
+    /// Whether what `decode()` hands over stays where it is until the item is closed. If not, what has to wait for something in front of it is copied.
+    fn data_stays(&self) -> bool {
+        true
+    }
     /// Whether the checksums of the files are those of `hash_combine()`.
     fn has_hashes(&self) -> bool {
         false
@@ -227,16 +231,18 @@ impl<K: Kind> Archive for Contents<K> {
         stop: &StopToken,
     ) -> Result<Stats> {
         let status = Status::new(Phase::Extracting, stop);
-        let work = || attempt(|| self.extract_files(which, destination, options, &status, stop));
+        let work =
+            || attempt(|| self.is_open().and_then(|()| self.extract_files(which, destination, options, &status, stop)));
         reporting(&status, progress, work).map_err(|e| e.into_error(&self.list.path))
     }
     fn test_with_threads(&self, threads: u32, progress: Option<ProgressFn<'_>>, stop: &StopToken) -> Result<Stats> {
         let status = Status::new(Phase::Testing, stop);
-        let work = || attempt(|| self.test_files(threads, &status, stop));
+        let work = || attempt(|| self.is_open().and_then(|()| self.test_files(threads, &status, stop)));
         reporting(&status, progress, work).map_err(|e| e.into_error(&self.list.path))
     }
     fn read(&self, entry: u32, limit: u64) -> Result<Vec<u8>> {
-        attempt(|| self.read_file(entry, limit)).map_err(|e| e.into_error(&self.list.path))
+        let work = || self.is_open().and_then(|()| self.read_file(entry, limit));
+        attempt(work).map_err(|e| e.into_error(&self.list.path))
     }
     fn same(&self, files: &[&Entry], stop: &StopToken) -> Result<Same> {
         let files = files.iter().map(|x| Content { size: x.size, checksum: x.checksum, start: x.start });
@@ -245,6 +251,11 @@ impl<K: Kind> Archive for Contents<K> {
 }
 
 impl<K: Kind> Contents<K> {
+    /// Nobody can read anything before somebody gives the password.
+    fn is_open(&self) -> Res {
+        let missing = || Error::new(Errc::PasswordRequired, "", &self.list.path);
+        if self.list.info.locked { Err(missing().into()) } else { Ok(()) }
+    }
     /// A folder brings everything below it.
     fn choose(&self, which: &[u32]) -> Res<Vec<u32>> {
         let entries = &self.list.entries;
@@ -283,6 +294,7 @@ impl<K: Kind> Contents<K> {
             files: AtomicU32::new(0),
             bytes: AtomicU64::new(0),
             certain: self.kind.sizes_are_certain(),
+            stays: self.kind.data_stays(),
             options,
             status,
             links: Mutex::new(Vec::new()),
@@ -782,6 +794,7 @@ struct FileTarget<'a> {
     files: AtomicU32,
     bytes: AtomicU64,
     certain: bool,
+    stays: bool,
     options: &'a ExtractOptions<'a>,
     status: &'a Status,
     /// Where they lead. They come into being when nothing else is left to be done: nobody may write through one of them to another place.
@@ -1063,7 +1076,7 @@ impl Target for FileTarget<'_> {
             return if map.put(offset, data) { Ok(()) } else { self.write_fault(i) };
         }
         let r = match &o.in_order {
-            Some(order) => order.write(o.place.file(), offset, data, true),
+            Some(order) => order.write(o.place.file(), offset, data, self.stays),
             None => o.place.file().write_at(offset, data),
         };
         r.or_else(|e| self.fail(i, e))

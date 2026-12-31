@@ -129,6 +129,10 @@ pub fn archive_name(name: &OsStr) -> String {
 pub fn name_from_outside(part: &str) -> String {
     part.chars().map(|c| if c < ' ' || "\\:*?\"<>|".contains(c) { '_' } else { c }).collect()
 }
+/// The same for bytes that are supposed to be UTF-8.
+pub fn text_from_outside(name: &[u8]) -> String {
+    String::from_utf8_lossy(name).into_owned()
+}
 /// A path from ours for an archive of another kind. Everybody takes what Windows takes.
 pub fn name_for_others(path: &str, _a_letter: bool) -> String {
     path.into()

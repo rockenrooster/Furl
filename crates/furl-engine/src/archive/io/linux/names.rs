@@ -77,6 +77,10 @@ pub fn disk_name(part: &str) -> PathBuf {
 pub fn name_from_outside(part: &str) -> String {
     part.chars().map(|c| u8::try_from(c).ok().filter(|b| is_foreign(*b)).map_or(c, put_aside)).collect()
 }
+/// The same for bytes that are supposed to be UTF-8. Here names can be anything.
+pub fn text_from_outside(name: &[u8]) -> String {
+    archive_name(OsStr::from_bytes(name))
+}
 /// A path from ours for an archive of another kind, which has names in Unicode as well: only bytes that are none stay aside, and a backslash if it would not be
 /// `a_letter` there but separate folders.
 pub fn name_for_others(path: &str, a_letter: bool) -> String {

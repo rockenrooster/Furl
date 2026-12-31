@@ -3,7 +3,7 @@ use core::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::archive::io::{File, Readable, Refused};
+use crate::archive::io::{File, Readable, Refused, allow_many_files};
 use crate::archive::program::{archive_behind, sections};
 use crate::base::Res;
 use crate::base::heap::Roomy;
@@ -86,11 +86,18 @@ impl Volumes {
         }
         Ok(v)
     }
+    /// Files that belong together, whatever they are called.
+    pub fn of(paths: &[PathBuf], known: &Known) -> Result<Self> {
+        let mut v = Self { files: Vec::new(), ends: Vec::new(), front: 0, only: None };
+        if paths.len() > 500 {
+            allow_many_files();
+        }
+        paths.iter().try_for_each(|path| v.add(File::open(path)?, known))?;
+        Ok(v)
+    }
     /// Just this file.
     pub fn single(path: &Path, known: &Known) -> Result<Self> {
-        let mut v = Self { files: Vec::new(), ends: Vec::new(), front: 0, only: None };
-        v.add(File::open(path)?, known)?;
-        Ok(v)
+        Self::of(&[path.to_path_buf()], known)
     }
     /// From where on it is an archive, if it begins with a program.
     pub fn without_program(self) -> Res<Self> {
@@ -113,6 +120,10 @@ impl Volumes {
     /// It says that there are others, and none of them is there.
     pub fn is_alone(&self, path: &Path) -> bool {
         is_first(path) && self.files.len() == 1
+    }
+    /// Where each file ends in the whole.
+    pub fn ends(&self) -> &[u64] {
+        &self.ends
     }
     pub fn has_program(&self) -> bool {
         self.front != 0

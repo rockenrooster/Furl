@@ -57,7 +57,8 @@ pub fn open(
         let own = if x.name.is_empty() && all.len() == 1 { name_without_ending(path) } else { x.name.clone() };
         catalog.add(&own, true, item, x.packed)?;
     }
-    if info.encrypted {
+    info.locked = info.encrypted && password.is_empty();
+    if info.encrypted && !info.locked {
         try_password(&mut opened, &all, path, stop)?;
     }
     catalog.finish();

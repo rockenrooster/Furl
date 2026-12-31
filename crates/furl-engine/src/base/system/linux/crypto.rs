@@ -1,8 +1,8 @@
 //! Ciphers. Linux has none that every program can use, so these come from the crates of RustCrypto. They use the instructions of the
 //! processor for them, if it has any.
 use aes_gcm::aead::inout::InOutBuf;
-use aes_gcm::aes::Aes256;
 use aes_gcm::aes::cipher::BlockCipherEncrypt;
+use aes_gcm::aes::{Aes256, Block};
 use aes_gcm::{AeadInOut, Aes256Gcm, KeyInit};
 use sha2::{Digest, Sha512};
 
@@ -63,6 +63,18 @@ impl Cbc {
             self.0.encrypt_block(block.into());
             *vector = *block;
         }
+        Ok(())
+    }
+}
+
+/// AES-256 for each block by itself (ECB). By itself that hides little: it is there to make a stream of numbers with.
+pub struct Ecb(Box<Aes256>);
+impl Ecb {
+    pub fn new(raw: &[u8; 32]) -> Res<Self> {
+        Ok(Self(Box::new(Aes256::new(raw.into()))))
+    }
+    pub fn encrypt(&self, blocks: &mut [[u8; 16]]) -> Res {
+        self.0.encrypt_blocks(Block::cast_slice_from_core_mut(blocks));
         Ok(())
     }
 }

@@ -45,7 +45,7 @@ impl Same {
     pub fn are(&self, a: &Content, b: &Content) -> bool {
         (a.size, a.checksum, self.first(a.start)) == (b.size, b.checksum, self.first(b.start))
     }
-    fn note(&mut self, start: u64, first: u64) {
+    pub fn note(&mut self, start: u64, first: u64) {
         self.0.make_room();
         self.0.insert(start, first);
     }

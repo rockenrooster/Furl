@@ -77,6 +77,10 @@ pub fn begins(head: &[u8]) -> bool {
     matches!(Member::at(head, 0), Some(Some(_)))
 }
 
+/// How many bytes the member has that begins with this header. None if it is not one.
+pub fn size_of_member(head: &[u8]) -> Option<u64> {
+    Member::at(head, 0).flatten().map(|m| m.data.len() as u64)
+}
 /// Whether there is a member with such a name. None if this is no TAR file, or if it is not certain.
 pub fn has_member(file: &[u8], is_one: impl Fn(&str) -> bool) -> Option<bool> {
     let is_named = |name: &[u8]| is_one(&String::from_utf8_lossy(name));

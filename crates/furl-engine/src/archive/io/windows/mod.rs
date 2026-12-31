@@ -26,7 +26,7 @@ pub use fresh::Fresh;
 pub use mapping::{Mapping, View, load_soon};
 pub use names::{
     CASE_MATTERS, Name, archive_name, disk_name, key_of, key_of_path, name_for, name_for_others, name_from_outside,
-    name_length, pattern_for, shown_path, usual_path, without_case,
+    name_length, pattern_for, shown_path, text_from_outside, usual_path, without_case,
 };
 pub use volumes::{Place, paths_of, places_of, volumes};
 
@@ -377,6 +377,9 @@ impl File {
         Ok(())
     }
 }
+
+/// There can be as many as anybody wants.
+pub fn allow_many_files() {}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Identity {

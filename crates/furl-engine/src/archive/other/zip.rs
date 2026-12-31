@@ -418,9 +418,13 @@ const IN_1601: u64 = days_until(1601, 1, 1);
 fn from_dos(date: u16, time: u16) -> Option<u64> {
     let (date, time) = (u64::from(date), u64::from(time));
     let (year, month, day) = (1980 + (date >> 9), date >> 5 & 15, date & 31);
-    let (hour, minute, second) = (time >> 11, time >> 5 & 63, (time & 31) * 2);
+    time_of([year, month, day], [time >> 11, time >> 5 & 63, (time & 31) * 2])
+}
+/// FILETIME of a day, from 1601 on, and a time. Nothing if there is no such thing.
+pub fn time_of([year, month, day]: [u64; 3], [hour, minute, second]: [u64; 3]) -> Option<u64> {
     let next = if month < 12 { (year, month + 1) } else { (year + 1, 1) };
-    let there = (1..=12).contains(&month)
+    let there = (1601..=9999).contains(&year)
+        && (1..=12).contains(&month)
         && day != 0
         && days_until(year, month, 1) + day <= days_until(next.0, next.1, 1)
         && hour < 24

@@ -24,8 +24,9 @@
 //! any.exe       the same, but for
 //! program.exe   a program without anything in it
 //! links.*       has something in it that would get lost, so it cannot be changed whatever its kind
-//! *versions*    keeps 14 versions; the older ones have fewer files
+//! *versions*    keeps 14 versions; the older ones have fewer files. Only .furl and .zpaq can do that
 //! *lost*        with versions: there was a newer state, but nobody can read it
+//! *slow*        with versions: it takes two seconds to open one of them
 //! *quick*       jobs take 0.3 s instead of 4 s
 //! *clean*       jobs without conflicts and skipped files
 //! *again*       all of its files but one are there already, with the same contents
@@ -625,7 +626,8 @@ fn make_versions() -> Vec<Version> {
 }
 /// Empty if it keeps none.
 fn versions_of(path: &Path) -> Vec<Version> {
-    let named = says(path, "versions") && format_of(path) == Some(Format::Furl);
+    let is_zpaq = path.extension().is_some_and(|e| e == "zpaq");
+    let named = says(path, "versions") && (is_zpaq || format_of(path) == Some(Format::Furl));
     let mut memory = memory();
     match memory.versions.get(&lower(path)) {
         Some(known) => known.clone(),
@@ -771,7 +773,7 @@ impl MockArchive {
         let last = versions.last().unwrap().number;
         self.info.format_version = 4;
         self.info.comment.clear();
-        self.info.can_change = shown == last;
+        self.info.can_change &= shown == last;
         self.info.damaged = says(&self.path, "lost");
         if self.info.damaged {
             self.info.flaw = Lost::Unreadable.text(last);
@@ -969,15 +971,35 @@ pub fn is_archive(path: &Path) -> bool {
     is_archive_name(&path.to_string_lossy())
         || (format_of(path) == Some(Format::SelfExtracting) && stem_of(path) != "program")
 }
-pub fn open(path: &Path, password: &str, version: Option<u32>, _: &StopToken) -> Result<Box<dyn Archive>> {
+pub fn open(path: &Path, password: &str, version: Option<u32>, stop: &StopToken) -> Result<Box<dyn Archive>> {
+    open_as(path, password, version, stop, false)
+}
+pub fn ends_early(path: &Path, _: &StopToken) -> bool {
+    says(path, "cut")
+}
+/// The same without a password, too, if the names in the archive can be read. Furl's own archives encrypt these as well.
+pub fn look_into(path: &Path, password: &str, version: Option<u32>, stop: &StopToken) -> Result<Box<dyn Archive>> {
+    let nature = nature_of(path);
+    let locked = password.is_empty() && !nature.password.is_empty() && nature.format != Format::Furl;
+    open_as(path, if locked { &nature.password } else { password }, version, stop, locked)
+}
+fn open_as(
+    path: &Path, password: &str, version: Option<u32>, stop: &StopToken, locked: bool,
+) -> Result<Box<dyn Archive>> {
     let stem = stem_of(path);
+    for _ in (0..100).filter(|_| version.is_some() && says(path, "slow")) {
+        if stop.stopped() {
+            return cancelled();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     if !is_archive(path) {
         return failed(Errc::NotAnArchive, "No known signature at the start.", path, 0);
     }
     match &stem[..] {
         "mistaken" => slip(path),
         "missing" => return failed(Errc::NotFound, "The system cannot find the file specified.", path, 2),
-        "broken" => {
+        "broken" | "broken cut" => {
             let why = "The index does not match its checksum (expected 9F2C 11D0, found 0000 0000).";
             return failed(Errc::Corrupt, why, path, 0);
         }
@@ -1002,7 +1024,9 @@ pub fn open(path: &Path, password: &str, version: Option<u32>, _: &StopToken) ->
     let (versions, encrypted) = (versions_of(path), !nature.password.is_empty());
     let Some(last) = versions.last() else {
         apply_edits(path, &mut entries);
-        return Ok(Box::new(MockArchive::new(path, entries, nature.format, encrypted)));
+        let mut archive = MockArchive::new(path, entries, nature.format, encrypted);
+        archive.info.locked = locked;
+        return Ok(Box::new(archive));
     };
     let shown = version.unwrap_or(last.number);
     let Some(v) = versions.iter().find(|v| v.number == shown) else {

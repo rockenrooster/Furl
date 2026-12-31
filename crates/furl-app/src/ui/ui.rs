@@ -717,6 +717,10 @@ impl Ui {
 
     // ---- tooltip and toast
 
+    /// The pointer is over something else in the same widget, which has a tooltip of its own.
+    pub fn tooltip_again(&self) {
+        self.arm_tooltip();
+    }
     fn arm_tooltip(&self) {
         self.cancel_timers(self.tooltip_timer);
         if self.tooltip_for.replace(None).is_some() {

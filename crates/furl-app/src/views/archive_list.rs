@@ -358,7 +358,7 @@ impl ArchiveList {
         let wide = c.measure(&name, Type::Row).w;
         let searching = self.searching.get();
         // Found files also say where they are: the name first, then its folder in what is left.
-        let text = if searching { cell.cut_left(wide.min((cell.w * 0.55).max(cell.w - 160.0)), 14.0) } else { cell };
+        let text = if searching { cell.cut_left(room_for_name(wide, cell.w), 14.0) } else { cell };
         // Long names lose their middle, not their extension.
         let words = if wide <= text.w { name } else { c.text_engine.fit_middle(&name, Type::Row, text.w) };
         let found = if searching { self.query.borrow().highlight(&words) } else { None };
@@ -379,11 +379,19 @@ impl ArchiveList {
         }
         c.text(text, &words, Type::Row, c[Tok::Text1]);
         if searching && cell.w > 40.0 {
-            let folder = &model.path(id)[..(n.name_at as usize).saturating_sub(1)];
-            let folder = if n.name_at == 0 { t!("root folder") } else { folder };
-            c.text(cell, &c.text_engine.fit_middle(folder, Type::Caption, cell.w), Type::Caption, c[Tok::Text2]);
+            let folder = c.text_engine.fit_middle(folder_of(model, id), Type::Caption, cell.w);
+            c.text(cell, &folder, Type::Caption, c[Tok::Text2]);
         }
     }
+}
+/// Where it lies, for people.
+fn folder_of(model: &ArchiveModel, id: NodeId) -> &str {
+    let end = model.node(id).name_at as usize;
+    if end == 0 { t!("root folder") } else { &model.path(id)[..end - 1] }
+}
+/// While somebody searches, the folder of a file stands behind its name, in what is left.
+fn room_for_name(wide: f32, all: f32) -> f32 {
+    wide.min((all * 0.55).max(all - 160.0))
 }
 impl List for ArchiveList {
     fn list(&self) -> &ListState {
@@ -391,6 +399,17 @@ impl List for ArchiveList {
     }
     fn count(&self) -> usize {
         self.rows.borrow().len()
+    }
+    fn row_tooltip(&self, row: usize) -> String {
+        let (model, id, ui) = (self.model(), self.node_at(row), self.ui());
+        let (name, room) = (visible_name(model.name(id)), self.columns.get()[0].width - LEFT - ICON - GAP - 12.0);
+        let wide = ui.text().measure(&name, Type::Row).w;
+        if !self.searching.get() {
+            return if wide > room { name } else { String::new() };
+        }
+        let (text, folder) = (room_for_name(wide, room), folder_of(&model, id));
+        let is_whole = wide <= text && ui.text().measure(folder, Type::Caption).w <= room - text - 14.0;
+        if is_whole { String::new() } else { model.path(id).into() }
     }
     fn header_height(&self) -> f32 {
         HEADER
