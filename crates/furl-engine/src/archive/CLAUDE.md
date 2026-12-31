@@ -76,6 +76,9 @@ would never be seen.
 where they are found as copies or packed like anything else; the packed bytes become holes and are made again in the end (`Decoder::make_again`). `opened::find`
 follows the streams and decides, `Found::open` takes the notes.
 
+Notes may take a third of the packed bytes. If they take more than a twelfth, a sample of the content decides whether opening the stream pays off; if not, it still stays open unless there are mistakes in it for sure (`Stream::has_mistakes`), because the sample knows nothing of numbers. PostgreSQL puts five
+bytes after every 4 KB of a stream, and DEFLATE finds its way back after each of them: the content is nearly right then, but takes more than the packed bytes did. With a table of 512 bytes after every 64 KB, as in compound files, it still takes far less.
+
 `-2` only opens what is worth its time (`the_best_of`, `Thrift`; the limits are in `group::PATIENCE`): streams with the least content for a packed byte come first, their sizes
 come from headers, and contents go right behind the files. A group has two sizes then: `raw_size` is what belongs to files, `whole()` all it has in memory; `start`
 counts the first, `held` the second, and far copies count in `held`.

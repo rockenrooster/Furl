@@ -3,7 +3,7 @@ use furl_engine::archive::other::crc32;
 use furl_engine::codec::replay::codes::*;
 use furl_engine::codec::replay::foresight::*;
 
-use crate::handmade::{join, number};
+use crate::handmade::{adler32, join, number};
 use crate::{Content, Kind, Rng};
 
 #[derive(Clone, Debug)]
@@ -153,14 +153,14 @@ impl Wrap {
                 join(&[b"PK\x03\x04\x14\0\0\0\x08\0\x21\x5a\0\x60", &sum, &sizes, b"\0\0", name.as_bytes(), stream])
             }
             Wrap::Gzip => join(&[b"\x1f\x8b\x08\x08\0\0\0\0\0\x0bname\0", stream, &sum, &size]),
-            Wrap::Zlib => join(&[b"\x78\x9c", stream, &sum]),
+            Wrap::Zlib => join(&[b"\x78\x9c", stream, &adler32(bytes).to_be_bytes()]),
             // a single line of grey dots
             Wrap::Png => Self::png((bytes.len().max(1) as u32 - 1, 1, 8, 0), stream, bytes, rng),
         }
     }
     /// `size`: width and height, bits of a value, and what kind of colours it has.
     fn png((width, height, depth, colours): (u32, u32, u8, u8), stream: &[u8], bytes: &[u8], rng: &mut Rng) -> Vec<u8> {
-        let all = join(&[b"\x78\x5e", stream, &number(crc32(0, bytes).into(), 4)]);
+        let all = join(&[b"\x78\x5e", stream, &adler32(bytes).to_be_bytes()]);
         // as they are usually cut, and small ones into very small slices now and then
         let slice = match rng.below(4) {
             0 if all.len() < 20_000 => 1 + rng.size(2000),

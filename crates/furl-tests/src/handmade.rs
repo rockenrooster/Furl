@@ -241,6 +241,11 @@ pub fn seven_zip(members: &[Member]) -> Vec<u8> {
     join(&[b"7z\xbc\xaf\x27\x1c\0\x04", &crc(&start), &start, &data, &header])
 }
 
+/// The checksum behind the streams of zlib.
+pub fn adler32(data: &[u8]) -> u32 {
+    let (a, b) = data.iter().fold((1, 0), |(a, b), x| ((a + u32::from(*x)) % 65521, (b + a + u32::from(*x)) % 65521));
+    b << 16 | a
+}
 /// One member of a GZIP file; the data is not packed.
 pub fn gzip_with(data: &[u8], flags: u8) -> Vec<u8> {
     let mut out = join(&[b"\x1f\x8b\x08", &[flags], b"\0\0\0\0\0\x0b"]);

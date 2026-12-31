@@ -1082,6 +1082,68 @@ fn blocks_with_too_much_in_them() {
         round_trip(&s, &folder, &way.options(), &format!("{way:?}"));
     }
 }
+/// PostgreSQL cuts a packed table into parts of 4 KB, with the size of each in front of it. Furl 1.7.0 read these sizes as a part of the stream and made archives that were up to 13% larger than the
+/// backup. The same goes for streams that get damaged in other ways: whether they are opened or not, the archive must not get larger than the file. But long notes and a wrong checksum alone are no
+/// reason to leave a stream closed.
+#[test]
+fn streams_with_something_in_between() {
+    let _alone = alone();
+    let (s, mut c, mut rng) = (Scratch::new("between"), Content::new("between"), Rng::new("between"));
+    let (folder, archive) = (s.join("in"), s.join("a.furl"));
+    let text = c.make(Kind::Text, 3 << 20);
+    let mut packed_text = |text: &[u8]| Wrap::Zlib.around(&Packer::usual(5).pack(text, &mut c.rng), text, &mut c.rng);
+    let whole = packed_text(&text);
+    // a table whose rows have nearly everything in common, as in a real backup: 16 times as large as what is left of it
+    let names = ["libpq5", "postgresql-13", "postgresql-client-9.6", "libecpg-dev", "postgresql-doc-11", "pgbouncer"];
+    let table: String = (0..12_000)
+        .map(|i| {
+            let (name, size) = (names[rng.below(6)], rng.below(1_000_000));
+            let version = format!("{}.{}", 9 + rng.below(5), rng.below(30));
+            let place = format!("pool/main/p/{name}/{name}_{version}_amd64.deb");
+            format!(
+                "{i}\t2021-05-24 22:18:02.258383\t{{\"Url\": \"https://www.postgresql.org/\", \"Repo\": \"sid-pgdg-testing\", \"Package\": \"{name}\", \"Version\": \"{version}\", \"Filename\": \"{place}\", \"Size\": \"{size}\"}}\n"
+            )
+        })
+        .collect();
+    let table = packed_text(table.as_bytes());
+    // so short that it gets to its end in spite of the mistakes
+    let little = packed_text(&text[..60_000]);
+    let in_parts = |stream: &[u8]| {
+        let part = |x: &[u8]| [&[0][..], &(x.len() as u32).to_le_bytes(), x].concat();
+        [b"PGDMP".to_vec(), stream.chunks(4096).flat_map(part).collect()].concat()
+    };
+    // An odd packer takes long notes as well, but here the content is all right, and it is worth it to open the stream although its checksum is wrong.
+    let packer = Packer { surprise: Some(10), ..Packer::usual(5) };
+    let part = &text[..1 << 20];
+    let mut odd = Wrap::Zlib.around(&packer.pack(part, &mut c.rng), part, &mut c.rng);
+    *odd.last_mut().unwrap() ^= 1;
+    let mut turned = whole.clone();
+    turned[whole.len() / 3] ^= 4;
+    let mut check = whole.clone();
+    *check.last_mut().unwrap() ^= 1;
+    for way in WAYS {
+        let packed = |name: &str, content: &[u8]| {
+            save(folder.join("file"), content);
+            let what = format!("{name}, {way:?}");
+            round_trip(&s, &folder, &way.options(), &what);
+            let packed = good(pack(&archive, &folder, &way.options()), &what).bytes_packed as usize;
+            eprintln!("{what}: {packed} of {}", content.len());
+            assert!(packed <= content.len() + 1000, "{what}: {packed} of {}", content.len());
+            packed
+        };
+        packed("backup", &in_parts(&whole));
+        packed("small backup", &in_parts(&little));
+        packed("backup of a table", &in_parts(&table));
+        packed("wrong bit", &turned);
+        let odd_one = packed("odd packer", &odd);
+        let (right, wrong) = (packed("whole", &whole), packed("wrong checksum", &check));
+        assert!(right.abs_diff(wrong) < 1000, "{way:?}: {right} and {wrong}");
+        if way.level() >= Level::Balanced {
+            assert!(right < whole.len() * 9 / 10, "{way:?}: {right} of {}", whole.len());
+            assert!(odd_one < odd.len() * 9 / 10, "{way:?}: {odd_one} of {}", odd.len());
+        }
+    }
+}
 /// Whoever takes the time for the highest level never gets a larger archive for it. In a sample of this text nobody sees that every line comes again, four megabytes farther on, with another word in it. Sorting does see that.
 #[test]
 fn ultra_is_never_larger_than_maximum() {

@@ -503,7 +503,8 @@ Fast is 6.5% and 7.8% smaller than zstd, but larger for 17 and 13 of the folders
 **What the worst ones had in them**
 
 - **PostgreSQL backups** (`pg_dump -Fc`) came out 7% larger at Balanced than the file itself, and 13% at Maximum. They cut a stream of DEFLATE into parts of 4 KB and put five bytes between them. Read as a part of the stream, these five bytes do not stop it: DEFLATE finds its way back after each of them. But the content has mistakes in it then, which keep it from
-  getting small, and the notes take a quarter of what they stand for.
+  getting small, and the notes take a quarter of what they stand for. Streams with long notes are looked at now: if a sample of the content
+  says that opening does not pay off, and the stream breaks off or its checksum is wrong, it stays as it is, and so does the backup. In drawings of Autodesk Inventor there is a table of 512 bytes after every 64 KB. With so few mistakes the streams still get 30% smaller, and they stay open.
 - **Redis:** the same random values are in files that go as text and in files that do not, and these two never see each other. In one stream the archive would be 0.5% larger than 7-Zip's instead of 12.5%.
 - **Waveforms:** a counter in records of five bytes, which Furl took for a table of addresses in a program.
 - **Tables of numbers as text** (genetic variants, chip libraries): at Ultra 28 and 45% smaller than with 7-Zip, below that 1 to 5% larger.

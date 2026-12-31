@@ -8,7 +8,7 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use super::classify::{PARTY_OF_PICTURES, TrialSpace, Undone, is_better_without_filters};
+use super::classify::{PARTY_OF_PICTURES, TrialSpace, Undone, is_better_without_filters, try_matches, try_sorting};
 use super::earlier::{Knife, Piece};
 use super::group::{FilePart, RawBytes};
 use super::index::{BETWEEN, MOST_CONTENT, Picture, Remake, Repeat};
@@ -28,6 +28,10 @@ const UNIT: u64 = 1 << 20;
 const SMALL_UNIT: u64 = 256 << 10;
 /// What is packed to less than this is not worth the trouble.
 const LEAST: u64 = 96;
+/// Notes that take more than this part of what they stand for are only worth it if the content is what the packer has seen.
+const LONG_NOTES: u64 = 12;
+/// So much content is followed to find out about that. What PostgreSQL puts in between mostly breaks a stream off long before.
+const FAR: u64 = 64 << 20;
 /// In place of the manner of a packer: nobody knows what it does.
 const STRANGE: usize = usize::MAX;
 
@@ -110,6 +114,8 @@ struct Stream {
     /// Of the packer, once it is known.
     manner: AtomicUsize,
     kind: Kind,
+    /// It ends where nothing makes sense any more, and not where a stream may end.
+    breaks_off: bool,
 }
 impl Stream {
     /// One that nobody has to recognise.
@@ -124,6 +130,7 @@ impl Stream {
             before: Vec::new(),
             manner: AtomicUsize::new(0),
             kind,
+            breaks_off: false,
         }
     }
     /// Whether it has a packer that somebody has to find out about.
@@ -168,6 +175,11 @@ impl Stream {
         let lines = lines_of_png(file, self.at).filter(|_| complete)?;
         // in this order: a head can also say more than any number holds
         (lines.size as u64 <= Picture::MOST_LINE && lines.whole() as u64 == self.size()).then_some(lines)
+    }
+    /// Whether something in there is wrong for sure. It is followed to its end for that, however much of it gets opened, unless that is very far.
+    fn has_mistakes(&self, file: &[u8]) -> bool {
+        let has_checksum = level_said(file, self.at) != 4;
+        self.breaks_off || self.before.is_empty() && replay::is_right(self.data(file), has_checksum, FAR) == Some(false)
     }
     /// Where the last of its bytes is in the file, and one more.
     fn end(&self) -> usize {
@@ -813,6 +825,7 @@ pub fn find(
         let _span = trace::span("follow streams");
         let (mut units, more) =
             replay::follow([&lead, file(0)], x.skip, &x.window, unit, lead.len() as u64 * 1100 + room);
+        let breaks_off = more.is_none() && units.last().is_some_and(|u| !u.last);
         if let Some(more) = more {
             offer(0, 0, Unfinished::new(more, f.file_offset - lead.len() as u64));
         }
@@ -834,6 +847,7 @@ pub fn find(
                 before: window,
                 manner: AtomicUsize::new(0),
                 kind: Kind::Packed,
+                breaks_off,
             });
         }
     }
@@ -857,8 +871,10 @@ pub fn find(
         let (units, manner) = (Vec::new(), AtomicUsize::new(0));
         let before = Vec::new();
         let kind = Kind::Packed;
-        let mut stream = Stream { file: i, at, slices, together, units, content: 0, before, manner, kind };
+        let breaks_off = false;
+        let mut stream = Stream { file: i, at, slices, together, units, content: 0, before, manner, kind, breaks_off };
         let (units, more) = replay::follow([stream.data(file(i)), &[]], 0, &[], unit, room);
+        stream.breaks_off = more.is_none() && units.last().is_some_and(|u| !u.last);
         // nobody can know after a few bytes
         if let Some(more) = more.filter(|x| stream.slices.is_empty() && (x.at != 0 || file(i).len() - at < 1 << 20))
             && let Some(f) = files.get(i)
@@ -1242,6 +1258,44 @@ impl Found {
             })
         })?;
 
+        // Some files cut a stream into parts and put something between them: PostgreSQL five bytes after every 4 KB, compound files (Inventor, old Office documents) a table of 512 bytes after every 64 KB.
+        // Read as if that belonged to the stream, DEFLATE finds its way back after each of these places, but the content has mistakes in it, and the notes are long. With five bytes after every 4 KB
+        // that takes more than the packed bytes did, with a table now and then it still takes far less. So a sample decides.
+        let mut suspects: Vec<(Range<usize>, bool)> = Vec::new();
+        let mut n = 0;
+        while n < all.len() {
+            let i = all[n].0;
+            let own = n..n + streams[i].units.len();
+            n = own.end;
+            let long: usize = notes[own.clone()].iter().flatten().map(Vec::len).sum();
+            if streams[i].has_packer() && long as u64 * LONG_NOTES > streams[i].packed() {
+                suspects.add((own, true));
+            }
+        }
+        pool.each_of(&mut suspects, priority, |_, (own, pays)| {
+            check()?;
+            let _span = trace::span("look for mistakes");
+            let s = &streams[all[own.start].0];
+            // the content of units without notes is not there
+            let noted = own.clone().filter_map(|n| Some((notes[n].as_ref()?.len() as u64, &s.units[all[n].1])));
+            let Some((long, u)) = noted.max_by_key(|x| x.1.size) else { return Ok(()) };
+            let packed = u.bytes().end - u.bytes().start;
+            // nobody changes contents now
+            let content = &*unsafe { to.part((s.content + u.at) as usize, u.size as usize) };
+            let sample = content.len().min(1 << 20);
+            let some = &content[(content.len() - sample) / 2..][..sample];
+            let mut space = TrialSpace::default();
+            let is_shorter = |left: u64| left * u.size / sample.max(1) as u64 + long * 3 / 4 < packed;
+            // The sample knows nothing of numbers, so right content is always worth a try.
+            *pays = is_shorter(try_matches(some, false, &mut space))
+                || is_shorter(try_sorting(some, &mut space))
+                || !s.has_mistakes(file(s.file));
+            Ok(())
+        })?;
+        for (own, _) in suspects.into_iter().filter(|x| !x.1) {
+            notes[own].fill(None);
+        }
+
         // Now it is known which of the streams in texts can be made again.
         let first = all.partition_point(|x| x.0 < outer);
         let within: Vec<Option<Vec<u8>>> = heap::gather(notes.drain(first..));
@@ -1532,6 +1586,7 @@ mod tests {
             before: Vec::new(),
             manner: Default::default(),
             kind: Kind::Packed,
+            breaks_off: false,
         };
         for (bytes, begin, sizes) in [
             (0..98, 0, &[][..]),

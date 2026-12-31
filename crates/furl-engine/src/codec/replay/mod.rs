@@ -178,6 +178,43 @@ pub fn peek(data: &[u8], most: u64) -> Option<(u64, u64, bool)> {
     })
 }
 
+/// Whether a stream is what its packer has made: it comes to an end, and if zlib has written a checksum behind it, that is the one of its content. None if `data` ends before that, or if there are more than
+/// `most` bytes of content.
+pub fn is_right(data: &[u8], has_checksum: bool, most: u64) -> Option<bool> {
+    PerThread::with(&SPACE, |space| {
+        let inflater = space.inflater.get_or_insert_with(|| Inflater::new(false));
+        inflater.resume(&[]);
+        let mut from = BitSource::new(Whole::new(data));
+        let mut sum = 1;
+        loop {
+            cancel_point();
+            match inflater.next(&mut from) {
+                Ok([]) => break,
+                Ok(part) => sum = if has_checksum { adler32(sum, part) } else { sum },
+                Err(_) => return (!from.has_ended()).then_some(false),
+            }
+            if inflater.content() > most {
+                return None;
+            }
+        }
+        let there = data.get(from.position().div_ceil(8) as usize..)?.first_chunk();
+        if has_checksum { there.map(|x| u32::from_be_bytes(*x) == sum) } else { Some(true) }
+    })
+}
+/// The checksum of zlib, which begins with 1.
+fn adler32(before: u32, data: &[u8]) -> u32 {
+    let (mut a, mut b) = (before & 0xffff, before >> 16);
+    // so many bytes until the second one could get too large
+    for part in data.chunks(5552) {
+        for x in part {
+            a += u32::from(*x);
+            b += a;
+        }
+        (a, b) = (a % 65521, b % 65521);
+    }
+    b << 16 | a
+}
+
 /// Length and distance as they stand in the log.
 const fn token_of(x: u32) -> Token {
     if x == 0 { Token::BYTE } else { Token { length: (x >> 16) as u16, distance: x as u16 } }
