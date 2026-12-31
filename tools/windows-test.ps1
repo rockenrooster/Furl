@@ -235,16 +235,25 @@ switch ($Part) {
         # on Windows 11 also what we have for the menu that opens first
         $new = [Environment]::OSVersion.Version.Build -ge 22000
         $library = if ($new) { "$app\FurlMenu.dll" }
+        $asked = { Get-Process dllhost -ErrorAction SilentlyContinue | Where-Object { try { $_.Modules.ModuleName -contains 'FurlMenu.dll' } catch { } } } # it stays for five seconds
         'a.txt', 'a.zip', 'a.furl' | ForEach-Object { Set-Content "C:\furl\menu\$_" 'x' }
         foreach ($case in @('a.txt', $create), @('folder', $create), @('a.zip', ($extract + $create)), @('a.furl', ($extract + 'Test archive' + $create))) {
-            $lines = @(powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -Command "& C:\furl\menu.ps1 'HKLM:\Software\Classes' 'C:\furl\menu\$($case[0])' '$library'")
-            # Our entry and what is set in below it. Windows itself may offer Furl once more, below "Open with".
-            $ours, $within = @(), $false
-            foreach ($line in $lines) { if ($line -notlike '    *') { $within = $line -cin 'Furl', 'Windows 11' }; if ($within) { $ours += $line } }
-            $entry = @('Furl') + ($case[1] | ForEach-Object { "    $_" })
-            Check "one entry on $($case[0])$(if ($new) { ', in both menus' })" (($ours -join '|') -ceq (($entry + $(if ($new) { @('Windows 11') + $entry })) -join '|')) ($lines -join '|')
+            foreach ($more in "'$library'", '-OtherProgram') {
+                & $asked | Stop-Process -Force
+                $lines = @(powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -Command "& C:\furl\menu.ps1 'HKLM:\Software\Classes' 'C:\furl\menu\$($case[0])' $more")
+                # Our entry and what is set in below it. Windows itself may offer Furl once more, below "Open with".
+                $ours, $within = @(), $false
+                foreach ($line in $lines) { if ($line -notlike '    *') { $within = $line -cin 'Furl', 'Windows 11' }; if ($within) { $ours += $line } }
+                $entry = @('Furl') + ($case[1] | ForEach-Object { "    $_" })
+                if ($more -ne '-OtherProgram') { Check "one entry on $($case[0])$(if ($new) { ', in both menus' })" (($ours -join '|') -ceq (($entry + $(if ($new) { @('Windows 11') + $entry })) -join '|')) ($lines -join '|') }
+                else {
+                    Check "one entry on $($case[0]) in other programs" (($ours -join '|') -ceq ($entry -join '|')) ($lines -join '|')
+                    if ($new) { Check '    where Windows has asked our library as well' ([bool](& $asked)) }
+                }
+            }
         }
     }
+    'the menus of the real Explorer' { . C:\furl\explorer-menus.ps1 }
     'an update while the app is open' {
         # as the app does it itself, without the rights of an administrator
         $before = Start-App '"C:\furl\data\here-2.furl"'
@@ -301,7 +310,7 @@ try {
     # what goes there: programs, and something of every kind, with names that not every program can write
     $box = "$Work\there"
     New-Item -ItemType Directory "$box\data\in\deep\empty", "$box\pictures" | Out-Null
-    Copy-Item $setup $box; Copy-Item "$root\installer\menu.ps1" $box
+    Copy-Item $setup $box; Copy-Item "$root\installer\menu.ps1", "$PSScriptRoot\explorer-menus.ps1" $box
     Set-Content "$box\there.ps1" $other -Encoding utf8BOM
     Set-Content "$box\what.txt" $version, ([bool]$WithoutAvx)
     Set-Content "$box\files.txt" (Get-ChildItem $programs).Name -Encoding utf8BOM
@@ -341,6 +350,7 @@ try {
     }
     Do-There 'the app'
     Do-There 'the right-click menu'
+    Do-There 'the menus of the real Explorer' -Minutes 10
     if ($App) { Do-There 'the self-test of the app' -Minutes 30 }
     if ($WithoutAvx) {
         Set-Avx $true

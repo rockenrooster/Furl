@@ -32,5 +32,6 @@ off in the settings is gone here as well. The test `the_menu_of_windows_11_has_t
 
 ## Trying it
 
-The tests of this crate use the library as Explorer does, on a registry of their own, and `installer/test.ps1` tries the whole of it with a package of another name. How it looks, whether windows come to the front, and what several users of one PC see, only a real desktop
+The tests of this crate use the library as Explorer does, on a registry of their own, and `installer/test.ps1` tries the whole of it with a package of another name. `tools/windows-test.ps1` right-clicks in the
+real Explorer of a virtual PC: in a window, on the desktop, in the navigation pane and in a file dialog. How it looks, whether windows come to the front, and what several users of one PC see, only a real desktop
 shows. Never add the package on a PC that is not yours: take a virtual machine, without a network, from the evaluation images of Microsoft. [What has been tried](../../docs/RESEARCH.md#the-right-click-menu-of-windows-11-29-december), and on which versions.

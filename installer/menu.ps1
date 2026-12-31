@@ -3,12 +3,14 @@
     Prints the right-click menu that Explorer makes of a key in the registry, submenus set in.
 
 .DESCRIPTION
-    For test.ps1. The key takes the place of HKEY_CLASSES_ROOT, but only within this process, so nobody else gets to see it.
+    For test.ps1 and tools\windows-test.ps1. The key takes the place of HKEY_CLASSES_ROOT, but only within this process, so nobody else gets to see it.
 
     With -Library, that is FurlMenu.dll, also what it has for the menu of Windows 11, after a line "Windows 11". It is asked as Explorer does it, but nothing has to be
     registered for that.
+
+    With -OtherProgram it asks for the menu as file managers do. Then Windows 11 adds the entries of all packages that are installed.
 #>
-param([string]$Key, [string[]]$Files, [string]$Library)
+param([string]$Key, [string[]]$Files, [string]$Library, [switch]$OtherProgram)
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -88,7 +90,7 @@ public static class Explorer {
             lines.Add("    " + title);
         }
     }
-    public static List<string> Menu(IntPtr classes, string[] files, string library) {
+    public static List<string> Menu(IntPtr classes, string[] files, string library, bool otherProgram) {
         Guid folderId = typeof(IShellFolder).GUID, menuId = new Guid("000214E4-0000-0000-C000-000000000046");
         IShellFolder folder = null;
         List<IntPtr> items = new List<IntPtr>(), whole = new List<IntPtr>();
@@ -103,14 +105,19 @@ public static class Explorer {
         SHCreateShellItemArrayFromIDLists((uint)whole.Count, whole.ToArray(), out array);
         int error = RegOverridePredefKey((IntPtr)unchecked((int)0x80000000), classes);
         if (error != 0) throw new System.ComponentModel.Win32Exception(error);
-        object made;
-        folder.GetUIObjectOf(IntPtr.Zero, (uint)items.Count, items.ToArray(), ref menuId, IntPtr.Zero, out made);
-        IntPtr menu = CreatePopupMenu();
-        // As Explorer asks. Other programs leave out the second one, and then Windows 11 shows entries of packages here as well, as if this was the menu that opens first.
+        // Explorer says both. Other programs leave out the second one, and then Windows 11 asks the packages as if this was the menu that opens first.
         const uint ItemMenu = 0x80, AsyncVerbState = 0x400;
-        ((IContextMenu2)made).QueryContextMenu(menu, 0, 1, 0x7fff, ItemMenu | AsyncVerbState);
         var lines = new List<string>();
-        List((IContextMenu2)made, menu, "", lines);
+        // Windows leaves out a package that takes too long, so it's the longest menu of five.
+        for (int i = 0; i < (otherProgram ? 5 : 1); i++) {
+            object made;
+            folder.GetUIObjectOf(IntPtr.Zero, (uint)items.Count, items.ToArray(), ref menuId, IntPtr.Zero, out made);
+            IntPtr menu = CreatePopupMenu();
+            ((IContextMenu2)made).QueryContextMenu(menu, 0, 1, 0x7fff, otherProgram ? 0 : ItemMenu | AsyncVerbState);
+            var now = new List<string>();
+            List((IContextMenu2)made, menu, "", now);
+            if (now.Count > lines.Count) lines = now;
+        }
         if (!string.IsNullOrEmpty(library)) {
             lines.Add("Windows 11");
             ListNew(library, array, lines);
@@ -120,4 +127,4 @@ public static class Explorer {
 }
 '@
 $classes = (Get-Item -LiteralPath $Key).Handle
-[Explorer]::Menu($classes.DangerousGetHandle(), $Files, $Library)
+[Explorer]::Menu($classes.DangerousGetHandle(), $Files, $Library, $OtherProgram)
