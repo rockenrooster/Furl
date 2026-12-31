@@ -2,4 +2,5 @@
 pub mod keeper;
 pub mod profile;
 pub mod run;
+pub mod store;
 pub mod when;

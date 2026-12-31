@@ -2,7 +2,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use furl_engine::archive::keep::Keep;
-use furl_engine::key_of;
+use furl_engine::{Rank, key_of};
 use serde_json::{Map, Value, json};
 
 use crate::when::Often;
@@ -21,18 +21,8 @@ pub enum Target {
     /// A Furl Backup Server, by the fingerprint of its certificate. The name is only for people.
     Server { fingerprint: String, name: String },
 }
-/// How much a backup may be in the way of everything else.
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub enum Urgency {
-    /// Only what nobody else wants.
-    #[default]
-    Lowest,
-    Low,
-    Normal,
-}
-impl Urgency {
-    const NAMES: [(Self, &str); 3] = [(Self::Lowest, "lowest"), (Self::Low, "low"), (Self::Normal, "normal")];
-}
+/// What they are called in the file.
+const RANKS: [(Rank, &str); 3] = [(Rank::Lowest, "lowest"), (Rank::Low, "low"), (Rank::Normal, "normal")];
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Profile {
@@ -50,8 +40,8 @@ pub struct Profile {
     pub keep: Option<Keep>,
     /// Names like "*.tmp".
     pub exclude: Vec<String>,
-    pub cpu: Urgency,
-    pub disk: Urgency,
+    pub cpu: Rank,
+    pub disk: Rank,
     /// MB a second through the network, 0 for no limit.
     pub most_mb: u32,
     /// Nothing happens by itself until somebody goes on.
@@ -70,8 +60,8 @@ impl Profile {
             often: Often::At { hour: 21, minute: 0, on: [true; 7] },
             keep: Some(Keep { days: 7, weeks: 4, months: 12, ..Default::default() }),
             exclude: Vec::new(),
-            cpu: Urgency::Lowest,
-            disk: Urgency::Lowest,
+            cpu: Rank::Lowest,
+            disk: Rank::Lowest,
             most_mb: 0,
             paused: false,
         }
@@ -130,7 +120,7 @@ impl Profile {
             Often::At { hour, minute, on } => json!({ "hour": hour, "minute": minute, "on": on }),
         };
         let keep = self.keep.map(|k| json!([k.last, k.days, k.weeks, k.months, k.years]));
-        let called = |x: Urgency| Urgency::NAMES.iter().find(|y| y.0 == x).map(|y| y.1);
+        let called = |x: Rank| RANKS.iter().find(|y| y.0 == x).map(|y| y.1);
         json!({
             "id": self.id, "owner": format!("{:032x}", self.owner), "name": self.name, "file": self.file, kind: sources, "to": target, "often": often, "keep": keep, "exclude": self.exclude, "cpu": called(self.cpu),
             "disk": called(self.disk), "mostMB": self.most_mb, "paused": self.paused,
@@ -172,7 +162,7 @@ impl Profile {
                 Some(Keep { last, days, weeks, months, years }).filter(|k| *k != Keep::default()).map(Some)?
             }
         };
-        let urgency = |name: &str| Urgency::NAMES.iter().find(|x| v[name].as_str() == Some(x.1)).map(|x| x.0);
+        let urgency = |name: &str| RANKS.iter().find(|x| v[name].as_str() == Some(x.1)).map(|x| x.0);
         Some(Self {
             id: number(&v["id"])?,
             owner: text(&v["owner"]).filter(|x| x.len() == 32).and_then(|x| u128::from_str_radix(&x, 16).ok())?,
@@ -285,7 +275,7 @@ mod tests {
         let files = What::Files(vec![r"D:\Work".into(), r"\\PC\Photos\2026".into()]);
         let mut second = Profile::new(7, u128::MAX, "Arbeit.alt", files, Target::Folder(r"E:\Backups".into()));
         (second.often, second.keep, second.paused, second.most_mb) = (Often::Hours(6), None, true, 40);
-        (second.cpu, second.disk) = (Urgency::Low, Urgency::Normal);
+        (second.cpu, second.disk) = (Rank::Low, Rank::Normal);
         second.exclude = vec!["*.tmp".into(), "node_modules".into()];
         vec![drives, second]
     }
@@ -296,7 +286,7 @@ mod tests {
         }
         assert!(some().iter().all(|x| x.problem().is_none()));
         let new = &some()[0];
-        assert_eq!((new.cpu, new.disk, new.most_mb), (Urgency::Lowest, Urgency::Lowest, 0), "unless people change it");
+        assert_eq!((new.cpu, new.disk, new.most_mb), (Rank::Lowest, Rank::Lowest, 0), "unless people change it");
     }
     /// Whatever is missing, unknown or of another kind: nobody guesses, and nothing is left out in silence.
     #[test]

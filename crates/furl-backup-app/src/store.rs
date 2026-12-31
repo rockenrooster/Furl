@@ -1,0 +1,110 @@
+//! The two files of the service: the profiles, and what has become of their backups.
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+use crate::keeper::Keeper;
+use crate::profile::{self, Profile, Unreadable};
+
+/// Where they are. Only administrators and the service may write there, or whoever can would decide what the service does with its rights.
+pub struct Store {
+    folder: PathBuf,
+}
+#[derive(Debug)]
+pub enum Trouble {
+    /// Nothing is backed up until somebody has looked at that, and nobody writes to the file.
+    Profiles(Unreadable),
+    Disk(io::Error),
+}
+impl From<io::Error> for Trouble {
+    fn from(e: io::Error) -> Self {
+        Self::Disk(e)
+    }
+}
+impl Store {
+    pub fn new(folder: &Path) -> Self {
+        Self { folder: folder.into() }
+    }
+    fn profiles(&self) -> PathBuf {
+        self.folder.join("profiles.json")
+    }
+    fn past(&self) -> PathBuf {
+        self.folder.join("history.json")
+    }
+    /// None at all if there is no file so far.
+    pub fn load_profiles(&self) -> Result<Vec<Profile>, Trouble> {
+        read(&self.profiles())?.map_or(Ok(Vec::new()), |text| profile::read(&text).map_err(Trouble::Profiles))
+    }
+    /// Refuses to write over a file that nobody can read: it may be from a newer Furl Backup.
+    pub fn save_profiles(&self, all: &[Profile]) -> Result<(), Trouble> {
+        self.load_profiles()?;
+        Ok(write(&self.profiles(), &profile::write(all))?)
+    }
+    /// If it cannot be read nobody knows how the backups went. Then all of them are due, and an archive that is there is recognised by what its versions say.
+    pub fn load_past(&self, now: u64) -> io::Result<Keeper> {
+        let all = read(&self.past())?.and_then(|text| Keeper::read(&text, now));
+        Ok(all.unwrap_or_default())
+    }
+    pub fn save_past(&self, keeper: &Keeper) -> io::Result<()> {
+        write(&self.past(), &keeper.write())
+    }
+}
+/// None if there is no such file. What is no text is damaged, and reads as something that nobody understands.
+fn read(path: &Path) -> io::Result<Option<String>> {
+    match fs::read(path) {
+        Ok(data) => Ok(Some(String::from_utf8(data).unwrap_or_default())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+/// Whatever happens, the old one or the new one is there as a whole.
+fn write(path: &Path, text: &str) -> io::Result<()> {
+    let new = path.with_extension("new");
+    let mut file = File::create(&new)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&new, path)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::profile::{Target, What};
+
+    #[test]
+    fn both_files() {
+        let folder = std::env::temp_dir().join(format!("furl-backup-store-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let store = Store::new(&folder);
+        assert!(store.load_profiles().unwrap().is_empty() && store.load_past(7).unwrap().past(1).is_none());
+        let what = What::Files(vec![r"C:\Users".into()]);
+        let all = vec![Profile::new(1, 5, "Daily", what, Target::Folder(r"E:\".into()))];
+        store.save_profiles(&all).unwrap();
+        assert_eq!(store.load_profiles().unwrap(), all);
+        let mut keeper = Keeper::default();
+        let now = crate::keeper::Now { time: 1000, on_for: u64::MAX, on_battery: false };
+        assert_eq!(keeper.next(&all, now, &|_| None), Some(1));
+        store.save_past(&keeper).unwrap();
+        // it was running, so it has failed
+        assert_eq!(store.load_past(2000).unwrap().past(1).unwrap().failed_at, 2000);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2, "nothing else stays");
+        // whatever nobody understands stays as it is
+        for bad in [&b"{ \"version\": 2, \"profiles\": [] }"[..], b"", b"\xff\xfe", b"{}"] {
+            fs::write(store.profiles(), bad).unwrap();
+            assert!(matches!(store.load_profiles(), Err(Trouble::Profiles(_))));
+            assert!(matches!(store.save_profiles(&all), Err(Trouble::Profiles(_))));
+            assert_eq!(fs::read(store.profiles()).unwrap(), bad);
+            // that one is only a memory
+            fs::write(store.past(), bad).unwrap();
+            assert!(store.load_past(3).unwrap().past(1).is_none());
+            store.save_past(&keeper).unwrap();
+        }
+        // a half-written one from before is in nobody's way
+        fs::write(store.past().with_extension("new"), "half").unwrap();
+        store.save_past(&keeper).unwrap();
+        assert!(store.load_past(3).unwrap().past(1).is_some());
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(matches!(store.save_profiles(&all), Err(Trouble::Disk(_))));
+    }
+}
