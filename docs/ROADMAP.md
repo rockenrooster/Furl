@@ -50,7 +50,7 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 **Backups**
 
-- [ ] New versions of large files, and archives on a network share. To store only what is new in a file, Furl reads its old contents back from the archive. If one block of 4 KB has changed in a file of 1.2 GB, that takes 19 seconds, while packing the whole file took 7. On a share, nearly all of the archive goes over the network for it. The archive has a fingerprint of every 64 KB anyway, and these are enough to find what is new
+- [ ] New versions of large files, such as drive images, and archives on a network share. Furl recognizes unchanged parts of a file by their fingerprints. Parts that repeat something from elsewhere in the archive have none, so Furl reads and unpacks their old contents every time, just to find that nothing has changed. In a file of 2.5 GB that was 14% of it, and half of the archive had to be read back. Up to 2 GB, Furl also reads every new version back as a check, which takes twice as long as packing it
 - [ ] Notes about which file it was with more than 9 or 12 bits, in the next version of the format. A swapped file that lies all alone is missed once in 511 or 4,096 times
 
 **Tests** (from the last audit of 30 December)
