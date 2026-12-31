@@ -21,7 +21,7 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 - **Smaller archives** for small folders, tables, backups of PostgreSQL and more kinds of sound files: over 309 kinds of files, 0.35% at Balanced and 0.7% at Maximum. Maximum is larger than 7-Zip Ultra for 27 of them, down from 44.
 - **Get more back** from damaged CAB and XAR archives, and from downloads whose end is missing. Disks that are failing give back more files, too.
 - **CPUs without AVX2** work with the same download: Intel since 2009, AMD since 2011, and many cheap laptops of today. Archives are the same, and Furl is 10 to 20% slower there.
-- **Backups:** keep fewer old versions the longer ago they are, such as one a day for a week and one a month for a year. There's a filter for the changes between two versions, and files with several names keep their right dates. Large files that hardly change are saved up to 9x faster. On Windows, `--shadow-copy` also saves files that are open in other programs. That still has to be tried in a virtual PC.
+- **Backups:** keep fewer old versions the longer ago they are, such as one a day for a week and one a month for a year. There's a filter for the changes between two versions, and files with several names keep their right dates. Large files that hardly change are saved up to 9x faster. On Windows, `--shadow-copy` also saves files that are open in other programs.
 - **The app** says when there's an update, without slowing down.
 
 Still to come, these first:
@@ -81,7 +81,7 @@ Still to come, these first:
 
 - [x] **Hear of updates when Furl starts** (the owner on 30 December): Furl looks at every start and shows a banner under the title bar. It may never slow down the app or get in anybody's way
 - [ ] Start tests and "Unfurl here" of very large archives without preparing a list that nobody sees
-- [ ] In some other file managers on Windows 11, Furl stands twice in the right-click menu: once from the registry and once from the package. They ask for the menu in a simpler way than Explorer, so Furl can't tell the two apart yet
+- [x] In other file managers on Windows 11, Furl no longer stands twice in the right-click menu
 
 **Everywhere**
 
