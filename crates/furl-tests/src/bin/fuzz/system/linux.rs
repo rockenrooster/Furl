@@ -162,6 +162,10 @@ unsafe fn handle(signal: c_int, f: unsafe extern "C" fn(c_int, *mut siginfo_t, *
 
 pub fn install() {
     _ = furl_engine::base::disk::with_disk(|| ()); // now the engine takes care of the signal
+    // AddressSanitizer has a `mmap` of its own, which is in no table (`tools/sanitize.py`). There, disks do not fail.
+    if cfg!(furl_sanitized) {
+        return;
+    }
     unsafe {
         _ = ENGINE.set(handle(SIGBUS, on_page_error));
         lead_all();

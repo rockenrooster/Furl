@@ -78,9 +78,9 @@ fn base64_that_begins_like_a_number() {
                 let what = format!("{times} times {alike:?}, lines of {width}, the first one has {first}");
                 let all = runs_of_letters(&file);
                 let Some(most) = all.iter().max_by_key(|x| x.size) else {
-                    // one of a few thousand pieces of a program repeats itself as words do
+                    // One of a few thousand pieces of a program repeats itself as words do. It is a piece of this one, and AddressSanitizer puts the same code everywhere.
                     for_words += 1;
-                    assert!(for_words < 2, "{what}: nothing");
+                    assert!(for_words < if cfg!(furl_sanitized) { 12 } else { 2 }, "{what}: nothing");
                     continue;
                 };
                 assert!(bytes.ends_with(&check(&file, most, &what)), "{what}: other bytes, from {} on", most.at);

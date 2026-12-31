@@ -10,22 +10,25 @@ priority is only slightly raised; never use the high or realtime class for somet
 nothing else on the machine will respond.
 
 Tests that may only use one half of the processors do not wait for those on the other half. Whatever measures times always
-waits for everybody. What is started below a command that holds the lock does not wait for it once more: suite.py, app-test.py
-and others take it themselves.
+waits for everybody, and everybody waits for that. --tests says that a command is about no times. What is started below a
+command that holds the lock does not wait for it once more: suite.py, app-test.py and others take it themselves.
+
+On Linux there is one lock for all, and the limit for the time. Nobody measures anything there.
 """
-import ctypes, os, subprocess, sys
+import ctypes, os, subprocess, sys, tempfile
 from ctypes import wintypes
 
 ABOVE_NORMAL, BELOW_NORMAL = 0x8000, 0x4000
 HELD = "FURL_BENCHLOCK"  # tells the commands which locks somebody above them holds
 
-k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-k32.CreateMutexW.restype = k32.CreateJobObjectW.restype = wintypes.HANDLE
-k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-k32.ReleaseMutex.argtypes = [wintypes.HANDLE]
-k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
-k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+if os.name == "nt":
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.ReleaseMutex.argtypes = [wintypes.HANDLE]
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
 
 
 class BasicLimits(ctypes.Structure):
@@ -82,6 +85,8 @@ def locks(measures):
 
 def run_alone(cmd, limit, memory_gb, measures=True):
     """`measures`: it is about times. Everything else, such as tests, lets those go first who work on this PC."""
+    if os.name != "nt":
+        return run_alone_on_linux(cmd, limit)
     if os.path.exists(cmd[0]):
         cmd[0] = os.path.abspath(cmd[0])  # Windows may be told not to search the current folder
     before = os.environ.get(HELD, "")
@@ -103,9 +108,27 @@ def run_alone(cmd, limit, memory_gb, measures=True):
             k32.ReleaseMutex(mutex)
 
 
+def run_alone_on_linux(cmd, limit):
+    """One lock for all, and only the limit for the time: nobody measures anything there."""
+    import fcntl, signal
+    with open(os.path.join(tempfile.gettempdir(), "furl-bench.lock"), "w") as lock:
+        if not os.environ.get(HELD):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        p = subprocess.Popen(cmd, env=dict(os.environ, **{HELD: "all"}), start_new_session=True)
+        try:
+            return p.wait(limit)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            print(f"benchlock: ended after {limit} seconds: {' '.join(cmd)[:200]}", file=sys.stderr)
+            return 124
+
+
 def main():
-    cmd, limit, memory_gb = sys.argv[1:], 90.0, 24.0
-    while cmd and cmd[0] != "--" and cmd[0] in ("--limit", "--memory"):
+    cmd, limit, memory_gb, measures = sys.argv[1:], 90.0, 24.0, True
+    while cmd and cmd[0] in ("--limit", "--memory", "--tests"):
+        if cmd[0] == "--tests":
+            measures, cmd = False, cmd[1:]
+            continue
         if cmd[0] == "--limit":
             limit = float(cmd[1])
         else:
@@ -117,7 +140,7 @@ def main():
         raise SystemExit(__doc__)
     if not os.path.exists(cmd[0]) and any(c in cmd[0] for c in "/\\."):
         raise SystemExit(f"benchlock: {cmd[0]} not found")
-    raise SystemExit(run_alone(cmd, limit, memory_gb))
+    raise SystemExit(run_alone(cmd, limit, memory_gb, measures))
 
 
 if __name__ == "__main__":

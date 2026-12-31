@@ -29,7 +29,7 @@ sed '1,/^exit$/d' "$0" > "target/$target/tests.sh"
 there() { wsl.exe "${system[@]}" -- wslpath -a "$1" | tr -d '\r\0'; }
 here=$(there "$root")
 [ -z "${LIBRARIES:-}" ] || libraries=$(there "$(cygpath -m "$LIBRARIES")")
-python tools/benchlock.py --limit 900 -- "$(cygpath -w "$SYSTEMROOT/System32/wsl.exe")" "${system[@]}" -- ${libraries:+env "LIBRARIES=$libraries"} ${CPUS:+taskset -c "$CPUS"} bash "$here/target/$target/tests.sh" "$here" "$root" "$@"
+python tools/benchlock.py --tests --limit 900 -- "$(cygpath -w "$SYSTEMROOT/System32/wsl.exe")" "${system[@]}" -- ${libraries:+env "LIBRARIES=$libraries"} ${CPUS:+taskset -c "$CPUS"} bash "$here/target/$target/tests.sh" "$here" "$root" "$@"
 exit
 # ---- on Linux: tests.sh SOURCES PATH-ON-WINDOWS [NAME...]
 exec 2>&1 # wsl.exe writes both kinds of output from the same place on if they go to one file, so errors would stand where the results have been
