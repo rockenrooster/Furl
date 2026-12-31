@@ -1,0 +1,293 @@
+//! One backup from beginning to end: a new version, and after it the old ones go that nobody wants to keep.
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use furl_engine::archive::keep::Keep;
+use furl_engine::{
+    CreateOptions, Errc, Error, ImageInfo, Input, Level, LinkOutside, LinksOutside, ProgressFn, Result, Skipped, Stats,
+    StopToken, disk_of, forget, image, open, snapshot,
+};
+
+use crate::profile::{Profile, What};
+
+/// What became of a backup that has a new version. That one is complete, whatever else is in here.
+#[derive(Default, Debug)]
+pub struct Done {
+    /// Its number.
+    pub version: u32,
+    /// The size of the archive with all versions.
+    pub size: u64,
+    /// What could not be read. The new version has it as it was before, if it was in there.
+    pub skipped: Vec<Skipped>,
+    /// Drives that Windows makes no shadow copies of. Their files were read one after the other, while others could change them.
+    pub without_copy: Vec<PathBuf>,
+    /// Links that lead out of the folders. Nobody follows them.
+    pub links: Vec<LinkOutside>,
+    /// How many old versions went ...
+    pub forgotten: usize,
+    /// ... or why none did although it was time.
+    pub kept_all: Option<KeptAll>,
+}
+#[derive(Debug)]
+pub enum KeptAll {
+    /// This could not be read, or may be damaged in the new version. So an earlier one may be the last good one.
+    Unread(PathBuf),
+    /// The newest state of the archive could not be read before this backup, and the new version builds on the one before that.
+    Flaw(String),
+    Failed(Error),
+}
+
+/// Where the backups of a PC lie in the folder that somebody has chosen. Two PCs can have backups of the same name there.
+pub fn archive_in(folder: &Path, pc: &str, profile: &Profile) -> PathBuf {
+    folder.join(pc).join(format!("{}.furl", profile.name))
+}
+/// Nobody makes a new archive in place of one that has gone: that would look as if all was well, without any of the old versions. And if a drive is missing, its folder may still be there and
+/// belong to another one.
+fn prepare(archive: &Path, had_one: bool) -> Result {
+    let failed = |e: std::io::Error, path: &Path| {
+        let code = if e.kind() == ErrorKind::NotFound { Errc::NotFound } else { Errc::Io };
+        Error { code, os_code: e.raw_os_error().unwrap_or(0) as u32, path: path.into(), ..Default::default() }
+    };
+    match fs::metadata(archive) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(failed(e, archive)),
+        Err(_) if had_one => {
+            let detail = "The backup isn't there any more. If it's on another drive, connect that drive.";
+            Err(Error::new(Errc::NotFound, detail, archive))
+        }
+        Err(_) => {
+            let folder = archive.parent().unwrap_or(archive);
+            fs::create_dir_all(folder).map_err(|e| failed(e, folder))
+        }
+    }
+}
+
+/// `had_one`: there has been a good backup before. `shadow_copy`: the service always wants them; tests never, as they are about real drives.
+pub fn back_up(
+    profile: &Profile, archive: &Path, had_one: bool, shadow_copy: bool, progress: Option<ProgressFn<'_>>,
+    stop: &StopToken,
+) -> Result<Done> {
+    prepare(archive, had_one)?;
+    let options = CreateOptions {
+        // at the next one it takes ten times as long to get a single file out of an image
+        level: Level::Balanced,
+        exclude: profile.exclude.clone(),
+        shadow_copy,
+        // The service can read everything. Whoever can write to one of the folders could otherwise get a copy of files that he must not see.
+        links_outside: LinksOutside::LeaveOut,
+        ..Default::default()
+    };
+    let (stats, images) = match &profile.what {
+        What::Files(all) => {
+            let inputs: Vec<Input> = all.iter().cloned().map(Into::into).collect();
+            (snapshot(archive, &inputs, &options, progress, stop)?, Vec::new())
+        }
+        What::Drives(all) => {
+            let mut disks = all.iter().map(|x| disk_with(x)).collect::<Result<Vec<_>>>()?;
+            // Two drives can be on the same one. It would be in the archive once all the same, but Windows would have to copy it twice.
+            disks.sort_unstable();
+            disks.dedup();
+            image(
+                archive,
+                &disks,
+                &CreateOptions { exclude: Vec::new(), shadow_copy: false, ..options },
+                progress,
+                stop,
+            )?
+        }
+    };
+    let mut done = tell(stats, &images);
+    // on a server that is up to the server
+    if let Some(keep) = profile.keep {
+        match clean_up(archive, &keep, &done, progress, stop) {
+            Ok(n) => done.forgotten = n,
+            Err(why) => done.kept_all = Some(why),
+        }
+        done.size = fs::metadata(archive).map_or(done.size, |x| x.len());
+    }
+    Ok(done)
+}
+/// A file with the contents of a disk stands for one.
+fn disk_with(drive: &Path) -> Result<PathBuf> {
+    if drive.is_file() { Ok(drive.into()) } else { disk_of(drive) }
+}
+fn tell(stats: Stats, images: &[ImageInfo]) -> Done {
+    let in_use = images.iter().flat_map(|x| &x.in_use).map(PathBuf::from);
+    Done {
+        version: stats.version.map_or(0, |v| v.number),
+        size: stats.bytes_packed,
+        skipped: stats.skipped,
+        without_copy: stats.without_copy.into_iter().chain(in_use).collect(),
+        links: stats.links_outside,
+        forgotten: 0,
+        kept_all: stats.stale.map(KeptAll::Unread),
+    }
+}
+/// How many versions went. The backup itself is good, whatever happens here.
+fn clean_up(
+    archive: &Path, keep: &Keep, done: &Done, progress: Option<ProgressFn<'_>>, stop: &StopToken,
+) -> core::result::Result<usize, KeptAll> {
+    if let Some(KeptAll::Unread(path)) = &done.kept_all {
+        return Err(KeptAll::Unread(path.clone()));
+    }
+    let gone = {
+        let there = open(archive, "", stop).map_err(KeptAll::Failed)?;
+        let info = there.info();
+        if !info.flaw.is_empty() {
+            return Err(KeptAll::Flaw(info.flaw.clone()));
+        }
+        keep.gone(&info.versions)
+    }; // it has to be closed for what follows
+    if !gone.is_empty() {
+        forget(archive, &gone, &CreateOptions::default(), progress, stop).map_err(KeptAll::Failed)?;
+    }
+    Ok(gone.len())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::process::CommandExt;
+
+    use super::*;
+    use crate::profile::Target;
+
+    /// A folder that goes with this.
+    struct Room(PathBuf);
+    impl Room {
+        fn new(name: &str) -> Self {
+            let room = std::env::temp_dir().join(format!("furl-backup-{name}-{}", std::process::id()));
+            fs::create_dir_all(room.join("Work").join("deep")).unwrap();
+            Self(room)
+        }
+        fn write(&self, name: &str, text: &str) {
+            fs::write(self.0.join("Work").join(name), text).unwrap();
+        }
+        fn profile(&self, keep: u32) -> Profile {
+            let what = What::Files(vec![self.0.join("Work")]);
+            let keep = Some(Keep { last: keep, ..Default::default() });
+            Profile { keep, ..Profile::new(1, "Work", what, Target::Folder(self.0.join("to"))) }
+        }
+        fn archive(&self) -> PathBuf {
+            archive_in(&self.0.join("to"), "PC", &self.profile(1))
+        }
+        fn run(&self, profile: &Profile, had_one: bool) -> Result<Done> {
+            back_up(profile, &self.archive(), had_one, false, None, &StopToken::new())
+        }
+        fn versions(&self) -> Vec<u32> {
+            let there = open(&self.archive(), "", &StopToken::new()).unwrap();
+            there.info().versions.iter().map(|v| v.number).collect()
+        }
+        /// What comes out of the newest version.
+        fn read(&self, name: &str) -> Option<String> {
+            let there = open(&self.archive(), "", &StopToken::new()).unwrap();
+            let i = there.entries().iter().position(|x| x.path == name)?;
+            Some(String::from_utf8(there.read(i as u32, 1000).unwrap()).unwrap())
+        }
+    }
+    impl Drop for Room {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn versions_come_and_go() {
+        let room = Room::new("versions");
+        let profile = Profile { exclude: vec!["*.tmp".into()], ..room.profile(2) };
+        room.write("a.tmp", "nobody wants this");
+        for n in 1..=4 {
+            room.write("a.txt", &format!("text {n}"));
+            room.write("deep/b.txt", "always the same");
+            let done = room.run(&profile, n > 1).unwrap();
+            assert_eq!((done.version, done.forgotten), (n, usize::from(n > 2)), "{done:?}");
+            assert!(done.skipped.is_empty() && done.kept_all.is_none());
+            assert_eq!(done.size, fs::metadata(room.archive()).unwrap().len());
+            assert_eq!(room.read("Work/a.txt"), Some(format!("text {n}")));
+        }
+        assert_eq!(room.versions(), [3, 4]);
+        assert_eq!((room.read("Work/deep/b.txt").as_deref(), room.read("Work/a.tmp")), (Some("always the same"), None));
+        // all of them stay
+        let done = room.run(&Profile { keep: None, ..profile }, true).unwrap();
+        assert_eq!((done.forgotten, room.versions()), (0, vec![3, 4, 5]));
+    }
+    /// An empty archive in place of the old one would look as if all was well.
+    #[test]
+    fn a_backup_that_has_gone() {
+        let room = Room::new("gone");
+        room.write("a.txt", "text");
+        room.run(&room.profile(2), false).unwrap();
+        fs::remove_dir_all(room.0.join("to")).unwrap();
+        let e = room.run(&room.profile(2), true).unwrap_err();
+        assert!(e.code == Errc::NotFound && e.detail.contains("isn't there any more"), "{e}");
+        assert!(!room.0.join("to").exists(), "nothing is made there");
+    }
+    /// As long as a file cannot be read no version goes, as an old one may be the last that has it.
+    #[test]
+    fn a_file_that_is_in_use() {
+        let room = Room::new("in-use");
+        room.write("a.txt", "old");
+        for had_one in [false, true] {
+            room.run(&room.profile(5), had_one).unwrap();
+        }
+        room.write("a.txt", "newer");
+        let held = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(room.0.join("Work/a.txt")).unwrap();
+        let done = room.run(&room.profile(1), true).unwrap();
+        assert!(matches!(&done.kept_all, Some(KeptAll::Unread(path)) if path.ends_with("a.txt")), "{done:?}");
+        assert_eq!((done.skipped.len(), done.forgotten, room.versions()), (1, 0, vec![1, 2, 3]));
+        assert_eq!(room.read("Work/a.txt").as_deref(), Some("old"));
+        drop(held);
+        let done = room.run(&room.profile(1), true).unwrap();
+        assert!(done.kept_all.is_none() && done.forgotten == 3, "{done:?}");
+        assert_eq!((room.read("Work/a.txt").as_deref(), room.versions()), (Some("newer"), vec![4]));
+    }
+    /// The service can read what others must not see, so it never goes where a link leads.
+    #[test]
+    fn links_that_lead_out() {
+        let room = Room::new("links");
+        room.write("a.txt", "text");
+        fs::create_dir(room.0.join("private")).unwrap();
+        fs::write(room.0.join("private/secret.txt"), "secret").unwrap();
+        // a junction, for which nobody needs any rights
+        let made = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/j"])
+            .args([room.0.join("Work").join("way"), room.0.join("private")])
+            .stdout(std::process::Stdio::null())
+            .creation_flags(0x0800_0000) // no window
+            .status();
+        assert!(made.unwrap().success());
+        let done = room.run(&room.profile(1), false).unwrap();
+        fs::remove_dir(room.0.join("Work/way")).unwrap(); // only the link
+        assert_eq!((done.links.len(), room.read("Work/way/secret.txt")), (1, None));
+        assert!(done.links[0].path.ends_with("way") && done.links[0].to.ends_with("private"));
+        assert_eq!(room.read("Work/a.txt").as_deref(), Some("text"));
+        assert!(room.0.join("private/secret.txt").exists());
+    }
+    /// A file with the contents of a disk instead of a real one.
+    #[test]
+    fn an_image() {
+        let room = Room::new("image");
+        let disk = room.0.join("disk.img");
+        fs::write(&disk, [vec![7; 1 << 20], vec![0; 3 << 20]].concat()).unwrap();
+        // the same disk twice, as with two drives on one
+        let profile = Profile { what: What::Drives(vec![disk.clone(), disk.clone()]), ..room.profile(1) };
+        assert_eq!(room.run(&profile, false).unwrap().version, 1);
+        let there = open(&room.archive(), "", &StopToken::new()).unwrap();
+        assert_eq!(there.entries().iter().map(|x| &x.path[..]).collect::<Vec<_>>(), ["disk.vhdx"]);
+    }
+    #[test]
+    fn stopped_and_out_of_reach() {
+        let room = Room::new("stopped");
+        room.write("a.txt", "text");
+        let stop = StopToken::new();
+        stop.stop();
+        let e = back_up(&room.profile(1), &room.archive(), false, false, None, &stop).unwrap_err();
+        assert_eq!(e.code, Errc::Cancelled);
+        assert!(!room.archive().exists());
+        // a file is where the folder should be
+        fs::remove_dir_all(room.0.join("to")).unwrap();
+        fs::write(room.0.join("to"), "").unwrap();
+        assert!(room.run(&room.profile(1), false).is_err());
+    }
+}
