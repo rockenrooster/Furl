@@ -64,6 +64,7 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 **Everywhere**
 
+- [ ] Open virtual disks (VHDX, VMDK, QCOW2, VDI) and images of drives (NTFS, FAT, ext4) and get files out of them. 7-Zip's library, which comes with Furl, can already do that. It's also the way to a single file out of an image that Furl has made
 - [ ] More codecs in 7z archives: Zstandard works since 1.6. Brotli, LZ4, LZ5, Lizard and Density are not known yet
 - [ ] [#13](https://github.com/rockenrooster/Furl/issues/13): somebody who speaks Chinese reads the translation, also the texts that changed in 1.7
 - [ ] A full editing pass of [How Furl works](HOW-IT-WORKS.md), [the format](FORMAT.md) and [the development guide](DEVELOPMENT.md)
