@@ -26,6 +26,13 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 Still to come, these first:
 
 - [ ] [#18](https://github.com/rockenrooster/Furl/issues/18): processors without AVX2, with the same download. That goes back to 2009, and many cheap laptops of today have none either. Furl looks at the processor and loads a second build of itself. Archives are the same, and most things take 10 to 20% longer there. Most of it is built. Before it is released, somebody has to try it on such a PC
+- [ ] **Furl Backup** (the owner on 31 December): a simple app of its own that backs up drives and folders on a schedule, for everyone.
+  1. Choose what to back up, where to and how often. Only the first backup has everything, each later one just adds what's new. You decide how many old versions stay.
+  2. Back up to another drive or to a shared folder with a password. Furl Backup stays quiet unless a backup fails or hasn't run for days.
+  3. Get back single files, also from the backup of a whole drive, or the whole PC: start from a USB stick that Furl Backup has made and choose a version. The new drive may be smaller, as long as everything fits.
+  4. Old backups survive if the PC is hacked. The PC that keeps the backups makes copies of its own every night, and nobody can reach them through the shared folder. On ReFS they should take hardly any space.
+
+  Every backup is a normal `.furl` archive that Furl opens. A server for several PCs may follow later.
 - [ ] **Full support for ZPAQ archives** (the owner on 29 December), including those made with [zpaqfranz](https://github.com/fcorbelli/zpaqfranz):
   1. Done: open, list, extract and test `.zpaq` files, with every version in them, multi-part and encrypted archives. JPEG files that zpaqfranz has packed with `-jpg` take minutes.
   2. Create them and add new versions, so that zpaq and zpaqfranz can read the result.
@@ -74,7 +81,7 @@ Still to come, these first:
 **Everywhere**
 
 - [x] Open virtual disks (VHDX, VMDK, QCOW2, VDI) and images of drives (NTFS, FAT, ext4) and get files out of them. A complete Windows 11 takes 3 seconds
-- [ ] The same for an image that lies in a `.furl` archive, without extracting it first: the way to a single file from a backup of a whole drive
+- [ ] The same for an image that lies in a `.furl` archive, without extracting it first. Furl Backup needs that to get single files from the backup of a whole drive
 - [ ] Files in such images that Windows has compressed in its own way (XPRESS and LZX, as `compact /exe` does it). Furl names them today. In a fresh Windows 11 they are about 500 of 150,000
 - [ ] More codecs in 7z archives: Zstandard works since 1.6. Brotli, LZ4, LZ5, Lizard and Density are not known yet
 - [ ] [#13](https://github.com/rockenrooster/Furl/issues/13): somebody who speaks Chinese reads the translation, also the texts that changed in 1.7
@@ -84,7 +91,7 @@ Still to come, these first:
 
 - [ ] What each part of Furl brings, switched off one at a time
 - [x] From 1 KB to 100 GB, and a million files ([numbers](BENCHMARKS.md#from-one-file-to-a-million)): time and memory grow no faster than the data
-- [ ] Repeat the public benchmark on a PC that has nothing of ours
+- [x] Repeat the public benchmark on a PC that has nothing of ours: [on GitHub's computers](https://github.com/rockenrooster/Furl/actions/workflows/benchmark.yml), with the same sizes
 - [ ] Results of others, good and bad ones
 
 ## Known limitations
@@ -133,6 +140,7 @@ Still to come, these first:
 - The library of Windows opens rare kinds of archives, `7z.dll` the rest. No further library: somebody would have to follow its security fixes.
 - Linux has the command line tool. The app is made of parts of Windows.
 - Drive images are an experiment and stay as they are for now.
+- Furl Backup is a separate app, but part of this project. It needs administrator rights and runs in the background, and Furl itself never should.
 
 **Working together**
 
