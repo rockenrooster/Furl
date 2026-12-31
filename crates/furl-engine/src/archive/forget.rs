@@ -267,14 +267,26 @@ impl Work<'_> {
         self.status.bytes_total.store(total, Ordering::Relaxed);
         let mut rest = Rest { renewed: heap::filled(None, live.len()), live };
         let Prints { own, scattered, .. } = prints;
+        let mut only_files = false;
         for (i, g) in old.iter().enumerate() {
             self.check()?;
-            let Some(l) = &rest.live[i] else { continue };
             let mut new = None;
-            if is_waste(i) {
-                let size = |g: &Group| stored_size(g, c.cipher.is_some());
-                new = self.renew(&c, i, l, &files, scribe.at, &pool)?.filter(|(new, _)| size(new) < size(g));
+            while let Some(l) = rest.live[i].as_ref().filter(|_| is_waste(i)) {
+                match self.renew(&c, i, l, &files, scribe.at, &pool) {
+                    // Something is damaged that perhaps only a fingerprint keeps. Nobody needs that so much: otherwise a version with damaged contents could never go. So from here on only files count.
+                    Err(e) if e.is_damage() && !only_files => {
+                        only_files = true;
+                        let live = what_is_needed(old, &files, &Prints::default(), &|| self.check())?;
+                        rest.live.splice(i.., live.into_iter().skip(i));
+                    }
+                    done => {
+                        let size = |g: &Group| stored_size(g, c.cipher.is_some());
+                        new = done?.filter(|(new, _)| size(new) < size(g));
+                        break;
+                    }
+                }
             }
+            let Some(l) = &rest.live[i] else { continue };
             let new = match new {
                 Some((new, own)) => {
                     scribe.at += stored_size(&new, c.cipher.is_some());

@@ -1664,6 +1664,53 @@ fn a_list_that_is_wrong_about_a_packed_file() {
     }
 }
 
+/// Somebody deletes a version because its contents are damaged. A few bytes of it would stay so that the next version finds a large piece by its fingerprint, but if nobody can read these, all of it goes.
+#[test]
+fn a_version_with_damaged_contents_goes() {
+    let _alone = alone();
+    let s = Scratch::new("damaged-goes");
+    let (archive, mut desk) = (s.join("a.furl"), Desk::new(s.join("in"), "damaged-goes"));
+    let o = at_level(Level::Balanced);
+    let mut data = desk.c.make(Kind::Random, 400_000);
+    let file = desk.folder.join("large");
+    desk.write(&file, &data);
+    let first = desk.settle();
+    good(keep(&archive, &desk.folder, &o), "first");
+    // in the middle of a piece, and hardly more than a copy leaves out; and enough beside it that the group is packed once more
+    data[200_000..200_016].copy_from_slice(b"something else!!");
+    desk.write(&file, &data);
+    let more = desk.c.make(Kind::Random, 5000);
+    desk.write(&desk.folder.join("more"), &more);
+    let second = desk.settle();
+    good(keep(&archive, &desk.folder, &o), "second");
+    let sound = load(&archive);
+    let groups =
+        |path: &Path| Container::open(path, "", &never()).unwrap_or_else(|e| panic!("open: {e:?}")).index.groups;
+    let there = groups(&archive);
+    assert_eq!(there.len(), 2);
+    let (at, size) = (there[1].at as usize, there[1].size as usize);
+    good(drop_versions(&archive, &[2], &o), "without the second one");
+    let left = groups(&archive);
+    assert!(left.len() == 2 && left[1].size < 500, "nothing stays for a fingerprint, so this says nothing");
+    let mut all_gone = 0;
+    for place in [0, size / 2, size - 1] {
+        let what = format!("byte {place} of {size}");
+        let mut bad = sound.clone();
+        bad[at + place] ^= 1;
+        save(&archive, &bad);
+        fails(open_at(&archive, 2, "").and_then(|a| a.check()), Errc::Corrupt, &what);
+        good(drop_versions(&archive, &[2], &o), &what);
+        // all that is left is sound, and nothing is left that nobody can read
+        good(open_with(&archive, "").and_then(|a| a.check()), &what);
+        all_gone += usize::from(groups(&archive).len() == 1);
+        is_as_it_was(&s, &archive, 1, "", &first, &what);
+        fingerprints_are_right(&archive, "", &what);
+        good(keep(&archive, &desk.folder, &o), "and it goes on");
+        is_as_it_was(&s, &archive, 3, "", &second, &what);
+    }
+    assert_ne!(all_gone, 0, "none of these places is in what would have stayed, so this says nothing");
+}
+
 /// What only a version had that is deleted goes with it, also in the middle of a piece of which all else is still needed. That it could be found by its fingerprint then is no reason to keep it.
 #[test]
 fn what_only_a_deleted_version_had() {
