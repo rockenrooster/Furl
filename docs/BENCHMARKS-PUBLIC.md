@@ -9,7 +9,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/programs-dark.svg">
-  <img alt="All programs. Furl Ultra: size 171 MB, time to pack 19.3 s, time to unpack 9.55 s; Furl Maximum: size 197 MB, time to pack 9.34 s, time to unpack 3.63 s; Furl Balanced: size 218 MB, time to pack 3.39 s, time to unpack 2.56 s; 7-Zip Ultra: size 235 MB, time to pack 145 s, time to unpack 11.6 s; 7-Zip: size 244 MB, time to pack 103 s, time to unpack 10.6 s; Brotli: size 245 MB, time to pack 1,858 s, time to unpack 6.35 s; PPMd: size 253 MB, time to pack 161 s, time to unpack 194 s; xz: size 255 MB, time to pack 75.3 s, time to unpack 5.94 s; Furl Fast: size 257 MB, time to pack 1.52 s, time to unpack 1.49 s; zstd -19: size 262 MB, time to pack 129 s, time to unpack 3.15 s; BZip2: size 278 MB, time to pack 63.6 s, time to unpack 16.9 s; zstd: size 326 MB, time to pack 2.30 s, time to unpack 3.06 s; LZ4: size 464 MB, time to pack 1.97 s, time to unpack 2.57 s" src="images/programs-light.svg">
+  <img alt="All programs. Furl Ultra: size 171 MB, time to pack 19.3 s, time to unpack 9.55 s; Furl Maximum: size 197 MB, time to pack 8.66 s, time to unpack 3.33 s; Furl Balanced: size 218 MB, time to pack 3.19 s, time to unpack 2.39 s; 7-Zip Ultra: size 235 MB, time to pack 128 s, time to unpack 10.8 s; 7-Zip: size 244 MB, time to pack 89.6 s, time to unpack 10.1 s; Brotli: size 245 MB, time to pack 1,744 s, time to unpack 6.01 s; PPMd: size 253 MB, time to pack 141 s, time to unpack 171 s; xz: size 255 MB, time to pack 68.7 s, time to unpack 5.84 s; Furl Fast: size 257 MB, time to pack 1.42 s, time to unpack 1.35 s; zstd -19: size 262 MB, time to pack 113 s, time to unpack 3.05 s; BZip2: size 278 MB, time to pack 62.7 s, time to unpack 16.2 s; zstd: size 326 MB, time to pack 2.10 s, time to unpack 2.85 s; LZ4: size 464 MB, time to pack 1.70 s, time to unpack 2.49 s" src="images/programs-light.svg">
 </picture>
 
 **How we chose them.** They should cover what people keep: text, source code, documents, programs, pictures, sound, tables, logs, models and many small files. We wrote the list before measuring any of it, three days after releasing the methods of Furl 1.5.6, and took nothing out afterwards.
@@ -175,7 +175,7 @@ CPU time and memory:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/programs-more-dark.svg">
-  <img alt="Processor time and memory. Furl Fast: processor time to pack 21.9 s, memory to pack 241 MB, memory to unpack 181 MB; Furl Balanced: processor time to pack 56.4 s, memory to pack 404 MB, memory to unpack 241 MB; Furl Maximum: processor time to pack 152 s, memory to pack 605 MB, memory to unpack 315 MB; Furl Ultra: processor time to pack 296 s, memory to pack 651 MB, memory to unpack 249 MB; zstd: processor time to pack 5.34 s, memory to pack 76.2 MB, memory to unpack 13.3 MB; zstd -19: processor time to pack 382 s, memory to pack 467 MB, memory to unpack 19.8 MB; LZ4: processor time to pack 3.53 s, memory to pack 23.7 MB, memory to unpack 36.0 MB; 7-Zip: processor time to pack 223 s, memory to pack 599 MB, memory to unpack 159 MB; 7-Zip Ultra: processor time to pack 269 s, memory to pack 1,151 MB, memory to unpack 158 MB; xz: processor time to pack 296 s, memory to pack 622 MB, memory to unpack 197 MB; Brotli: processor time to pack 1,856 s, memory to pack 214 MB, memory to unpack 26.6 MB; BZip2: processor time to pack 1,129 s, memory to pack 230 MB, memory to unpack 13.9 MB; PPMd: processor time to pack 161 s, memory to pack 267 MB, memory to unpack 264 MB" src="images/programs-more-light.svg">
+  <img alt="Processor time and memory. Furl Fast: processor time to pack 21.9 s, memory to pack 241 MB, memory to unpack 180 MB; Furl Balanced: processor time to pack 56.3 s, memory to pack 406 MB, memory to unpack 239 MB; Furl Maximum: processor time to pack 139 s, memory to pack 600 MB, memory to unpack 315 MB; Furl Ultra: processor time to pack 296 s, memory to pack 651 MB, memory to unpack 249 MB; zstd: processor time to pack 4.98 s, memory to pack 75.6 MB, memory to unpack 12.7 MB; zstd -19: processor time to pack 337 s, memory to pack 466 MB, memory to unpack 18.9 MB; LZ4: processor time to pack 3.35 s, memory to pack 23.4 MB, memory to unpack 35.6 MB; 7-Zip: processor time to pack 197 s, memory to pack 598 MB, memory to unpack 158 MB; 7-Zip Ultra: processor time to pack 234 s, memory to pack 1,120 MB, memory to unpack 157 MB; xz: processor time to pack 272 s, memory to pack 621 MB, memory to unpack 195 MB; Brotli: processor time to pack 1,740 s, memory to pack 213 MB, memory to unpack 25.9 MB; BZip2: processor time to pack 1,114 s, memory to pack 229 MB, memory to unpack 13.6 MB; PPMd: processor time to pack 141 s, memory to pack 267 MB, memory to unpack 264 MB" src="images/programs-more-light.svg">
 </picture>
 
 CPU time adds up all cores: four cores for one second count as four seconds. That says more about the energy used than the time on the clock.
@@ -207,77 +207,77 @@ CPU time adds up all cores: four cores for one second count as four seconds. Tha
 
 | | Furl Fast | Furl Balanced | Furl Maximum | Furl Ultra | zstd | zstd -19 | LZ4 | 7-Zip | 7-Zip Ultra | xz | Brotli | BZip2 | PPMd | ZPAQ |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| enwik8 | 0.08 | 0.21 | 0.45 | 2.63 | 0.16 | 22.5 | 0.08 | 46.0 | 52.2 | 13.5 | 180 | 5.78 | 19.0 | 163 |
-| linux-6.12.tar | 0.86 | 1.79 | 5.57 | 14.0 | 1.01 | 63.5 | 0.80 | 43.4 | 104 | 26.1 | 2,089 | 57.5 | 112 |  |
-| govdocs1-001 | 0.42 | 2.62 | 10.9 | 19.1 | 1.09 | 38.0 | 1.06 | 45.8 | 71.7 | 20.8 | 1,273 | 38.3 | 119 |  |
-| kodak | 0.03 | 0.27 | 0.50 | 1.00 | 0.04 | 2.94 | 0.04 | 0.85 | 0.86 | 3.55 | 14.6 | 1.50 | 6.08 | 50.6 |
-| loghub | 0.18 | 0.31 | 0.97 | 1.95 | 0.42 | 25.1 | 0.46 | 10.2 | 36.2 | 7.62 | 441 | 10.6 | 11.2 |  |
-| covertype | 0.34 | 0.41 | 4.20 | 4.23 | 0.14 | 19.0 | 0.10 | 14.5 | 19.5 | 7.10 | 143 | 3.61 | 6.78 | 102 |
-| minilm.safetensors | 0.10 | 0.24 | 0.86 | 2.94 | 0.09 | 10.1 | 0.09 | 8.61 | 8.03 | 7.31 | 202 | 7.72 | 42.7 | 219 |
-| vlc-3.0.21 | 0.24 | 0.43 | 1.19 | 3.01 | 0.39 | 12.9 | 0.39 | 27.3 | 30.1 | 8.37 | 398 | 11.8 | 23.9 |  |
-| ubuntu-24.04.3.tar | 0.10 | 0.15 | 0.59 | 1.38 | 0.10 | 10.8 | 0.06 | 12.5 | 14.5 | 6.94 | 178 | 4.33 | 11.3 | 145 |
-| freedoom-0.13.0 | 0.09 | 0.21 | 0.56 | 1.10 | 0.12 | 8.68 | 0.10 | 8.40 | 9.37 | 6.31 | 143 | 3.83 | 8.17 | 97.2 |
-| nsynth-test | 0.71 | 1.77 | 2.03 | 2.35 | 1.16 | 20.2 | 1.14 | 27.7 | 74.9 | 10.7 | 1,180 | 31.8 | 115 |  |
-| stanford-dragon | 0.06 | 0.25 | 0.40 | 0.83 | 0.11 | 17.7 | 0.08 | 12.3 | 14.8 | 11.7 | 70.8 | 2.26 | 5.97 | 99.3 |
-| github-users | 0.13 | 0.14 | 0.15 | 0.31 | 0.70 | 3.89 | 0.76 | 0.99 | 1.23 | 1.86 | 14.6 | 1.32 | 1.23 | 9.70 |
-| flowers17 | 0.17 | 0.12 | 0.49 | 0.63 | 0.23 | 7.91 | 0.23 | 4.96 | 5.18 | 6.47 | 159 | 5.00 | 24.3 | 204 |
+| enwik8 | 0.07 | 0.19 | 0.42 | 2.63 | 0.15 | 18.9 | 0.07 | 36.4 | 41.7 | 11.8 | 168 | 5.75 | 15.9 | 148 |
+| linux-6.12.tar | 0.82 | 1.67 | 5.05 | 14.0 | 0.97 | 59.4 | 0.64 | 39.9 | 123 | 25.3 | 2,029 | 57.0 | 99.3 |  |
+| govdocs1-001 | 0.40 | 2.48 | 10.3 | 19.1 | 0.98 | 35.0 | 0.93 | 39.3 | 59.2 | 18.9 | 1,202 | 38.1 | 105 |  |
+| kodak | 0.03 | 0.27 | 0.47 | 1.00 | 0.03 | 2.26 | 0.03 | 0.79 | 0.79 | 3.07 | 11.8 | 1.52 | 5.46 | 43.1 |
+| loghub | 0.17 | 0.29 | 0.89 | 1.95 | 0.37 | 23.1 | 0.40 | 8.97 | 31.9 | 7.14 | 427 | 10.2 | 10.1 |  |
+| covertype | 0.33 | 0.39 | 3.67 | 4.23 | 0.13 | 17.1 | 0.10 | 12.1 | 16.4 | 6.39 | 139 | 3.47 | 5.57 | 98.8 |
+| minilm.safetensors | 0.09 | 0.24 | 0.83 | 2.94 | 0.08 | 8.30 | 0.08 | 7.70 | 7.15 | 6.46 | 182 | 7.69 | 35.5 | 187 |
+| vlc-3.0.21 | 0.22 | 0.41 | 1.13 | 3.01 | 0.34 | 11.4 | 0.33 | 23.0 | 25.5 | 7.58 | 379 | 11.7 | 21.5 |  |
+| ubuntu-24.04.3.tar | 0.09 | 0.14 | 0.55 | 1.38 | 0.10 | 9.36 | 0.05 | 10.4 | 12.0 | 6.27 | 172 | 4.34 | 10.0 | 131 |
+| freedoom-0.13.0 | 0.08 | 0.20 | 0.50 | 1.10 | 0.12 | 7.73 | 0.09 | 7.28 | 8.27 | 5.82 | 138 | 3.81 | 7.47 | 88.6 |
+| nsynth-test | 0.69 | 1.71 | 1.93 | 2.35 | 1.05 | 18.3 | 1.02 | 24.8 | 63.1 | 10.4 | 1,097 | 31.2 | 99.1 |  |
+| stanford-dragon | 0.05 | 0.23 | 0.36 | 0.83 | 0.10 | 15.3 | 0.07 | 10.2 | 12.0 | 10.4 | 68.0 | 2.22 | 5.09 | 95.9 |
+| github-users | 0.12 | 0.13 | 0.13 | 0.31 | 0.62 | 3.64 | 0.63 | 0.91 | 1.18 | 1.79 | 14.2 | 1.25 | 1.14 | 9.73 |
+| flowers17 | 0.17 | 0.10 | 0.49 | 0.63 | 0.20 | 6.39 | 0.19 | 4.26 | 4.51 | 5.67 | 144 | 5.00 | 21.3 | 173 |
 
 **Time to unpack in seconds, the best run**
 
 | | Furl Fast | Furl Balanced | Furl Maximum | Furl Ultra | zstd | zstd -19 | LZ4 | 7-Zip | 7-Zip Ultra | xz | Brotli | BZip2 | PPMd | ZPAQ |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| enwik8 | 0.05 | 0.11 | 0.19 | 0.53 | 0.12 | 0.14 | 0.06 | 0.80 | 0.80 | 0.27 | 0.31 | 1.05 | 20.1 | 165 |
-| linux-6.12.tar | 0.51 | 1.08 | 1.30 | 6.35 | 1.18 | 1.22 | 0.72 | 1.78 | 2.27 | 2.09 | 2.26 | 11.2 | 118 |  |
-| govdocs1-001 | 0.45 | 0.95 | 2.10 | 6.57 | 1.29 | 1.36 | 1.33 | 2.25 | 3.60 | 1.79 | 3.33 | 8.61 | 132 |  |
-| kodak | 0.03 | 0.11 | 0.21 | 0.77 | 0.04 | 0.04 | 0.04 | 0.15 | 0.15 | 0.14 | 0.04 | 0.35 | 6.71 | 51.5 |
-| loghub | 0.25 | 0.30 | 0.41 | 0.91 | 0.83 | 0.74 | 0.77 | 1.20 | 1.49 | 0.85 | 0.95 | 2.92 | 12.8 |  |
-| covertype | 0.04 | 0.07 | 0.20 | 0.45 | 0.12 | 0.11 | 0.10 | 0.40 | 0.39 | 0.19 | 0.21 | 0.80 | 7.23 | 103 |
-| minilm.safetensors | 0.04 | 0.18 | 0.22 | 0.80 | 0.10 | 0.10 | 0.06 | 2.27 | 2.42 | 0.67 | 0.80 | 1.65 | 46.8 | 222 |
-| vlc-3.0.21 | 0.27 | 0.35 | 0.36 | 1.05 | 0.64 | 0.61 | 0.64 | 2.01 | 1.92 | 0.72 | 1.09 | 2.62 | 26.2 |  |
-| ubuntu-24.04.3.tar | 0.06 | 0.09 | 0.14 | 0.65 | 0.09 | 0.11 | 0.05 | 0.64 | 0.64 | 0.28 | 0.28 | 0.84 | 12.3 | 147 |
-| freedoom-0.13.0 | 0.06 | 0.10 | 0.14 | 0.61 | 0.10 | 0.11 | 0.09 | 0.45 | 0.45 | 0.28 | 0.30 | 0.65 | 8.95 | 98.7 |
-| nsynth-test | 1.78 | 1.39 | 1.50 | 1.74 | 2.64 | 2.76 | 2.68 | 5.50 | 7.18 | 3.15 | 5.31 | 6.97 | 126 |  |
-| stanford-dragon | 0.03 | 0.07 | 0.08 | 0.41 | 0.07 | 0.08 | 0.07 | 0.40 | 0.39 | 0.24 | 0.18 | 0.35 | 6.34 | 100 |
-| github-users | 2.66 | 2.67 | 2.70 | 2.40 | 3.53 | 3.49 | 3.49 | 5.20 | 5.29 | 3.48 | 3.44 | 5.21 | 5.57 | 19.4 |
-| flowers17 | 0.44 | 0.40 | 0.45 | 0.40 | 0.68 | 0.69 | 0.66 | 2.01 | 2.02 | 0.92 | 1.00 | 1.79 | 27.5 | 209 |
+| enwik8 | 0.04 | 0.11 | 0.18 | 0.53 | 0.12 | 0.12 | 0.05 | 0.71 | 0.73 | 0.29 | 0.27 | 1.04 | 16.9 | 150 |
+| linux-6.12.tar | 0.48 | 1.01 | 1.14 | 6.35 | 1.73 | 1.73 | 1.43 | 1.90 | 2.08 | 2.34 | 2.11 | 11.1 | 106 |  |
+| govdocs1-001 | 0.40 | 0.87 | 1.95 | 6.57 | 1.17 | 1.26 | 1.30 | 2.12 | 3.43 | 1.61 | 3.05 | 8.35 | 117 |  |
+| kodak | 0.02 | 0.10 | 0.20 | 0.77 | 0.04 | 0.04 | 0.04 | 0.14 | 0.14 | 0.13 | 0.04 | 0.34 | 6.09 | 44.2 |
+| loghub | 0.22 | 0.28 | 0.36 | 0.91 | 0.76 | 0.81 | 0.75 | 1.14 | 1.40 | 0.86 | 1.03 | 2.79 | 11.5 |  |
+| covertype | 0.04 | 0.07 | 0.21 | 0.45 | 0.09 | 0.11 | 0.10 | 0.38 | 0.37 | 0.20 | 0.21 | 0.78 | 6.03 | 102 |
+| minilm.safetensors | 0.04 | 0.18 | 0.22 | 0.80 | 0.10 | 0.10 | 0.05 | 2.10 | 2.23 | 0.66 | 0.78 | 1.66 | 39.3 | 189 |
+| vlc-3.0.21 | 0.25 | 0.34 | 0.30 | 1.05 | 0.56 | 0.54 | 0.60 | 1.89 | 1.79 | 0.68 | 1.06 | 2.48 | 23.7 |  |
+| ubuntu-24.04.3.tar | 0.06 | 0.09 | 0.13 | 0.65 | 0.08 | 0.10 | 0.05 | 0.65 | 0.61 | 0.28 | 0.25 | 0.83 | 11.1 | 134 |
+| freedoom-0.13.0 | 0.05 | 0.09 | 0.14 | 0.61 | 0.08 | 0.12 | 0.09 | 0.44 | 0.45 | 0.28 | 0.29 | 0.65 | 8.28 | 90.3 |
+| nsynth-test | 1.69 | 1.24 | 1.26 | 1.74 | 2.34 | 2.25 | 2.38 | 4.91 | 6.53 | 2.79 | 4.87 | 6.45 | 110 |  |
+| stanford-dragon | 0.03 | 0.06 | 0.07 | 0.41 | 0.07 | 0.07 | 0.07 | 0.39 | 0.39 | 0.25 | 0.17 | 0.34 | 5.50 | 96.5 |
+| github-users | 2.34 | 2.37 | 2.40 | 2.40 | 3.23 | 3.05 | 3.21 | 4.75 | 4.69 | 3.15 | 3.47 | 4.72 | 4.97 | 18.3 |
+| flowers17 | 0.44 | 0.37 | 0.45 | 0.40 | 0.63 | 0.60 | 0.62 | 1.96 | 1.92 | 0.88 | 0.94 | 1.60 | 24.5 | 178 |
 
 **Processor time to pack in seconds, all cores together**
 
 | | Furl Fast | Furl Balanced | Furl Maximum | Furl Ultra | zstd | zstd -19 | LZ4 | 7-Zip | 7-Zip Ultra | xz | Brotli | BZip2 | PPMd | ZPAQ |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| enwik8 | 1.09 | 3.75 | 8.56 | 51.5 | 0.59 | 63.6 | 0.30 | 58.3 | 65.4 | 51.6 | 179 | 125 | 19.0 | 244 |
-| linux-6.12.tar | 17.6 | 39.7 | 127 | 313 | 4.08 | 645 | 3.08 | 427 | 562 | 520 | 2,086 | 1,332 | 111 |  |
-| govdocs1-001 | 9.00 | 53.0 | 228 | 398 | 3.09 | 304 | 2.02 | 175 | 210 | 266 | 1,271 | 766 | 119 |  |
-| kodak | 0.22 | 3.38 | 6.72 | 7.91 | 0.03 | 2.91 | 0.06 | 1.83 | 1.67 | 3.58 | 14.6 | 22.6 | 6.05 | 50.5 |
-| loghub | 3.34 | 6.47 | 19.5 | 35.3 | 0.84 | 171 | 0.62 | 27.7 | 53.5 | 48.8 | 440 | 217 | 11.2 |  |
-| covertype | 5.67 | 6.61 | 28.0 | 32.9 | 0.34 | 41.3 | 0.25 | 18.1 | 24.3 | 21.0 | 143 | 74.0 | 6.75 | 114 |
-| minilm.safetensors | 1.38 | 4.72 | 14.6 | 60.7 | 0.23 | 26.6 | 0.09 | 15.9 | 15.5 | 25.0 | 202 | 165 | 42.5 | 298 |
-| vlc-3.0.21 | 4.03 | 8.00 | 22.5 | 61.0 | 1.08 | 59.8 | 0.66 | 41.6 | 46.0 | 47.4 | 398 | 219 | 26.2 |  |
-| ubuntu-24.04.3.tar | 1.61 | 2.75 | 10.5 | 26.3 | 0.36 | 24.0 | 0.16 | 19.3 | 22.5 | 20.5 | 177 | 86.8 | 11.3 | 178 |
-| freedoom-0.13.0 | 0.78 | 2.59 | 10.1 | 20.6 | 0.39 | 17.2 | 0.17 | 12.9 | 14.3 | 15.0 | 143 | 74.5 | 8.16 | 96.8 |
-| nsynth-test | 15.0 | 38.1 | 40.9 | 43.9 | 2.69 | 156 | 1.52 | 143 | 193 | 153 | 1,178 | 614 | 116 |  |
-| stanford-dragon | 0.56 | 4.33 | 6.22 | 13.5 | 0.27 | 26.4 | 0.14 | 18.8 | 21.2 | 20.5 | 70.7 | 49.0 | 5.95 | 99.2 |
-| github-users | 1.38 | 1.17 | 1.45 | 1.77 | 0.77 | 3.89 | 0.77 | 1.44 | 2.06 | 2.61 | 14.6 | 4.67 | 1.23 | 9.67 |
-| flowers17 | 3.03 | 1.64 | 9.27 | 9.73 | 0.34 | 15.3 | 0.28 | 8.91 | 9.34 | 15.4 | 158 | 107 | 24.2 | 203 |
+| enwik8 | 1.52 | 3.88 | 7.92 | 51.5 | 0.55 | 53.8 | 0.28 | 46.7 | 54.4 | 44.9 | 167 | 124 | 15.8 | 221 |
+| linux-6.12.tar | 16.8 | 38.1 | 116 | 313 | 4.08 | 602 | 2.73 | 407 | 477 | 510 | 2,025 | 1,328 | 98.8 |  |
+| govdocs1-001 | 8.09 | 50.8 | 217 | 398 | 2.89 | 281 | 1.61 | 161 | 185 | 259 | 1,199 | 760 | 104 |  |
+| kodak | 0.28 | 3.48 | 6.16 | 7.91 | 0.05 | 2.27 | 0.03 | 1.44 | 1.39 | 3.08 | 11.7 | 22.2 | 5.45 | 42.9 |
+| loghub | 2.97 | 6.12 | 17.9 | 35.3 | 0.78 | 161 | 0.52 | 25.2 | 48.1 | 45.7 | 426 | 210 | 10.0 |  |
+| covertype | 5.27 | 5.84 | 24.7 | 32.9 | 0.25 | 37.3 | 0.23 | 15.7 | 20.8 | 19.0 | 139 | 72.5 | 5.56 | 111 |
+| minilm.safetensors | 1.48 | 4.83 | 14.1 | 60.7 | 0.23 | 21.8 | 0.20 | 14.4 | 13.8 | 22.0 | 181 | 164 | 35.4 | 254 |
+| vlc-3.0.21 | 4.05 | 8.62 | 21.5 | 61.0 | 1.00 | 53.7 | 0.72 | 36.7 | 40.6 | 43.4 | 379 | 217 | 23.5 |  |
+| ubuntu-24.04.3.tar | 1.30 | 2.58 | 9.77 | 26.3 | 0.31 | 21.1 | 0.16 | 16.8 | 19.2 | 18.8 | 172 | 86.0 | 10.0 | 162 |
+| freedoom-0.13.0 | 1.19 | 2.55 | 9.09 | 20.6 | 0.34 | 15.4 | 0.19 | 11.3 | 12.8 | 13.9 | 138 | 73.9 | 7.45 | 88.3 |
+| nsynth-test | 14.4 | 37.9 | 39.5 | 43.9 | 2.27 | 147 | 1.39 | 133 | 168 | 153 | 1,094 | 609 | 99.3 |  |
+| stanford-dragon | 0.59 | 4.08 | 5.28 | 13.5 | 0.28 | 22.7 | 0.16 | 16.5 | 18.5 | 18.2 | 68.0 | 48.5 | 5.06 | 95.8 |
+| github-users | 0.88 | 1.30 | 1.03 | 1.77 | 0.64 | 3.72 | 0.66 | 1.27 | 1.88 | 2.42 | 14.2 | 4.52 | 1.12 | 9.70 |
+| flowers17 | 2.80 | 1.88 | 9.36 | 9.73 | 0.28 | 12.3 | 0.23 | 8.12 | 8.16 | 13.5 | 143 | 106 | 21.2 | 172 |
 
 **Memory to pack in megabytes, at most**
 
 | | Furl Fast | Furl Balanced | Furl Maximum | Furl Ultra | zstd | zstd -19 | LZ4 | 7-Zip | 7-Zip Ultra | xz | Brotli | BZip2 | PPMd | ZPAQ |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| enwik8 | 103 | 539 | 467 | 532 | 87 | 387 | 20 | 402 | 1,049 | 522 | 215 | 238 | 278 | 1,508 |
-| linux-6.12.tar | 450 | 845 | 1,646 | 1,898 | 79 | 1,601 | 19 | 5,801 | 15,710 | 3,084 | 218 | 235 | 278 |  |
-| govdocs1-001 | 853 | 1,435 | 1,778 | 1,893 | 102 | 1,745 | 32 | 2,622 | 6,794 | 3,141 | 238 | 277 | 279 |  |
-| kodak | 64 | 289 | 402 | 406 | 44 | 128 | 28 | 187 | 187 | 139 | 159 | 200 | 260 | 322 |
-| loghub | 485 | 720 | 830 | 971 | 75 | 1,066 | 18 | 1,101 | 2,838 | 1,370 | 207 | 222 | 279 |  |
-| covertype | 1,027 | 1,031 | 2,081 | 2,010 | 75 | 350 | 20 | 402 | 826 | 352 | 218 | 223 | 278 | 688 |
-| minilm.safetensors | 172 | 200 | 521 | 523 | 123 | 435 | 26 | 402 | 967 | 568 | 216 | 275 | 278 | 1,263 |
-| vlc-3.0.21 | 483 | 727 | 955 | 1,194 | 85 | 760 | 28 | 653 | 1,521 | 1,028 | 247 | 280 | 308 |  |
-| ubuntu-24.04.3.tar | 168 | 188 | 649 | 578 | 87 | 367 | 22 | 402 | 906 | 495 | 237 | 247 | 278 | 1,335 |
-| freedoom-0.13.0 | 166 | 315 | 488 | 485 | 87 | 262 | 28 | 402 | 637 | 380 | 239 | 248 | 278 | 866 |
-| nsynth-test | 651 | 468 | 701 | 876 | 98 | 1,828 | 31 | 2,127 | 5,505 | 2,914 | 232 | 280 | 284 |  |
-| stanford-dragon | 118 | 371 | 421 | 465 | 69 | 234 | 24 | 393 | 471 | 232 | 237 | 237 | 278 | 624 |
-| github-users | 43 | 62 | 90 | 97 | 27 | 110 | 14 | 105 | 105 | 123 | 147 | 87 | 150 | 197 |
-| flowers17 | 229 | 240 | 223 | 232 | 89 | 302 | 31 | 403 | 628 | 423 | 217 | 277 | 279 | 939 |
+| enwik8 | 108 | 542 | 468 | 532 | 80 | 387 | 21 | 401 | 1,048 | 522 | 214 | 238 | 278 | 1,509 |
+| linux-6.12.tar | 450 | 844 | 1,802 | 1,898 | 78 | 1,601 | 19 | 5,801 | 10,884 | 3,079 | 218 | 234 | 278 |  |
+| govdocs1-001 | 813 | 1,471 | 1,681 | 1,893 | 104 | 1,744 | 31 | 2,622 | 6,794 | 3,141 | 237 | 276 | 278 |  |
+| kodak | 63 | 292 | 401 | 406 | 43 | 127 | 28 | 186 | 186 | 138 | 158 | 199 | 260 | 321 |
+| loghub | 485 | 715 | 820 | 971 | 74 | 1,065 | 18 | 1,100 | 2,838 | 1,369 | 205 | 222 | 279 |  |
+| covertype | 1,031 | 1,037 | 1,946 | 2,010 | 77 | 349 | 19 | 401 | 825 | 351 | 217 | 222 | 278 | 688 |
+| minilm.safetensors | 176 | 199 | 519 | 523 | 122 | 434 | 26 | 401 | 966 | 568 | 216 | 274 | 278 | 1,262 |
+| vlc-3.0.21 | 480 | 731 | 953 | 1,194 | 90 | 760 | 28 | 652 | 1,520 | 1,027 | 246 | 280 | 307 |  |
+| ubuntu-24.04.3.tar | 166 | 202 | 614 | 578 | 87 | 366 | 23 | 401 | 905 | 495 | 236 | 246 | 278 | 1,335 |
+| freedoom-0.13.0 | 169 | 314 | 481 | 485 | 86 | 261 | 27 | 401 | 637 | 379 | 238 | 247 | 278 | 866 |
+| nsynth-test | 652 | 464 | 701 | 876 | 96 | 1,827 | 30 | 2,127 | 5,504 | 2,913 | 232 | 279 | 283 |  |
+| stanford-dragon | 119 | 372 | 417 | 465 | 69 | 233 | 23 | 393 | 470 | 231 | 236 | 237 | 278 | 624 |
+| github-users | 43 | 62 | 90 | 97 | 26 | 109 | 13 | 105 | 105 | 122 | 146 | 87 | 149 | 196 |
+| flowers17 | 230 | 226 | 224 | 232 | 88 | 301 | 30 | 402 | 628 | 422 | 217 | 277 | 279 | 938 |
 
 </details>
 

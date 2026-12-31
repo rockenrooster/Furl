@@ -67,8 +67,8 @@ You choose how much time Furl may take.
 <!-- evidence: how-levels -->
 | | Fast (`-1`) | Balanced (`-2`) | Maximum (`-3`) | Ultra (`-4`) | zstd | 7-Zip Ultra |
 |---|---:|---:|---:|---:|---:|---:|
-| 101 MB of source code | 22.0 MB in 0.17 s | 17.9 MB in 0.60 s | 17.1 MB in 0.93 s | 15.0 MB in 1.95 s | 26.5 MB in 0.54 s | 20.0 MB in 23.8 s |
-| A folder of 5.9 GB | 1,203 MB in 3.69 s | 782 MB in 13.0 s | 763 MB in 23.1 s | 734 MB in 56.7 s | 1,680 MB in 8.93 s | 947 MB in 231 s |
+| 101 MB of source code | 22.0 MB in 0.15 s | 17.9 MB in 0.55 s | 17.1 MB in 0.85 s | 15.0 MB in 1.95 s | 26.5 MB in 0.47 s | 20.0 MB in 18.4 s |
+| A folder of 5.9 GB | 1,203 MB in 3.42 s | 782 MB in 12.2 s | 763 MB in 21.4 s | 734 MB in 56.7 s | 1,680 MB in 7.94 s | 947 MB in 260 s |
 
 Measured with Furl 1.7.0 on a PC with 12 cores. zstd runs at its default, which is made for speed. 7-Zip Ultra is the strongest setting of 7-Zip (`-mx9`). [BENCHMARKS.md](BENCHMARKS.md) has all the numbers.
 <!-- end -->
@@ -218,7 +218,7 @@ The hard part is getting back exactly the same file, because there are many ways
 **How much Furl opens.** Redoing another program's work takes a long time, also when extracting. That's why Balanced only opens the files where it gains the most, up to 16 MB of contents plus an eighth of the size of all files. Maximum opens everything it can.
 
 <!-- evidence: how-packed -->
-For example, Balanced packs 260 MB of software packages into 220 MB in 0.54 s, and Maximum into 109 MB in 6.10 s. 7-Zip Ultra gets to 228 MB in 23.5 s.
+For example, Balanced packs 260 MB of software packages into 220 MB in 0.50 s, and Maximum into 109 MB in 5.58 s. 7-Zip Ultra gets to 228 MB in 19.8 s.
 <!-- end -->
 
 In the source: [`opened.rs`](../crates/furl-engine/src/archive/opened.rs), [`codec/replay`](../crates/furl-engine/src/codec/replay).
@@ -316,7 +316,7 @@ In the source: [`crypto.rs`](../crates/furl-engine/src/archive/crypto.rs).
 ## Where is the catch?
 
 <!-- evidence: how-catch -->
-In our [benchmarks](BENCHMARKS.md), Balanced makes archives 6% smaller than 7-Zip Ultra on average, for data that we didn't use to choose its methods. Packing takes between 43% less and 65% more time than with zstd at its default. Four things make that possible:
+In our [benchmarks](BENCHMARKS.md), Balanced makes archives 6% smaller than 7-Zip Ultra on average, for data that we didn't use to choose its methods. Packing takes between 40% less and 76% more time than with zstd at its default. Four things make that possible:
 <!-- end -->
 
 - **All cores work.** The PC in the benchmarks has 12, and Furl uses them all. By default, zstd uses up to four threads. (A **thread** is one line of work. Here, every core handles two.) Added up over all cores, Furl does more work than zstd, not less.
@@ -327,7 +327,7 @@ In our [benchmarks](BENCHMARKS.md), Balanced makes archives 6% smaller than 7-Zi
 What you pay:
 
 <!-- evidence: how-memory -->
-- **Memory.** For a 5.9 GB folder, Balanced needed 1.6 GB to pack and 2.2 GB to extract, Maximum 2.2 GB and 2.2 GB. zstd needed about 0.1 GB. Part of what Maximum uses for large folders only saves time: up to half a gigabyte for the search for repeats that are far apart. On a PC with 8 GB, or if other programs need the memory, Furl makes do with less and goes through the data several times instead. The archive is the same. Fewer threads need less memory, too. To pack 189 MB of programs, Balanced needed 727 MB with 24 threads, 490 MB with four (`-t 4`, or **CPU threads** in the settings) and 348 MB with one. Fast needed 483 MB, 318 MB and 285 MB. If there isn't enough memory, Furl tells you and leaves nothing half done.
+- **Memory.** For a 5.9 GB folder, Balanced needed 1.4 GB to pack and 2.2 GB to extract, Maximum 2.2 GB and 2.2 GB. zstd needed about 0.1 GB. Part of what Maximum uses for large folders only saves time: up to half a gigabyte for the search for repeats that are far apart. On a PC with 8 GB, or if other programs need the memory, Furl makes do with less and goes through the data several times instead. The archive is the same. Fewer threads need less memory, too. To pack 189 MB of programs, Balanced needed 731 MB with 24 threads, 495 MB with four (`-t 4`, or **CPU threads** in the settings) and 348 MB with one. Fast needed 480 MB, 320 MB and 285 MB. If there isn't enough memory, Furl tells you and leaves nothing half done.
 <!-- end -->
 - **A busy PC.** Furl keeps all cores busy. `-t 4` limits it to four threads. The fewer cores there are, the smaller its lead: with eight, zstd packs almost everything faster than Balanced ([numbers](BENCHMARKS.md#performance-with-fewer-cpu-cores)).
 - **A young format.** Version 1.0 came out in December 2026. ZIP and 7z have been around for decades. Don't expect other programs to open `.furl` files.
@@ -335,7 +335,7 @@ What you pay:
 Where others are better:
 
 <!-- evidence: how-tar -->
-- **Source code in one `tar` file:** Balanced makes it 10% larger than 7-Zip Ultra, and takes 35% longer than zstd.
+- **Source code in one `tar` file:** Balanced makes it 10% larger than 7-Zip Ultra, and takes 37% longer than zstd.
 <!-- end -->
 - **Folders with only one kind of text,** above all XML, C headers and HTML: 7-Zip has a method for text, PPMd, that can beat Furl there, though not at Ultra.
 - **Speed above all:** zstd packs single files faster with `-1`, and some also with all threads (`-T0`), into larger archives. Maximum always takes longer to pack than zstd at its default, and often longer to extract.

@@ -75,10 +75,10 @@ How many times as long as zstd, to pack / to unpack. Bold is where Furl is slowe
 <!-- evidence: slower -->
 | What | Fast | Balanced | Plan |
 |---|---|---|---|
-| **Files that are opened** |  | kodak **7.2** / **2.6**<br>govdocs1-001 **2.4** / 0.74<br>packages **1.41** / 0.59<br>166 kinds in one folder **1.26** / 0.40<br>173 kinds in one folder **1.21** / 0.41<br>other packages **1.13** / 0.47 | Up to 16 MB are opened whatever else there is to do. A limit that knows how long the rest takes |
-| **Tables as text** | covertype **2.5** / 0.38 | covertype **3.0** / 0.63<br>stanford-dragon **2.2** / 0.94 | Fast takes a gigabyte of memory for the 75 MB of `covertype`, and 0.1 for 100 MB of other text. Find out what for |
-| **Single large files** | sounds and photographs as one TAR file 0.82 / **1.15**<br>minilm.safetensors **1.09** / 0.45 | minilm.safetensors **2.7** / **1.78**<br>linux-6.12.tar **1.77** / 0.92<br>freedoom-0.13.0 **1.69** / 0.98<br>ubuntu-24.04.3.tar **1.44** / **1.04**<br>Python as one TAR file **1.35** / **1.04**<br>enwik8 **1.31** / 0.92<br>sounds and photographs as one TAR file 0.95 / **1.17**<br>silesia.tar **1.17** / 0.92<br>Windows programs as one TAR file **1.07** / 0.93 | zstd needs a sixth to a ninth of the processor time. Quicker sorts, more to do for threads that wait |
-| **Folders** |  | another compiled project **1.65** / 0.47<br>nsynth-test **1.54** / 0.53<br>a compiled project **1.46** / 0.32<br>Python as a folder **1.10** / 0.47<br>vlc-3.0.21 **1.10** / 0.55<br>Windows programs **1.04** / 0.87 | 1.6 finds out much sooner who has packed the icons in programs: [that took half of the time for VLC](RESEARCH.md#files-that-are-packed-already). Trials that do not win have to be given up sooner, above all in compiled projects |
+| **Files that are opened** |  | kodak **8.3** / **2.8**<br>govdocs1-001 **2.5** / 0.74<br>packages **1.50** / 0.65<br>166 kinds in one folder **1.36** / 0.41<br>173 kinds in one folder **1.31** / 0.40<br>other packages **1.18** / 0.48 | Up to 16 MB are opened whatever else there is to do. A limit that knows how long the rest takes |
+| **Tables as text** | covertype **2.5** / 0.47 | covertype **3.0** / 0.82<br>stanford-dragon **2.2** / 0.91 | Fast takes a gigabyte of memory for the 75 MB of `covertype`, and 0.1 for 100 MB of other text. Find out what for |
+| **Single large files** | sounds and photographs as one TAR file 0.86 / **1.16**<br>minilm.safetensors **1.12** / 0.42 | minilm.safetensors **2.8** / **1.88**<br>linux-6.12.tar **1.73** / 0.59<br>freedoom-0.13.0 **1.70** / **1.10**<br>ubuntu-24.04.3.tar **1.42** / 1.02<br>Python as one TAR file **1.37** / 1.00<br>enwik8 **1.26** / 0.88<br>sounds and photographs as one TAR file 0.97 / **1.21**<br>silesia.tar **1.17** / 0.88<br>Windows programs as one TAR file **1.08** / 0.91 | zstd needs a sixth to a ninth of the processor time. Quicker sorts, more to do for threads that wait |
+| **Folders** |  | another compiled project **1.76** / 0.41<br>nsynth-test **1.63** / 0.53<br>a compiled project **1.53** / 0.33<br>vlc-3.0.21 **1.21** / 0.61<br>Python as a folder **1.16** / 0.44<br>sounds of programs **1.06** / 0.58<br>Windows programs **1.04** / 0.96 | 1.6 finds out much sooner who has packed the icons in programs: [that took half of the time for VLC](RESEARCH.md#files-that-are-packed-already). Trials that do not win have to be given up sooner, above all in compiled projects |
 <!-- end -->
 
 **With one thread and with four,** for every program. Furl does four to nine times as much with a byte as zstd, so only quicker code for the same archive helps here: undoing the sort, the coder behind it, the search.
@@ -86,10 +86,10 @@ How many times as long as zstd, to pack / to unpack. Bold is where Furl is slowe
 <!-- evidence: few-threads -->
 | | Fast, 1 thread | Fast, 4 threads | Balanced, 1 thread | Balanced, 4 threads |
 |---|---:|---:|---:|---:|
-| enwik8 | **1.28** / **2.6** | **1.19** / 0.78 | **3.6** / **9.3** | **3.2** / **2.6** |
-| vlc-3.0.21 | **2.8** / **2.1** | **1.55** / 0.73 | **6.0** / **4.0** | **3.3** / **1.25** |
-| ubuntu-24.04.3.tar | **2.6** / **4.3** | **2.0** / **1.31** | **5.3** / **9.1** | **4.0** / **2.5** |
-| covertype | **6.7** / 0.92 | **3.6** / 0.39 | **9.2** / **5.4** | **4.7** / **1.55** |
+| enwik8 | **1.30** / **2.6** | **1.19** / 0.77 | **3.6** / **9.5** | **3.2** / **2.6** |
+| vlc-3.0.21 | **2.8** / **2.2** | **1.72** / 0.76 | **6.0** / **4.2** | **3.7** / **1.31** |
+| ubuntu-24.04.3.tar | **2.6** / **4.4** | **2.1** / **1.33** | **5.4** / **9.5** | **4.2** / **2.6** |
+| covertype | **6.9** / 1.02 | **3.7** / 0.40 | **9.5** / **6.1** | **4.9** / **1.85** |
 <!-- end -->
 
 ## What each level is to reach
@@ -99,10 +99,10 @@ How many times as long as zstd, to pack / to unpack. Bold is where Furl is slowe
 <!-- evidence: standing -->
 | | Size against 7-Zip Ultra | Size against zstd | Time, zstd = 1:<br>to pack, to unpack | Times as quick as 7-Zip Ultra:<br>to pack, to unpack | Memory in MB:<br>to pack, to unpack |
 |---|---:|---:|---:|---:|---:|
-| **Fast** `-1` | +9.0% · +6.4% | −21.4% · −16.2% | 0.66 · 0.50<br>0.49 · 0.45 | 95 · 71<br>8 · 7 | 241 · 384<br>181 · 270 |
-| **Balanced** `-2` | −7.2% · −5.8% | −33.1% · −25.8% | 1.47 · 1.00<br>0.84 · 0.49 | 43 · 36<br>5 · 6 | 404 · 520<br>241 · 366 |
-| **Maximum** `-3` | −16.3% · −18.1% | −39.6% · −35.5% | 4.06 · 3.85<br>1.18 · 0.95 | 16 · 9<br>3 · 3 | 605 · 680<br>315 · 467 |
-| **Ultra** `-4` | −27.4% · −23.2% | −47.6% · −39.5% | 8.39 · 7.45<br>3.12 · 2.04 | 8 · 5<br>1 · 1 | 651 · 747<br>249 · 386 |
+| **Fast** `-1` | +9.0% · +6.4% | −21.4% · −16.2% | 0.67 · 0.51<br>0.48 · 0.45 | 90 · 72<br>8 · 7 | 241 · 383<br>180 · 266 |
+| **Balanced** `-2` | −7.2% · −5.8% | −33.1% · −25.8% | 1.52 · 1.06<br>0.84 · 0.49 | 40 · 35<br>5 · 7 | 406 · 532<br>239 · 362 |
+| **Maximum** `-3` | −16.3% · −18.1% | −39.6% · −35.5% | 4.12 · 4.13<br>1.17 · 0.99 | 15 · 9<br>3 · 3 | 600 · 694<br>315 · 464 |
+| **Ultra** `-4` | −27.4% · −23.2% | −47.6% · −39.5% | 9.18 · 8.46<br>3.35 · 2.30 | 7 · 4<br>1 · 1 | 651 · 747<br>249 · 386 |
 <!-- end -->
 
 **Next.** The last aims are from 26 December 2026.
@@ -111,8 +111,8 @@ How many times as long as zstd, to pack / to unpack. Bold is where Furl is slowe
 | Level | What has become of the last aims | Next aim | What to protect |
 |---|---|---|---|
 | **Fast** `-1` | It has kept its lead, and 1.6 makes mixed data another 6% smaller | Quicker than zstd both ways on all 14 public sets (now 12), smaller for all 339 kinds of files (now 298) | Beat default zstd on size and both times. Keep expensive probes out |
-| **Balanced** `-2` | 3 to 5% smaller archives: only for mixed data (6%), 1 to 2% for source code and programs. 25 to 40% less memory: a tenth to a quarter | Smaller than 7-Zip Ultra on 11 of 14 public sets (now 9) and for 270 of 339 kinds (now 268). At most 1.2 times the time of zstd to pack, in the mean with 12 cores (now 1.47) | Beat 7-Zip `-mx9` on size and match or beat default zstd on both times, for as many kinds of files as possible |
-| **Maximum** `-3` | 8 to 12% smaller archives: 8% for mixed data, 1 to 3% for the rest. 30 to 50% less memory: reached | 20% smaller than 7-Zip Ultra in the mean (now 16.3%), larger on none of the public sets (now 1). Unpacks as quickly as zstd in the mean (now 1.18 times its time) | Extend the size lead over 7-Zip and keep packing many times as fast. Unpacking stays quick: whoever gets the archive has not chosen the level |
+| **Balanced** `-2` | 3 to 5% smaller archives: only for mixed data (6%), 1 to 2% for source code and programs. 25 to 40% less memory: a tenth to a quarter | Smaller than 7-Zip Ultra on 11 of 14 public sets (now 9) and for 270 of 339 kinds (now 268). At most 1.2 times the time of zstd to pack, in the mean with 12 cores (now 1.52) | Beat 7-Zip `-mx9` on size and match or beat default zstd on both times, for as many kinds of files as possible |
+| **Maximum** `-3` | 8 to 12% smaller archives: 8% for mixed data, 1 to 3% for the rest. 30 to 50% less memory: reached | 20% smaller than 7-Zip Ultra in the mean (now 16.3%), larger on none of the public sets (now 1). Unpacks as quickly as zstd in the mean (now 1.17 times its time) | Extend the size lead over 7-Zip and keep packing many times as fast. Unpacking stays quick: whoever gets the archive has not chosen the level |
 | **Ultra** `-4` | New with 1.6: source code 10 to 12% smaller than at Maximum, programs 5 to 9% | Silesia in 34.4 MB, a quarter more than PAQ8px (now 36.1, 31 % more), and smaller than ZPAQ at its strongest on every public set (now 6 of 9). Whatever is not made of small files unpacks at 100 MB/s (now 87 at least) | The same bytes on every processor. Unpacking in a time that people accept, and nobody gets it without having asked for it |
 <!-- end -->
 
@@ -130,10 +130,10 @@ takes [more care behind the sort](RESEARCH.md#a-coder-that-weighs-27-december). 
 
 | | Ultra | Maximum | 7-Zip Ultra | Time: Ultra | Maximum | 7-Zip Ultra |
 |---|---:|---:|---:|---:|---:|---:|
-| Silesia, one file of 212 MB | 36.1 | 39.1 | 48.7 | 3.5 / 1.4 | 1.1 / 0.3 | 54 / 1.6 |
-| Python, a folder of 101 MB | 15.0 | 17.1 | 20.0 | 1.9 / 1.2 | 0.9 / 1.0 | 24 / 4.0 |
-| Windows programs, 72 MB | 16.6 | 17.4 | 20.5 | 1.0 / 0.7 | 0.4 / 0.1 | 16 / 0.7 |
-| Packages, 260 MB | 98.1 | 108.5 | 228.3 | 12 / 6.2 | 6.1 / 2.0 | 23 / 3.1 |
+| Silesia, one file of 212 MB | 36.1 | 39.1 | 48.7 | 3.5 / 1.4 | 1.0 / 0.3 | 39 / 1.5 |
+| Python, a folder of 101 MB | 15.0 | 17.1 | 20.0 | 1.9 / 1.2 | 0.9 / 0.9 | 18 / 3.6 |
+| Windows programs, 72 MB | 16.6 | 17.4 | 20.5 | 1.0 / 0.7 | 0.4 / 0.1 | 12 / 0.6 |
+| Packages, 260 MB | 98.1 | 108.5 | 228.3 | 12 / 6.2 | 5.6 / 1.9 | 20 / 3.0 |
 
 The 339 folders with a single kind of files, in the mean: −20.2% against 7-Zip Ultra, −12.3% against Maximum.
 <!-- end -->
@@ -151,7 +151,7 @@ With fewer cores it takes longer: on one thread, source code takes four to six t
 | cmix v21 | 28.3 | 14.6 | 173 / 177 hours |
 | ZPAQ at its strongest | 39.0 | 17.9 | 1.9 / 4.1 hours |
 | **Furl Ultra** | **36.1** | **22.7** | 17 / 7 seconds |
-| 7-Zip Ultra | 48.7 | 24.8 | 256 / 8 seconds |
+| 7-Zip Ultra | 48.7 | 24.8 | 185 / 7 seconds |
 <!-- end -->
 
 [silpack](https://github.com/Eppie/silpack/tree/v0.2.0) has code of its own for each of these twelve files, so its number says nothing about other data: one of them, 10 MB, becomes 76 bytes because silpack knows how it was made. [flz](https://github.com/kznsq/flz) packs any file, but knows a few of these especially well. [File by file, and what we can learn from them](RESEARCH.md#what-the-strongest-other-programs-show-30-december).

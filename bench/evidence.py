@@ -199,7 +199,7 @@ def graphs(n):
         "threads-unpack-sets": lambda t: chart.beside(t, "Unpacking with few threads, set by set", "Seconds, the best run", [(w, "s") for w in ways], each_of_few("unpack"), left=176),
         "cores-pack": lambda t: chart.both_sides(t, "Packing on 8, 12 and 16 cores", "Time of Balanced against zstd", of_cores(0), ["8 cores", "12 cores", "16 cores"], heads=("Furl is quicker", "zstd is quicker")),
         "cores-unpack": lambda t: chart.both_sides(t, "Unpacking on 8, 12 and 16 cores", "Time of Balanced against zstd", of_cores(1), ["8 cores", "12 cores", "16 cores"], heads=("Furl is quicker", "zstd is quicker")),
-        "formats": lambda t: chart.beside(t, "ZIP, 7z and TAR made by Furl", "The 212 MB of Silesia, version 1.5", [("Size", "MB"), ("Time to pack", "s"), ("Time to test", "s")], formats),
+        "formats": lambda t: chart.beside(t, "ZIP, 7z and TAR made by Furl", "The 212 MB of Silesia, version 1.7", [("Size", "MB"), ("Time to pack", "s"), ("Time to test", "s")], formats),
         "programs-more": lambda t: chart.beside(t, "Processor time and memory", f"For 1 GB, average of {len(n.public)} public datasets", [("Processor time to pack", "s"), ("Memory to pack", "MB"), ("Memory to unpack", "MB")], more),
         "overview": lambda t: chart.beside(t, "Archive size and time per 1 GB", f"Average of {len(n.public)} public datasets that Furl was not made with", three, n.programs(MAIN)),
         "kinds": lambda t: chart.both_sides(t, title, f"Furl at Balanced, {count} kinds of files", n.groups([LEVELS[1]]), ["Balanced"]),

@@ -181,6 +181,6 @@ On Linux, `.furl` archives preserve file permissions and symbolic links. They do
 - **Split archives.** Furl can open multipart archives but can't create them.
 - **Damage.** If part of an archive is damaged, or the disk can't read it, Furl may lose the files stored there. It extracts everything else it can and lists the files it couldn't recover. TAR archives such as `.tar.gz` have no checksum for each file, so Furl can only tell you that the archive is damaged. Check the files that come out of it.
 <!-- evidence: memory-used -->
-- **Memory.** In a test with a 5.9 GB folder and 24 threads, Furl used 1.4 GB at Fast, 1.6 GB at Balanced, 2.2 GB at Maximum and 2.7 GB at Ultra. Extraction used up to 2.2 GB. Fewer threads need less memory: compressing 189 MB of programs at Balanced took 490 MB with four threads (`-t 4`) instead of 727 MB.
+- **Memory.** In a test with a 5.9 GB folder and 24 threads, Furl used 1.3 GB at Fast, 1.4 GB at Balanced, 2.2 GB at Maximum and 2.7 GB at Ultra. Extraction used up to 2.2 GB. Fewer threads need less memory: compressing 189 MB of programs at Balanced took 495 MB with four threads (`-t 4`) instead of 731 MB.
 <!-- end -->
 - **File metadata.** Furl keeps the date of the last change and basic attributes. It doesn't preserve creation dates, file ownership, access control lists, alternate data streams, extended attributes or hard link relationships.

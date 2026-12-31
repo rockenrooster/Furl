@@ -17,15 +17,15 @@ In the Windows app, **Furl** packs your files into an archive and **Unfurl** ext
 <!-- evidence: graph-overview -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.svg">
-  <img alt="Archive size and time per 1 GB. Furl Fast: size 257 MB, time to pack 1.52 s, time to unpack 1.49 s; Furl Balanced: size 218 MB, time to pack 3.39 s, time to unpack 2.56 s; Furl Maximum: size 197 MB, time to pack 9.34 s, time to unpack 3.63 s; Furl Ultra: size 171 MB, time to pack 19.3 s, time to unpack 9.55 s; zstd: size 326 MB, time to pack 2.30 s, time to unpack 3.06 s; 7-Zip: size 244 MB, time to pack 103 s, time to unpack 10.6 s; 7-Zip Ultra: size 235 MB, time to pack 145 s, time to unpack 11.6 s" src="docs/images/overview-light.svg">
+  <img alt="Archive size and time per 1 GB. Furl Fast: size 257 MB, time to pack 1.42 s, time to unpack 1.35 s; Furl Balanced: size 218 MB, time to pack 3.19 s, time to unpack 2.39 s; Furl Maximum: size 197 MB, time to pack 8.66 s, time to unpack 3.33 s; Furl Ultra: size 171 MB, time to pack 19.3 s, time to unpack 9.55 s; zstd: size 326 MB, time to pack 2.10 s, time to unpack 2.85 s; 7-Zip: size 244 MB, time to pack 89.6 s, time to unpack 10.1 s; 7-Zip Ultra: size 235 MB, time to pack 128 s, time to unpack 10.8 s" src="docs/images/overview-light.svg">
 </picture>
 <!-- end -->
 
 <!-- evidence: levels -->
-In our tests across 14 public datasets, **Balanced**, the default setting, produced archives 7% smaller than 7-Zip Ultra on average. Furl compressed the files 43x as fast and extracted them 5x as fast.
+In our tests across 14 public datasets, **Balanced**, the default setting, produced archives 7% smaller than 7-Zip Ultra on average. Furl compressed the files 40x as fast and extracted them 5x as fast.
 
 - **Fast** compressed and extracted files faster than zstd and produced archives 21% smaller than zstd.
-- **Maximum** produced archives 16% smaller than 7-Zip Ultra and compressed files 16x as fast.
+- **Maximum** produced archives 16% smaller than 7-Zip Ultra and compressed files 15x as fast.
 - **Ultra** produced the smallest archives, 27% smaller than 7-Zip Ultra. Compression and extraction both took longer than with Maximum. Ultra is experimental and off by default.
 <!-- end -->
 
@@ -63,7 +63,7 @@ Furl 1.0 came out in December 2026. Keep a separate copy of important files.
 Furl uses more memory than zstd, typically a few hundred MB and sometimes several GB for large folders.
 
 <!-- evidence: few-cores -->
-Furl is made for PCs with many CPU cores. The fewer you have, the further zstd is ahead. With four threads, zstd compressed files 3.8x as fast as Balanced in our tests, though into larger archives.
+Furl is made for PCs with many CPU cores. The fewer you have, the further zstd is ahead. With four threads, zstd compressed files 4.0x as fast as Balanced in our tests, though into larger archives.
 <!-- end -->
 
 ## Command line
