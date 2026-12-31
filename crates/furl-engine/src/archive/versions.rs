@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use super::attributes::{NOT_SEEN, is_same_file, with_mark};
 use super::container::{Container, Header};
@@ -14,11 +14,11 @@ use super::create::{
     Going, kind_of_new, leave_out_itself, leave_out_names, look_again, look_around, make_unique, refuse_password,
 };
 use super::decode::Ranges;
-use super::index::{Group, Item, any_between};
+use super::index::{Group, Index, Item, any_between};
 use super::io::{self, File, Found, Original, Refused, Scanned, There};
 use super::ledger::{
-    Book, Edition, FIRST_DATA, Fresh, Ledger, MOST_SCATTERED, MOST_SHEETS, Scribe, Undo, begin, put_in_order, settle,
-    turn_page,
+    Book, Edition, FIRST_DATA, Fresh, Ledger, MOST_SCATTERED, MOST_SHEETS, Scribe, Undo, VERSIONS, begin, nothing_yet,
+    put_in_order, settle, turn_page,
 };
 use super::older::{Older, Prints, Shelf, write_prints};
 use super::progress::{Status, reporting};
@@ -932,6 +932,9 @@ impl Work<'_> {
             }
             Err(e) => return Err(e.into()),
         };
+        if Ledger::has_nothing_yet(&file).map_err(io::nothing_was_changed)? {
+            return Ok((Some(self.begin_there(file)?), Original::default()));
+        }
         let c = Container::to_change(file, &self.options.password, self.stop).map_err(|e| match e {
             Fault::Error(e) if e.code == Errc::NotAnArchive => refused(only_own, target),
             e => e,
@@ -939,10 +942,25 @@ impl Work<'_> {
         if c.start != 0 {
             return Err(refused("Self-extracting archives can't store multiple versions.", target));
         }
+        if c.file.is_made_up() && c.book.is_none() {
+            return Err(refused("This archive has no version history.", target));
+        }
         let adds = !matches!(self.what, What::Changes(request) if request.add.is_empty());
         refuse_password(&c, self.options, adds)?;
         let original = Original::of(&c.file);
         Ok((Some(c), original))
+    }
+    /// An archive that lies elsewhere has its name from the start, and no other file can take its place in the end. So its first version comes about like all others: behind what is there, and that says that there is nothing so far. If nothing comes of it, that
+    /// is what stays.
+    fn begin_there(&self, file: File) -> Res<Container> {
+        if matches!(self.what, What::Changes(_)) {
+            return Err(nothing_yet(self.target));
+        }
+        let (header, cipher) = Header::for_new(&self.options.password)?;
+        let header = begin(&file, header, cipher.as_deref())?;
+        let (file, book, versions) = (Arc::new(file), Some(Box::new(Book::new())), Some(&VERSIONS));
+        let (index, refused) = (Index::default(), Refused::strict());
+        Ok(Container { file, start: 0, header, file_size: FIRST_DATA, cipher, index, book, versions, refused })
     }
 
     /// `stays`: the archive is changed where it lies. `unread`: hears of everything that people miss, by its name in the archive.
@@ -1368,7 +1386,8 @@ impl Work<'_> {
         }
         if io::LISTINGS_LAG && !matches!(self.what, What::Made(_)) {
             // if there is nothing yet that they can be compared with, all of them are read anyway
-            look_again(&mut found, book.is_none() || options.read_all, &pool, status, stop)?;
+            let is_first = book.is_none_or(|b| b.versions.is_empty());
+            look_again(&mut found, is_first || options.read_all, &pool, status, stop)?;
             unread.shared.look_again(&found);
         }
         // Some systems always answer with the time of now, and that says nothing.
@@ -1503,9 +1522,10 @@ fn finish(
     let _span = trace::span("(finish version)");
     let mut groups: Vec<Group> = Vec::new();
     let mut book = Book::new();
-    let mut first = None;
+    let (mut first, mut is_next) = (None, false);
     if let Some(c) = there {
         if let Some(b) = c.book.take() {
+            is_next = b.lost.is_none();
             book = *b;
             groups = core::mem::take(&mut c.index.groups);
         } else {
@@ -1575,7 +1595,7 @@ fn finish(
         None if there.is_some() && size_of(&written.items) <= READ_BACK => &written.items[..],
         None => &[],
     };
-    let fresh = Fresh { from: end, files, pool, stop, status: prove };
+    let fresh = Fresh { from: end, files, pool, stop, status: prove, is_next };
     let archive = match written.out.settle()? {
         Place::Same(file) => {
             turn_page(&file, ledger, &cipher, fresh)?;

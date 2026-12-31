@@ -257,6 +257,10 @@ pub fn leave_out_names(found: &mut Vec<Found>, skipped: &mut Vec<Skipped>) {
 /// Leaves out the archive itself, whatever it is called where it was found: links can lead to it, and a file can have several names. `stays`: it is changed where it lies, so all of its names lead to it
 /// afterwards. A new one only takes the place of the old one: what other names of that one lead to is a file like any other.
 pub fn leave_out_itself(found: &mut Vec<Found>, target: &Path, stays: bool) {
+    // if it is not on this PC, a file here that has the same path is another one
+    if io::is_elsewhere(target) {
+        return;
+    }
     let (Some(own), Ok(facts)) = (io::identity(target), io::facts_of(target)) else { return }; // there is none so far
     let leaf = |path: &Path| io::key_of(&path.file_name().unwrap_or_default().to_string_lossy());
     let own_name = leaf(target);
@@ -551,7 +555,7 @@ pub fn update(
     archive: &Path, request: &UpdateRequest, options: &CreateOptions, progress: Option<ProgressFn<'_>>,
     stop: &StopToken,
 ) -> Result<Stats> {
-    if super::versions::keeps_versions(archive) == Some(true) {
+    if io::is_elsewhere(archive) || super::versions::keeps_versions(archive) == Some(true) {
         return super::versions::change(archive, request, options, progress, stop);
     }
     write_archive(archive, &request.add, options, progress, stop, Some(request))

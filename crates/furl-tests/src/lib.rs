@@ -2,9 +2,10 @@
 //!
 //! They are quick by default. `FURL_TESTS=long` makes them thorough, `FURL_SEED=5` gives them other contents, and with
 //! `FURL_WITHOUT_7ZIP=1` there is no 7z.dll, so that the library of Windows has to do everything. With `FURL_OLD_LIBRARY=1` that one can do no more
-//! than the one of Windows 10, as always in the tests of `windows10.rs`.
+//! than the one of Windows 10, as always in the tests of `windows10.rs`. With `FURL_ELSEWHERE=1` archives with versions lie on another PC, as in those of `elsewhere.rs`.
 pub mod content;
 pub mod disks;
+pub mod elsewhere;
 pub mod fingerprints;
 pub mod folders;
 pub mod gifs;
@@ -99,6 +100,7 @@ pub fn can_be_made(name: &str) -> bool {
 /// Before anything else.
 pub fn start() {
     furl_engine::archive::crypto::remember_keys();
+    elsewhere::begin();
     if old_library() {
         furl_engine::archive::other::pretend_old();
     }

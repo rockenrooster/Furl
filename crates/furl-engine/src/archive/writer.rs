@@ -10,7 +10,7 @@ use super::classify::{Survey, count_words};
 use super::container::{
     Container, HEADER_SIZE, Header, block_context, corrupt, index_context, join_halves, read_index, stored_size,
 };
-use super::crypto::{Cipher, random};
+use super::crypto::Cipher;
 use super::earlier::{Earlier, Knife, Piece};
 use super::encode::encode_group;
 use super::group::{FilePart, GROUP_SIZES, Job, Owner, PATIENCE, RawBytes, RawGroup, pack_in_parts};
@@ -433,14 +433,9 @@ impl<'a> Writer<'a> {
     ) -> Res<Self> {
         let start = front.len() as u64;
         let out = Output::new(target, start)?;
-        let mut header = old.cloned().unwrap_or_default();
-        if old.is_none() && !options.password.is_empty() {
-            header.encrypted = true;
-            random(&mut header.salt)?;
-        }
-        let cipher = match header.encrypted {
-            true => Some(Arc::new(Cipher::new(&options.password, &header.salt, header.rounds)?)),
-            false => None,
+        let (header, cipher) = match old {
+            Some(old) => (old.clone(), old.cipher(&options.password)?),
+            None => Header::for_new(&options.password)?,
         };
         out.put_early(0, front)?;
         let position = start + HEADER_SIZE as u64;

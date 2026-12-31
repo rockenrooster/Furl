@@ -71,13 +71,14 @@ Unit tests are next to the code they test. `crates/furl-tests/tests` looks at th
 |---|---|
 | `archives` | Whole archives through the public interface |
 | `versions` | Archives that keep versions |
+| `elsewhere` | All of `versions` again, with archives that lie on another PC: every request to them is counted and can take its time (`crates/furl-tests/src/elsewhere.rs`) |
 | `images` | Drive images. Windows and Linux check the results |
 | `codecs` | Each compression method by itself |
 | `formats` | Archives of other kinds: made here, made by hand, old, hostile and damaged |
 | `windows10` | All of `formats` again, with a system library that can do no more than the one in Windows 10 |
 | `inside` | Threads, memory and mapped files |
 
-Some variables change what they do. `FURL_TESTS=long` makes them thorough, `FURL_SEED=5` gives them other contents, `FURL_WITHOUT_7ZIP=1` leaves everything to Windows' own library, and `FURL_OLD_LIBRARY=1` limits that library to what Windows 10 has.
+Some variables change what they do. `FURL_TESTS=long` makes them thorough, `FURL_SEED=5` gives them other contents, `FURL_WITHOUT_7ZIP=1` leaves everything to Windows' own library, `FURL_OLD_LIBRARY=1` limits that library to what Windows 10 has, and `FURL_ELSEWHERE=1` puts archives with versions on another PC.
 
 One test in `crates/furl-cli/tests/cli.rs` starts a self-extracting archive. It needs `Furl.sfx` next to `target\sizes\furl.exe` and tells you if it's missing.
 

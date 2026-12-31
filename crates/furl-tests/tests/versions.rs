@@ -20,11 +20,15 @@ use furl_engine::base::bytes::ByteWriter;
 use furl_engine::base::hash::hash_leaf;
 use furl_engine::base::pool::Pool;
 use furl_engine::*;
+use furl_tests::elsewhere::{self, snapshot};
 use furl_tests::system::{
     BrokenListing, add_peculiar_files, junction_to, keep_away_from, keep_the_beginning, link_to, never_mind,
     open_below, open_to_write, set_attributes, unchanged_since, when_listed, write_at,
 };
 use furl_tests::*;
+
+#[path = "versions/on_another_pc.rs"]
+mod on_another_pc;
 
 /// One test at a time: some change how the engine goes about its work.
 fn alone() -> MutexGuard<'static, ()> {
@@ -5077,7 +5081,10 @@ impl World {
         }
         // all that anybody can still ask for is as it was
         if versions.is_empty() {
-            return assert_eq!(archive.exists(), self.ordinary.is_some(), "{}", self.story);
+            // on another PC there is a file before the first version, see `elsewhere::snapshot`
+            let is_empty = || open_with(archive, "").is_err_and(|e| e.detail == NO_VERSION_YET);
+            let is_there = archive.exists() && !(elsewhere::is_everywhere() && is_empty());
+            return assert_eq!(is_there, self.ordinary.is_some(), "{}", self.story);
         }
         let there: Vec<u32> =
             good(open_with(archive, ""), &self.story).info().versions.iter().map(|v| v.number).collect();

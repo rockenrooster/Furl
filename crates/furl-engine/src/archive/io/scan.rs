@@ -62,7 +62,8 @@ impl Found {
         match &self.made {
             Some(made) => Ok(File::made_up(made.clone(), &self.source)),
             None if is_link(self.attributes) => File::open_link(&self.source),
-            None => File::open(&self.source),
+            // the one that was found on the disk, also if an archive elsewhere has the same path
+            None => File::open_here(&self.source),
         }
     }
     /// Nobody else can change it while it is open. Fails if that is not certain.

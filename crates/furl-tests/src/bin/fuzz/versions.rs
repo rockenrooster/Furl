@@ -15,6 +15,7 @@ use furl_engine::base::bytes::ByteReader;
 use furl_engine::base::hash::hash_leaf;
 use furl_engine::base::memory;
 use furl_engine::*;
+use furl_tests::elsewhere::{self, Everywhere};
 use furl_tests::{Content, Kind, Packer, Quietly, Rng, SmallGroups, Wrap, fingerprints, inputs_in, open_with, save};
 
 use crate::damage::{odd_number, spoil_bytes};
@@ -123,7 +124,7 @@ impl Diary {
     }
     fn snapshot(&self) -> Result<Stats> {
         let o = CreateOptions { threads: options().threads, ..Default::default() };
-        snapshot(&self.archive, &self.inputs, &o, NO_PROGRESS, &StopToken::new())
+        elsewhere::snapshot(&self.archive, &self.inputs, &o, NO_PROGRESS, &StopToken::new())
     }
     fn forget(&self, numbers: &[u32]) -> Result<Stats> {
         let o = CreateOptions { threads: options().threads, ..Default::default() };
@@ -234,6 +235,8 @@ pub fn power(desk: &Desk, rng: &mut Rng) {
     let (before, start) = (story(), Instant::now());
     for round in 0..if options().quick { 3 } else { 30 } {
         let _small = (round % 3 == 1).then(|| SmallGroups::of(1));
+        // in some rounds on another PC, where it is begun in its place
+        let _elsewhere = Everywhere::if_(round % 4 == 2);
         let mut diary = Diary::new(desk, rng);
         if !check(diary.snapshot().is_ok(), "the first version fails") {
             return;
@@ -303,6 +306,7 @@ fn attempts(
     for round in 0..if options().quick { 4 } else { 40 } {
         let _small = (round % 2 == 1).then(|| SmallGroups::of(1));
         let _unmapped = Unmapped::if_(round % 3 == 2);
+        let _elsewhere = Everywhere::if_(round % 4 == 3);
         let mut diary = Diary::new(desk, rng);
         for _ in 0..4 {
             check(diary.snapshot().is_ok(), "a version fails without a reason");

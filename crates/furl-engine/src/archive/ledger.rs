@@ -29,7 +29,7 @@ use super::crypto::Cipher;
 use super::decode::unpack_parts;
 use super::group::pack_in_parts;
 use super::index::{Group, Index, Item, LATEST_VERSION, MOST_RAW, SoFar};
-use super::io::{File, NOTHING, Refused, is_refusal};
+use super::io::{File, NOTHING, Refused, changed_meanwhile, is_refusal, nothing_was_changed};
 use super::progress::Status;
 use super::read::read_back;
 use super::same;
@@ -166,15 +166,29 @@ impl Ledger {
         page[..8].copy_from_slice(&check.to_le_bytes());
         Ok(page)
     }
-    /// Whether there is a page in the file that is newer than the one with this count, and complete. If nobody can tell, there may be.
-    pub fn is_newer(file: &File, count: u64) -> bool {
+    /// The counts of both pages in the file. None for one that is not complete.
+    fn counts(file: &File) -> Res<[Option<u64>; 2]> {
         let mut pages = [0; 2 * PAGE];
-        if file.read_at(PAGE as u64, &mut pages).is_err() {
-            return true;
-        }
-        pages.chunks(PAGE).any(|page| {
+        file.read_at(PAGE as u64, &mut pages)?;
+        Ok([0, PAGE].map(|at| {
+            let page = &pages[at..at + PAGE];
             let number = |i: usize| u64::from_le_bytes(page[i..i + 8].try_into().unwrap());
-            number(0) == hash_leaf(&page[8..], 0) && number(8) > count
+            (number(0) == hash_leaf(&page[8..], 0)).then(|| number(8))
+        }))
+    }
+    /// Whether there is a page in the file that is newer than the one with this count, and complete.
+    pub fn is_newer(file: &File, count: u64) -> Res<bool> {
+        Ok(Self::counts(file)?.into_iter().flatten().any(|x| x > count))
+    }
+    /// Whether no version has ever been finished in this archive, so that nothing is lost if somebody begins it anew. Only one that lies elsewhere can be like that: it has its name before there is anything in it. A page with zeros on it, or a damaged
+    /// one, says nothing of the kind, as long as the file has room for something behind the pages.
+    pub fn has_nothing_yet(file: &File) -> Res<bool> {
+        Ok(match file.is_made_up().then(|| file.size()).transpose()? {
+            None => false,
+            Some(0) => true,
+            // `begin` has not even come so far
+            Some(..FIRST_DATA) => Header::read(file, 0, &Refused::strict()).is_ok_and(|h| h.keeps_versions),
+            Some(_) => Self::counts(file)? == [Some(0); 2],
         })
     }
     /// Whether the newest state goes on behind the end of the file. Nobody can tell without the password if there is one.
@@ -258,11 +272,11 @@ impl Ledger {
         let (mut all, mut fault) = (Vec::new(), None);
         // A page whose checksum is wrong cannot be read. If one is complete, but cannot be opened, or stands where one with its count does not belong, that is no accident: somebody has changed the file, and nobody can
         // say what the newest state was.
-        let (mut broken, mut is_changed, mut is_open) = ([false; 2], false, false);
+        let (mut broken, mut is_changed, mut empty) = ([false; 2], false, 0);
         for (i, page) in pages.chunks(PAGE).enumerate() {
             match Self::unpack(page, header, cipher, file.path()) {
                 // nobody has written there so far, and nobody can go back to that
-                Ok(Some(x)) if x.count == 0 => is_open = true,
+                Ok(Some(x)) if x.count == 0 => empty += 1,
                 Ok(Some(x)) => {
                     is_changed |= x.place() != ((1 + i) * PAGE) as u64;
                     all.push((x, i));
@@ -274,7 +288,11 @@ impl Ledger {
         all.sort_by_key(|(x, _)| core::cmp::Reverse(x.count));
         let Some((newest, right)) = all.first() else {
             // the password is right if it has opened a page
-            return Err(fault.filter(|_| !is_open).unwrap_or_else(|| corrupt(file.path())));
+            return Err(match (empty, fault) {
+                (2, _) => nothing_yet(file.path()),
+                (0, Some(fault)) => fault,
+                _ => corrupt(file.path()),
+            });
         };
         // Of a page that cannot be read it matters whether it was the newer one. If its count is the next one, it was. Otherwise the file tells: what is new
         // goes behind all that the page before knows of. If there is nothing, only the older page is damaged, which nobody needs any more. In an archive of version 4 it may never have been written: there were zeros
@@ -302,11 +320,16 @@ impl Undo {
 }
 impl Drop for Undo {
     fn drop(&mut self) {
-        if !Ledger::is_newer(&self.file, self.count) {
+        // if nobody can tell, there may be one
+        if Ledger::is_newer(&self.file, self.count).is_ok_and(|is_newer| !is_newer) {
             // Nobody has to rely on it: the next version goes there, whatever there is.
             let _ = self.file.set_size(self.size);
         }
     }
+}
+/// What to say about an archive in which nobody has finished a version so far, see `Ledger::has_nothing_yet`.
+pub fn nothing_yet(path: &Path) -> Fault {
+    Error::new(Errc::InvalidArgument, crate::NO_VERSION_YET, path).into()
 }
 /// What to say if the new state is not as it should be.
 pub fn mistake(path: &Path) -> Fault {
@@ -322,7 +345,11 @@ pub struct Fresh<'a> {
     pub stop: &'a StopToken,
     /// Who shows how far that is.
     pub status: Option<&'a Status>,
+    /// The state before this one is the newest that there has been. So if there is a newer page all the same, somebody else has written it meanwhile.
+    pub is_next: bool,
 }
+/// So large can an archive that lies elsewhere be if all of it is to be read to find out what is wrong. Through a network that could take hours.
+const QUICKLY_READ: u64 = 2 << 30;
 /// Makes a page the one that counts. Everything that it knows of has been written by then: somebody reads what is fresh, because after that
 /// there is no way back.
 pub fn turn_page(file: &Arc<File>, ledger: &Ledger, cipher: &Option<Arc<Cipher>>, fresh: Fresh) -> Res {
@@ -359,13 +386,17 @@ pub fn turn_page(file: &Arc<File>, ledger: &Ledger, cipher: &Option<Arc<Cipher>>
     if let Err(e) = look() {
         return Err(if !matches!(e, Fault::Damaged) {
             e
-        } else if is_damaged(file, cipher, &fresh) {
+        } else if (!file.is_made_up() || ledger.end <= QUICKLY_READ) && is_damaged(file, cipher, &fresh) {
             corrupt(file.path())
         } else {
             mistake(file.path())
         });
     }
     file.flush()?;
+    // Nobody else can write to it as long as it is open here. But if it lies elsewhere, this PC does not see to that, and what others have written would be lost.
+    if fresh.is_next && Ledger::is_newer(file, ledger.count - 1).map_err(nothing_was_changed)? {
+        return Err(changed_meanwhile(file.path()).into());
+    }
     renew_header(file, &header, ledger.place(), cipher.as_deref())?;
     file.write_at(ledger.place(), &page)?;
     file.flush()?;
@@ -985,9 +1016,10 @@ impl Book {
         self.of_versions.clear();
         self.close(&mut scribe)?;
         let stop = &StopToken::new();
-        turn_page(file, &self.ledger, cipher, Fresh { from: 0, files: &[], pool, stop, status: None })?;
+        let fresh = |from| Fresh { from, files: &[], pool, stop, status: None, is_next: false };
+        turn_page(file, &self.ledger, cipher, fresh(0))?;
         self.ledger.count = one_more(self.ledger.count)?;
-        turn_page(file, &self.ledger, cipher, Fresh { from: u64::MAX, files: &[], pool, stop, status: None })
+        turn_page(file, &self.ledger, cipher, fresh(u64::MAX))
     }
 }
 fn write_groups(groups: &[Group]) -> Vec<u8> {
@@ -996,15 +1028,18 @@ fn write_groups(groups: &[Group]) -> Vec<u8> {
     w.into_data()
 }
 
-/// Writes the beginning of a new archive that keeps versions, but for the page of its first one. On the page for the second one it says that this has not come so far. Before version 5 of the format there were zeros,
-/// and nobody could tell a second version whose page is lost from one that never was.
-pub fn begin(file: &File, mut header: Header, cipher: Option<&Cipher>) -> Res {
+/// Writes the beginning of a new archive that keeps versions, all at once: the header, which it returns, and two pages that say that nothing has come so far. The first version is written over one of them. The other one stays until the second version comes. Before version 5 of the
+/// format there were zeros, and nobody could tell a second version whose page is lost from one that never was.
+pub fn begin(file: &File, mut header: Header, cipher: Option<&Cipher>) -> Res<Header> {
     (header.version, header.program) = (LATEST_VERSION, VERSION_NUMBER);
     header.keeps_versions = true;
     (header.index_at, header.index_size, header.index_check) = (PAGE as u64, PAGE as u64, 0);
-    let (header, nothing) = (header.pack(), Ledger::new());
-    file.write_at(0, &header)?;
-    Ok(file.write_at(nothing.place(), &nothing.page(&header, cipher)?)?)
+    let (copy, mut front) = (header.pack(), [0; FIRST_DATA as usize]);
+    let page = Ledger::new().page(&copy, cipher)?;
+    front[..HEADER_SIZE].copy_from_slice(&copy);
+    front[PAGE..].chunks_mut(PAGE).for_each(|x| x.copy_from_slice(&page));
+    file.write_at(0, &front)?;
+    Ok(header)
 }
 pub fn is_book(header: &Header) -> bool {
     header.keeps_versions && (header.index_at, header.index_size) == (PAGE as u64, PAGE as u64)

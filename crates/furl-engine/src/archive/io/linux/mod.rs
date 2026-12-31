@@ -126,7 +126,7 @@ impl File {
         let file = Self { file: Ok(file), path: path.to_path_buf(), ours: false, claim: None };
         if file.facts()?.st_mode & S_IFMT == S_IFREG { Ok(file) } else { Err(no_file(path)) }
     }
-    pub fn open(path: &Path) -> Result<Self> {
+    pub(super) fn open_here(path: &Path) -> Result<Self> {
         Self::open_there(path, O_RDONLY)
     }
     /// A link itself: what is in this file is where it leads.
@@ -147,9 +147,8 @@ impl File {
     pub fn open_still(path: &Path) -> Result<Self> {
         Err(error_of(EBUSY as u32, path))
     }
-    /// To write to a file that is there. As long as it is open nobody can open it like this once more, and nobody who is `held()` can be reading it if
-    /// it is to be `alone`. Only Furl itself keeps to that.
-    pub fn open_to_change(path: &Path, alone: bool) -> Result<Self> {
+    /// Nobody who is `held()` can be reading it if it is to be `alone`.
+    pub(super) fn change_here(path: &Path, alone: bool) -> Result<Self> {
         let file = Self::open_there(path, O_RDWR)?.for_us_alone()?;
         if alone && !file.lock(F_WRLCK, READERS) {
             return Err(error_of(EAGAIN as u32, path));
@@ -158,7 +157,7 @@ impl File {
     }
     /// For a file that another one is going to replace. As long as this one is open nobody can open it like this once more, or to change it. Everybody can read it.
     pub fn open_to_replace(path: &Path) -> Result<Self> {
-        Self::open_there(path, O_RDWR).or_else(|_| Self::open(path))?.for_us_alone()
+        Self::open_there(path, O_RDWR).or_else(|_| Self::open_here(path))?.for_us_alone()
     }
     /// The lock takes the right to write to the file, and not every disk has locks. Who has only the right to change its folder still replaces it. So there is a claim as well. Furl up to 1.5.6 only knows the lock, and
     /// so does whoever sees these files from another container.
@@ -174,7 +173,7 @@ impl File {
     pub fn claim(&self) -> Option<Claim> {
         self.claim.clone()
     }
-    /// Which file this is, whatever has its name by now.
+    /// Which file this is, whatever has its name by now. None if it is made up.
     pub fn identity(&self) -> Option<Identity> {
         self.facts().ok().map(|s| (s.st_dev, s.st_ino))
     }
@@ -216,6 +215,10 @@ impl File {
     /// `path`: what messages call it.
     pub fn made_up(made: Arc<dyn MadeUp>, path: &Path) -> Self {
         Self { file: Err(made), path: path.to_path_buf(), ours: false, claim: None }
+    }
+    /// What it is made of, if it is made up.
+    pub(super) fn made(&self) -> Option<&Arc<dyn MadeUp>> {
+        self.file.as_ref().err()
     }
     /// -1 if it is made up: then nothing works that Linux would have to do.
     fn raw(&self) -> c_int {
@@ -282,6 +285,9 @@ impl File {
         if n < 0 && last_code() == EINVAL as u32 { None } else { Some(n > 0) }
     }
     pub fn write_at(&self, offset: u64, from: &[u8]) -> Result {
+        if let Some(made) = self.made() {
+            return made.write_at(offset, from);
+        }
         let mut done = 0;
         while done < from.len() {
             let (rest, at) = (&from[done..], (offset + done as u64) as i64);
@@ -296,11 +302,17 @@ impl File {
     }
     /// Does not come back before everything that has been written is on the disk, in whatever caches it was.
     pub fn flush(&self) -> Result {
+        if let Some(made) = self.made() {
+            return made.flush();
+        }
         #[cfg(test)]
         crate::archive::io::FLUSHED.with(|n| n.set(n.get() + 1));
         if again(|| unsafe { fdatasync(self.raw()) }) != 0 { Err(last_error(&self.path)) } else { Ok(()) }
     }
     pub fn set_size(&self, n: u64) -> Result {
+        if let Some(made) = self.made() {
+            return made.set_size(n);
+        }
         if again(|| unsafe { ftruncate64(self.raw(), n as i64) }) != 0 { Err(last_error(&self.path)) } else { Ok(()) }
     }
     /// Deletes the file, unless there is another one under its name by now.
@@ -511,7 +523,7 @@ pub fn can_be_replaced(path: &Path) -> Result<u64> {
 }
 
 /// Windows marks files that come from the internet. Linux does not.
-pub fn web_mark(_path: &Path) -> Vec<u8> {
+pub(super) fn web_mark_here(_path: &Path) -> Vec<u8> {
     Vec::new()
 }
 pub fn set_web_mark(_path: &Path, _mark: &[u8]) {}

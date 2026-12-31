@@ -103,6 +103,8 @@ impl Error {
 pub const INTERNAL_ERROR: &str = "Internal Furl error";
 pub const PART_SKIPPED: &str = "Furl encountered an internal error and skipped part of this file.";
 pub const NOT_READ_BACK: &str = "Furl couldn't read back the data it wrote. The archive hasn't changed.";
+/// For an archive on another PC whose first version was begun there and never finished, see `archive::ledger::Ledger::has_nothing_yet`.
+pub const NO_VERSION_YET: &str = "There's nothing in this archive yet, because its first version was never finished.";
 pub const NOT_VERIFIED: &str =
     "Furl couldn't verify the new archive and discarded it. Try a different compression level.";
 /// For files that were there already when a damaged archive was extracted, if it can't tell which of its files are right.

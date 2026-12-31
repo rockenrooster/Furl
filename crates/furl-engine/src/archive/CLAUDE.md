@@ -135,6 +135,18 @@ are read (`container::Versions`): `open_own` does without, so `Furl.sfx` does no
 
 Every version says which Furl has made it (`Edition::by`). When a mistake turns up that some release has made in the contents or names of a version, the next one can tell from that which versions have it, and read these files again.
 
+## Archives on another PC (`io/elsewhere.rs`)
+
+`mount(path, made)` gives a path to a file that lies somewhere else, and every function of the engine that takes a path takes this one as well. `MadeUp` says what the file has to be able to do: read, write, flush and change its size. Only Furl Backup mounts anything. As long as nobody does, that costs a look at one
+flag for each file that is opened.
+- An archive with versions needs no more than that, as it grows in place. The first version is no exception there: `begin_there` writes the header and two empty pages into the empty file, all at once, and then it's a version like any other. If it's never finished, the empty pages stay and say so (`has_nothing_yet`,
+  `NO_VERSION_YET`). An archive without versions can be read, but not changed: that would take a new file in its place.
+- **After the first request without an answer there are no others** (`Opened::gone`), neither to read nor to write, until somebody opens the file again. So a connection that breaks ends the job soon, everybody hears the same reason, and no page is ever written after something else got lost. What the job has written by then stays behind the end: the other PC cuts it off.
+- What lies in front of everything that this job has written can't change, so payloads that were read from there are kept in memory for the second time (`read_lasting`): comparing takes them and reading back does. What the job has written itself always comes from over there.
+- **This PC can't keep others from changing the archive.** The other PC has to: one who writes at a time, and nobody moves anything meanwhile. `turn_page` looks once more whether somebody has turned a page (`Fresh::is_next`), but by then something may have been written over. A page must arrive as a whole or not at all.
+- What the disk of this PC has under the same path is something else: whoever looks at the file of an archive in another way than through `File` asks `is_elsewhere` first.
+- `tests/elsewhere.rs` runs all tests of `versions.rs` on such archives, and `versions/on_another_pc.rs` breaks the connection at every single request. Nothing else is needed for a new test: `pretend_elsewhere` takes every archive that keeps versions.
+
 ## Self-extracting archives (`program.rs`)
 
 They are a program with an archive behind it; `Container::start` says where that begins, and all positions in the index count from there. The program has a mark inside with

@@ -320,10 +320,15 @@ impl Work<'_> {
             self.close_gaps(&mut new, &mut groups, file, &c.cipher, &pool)
         });
         let is_of_the_disk = |e: &Error| is_about_refused(e) || (e.code == Errc::Io && e.os_code == 0);
+        // If the disk does not read that either, most likely. But if it is not there any more, or a connection to it, nobody knows how far this has come.
+        let is_done = || match Ledger::is_newer(file, book.ledger.count) {
+            Err(Fault::Error(e)) => is_about_refused(&e),
+            is_newer => is_newer.unwrap_or(false),
+        };
         let disk_fails = match done {
             Ok(()) => false,
             // The same if the disk cannot read something, or not what has just been written.
-            Err(Fault::Error(e)) if is_of_the_disk(&e) && Ledger::is_newer(file, book.ledger.count) => true,
+            Err(Fault::Error(e)) if is_of_the_disk(&e) && is_done() => true,
             Err(fault) => return Err(fault),
         };
 

@@ -20,7 +20,7 @@ pub use archive::compare::differences;
 pub use archive::create::{create, update};
 pub use archive::ends::{END_IS_MISSING, ends_early};
 pub use archive::forget::forget;
-pub use archive::io::{key_of, pattern_for, shown_path, wildcard_match as matches};
+pub use archive::io::{MadeUp, key_of, mount, pattern_for, shown_path, unmount, wildcard_match as matches};
 pub use archive::keep::Keep;
 pub use archive::other::can_make;
 pub use archive::same::Same;

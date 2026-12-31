@@ -15,7 +15,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use super::crypto::Cipher;
+use super::crypto::{Cipher, random};
 use super::decode::{unpack_parts, unpack_small};
 use super::index::{
     Codec, FIRST_VERSION, Group, Index, Item, LATEST_VERSION, Vintage, WITH_FORETELLING, WITH_VINTAGES,
@@ -78,6 +78,19 @@ impl Default for Header {
     }
 }
 impl Header {
+    /// That of a new archive, and what encrypts it if there is a password.
+    pub fn for_new(password: &str) -> Res<(Self, Option<Arc<Cipher>>)> {
+        let mut header = Self { encrypted: !password.is_empty(), ..Default::default() };
+        if header.encrypted {
+            random(&mut header.salt)?;
+        }
+        let cipher = header.cipher(password)?;
+        Ok((header, cipher))
+    }
+    /// None if the archive is not encrypted.
+    pub fn cipher(&self, password: &str) -> Res<Option<Arc<Cipher>>> {
+        self.encrypted.then(|| Cipher::new(password, &self.salt, self.rounds).map(Arc::new)).transpose()
+    }
     pub fn pack(&self) -> [u8; HEADER_SIZE] {
         let mut h = [0; HEADER_SIZE];
         h[..7].copy_from_slice(&SIGNATURE);
@@ -225,13 +238,10 @@ impl Container {
         if !has_room_for_index(&header, file_size.saturating_sub(start)) {
             return Err(corrupt(path));
         }
-        let mut cipher = None;
-        if header.encrypted {
-            if password.is_empty() {
-                return Err(error(Errc::PasswordRequired, path));
-            }
-            cipher = Some(Arc::new(Cipher::new(password, &header.salt, header.rounds)?));
+        if header.encrypted && password.is_empty() {
+            return Err(error(Errc::PasswordRequired, path));
         }
+        let cipher = header.cipher(password)?;
         if header.keeps_versions {
             let Some(how) = versions else {
                 let detail = "This archive keeps versions. It takes Furl itself to open it.";
@@ -292,7 +302,7 @@ impl Container {
     fn read_payload(&self, g: &Group, from: u64, to: &mut [u8], careful: Option<(bool, &StopToken)>) -> Res<bool> {
         let read = |at: u64, to: &mut [u8]| match careful {
             Some((whole, stop)) => self.refused.read(&self.file, self.start + at, to, whole, stop),
-            None => Ok(self.file.read(self.start + at, to, true)?),
+            None => Ok(self.file.read_lasting(self.start + at, to)?),
         };
         if g.cuts.is_empty() {
             return Ok(read(g.at + from, to)? == to.len());

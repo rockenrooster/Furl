@@ -121,7 +121,7 @@ impl File {
         let h = unsafe { CreateFileW(name.as_ptr(), access, share, null(), how, flags, null_mut()) };
         if h == INVALID_HANDLE_VALUE { None } else { Some(unsafe { OwnedHandle::from_raw_handle(h) }) }
     }
-    pub fn open(path: &Path) -> Result<Self> {
+    pub(super) fn open_here(path: &Path) -> Result<Self> {
         Self::open_shared(path, Self::ALL)
     }
     /// Nobody else can change the file while it is open; fails if somebody could at the moment.
@@ -130,15 +130,13 @@ impl File {
     }
     /// Links to files are not told from what they lead to.
     pub fn open_link(path: &Path) -> Result<Self> {
-        Self::open(path)
+        Self::open_here(path)
     }
     /// For an archive: as long as this file is open nobody moves things around in it. The way it is opened sees to that.
     pub fn held(&self) -> bool {
         true
     }
-    /// To write to a file that is there. As long as it is open others can only read it, and nobody can open it like this if somebody else
-    /// has done so already. With `alone` nobody may even be reading it.
-    pub fn open_to_change(path: &Path, alone: bool) -> Result<Self> {
+    pub(super) fn change_here(path: &Path, alone: bool) -> Result<Self> {
         let (access, share) = (GENERIC_READ | GENERIC_WRITE, if alone { 0 } else { FILE_SHARE_READ });
         let h = Self::open_handle(&name_for(path), access, share, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
         let handle = h.ok_or_else(|| last_error(path))?;
@@ -148,13 +146,13 @@ impl File {
     }
     /// For a file that another one is going to replace. As long as this one is open nobody can open it like this once more, or to change it. Everybody can read it.
     pub fn open_to_replace(path: &Path) -> Result<Self> {
-        let file = Self::open(path)?;
+        let file = Self::open_here(path)?;
         if file.lock()? {
             return Ok(file);
         }
         // Without locks the way it is opened has to keep others away. That goes for programs as well that let nobody write while they read, so it is only for such disks.
         // Whoever must not write to the file has to do without.
-        match Self::open_to_change(path, false) {
+        match Self::change_here(path, false) {
             Err(e) if e.os_code != ERROR_SHARING_VIOLATION => Ok(file),
             done => done,
         }
@@ -171,9 +169,9 @@ impl File {
         }
         Ok(done)
     }
-    /// Which file this is, whatever has its name by now.
+    /// Which file this is, whatever has its name by now. None if it is made up.
     pub fn identity(&self) -> Option<Identity> {
-        Some(id_of(self.raw(), &self.path))
+        self.handle.as_ref().ok().map(|h| id_of(h.as_raw_handle(), &self.path))
     }
     /// Linux needs something that lasts longer than the file is open. Here nobody can replace a file while somebody else has it open to do the same.
     pub fn claim(&self) {}
@@ -216,6 +214,10 @@ impl File {
     /// `path`: what messages call it.
     pub fn made_up(made: Arc<dyn MadeUp>, path: &Path) -> Self {
         Self { handle: Err(made), path: path.to_path_buf(), together: OnceLock::new() }
+    }
+    /// What it is made of, if it is made up.
+    pub(super) fn made(&self) -> Option<&Arc<dyn MadeUp>> {
+        self.handle.as_ref().err()
     }
     /// Null if it is made up: then nothing works that Windows would have to do.
     fn raw(&self) -> HANDLE {
@@ -290,6 +292,9 @@ impl File {
         self.together.get_or_init(open).as_ref()
     }
     pub fn write_at(&self, offset: u64, from: &[u8]) -> Result {
+        if let Some(made) = self.made() {
+            return made.write_at(offset, from);
+        }
         let mut done = 0;
         while done < from.len() {
             let (rest, mut put) = (&from[done..], 0);
@@ -307,6 +312,9 @@ impl File {
     }
     /// Does not come back before everything that has been written is on the disk, in whatever caches it was.
     pub fn flush(&self) -> Result {
+        if let Some(made) = self.made() {
+            return made.flush();
+        }
         #[cfg(test)]
         crate::archive::io::FLUSHED.with(|n| n.set(n.get() + 1));
         if unsafe { FlushFileBuffers(self.raw()) } == 0 { Err(last_error(&self.path)) } else { Ok(()) }
@@ -319,6 +327,9 @@ impl File {
         Ok(())
     }
     pub fn set_size(&self, n: u64) -> Result {
+        if let Some(made) = self.made() {
+            return made.set_size(n);
+        }
         self.set(FileEndOfFileInfo, &FILE_END_OF_FILE_INFO { EndOfFile: n as i64 })
     }
     /// Marks the file for deletion when it is closed.
@@ -639,8 +650,7 @@ fn mark_of(path: &Path) -> PathBuf {
     s.push(":Zone.Identifier");
     s.into()
 }
-/// What marks a file as coming from the internet, to be handed on to files made from it. Empty if it does not.
-pub fn web_mark(path: &Path) -> Vec<u8> {
+pub(super) fn web_mark_here(path: &Path) -> Vec<u8> {
     const MOST: usize = 4096;
     let Ok(stream) = File::open(&mark_of(path)) else { return Vec::new() };
     let mut text = vec![0; MOST];

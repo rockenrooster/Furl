@@ -156,7 +156,8 @@ impl Refused {
     /// Reads like `File::read()`, but what the disk refuses becomes `NOTHING`. An error if it has gone, or if that is something else. `whole`: a part of it is of no use to anybody, so nobody looks for one.
     pub fn read(&self, file: &File, at: u64, to: &mut [u8], whole: bool, stop: &StopToken) -> Res<usize> {
         if self.strict {
-            return file.read(at, to, self.together).map_err(nothing_was_changed);
+            // sheets, which nobody ever changes
+            return file.read_lasting(at, to).map_err(nothing_was_changed);
         }
         if !self.touches(&(at..at + to.len() as u64))
             && let Some(n) = self.request(file, at, to, false, stop)?

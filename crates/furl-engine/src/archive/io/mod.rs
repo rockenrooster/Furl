@@ -1,5 +1,6 @@
 //! Files and folders: positional reads and writes from many threads, files as memory, names and times. What is special about a system is in a
 //! folder of its own, with the same functions for all of them.
+mod elsewhere;
 #[cfg(target_os = "linux")]
 mod linux;
 mod names;
@@ -18,6 +19,7 @@ use linux as system;
 #[cfg(windows)]
 use windows as system;
 
+pub use elsewhere::{Around, is_elsewhere, mount, pretend_elsewhere, unmount};
 pub use names::{lower, lower_wide, numbered, wildcard_match};
 pub use refused::{
     BadDisk, NOTHING, Refused, cannot_be_changed, is_about_refused, nothing_was_changed, pretend_bad, repair,
@@ -33,6 +35,7 @@ use crate::base::hash::hash_leaf;
 use crate::base::heap;
 use crate::base::pool::{lock, wait};
 use crate::{Errc, Error, Result, numbered_archive};
+use elsewhere::How;
 
 /// What can be read at any place: a file, or several that have been cut from one.
 pub trait Readable {
@@ -94,13 +97,40 @@ pub struct Occupant {
     pub modified: u64,
 }
 
-/// Something that is read like a file, although nobody has written one.
+/// Something that is read like a file, although nobody has written one. Or a file that lies somewhere else and can be written to as well, see `mount`.
+///
+/// Many threads ask at the same time, and as long as one of them waits for an answer nobody can cancel what it is doing. So whatever goes through a network has to end within a few seconds, and take large requests apart.
+///
+/// People see the errors as they are. If one from a mounted file has the code `Errc::Io`, the connection is lost, and nothing more is asked until somebody opens the file anew. Any other one is an answer that is only about this request, and so is one whose `os_code` says that the disk
+/// does not read this place (`is_refusal`). So the code that a system has for a broken connection must not end up there: a timeout has the same one for a disk and for a network.
 pub trait MadeUp: Send + Sync {
     fn size(&self) -> u64;
     /// Returns fewer bytes only at the end. Whoever asks twice has to get the same, if it `is_still`.
     fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize>;
-    /// Nobody can change what it is made of.
+    /// The same for something that nobody changes as long as the file is open, so that it can be kept for the next time.
+    fn read_lasting(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
+        self.read_at(offset, to)
+    }
+    /// Nobody can change what it is made of. Of a file that is mounted: nobody else does so while somebody has it open, and if that is not certain any more, because a connection was lost for example, all that comes afterwards has to fail.
     fn is_still(&self) -> bool;
+    /// Writes all of it, also behind the end.
+    fn write_at(&self, _offset: u64, _from: &[u8]) -> Result {
+        Err(only_to_be_read())
+    }
+    /// Does not come back before all that has been written is there for good, whatever happens over there.
+    fn flush(&self) -> Result {
+        Err(only_to_be_read())
+    }
+    fn set_size(&self, _size: u64) -> Result {
+        Err(only_to_be_read())
+    }
+    /// What marks it as coming from the internet, like that of a file on the disk.
+    fn web_mark(&self) -> Vec<u8> {
+        Vec::new()
+    }
+}
+fn only_to_be_read() -> Error {
+    Error::new(Errc::Unsupported, "This file can only be read.", "")
 }
 impl core::fmt::Debug for dyn MadeUp {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
@@ -154,6 +184,25 @@ impl Sector {
 const MAP_FROM: u64 = 256 * 1024;
 
 impl File {
+    pub fn open(path: &Path) -> Result<Self> {
+        elsewhere::open(path, How::Read, || Self::open_here(path))
+    }
+    /// To write to a file that is there. As long as it is open nobody can open it like this once more, but others can read it. With `alone` nobody may even be reading it. On Linux only Furl itself keeps to that.
+    pub fn open_to_change(path: &Path, alone: bool) -> Result<Self> {
+        let how = if alone { How::Alone } else { How::Change };
+        elsewhere::open(path, how, || Self::change_here(path, alone))
+    }
+    /// Then nothing works that the system would have to do.
+    pub fn is_made_up(&self) -> bool {
+        self.made().is_some()
+    }
+    /// Like `read()`, for what nobody changes as long as this file is open. If it lies elsewhere, that is not asked for twice if there is room to keep it.
+    pub fn read_lasting(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
+        match self.made() {
+            Some(made) => made.read_lasting(offset, to),
+            None => self.read(offset, to, true),
+        }
+    }
     /// Like `read_at()`, but in steps: `seen` is called for every `step` bytes as soon as they are there and still in the
     /// cache, with their position in `to`. `together`: other threads read the same file at the same time. They would have
     /// to take turns with `read_at()`.
@@ -295,6 +344,10 @@ pub fn make_folder(p: &Path) -> Result<bool> {
         (done, _) => done,
     }
 }
+/// What marks a file as coming from the internet, to be handed on to files made from it. Empty if it does not.
+pub fn web_mark(path: &Path) -> Vec<u8> {
+    elsewhere::web_mark(path).unwrap_or_else(|| web_mark_here(path))
+}
 /// Where something from an archive goes. `name`: with '/', in a folder.
 pub fn local_path(folder: &Path, name: &str) -> PathBuf {
     let mut p = folder.to_path_buf();
@@ -323,6 +376,7 @@ type What = (Option<Identity>, u64, u64);
 impl Original {
     /// Fails if somebody else is changing it already. Everybody can go on reading it.
     pub fn hold(path: &Path) -> Result<Self> {
+        elsewhere::refuse_to_replace(path)?;
         let held = File::open_to_replace(path)?;
         let facts = Self::look(path);
         // somebody may have been done with it before that
@@ -412,6 +466,7 @@ impl NewFile {
     }
     /// `end`: another one each time.
     fn called(target: &Path, mut end: impl FnMut() -> String) -> Result<Self> {
+        elsewhere::refuse_to_replace(target)?;
         let refuse = |os_code| Error {
             code: Errc::InvalidArgument,
             detail: if os_code == NAME_TOO_LONG { TOO_LONG } else { NOT_A_NAME }.into(),

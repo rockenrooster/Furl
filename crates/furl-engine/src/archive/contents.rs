@@ -305,6 +305,8 @@ impl<K: Kind> Contents<K> {
                 core::iter::once(list.path.clone())
                     .chain(other_parts(&list.path))
                     .chain(self.kind.more_files())
+                    // what the disk has under this path has nothing to do with it then
+                    .filter(|p| !io::is_elsewhere(p))
                     .filter_map(|p| io::in_the_way(&p).map(|(size, _)| (p, size))),
             ),
         };
