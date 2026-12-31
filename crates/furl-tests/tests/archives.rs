@@ -4505,31 +4505,43 @@ fn hostile_names() {
     assert!(!Path::new("C:\\root.txt").exists() && !Path::new("C:\\root2.txt").exists());
 }
 
-/// What is said in the end about the files that went into an archive is what has been read of them, and not what their folder said before.
+/// What an archive says about its files, and what is said in the end about those that went into it, is what they were like when they were read, and not what their folder said before.
 #[test]
 fn what_was_read_is_counted() {
     let _alone = alone();
     let (s, mut c) = (Scratch::new("counted"), Content::new("counted"));
     let folder = s.join("in");
     let contents = [("small", "", c.make(Kind::Random, 26)), ("large", "old", c.make(Kind::Random, 5_000_000))];
-    for name in names_of_kinds() {
+    let year_2020 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_800);
+    const WITH_VERSIONS: &str = "versions.furl";
+    for name in names_of_kinds().into_iter().chain([WITH_VERSIONS]) {
         for password in ["", "secret"] {
             if name.contains(".tar") && !password.is_empty() {
                 continue;
             }
             let (what, archive) = (format!("{name}, password {password:?}"), s.join(name));
+            let _ = fs::remove_file(&archive);
             // Each time anew: as soon as anybody opens a file under this name, its folder knows better.
             remove_all(&folder).unwrap();
             save(folder.join("before"), "0123456789");
             for (file, old, now) in &contents {
                 let _ = fs::remove_file(s.join(file));
                 save(folder.join(file), old);
+                fs::File::options().write(true).open(folder.join(file)).unwrap().set_modified(year_2020).unwrap();
                 fs::hard_link(folder.join(file), s.join(file)).unwrap();
                 save(s.join(file), now);
             }
             let options = CreateOptions { password: password.into(), ..Fast.options() };
-            let r = good(make(&archive, &[folder.clone().into()], &options), &what);
+            let pack = if name == WITH_VERSIONS { snapshot } else { create };
+            let r = good(pack(&archive, &[folder.clone().into()], &options, NO_PROGRESS, &never()), &what);
             assert_eq!((r.files, r.bytes_in), (3, 5_000_036), "{what}");
+            let to = s.fresh();
+            good(open_with(&archive, password).and_then(|a| a.extract_all(&to)), &what);
+            for (file, ..) in &contents {
+                let [now, there] = [&folder, &to.join("in")].map(|x| modified(&fs::metadata(x.join(file)).unwrap()));
+                assert!(now.abs_diff(there) < 20_000_000, "{what}: {file} is from {now}, and there from {there}");
+            }
+            remove_all(&to).unwrap();
             // and once more with what is in there already
             save(s.join("new"), "new");
             let add = UpdateRequest { add: vec![s.join("new").into()], ..Default::default() };

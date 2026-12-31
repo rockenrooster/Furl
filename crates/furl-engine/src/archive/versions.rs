@@ -10,7 +10,9 @@ use std::sync::Mutex;
 use super::attributes::{NOT_SEEN, is_same_file, with_mark};
 use super::container::{Container, Header};
 use super::contents::{Family, thread_count};
-use super::create::{Going, kind_of_new, leave_out_itself, leave_out_names, look_around, make_unique, refuse_password};
+use super::create::{
+    Going, kind_of_new, leave_out_itself, leave_out_names, look_again, look_around, make_unique, refuse_password,
+};
 use super::index::{Group, Item};
 use super::io::{self, File, Found, Original, Refused, Scanned, There};
 use super::ledger::{Book, Edition, FIRST_DATA, Fresh, Scribe, Undo, begin, put_in_order, settle, turn_page};
@@ -897,24 +899,6 @@ impl Work<'_> {
         Ok(found)
     }
 
-    /// Whoever goes by size and date has to know what they are now: a file that was written through another of its names, or that somebody still has open to write, looks in its folder as it was before.
-    /// `only_which`: which files these are, and nothing else. That is for the next version, if there is nothing yet that they can be compared with.
-    fn look_again(&self, found: &mut [Found], only_which: bool, pool: &Pool) -> Res {
-        let _span = trace::span("(look again)");
-        let bytes = |all: &[Found]| all.iter().map(|f| f.size).fold(0, u64::wrapping_add);
-        let mut parts: Vec<&mut [Found]> = heap::gather(found.chunks_mut(128));
-        pool.each_of(&mut parts, Priority::Normal, |_, part| {
-            self.check()?;
-            if only_which {
-                io::identify(part.iter_mut());
-                return Ok(());
-            }
-            let before = bytes(part);
-            io::refresh(part.iter_mut());
-            self.status.bytes_total.fetch_add(bytes(part).wrapping_sub(before), Ordering::Relaxed);
-            Ok(())
-        })
-    }
     /// What older versions have that looks like one of these files, by size, date and a name that it can have had, but for what the last one has as well. `latest`: the files of that one, `names`: where to find them there. A version
     /// that cannot be read is no reason not to add another one.
     fn beside(
@@ -1292,7 +1276,8 @@ impl Work<'_> {
             previous.iter().filter(of_several).for_each(|x| older.reserve(x.start));
         }
         if io::LISTINGS_LAG && !matches!(self.what, What::Made(_)) {
-            self.look_again(&mut found, book.is_none() || options.read_all, &pool)?;
+            // if there is nothing yet that they can be compared with, all of them are read anyway
+            look_again(&mut found, book.is_none() || options.read_all, &pool, status, stop)?;
             unread.shared.look_again(&found);
         }
         // Some systems always answer with the time of now, and that says nothing.

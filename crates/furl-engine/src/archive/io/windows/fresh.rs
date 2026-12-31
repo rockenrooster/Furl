@@ -91,15 +91,12 @@ impl Fresh {
         let (folder, disk) = open().unzip();
         Self { folder, disk: disk.flatten() }
     }
-    /// Which file it is, see `which_of`. 0 if that is not certain, or would take longer.
-    pub fn which(&self, path: &Path) -> u64 {
-        self.disk.and_then(|_| self.ask_quickly(path)).map_or(0, |facts| facts.which)
-    }
     /// About a file in there, or what a link leads to.
     pub fn ask(&self, path: &Path) -> Result<Facts> {
         self.ask_quickly(path).map_or_else(|| facts_of(path), Ok)
     }
-    fn ask_quickly(&self, path: &Path) -> Option<Facts> {
+    /// None if that would take longer.
+    pub fn ask_quickly(&self, path: &Path) -> Option<Facts> {
         const WHAT: u32 = 68; // FileStatInformation
         const ANY_CASE: u32 = 0x40; // OBJ_CASE_INSENSITIVE
         const NONE: u32 = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;

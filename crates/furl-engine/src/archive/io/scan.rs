@@ -94,9 +94,14 @@ pub fn refresh<'a>(files: impl Iterator<Item = &'a mut Found>) {
         Err(_) => file.unsure = true,
     });
 }
-/// Only finds out which files these are, and only where that takes next to no time.
-pub fn identify<'a>(files: impl Iterator<Item = &'a mut Found>) {
-    ask_each(files, |fresh, file| file.which = fresh.which(&file.source));
+/// The same, but only where it takes next to no time, as on the disks of this PC. All others stay as their folders have said.
+pub fn refresh_if_quick<'a>(files: impl Iterator<Item = &'a mut Found>) {
+    ask_each(files, |fresh, file| match fresh.ask_quickly(&file.source) {
+        Some(now) => {
+            (file.size, file.modified, file.since, file.which) = (now.size, now.modified, now.since, now.which);
+        }
+        None => file.which = 0,
+    });
 }
 fn ask_each<'a>(files: impl Iterator<Item = &'a mut Found>, ask: impl Fn(&Fresh, &mut Found)) {
     let mut last: Option<(PathBuf, Fresh)> = None;

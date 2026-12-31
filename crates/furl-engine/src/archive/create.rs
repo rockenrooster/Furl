@@ -221,6 +221,27 @@ pub fn look_around(
     }
 }
 
+/// Asks the files themselves what they are like now: one that was written through another of its names, or that somebody still has open to write, looks in its folder as it was before.
+/// `only_if_quick`: not over a network, for whoever reads all of them anyway.
+pub fn look_again(found: &mut [Found], only_if_quick: bool, pool: &Pool, status: &Status, stop: &StopToken) -> Res {
+    let _span = trace::span("(look again)");
+    let bytes = |all: &[Found]| all.iter().map(|f| f.size).fold(0, u64::wrapping_add);
+    let mut parts: Vec<&mut [Found]> = heap::gather(found.chunks_mut(128));
+    pool.each_of(&mut parts, Priority::Normal, |_, part| {
+        if stop.stopped() {
+            return Err(Fault::Cancelled);
+        }
+        let before = bytes(part);
+        if only_if_quick {
+            io::refresh_if_quick(part.iter_mut())
+        } else {
+            io::refresh(part.iter_mut())
+        }
+        status.bytes_total.fetch_add(bytes(part).wrapping_sub(before), Ordering::Relaxed);
+        Ok(())
+    })
+}
+
 /// Leaves out what has a name that the archive cannot hold.
 pub fn leave_out_names(found: &mut Vec<Found>, skipped: &mut Vec<Skipped>) {
     found.retain(|f| {
@@ -331,6 +352,9 @@ impl Work<'_> {
         leave_out_names(&mut found, &mut stats.skipped);
         self.complain(&stats.skipped)?;
         leave_out_itself(&mut found, target, false);
+        if io::LISTINGS_LAG {
+            look_again(&mut found, true, &pool, status, stop)?;
+        }
         status.phase(Phase::Compressing);
         let own = if request.is_some() { is_own(target)? } else { kind.is_own() };
         if !own {

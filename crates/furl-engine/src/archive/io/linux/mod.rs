@@ -607,8 +607,8 @@ impl Fresh {
     pub fn ask(&self, path: &Path) -> Result<Facts> {
         facts_of(path)
     }
-    pub fn which(&self, path: &Path) -> u64 {
-        facts_of(path).map_or(0, |facts| facts.which)
+    pub fn ask_quickly(&self, path: &Path) -> Option<Facts> {
+        facts_of(path).ok()
     }
 }
 /// Calls f for all that is in a folder, until it returns false; also for what is there but cannot go into an archive, with the reason. An error if the folder cannot
