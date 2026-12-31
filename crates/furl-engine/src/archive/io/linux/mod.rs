@@ -27,6 +27,7 @@ pub use names::{
 use super::scan::Facts;
 use super::{Disk, MADE_UP, MadeUp, Occupant, Sector, error_of, is_only_a, refused, which_of};
 use crate::archive::attributes::{self, READ_ONLY, from_mode, mode_of};
+use crate::base::hash::hash_leaf;
 use crate::base::heap::Roomy;
 use crate::{Errc, Error, Result};
 
@@ -523,8 +524,30 @@ struct Ground {
     /// /proc, /sys and the like: nothing there is on a disk. The system makes up what is in a file when somebody reads it, and says before that it has 0 or 4096 bytes. So nobody
     /// can tell whether it was read as a whole, and in archives such files would be empty.
     is_made_up: bool,
-    /// What tells the disk from others, as far as that is known. None if files have another number whenever the disk has been away, as on FAT, or if that is up to somebody else, as on network drives and with FUSE.
-    disk: Option<u64>,
+    numbers: Numbers,
+}
+/// The number that a disk has for a file says which one it is, together with something that tells it from the files of other disks.
+#[derive(Clone, Copy, Default)]
+enum Numbers {
+    /// Files have another number whenever the disk has been away, as on FAT, or it is up to somebody else, as on network drives and with FUSE.
+    #[default]
+    Change,
+    /// With this number of the disk.
+    With(u64),
+    /// With the time when the file was made, which nobody can set. The disk itself is called something else for every snapshot, or for every place where it is plugged in.
+    WithBirth,
+}
+impl Numbers {
+    /// See `Facts::which`.
+    fn which(self, m: &fs::Metadata) -> u64 {
+        // old disks and systems do not say it
+        let birth = || m.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok();
+        match self {
+            Self::Change => 0,
+            Self::With(disk) => which_of(disk, m.ino()),
+            Self::WithBirth => which_of(birth().map_or(0, |t| t.as_nanos() as u64), m.ino()),
+        }
+    }
 }
 fn ground_of(path: &Path) -> Ground {
     const PROC: i64 = 0x9fa0;
@@ -546,26 +569,34 @@ fn ground_of(path: &Path) -> Ground {
     }
     // The kernel has this as a number of 32 bits, which can come with a sign.
     let kind = about.f_type as i64 & 0xffff_ffff;
-    let disk = match kind {
-        EXT => Some(unsafe { core::mem::transmute_copy::<_, u64>(&about.f_fsid) }),
-        // Theirs is another one for every snapshot, or for every place where the disk is plugged in. The number of a file is not.
-        XFS | BTRFS | F2FS | ZFS | BCACHEFS | IN_MEMORY => Some(0),
-        _ => None,
+    let numbers = match kind {
+        EXT => Numbers::With(unsafe { core::mem::transmute_copy::<_, u64>(&about.f_fsid) }),
+        // most of these don't note when a file was made
+        F2FS => uuid_of(path).map_or(Numbers::WithBirth, Numbers::With),
+        XFS | BTRFS | ZFS | BCACHEFS | IN_MEMORY => Numbers::WithBirth,
+        _ => Numbers::Change,
     };
-    Ground { is_made_up: matches!(kind, PROC | SYS | CGROUP | CGROUP_2 | DEBUG | TRACE), disk }
+    Ground { is_made_up: matches!(kind, PROC | SYS | CGROUP | CGROUP_2 | DEBUG | TRACE), numbers }
+}
+/// The name that a disk got when it was formatted. Linux says it since version 6.9.
+fn uuid_of(path: &Path) -> Option<u64> {
+    const GET_UUID: libc::c_ulong = 0x8011_1500;
+    let mut answer = [0u8; 17]; // its length and 16 bytes
+    let folder = fs::File::open(path).ok()?;
+    let done = unsafe { libc::ioctl(folder.as_raw_fd(), GET_UUID as _, answer.as_mut_ptr()) } == 0;
+    (done && answer[1..] != [0; 16]).then(|| hash_leaf(&answer, 0))
 }
 fn made_up(path: &Path) -> Error {
     Error::new(Errc::Unsupported, MADE_UP, path)
 }
 
-/// `disk`: see `Ground`.
-fn facts(m: &fs::Metadata, disk: Option<u64>) -> Option<Facts> {
+fn facts(m: &fs::Metadata, numbers: Numbers) -> Option<Facts> {
     let (attributes, folder) = (from_mode(m.mode())?, m.is_dir());
     Some(Facts {
         size: if folder { 0 } else { m.len() },
         modified: ticks(m.mtime(), m.mtime_nsec()),
         since: ticks(m.ctime(), m.ctime_nsec()),
-        which: disk.map_or(0, |disk| which_of(disk, m.ino())),
+        which: numbers.which(m),
         attributes,
         folder,
         go_inside: folder,
@@ -582,7 +613,7 @@ pub fn facts_of(path: &Path) -> Result<Facts> {
     if ground.is_made_up {
         return Err(made_up(path));
     }
-    facts(&m, ground.disk).ok_or_else(|| no_file(path))
+    facts(&m, ground.numbers).ok_or_else(|| no_file(path))
 }
 /// What a new file would replace, with its size and time.
 pub fn in_the_way(path: &Path) -> Option<(u64, u64)> {
@@ -615,15 +646,18 @@ impl Fresh {
 /// be listed, or only in part.
 pub fn list_folder(path: &Path, mut f: impl FnMut(OsString, Result<Facts>) -> bool) -> Result {
     let failed = |e: std::io::Error| error_of(e.raw_os_error().unwrap_or(EIO) as u32, path);
-    let (disk, mounted) = (ground_of(path).disk, fs::metadata(path).ok().map(|m| m.dev()));
+    let (numbers, mounted) = (ground_of(path).numbers, fs::metadata(path).ok().map(|m| m.dev()));
     for entry in fs::read_dir(path).map_err(failed)? {
         let entry = entry.map_err(failed)?;
         let own = || path.join(entry.file_name());
         let facts = match entry.metadata() {
             // whoever is in there already has named it, and has heard of it
             Ok(m) if m.is_dir() && ground_of(&own()).is_made_up => Err(made_up(&own())),
-            // a single file can be of another disk as well
-            Ok(m) => facts(&m, disk.filter(|_| Some(m.dev()) == mounted)).ok_or_else(|| no_file(&own())),
+            Ok(m) => {
+                // a single file can be of another disk as well
+                let numbers = if Some(m.dev()) == mounted { numbers } else { Numbers::Change };
+                facts(&m, numbers).ok_or_else(|| no_file(&own()))
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => continue, // it has just gone
             Err(e) => Err(error_of(e.raw_os_error().unwrap_or(EIO) as u32, &own())),
         };
@@ -682,6 +716,36 @@ mod tests {
         .unwrap();
         assert_eq!(seen, u32::from(Path::new("/proc/version").exists()));
         assert!(facts_of(&std::env::temp_dir()).is_ok());
+    }
+
+    /// Whatever happens to a file, it stays the same one, and it is never another one, not even one with the same number on another disk.
+    #[test]
+    fn numbers_of_files() {
+        let folder = std::env::temp_dir().join(format!("furl-numbers-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let about = |name: &str| fs::metadata(folder.join(name)).unwrap();
+        fs::write(folder.join("other"), b"x").unwrap();
+        for numbers in [Numbers::With(7), Numbers::WithBirth] {
+            fs::write(folder.join("a"), b"x").unwrap();
+            let before = numbers.which(&about("a"));
+            assert!(before != 0 && before != numbers.which(&about("other")));
+            fs::write(folder.join("a"), b"longer").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(folder.join("a"))
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH)
+                .unwrap();
+            fs::rename(folder.join("a"), folder.join("b")).unwrap();
+            assert_eq!(numbers.which(&about("b")), before);
+        }
+        let m = about("other");
+        assert_ne!(Numbers::With(7).which(&m), Numbers::With(8).which(&m));
+        assert_eq!(
+            (Numbers::Change.which(&m), Numbers::WithBirth.which(&m) != which_of(0, m.ino())),
+            (0, m.created().is_ok())
+        );
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

@@ -7,10 +7,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
+use furl_engine::archive::attributes::with_mark;
 use furl_engine::archive::container::{Container, HEADER_SIZE};
 use furl_engine::archive::crypto::Cipher;
 use furl_engine::archive::group::PATIENCE;
-use furl_engine::archive::io::{self, BadDisk, HAS_LINKS, IN_USE, never_map, pretend_bad, repair};
+use furl_engine::archive::io::{self, BadDisk, Found, HAS_LINKS, IN_USE, never_map, pretend_bad, repair};
 use furl_engine::archive::ledger::{Book, Ledger, PAGE, Scribe, VERSIONS};
 use furl_engine::archive::versions::keeps_versions;
 use furl_engine::base::hash::hash_leaf;
@@ -53,6 +54,13 @@ fn is_as_it_was(s: &Scratch, archive: &Path, number: u32, password: &str, tree: 
     assert!(r.skipped.is_empty(), "{what}: {:?}", r.skipped);
     same(tree, &look(&to), &what);
     remove_all(&to).unwrap();
+}
+
+/// What a version notes of the attributes of a file, with its mark. None if this disk gives its files no lasting numbers.
+fn marked(file: &Path) -> Option<u32> {
+    let mut found = Found { source: file.into(), ..Default::default() };
+    io::refresh_if_quick([&mut found].into_iter());
+    (found.which != 0).then(|| with_mark(io::facts_of(file).unwrap().attributes, found.which))
 }
 
 /// A folder that somebody works in. Its files are old, or every one would be read again because it may have changed a moment ago.
@@ -2794,8 +2802,18 @@ fn other_folders_than_before() {
     let check_with = |times: usize, what: &str, aged: bool, files: &[[&str; 2]], steps: &[Step]| {
         let s = Scratch::new("others");
         let (archive, options) = (s.join("a.furl"), at_level(Level::Fast));
+        let mut marks = Vec::new();
         for [name, text] in files {
-            save(s.join(name), text.repeat(times));
+            // two of them can have the same mark by chance, see `another_file_with_the_same_mark`
+            loop {
+                save(s.join(name), text.repeat(times));
+                let mark = marked(&s.join(name));
+                if mark.is_none() || !marks.contains(&mark) {
+                    marks.push(mark);
+                    break;
+                }
+                fs::rename(s.join(name), s.join(format!("not used {}", marks.len()))).unwrap();
+            }
             fs::File::options().write(true).open(s.join(name)).unwrap().set_modified(date(0)).unwrap();
         }
         let mut folders: Vec<PathBuf> =
@@ -3461,6 +3479,72 @@ fn files_have_numbers() {
     let inputs = [Input::from(s.join("live/jobs"))];
     good(snapshot(&archive, &inputs, &all, NO_PROGRESS, &never()), "read all");
     assert_eq!(shot("moved", "back to the first one"), 40_000);
+}
+/// A mark has few bits, so a file of another folder can look like the very one that was there. If it lies all alone, only what is around its folder says that it is not.
+#[test]
+fn another_file_with_the_same_mark() {
+    let _alone = alone();
+    for (what, names) in [
+        ("alone in its folder", ["0/item", "1/item", "2/item", "3/item", "4/item"]),
+        ("one of two", ["item", "other", "x/a", "x/b", "x/c"]),
+    ] {
+        let s = Scratch::new("same-mark");
+        // one of these looks like one of those: it takes about 60 of each until there are two like that
+        let mut all: [Vec<(PathBuf, Option<u32>)>; 2] = Default::default();
+        let alike = loop {
+            for (side, text) in ["alpha", "bravo"].into_iter().enumerate() {
+                let file = s.join(format!("{text}/{}", all[side].len()));
+                save(&file, text);
+                let mark = marked(&file);
+                all[side].push((file, mark));
+            }
+            let [a, b] = &all;
+            let (new_a, new_b) = (a.last().unwrap(), b.last().unwrap());
+            if new_a.1.is_none() {
+                return println!("this disk gives its files no lasting numbers");
+            }
+            let to_b = a.iter().find(|x| x.1 == new_b.1).map(|x| (x.0.clone(), new_b.0.clone()));
+            if let Some(alike) =
+                to_b.or_else(|| b.iter().find(|x| x.1 == new_a.1).map(|x| (new_a.0.clone(), x.0.clone())))
+            {
+                break alike;
+            }
+        };
+        println!("{what}: {} files until two had the same mark", 2 * all[0].len());
+        for (tree, text, chosen) in [("A", "alpha", &alike.0), ("B", "bravo", &alike.1)] {
+            for name in names {
+                let to = s.join(tree).join(name);
+                fs::create_dir_all(to.parent().unwrap()).unwrap();
+                if name == names[0] {
+                    fs::rename(chosen, &to).unwrap()
+                } else {
+                    save(&to, text)
+                }
+                io::set_folder_times(&to, YEAR_2020).unwrap();
+            }
+        }
+        let live = s.join("live");
+        let (archive, options) = (s.join("a.furl"), at_level(Level::Fast));
+        let shot = |when: &str| {
+            for folder in names.map(|x| x.rsplit_once('/').map_or("", |x| x.0)).iter().chain([&""]) {
+                io::set_folder_times(&live.join(folder), YEAR_2020).unwrap();
+            }
+            a_moment_later();
+            let r = good(snapshot(&archive, &[Input::from(live.clone())], &options, NO_PROGRESS, &never()), when);
+            let to = s.fresh();
+            good(open_with(&archive, "").and_then(|a| a.extract_all(&to)), when);
+            assert_eq!(files_in(&to.join("live")), files_in(&live), "{what}, {when}");
+            remove_all(&to).unwrap();
+            a_moment_later();
+            r.version.unwrap().read
+        };
+        fs::rename(s.join("A"), &live).unwrap();
+        assert_eq!((shot("the first"), shot("the same")), (25, 0), "{what}");
+        fs::rename(&live, s.join("A")).unwrap();
+        fs::rename(s.join("B"), &live).unwrap();
+        assert_eq!(shot("the other one"), 25, "{what}");
+        shot("which stays"); // the archive knows two contents for each name now, so files as small as these are read every time
+    }
 }
 /// Thousands of files of another folder can look like those that the version has, every single one. If the folder may be another one, all of them are read, and only once. That goes for folders deep inside as well, whatever has a number in
 /// its name elsewhere. But if one of several inputs is just away for some time, nobody reads the others again.

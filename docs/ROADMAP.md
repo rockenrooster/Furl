@@ -50,14 +50,12 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 **Backups**
 
-- [ ] Keep the real date of a file on Windows. If a file was changed through another name of it (a hard link), or is still open, its folder can show an old date for it, and a first backup keeps that one. The contents are right (from the last audit of 30 December)
 - [ ] Notes about which file it was with more than 9 or 12 bits, in the next version of the format. A swapped file that lies all alone is missed once in 511 or 4,096 times
 
 **Tests** (from the last audit of 30 December)
 
 - [ ] Archives made by 1.7 among the test files that every later version has to open
 - [ ] The fuzzer also spoils what is inside of packed sounds, photos and tables, and tries `.tar.bz2`, `.tar.xz` and `.tar.zst`
-- [ ] GitHub runs the long fuzzer and the memory checks once a week, and says so if a test needed a second try
 
 **The app** (from the audit of 30 December)
 
@@ -82,7 +80,7 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 **Backups with several folders of the same name**
 
 - If one of them is away while files of the same name change again and again in the other one, at most twice as many old copies stay in the newest version as there are folders. The others are in earlier versions, which `--keep` leaves alone as long as that lasts.
-- Since 1.7.1, each version notes which file on the drive it saw, so Furl notices if another file with the same name, size and date has taken its place. There are two exceptions: the first version that you add to an archive from an older Furl, and drives that don't number their files reliably, such as FAT, exFAT, ReFS, network drives and drive pools. If you swap a folder for another one there, use `--read-all` once to read every file again.
+- Since 1.7.1, each version notes which file on the drive it saw, so Furl notices if another file with the same name, size and date has taken its place. There are two exceptions: the first version that you add to an archive from an older Furl, and drives that don't number their files reliably, such as FAT, exFAT, ReFS, network drives and drive pools. If you swap a folder for another one there, use `--read-all` once to read every file again. The note is short, so if you swap a single file, or a folder with only one file in it, Furl misses that about once in 4,000 times (once in 500 on Linux, if the file has unusual permissions).
 - On FAT, exFAT, network drives and drive pools, Furl can also miss a change to a file if its size and date stay the same. `--read-all` finds it.
 
 **Other programs that change something at just the wrong moment**

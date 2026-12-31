@@ -385,23 +385,80 @@ fn leave_out_closed(found: &mut Vec<Found>, places: &[(String, PathBuf)]) {
         found.iter_mut().filter(|f| !f.folder).for_each(|f| f.unsure |= several.has(&io::key_of(&f.name)));
     }
 }
-/// Folders in which most files are others than before, although nothing has happened to these files since then: somebody has put another folder there, or given another one. `is_same`: None if nobody knows, or if a file has only
-/// come there now. A mark has few bits, so one of these files can look like the one that was there. But it does not lie alone, and so all in there are read. Of several folders with the same name some files can take turns, while most others
-/// stay what they are.
-fn exchanged_folders(files: &[(String, Found)], is_same: impl Fn(&str, &Found) -> Option<bool>) -> HashSet<String> {
-    let mut all: HashMap<&str, i64> = HashMap::new();
-    for (key, f) in files {
-        if let Some(is_same) = is_same(key, f) {
-            all.make_room();
-            *all.entry(folder_of(key)).or_default() += if is_same { 1 } else { -1 };
+/// Folders that somebody has exchanged: at least half of what is in there is something else than before, although nothing has happened to
+/// these files since then. All in there is read, as a mark has few bits, and one of these files can look like the one that was there.
+#[derive(Default)]
+struct Exchanged(HashMap<String, bool>);
+impl Exchanged {
+    /// With so many more files that are the same than others, that is no accident, and nobody has to ask what lies around this folder.
+    const CERTAIN: i64 = 3;
+
+    /// `is_same`: None if nobody knows, or if a file has only come there now.
+    fn find(files: &[(String, Found)], is_same: impl Fn(&str, &Found) -> Option<bool>) -> Self {
+        /// Each file has a vote, and so has each folder in there.
+        #[derive(Default)]
+        struct Votes {
+            sum: i64,
+            is_disputed: bool,
         }
+        impl Votes {
+            fn add(&mut self, is_same: bool) {
+                self.sum += if is_same { 1 } else { -1 };
+                self.is_disputed |= !is_same;
+            }
+        }
+        let mut all: HashMap<&str, Votes> = HashMap::new();
+        for (key, f) in files {
+            if let Some(is_same) = is_same(key, f) {
+                all.make_room();
+                all.entry(folder_of(key)).or_default().add(is_same);
+            }
+        }
+        if !all.values().any(|votes| votes.is_disputed) {
+            return Self::default();
+        }
+        // The innermost ones first. Those that somebody has given are asked by themselves: they need not have anything to do with each other.
+        let depth = |folder: &str| folder.matches('/').count();
+        let mut levels: Vec<Vec<&str>> = Vec::new();
+        for folder in all.keys() {
+            while levels.len() <= depth(folder) {
+                levels.add(Vec::new());
+            }
+            levels[depth(folder)].add(folder);
+        }
+        let mut known = HashMap::new();
+        while let Some(level) = levels.pop() {
+            for folder in level {
+                let votes = &all[folder];
+                let is_another = votes.is_disputed && votes.sum <= 0;
+                if is_another || votes.sum >= Self::CERTAIN {
+                    known.make_room();
+                    known.insert(folder.to_string(), is_another);
+                }
+                if let Some(above) = levels.last_mut() {
+                    all.make_room();
+                    let votes = all.entry(folder_of(folder)).or_insert_with_key(|key| {
+                        above.add(key);
+                        Votes::default()
+                    });
+                    votes.add(!is_another);
+                }
+            }
+        }
+        Self(known)
     }
-    let mut exchanged = HashSet::new();
-    for (folder, _) in all.into_iter().filter(|x| x.1 < 0) {
-        exchanged.make_room();
-        exchanged.insert(folder.to_string());
+    /// Whether this file lies in one. A folder with next to nothing in it says little by itself. Then it counts what is around it.
+    fn has(&self, key: &str) -> bool {
+        let mut folder = folder_of(key);
+        while !self.0.is_empty() {
+            match self.0.get(folder) {
+                Some(is_another) => return *is_another,
+                None if folder.contains('/') => folder = folder_of(folder),
+                None => break,
+            }
+        }
+        false
     }
-    exchanged
 }
 /// What nobody has looked at for a version with these files.
 fn not_seen(list: &[Item]) -> Family {
@@ -1069,7 +1126,7 @@ impl Work<'_> {
             // that takes, but only once: the next version knows this folder.
             let mut others = Work::other_folders(&dates, created);
             // The same for each file, if both versions know which one it is. This finds folders that have been exchanged whatever their dates say.
-            let exchanged = exchanged_folders(&open, |key, f| {
+            let exchanged = Exchanged::find(&open, |key, f| {
                 let x = &list[*by_path.get(key)?];
                 is_same_file(x.attributes, f.which).filter(|_| x.size != 0 && f.since < seen(f, x))
             });
@@ -1138,7 +1195,7 @@ impl Work<'_> {
                 let looks_as_before = (x.size, x.modified) == (f.size, f.modified);
                 let is_certain = !f.unsure
                     && is_same_file(x.attributes, f.which) != Some(false)
-                    && !exchanged.contains(folder_of(&key))
+                    && !exchanged.has(&key)
                     && x.modified.saturating_add(TWO_SECONDS) < seen(&f, x)
                     && f.since < seen(&f, x)
                     && shared.is_certain(&key, x, &looks, lacks, in_doubt)
@@ -1535,4 +1592,48 @@ pub fn change(
     stop: &StopToken,
 ) -> Result<Stats> {
     work_on(archive, &request.add, options, progress, stop, What::Changes(request))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `+` stands before a file that is the same, `-` before one that is not, and `?` where nobody knows. Which of them are read because of the folders that they lie in?
+    fn read(files: &[&str]) -> Vec<String> {
+        let signs: HashMap<&str, u8> = files.iter().map(|x| (&x[1..], x.as_bytes()[0])).collect();
+        let files: Vec<_> = files.iter().map(|x| (x[1..].to_string(), Found::default())).collect();
+        let exchanged = Exchanged::find(&files, |key, _| Some(signs[key] == b'+').filter(|_| signs[key] != b'?'));
+        files.into_iter().map(|x| x.0).filter(|key| exchanged.has(key)).collect()
+    }
+
+    #[test]
+    fn exchanged_folders() {
+        assert!(read(&["+a/1", "+a/2", "?a/3", "+b/x/1"]).is_empty(), "nothing is another one");
+        assert_eq!(read(&["-a/1", "+a/2", "?a/3", "+b/1"]), ["a/1", "a/2", "a/3"], "half of them");
+        assert!(read(&["-a/1", "+a/2", "+a/3"]).is_empty(), "one of three: only that one is read, by itself");
+        assert_eq!(read(&["-1", "+2"]), ["1", "2"], "files that somebody has given");
+        assert!(read(&[]).is_empty() && read(&["?a/1"]).is_empty());
+        // Thousands of folders with one file each have been exchanged with the one that they lie in, and some of these files look like those before.
+        let mut files: Vec<String> =
+            (0..3000).map(|i| format!("{}all/{i}/file", if i % 500 == 7 { "+" } else { "-" })).collect();
+        files.extend((0..50).map(|i| format!("+all/much/{i}")));
+        files.push("+other/file".into());
+        let found = read(&files.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(
+            found.len(),
+            3000,
+            "all of these, but not the folder that is certainly the same, nor another one that was given"
+        );
+        // folders in between that have no files of their own, and none that anybody knows
+        assert_eq!(
+            read(&["-a/b/c/1", "+a/b/d/1", "?a/b/e/f/1", "+a/2", "+a/3", "+a/4"]),
+            ["a/b/c/1", "a/b/d/1", "a/b/e/f/1"]
+        );
+        // One of many was exchanged. A small one beside it has nothing to do with that.
+        let files = ["-a/one/1", "-a/one/2", "+a/two/1", "+a/three/1", "+a/four/1", "+a/five/1"];
+        assert_eq!(read(&files), ["a/one/1", "a/one/2"]);
+        // The other way round: nearly all of them were, and the one that was not is read as well, because that can't be told from an accident.
+        let files = ["+a/one/1", "-a/two/1", "-a/three/1", "-a/four/1"];
+        assert_eq!(read(&files).len(), 4);
+    }
 }

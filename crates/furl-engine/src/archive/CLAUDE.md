@@ -295,8 +295,11 @@ What old ZIP files are written in, and passwords for them, is ANSI and OEM (`old
 - What a folder says about its files on Windows can be older than they are: it only follows when a file is closed, and only under the name by which it was open. Whoever takes a file for unchanged asks the file
   itself (`look_again`, `Fresh`), and one that cannot answer is read (`Found::unsure`).
 - Neither the date of a file nor that of its folder says that somebody has put another folder in its place. The number that the disk has for a file does (`Facts::which`, 0 if nobody knows). Versions keep a mark of it in the attributes
-  (`with_mark`), and `sort_out` reads whatever has another one, with all that lies beside it. Only disks whose numbers stay the same when they are away for a while may give any: otherwise every backup would read everything. So NTFS by its driver,
-  not by its name, and a list of disks on Linux. For all others the dates of folders have to do (`other_folders`, `Twins`, `Shared`).
+  (`with_mark`), and `sort_out` reads whatever has another one. A mark only has 9 or 12 bits, so one file in 511 or 4096 looks like the one before. That is why at least half of a folder has to be the same (`Exchanged`): each file and each folder in there has a
+  vote, and where there are too few of them, the folders around it decide. Only a swapped file that is all alone can still be missed. Never let certain folders follow the ones around them: a large drive would be read again because something beside it was swapped.
+- Only disks whose numbers stay the same when they are away for a while may give any: otherwise every backup would read everything. So NTFS by its driver, not by its name, and a list of disks on Linux. The number alone is not enough: two disks that were filled in the
+  same way have the same numbers for all files (`Numbers`). NTFS, ext4 and F2FS say which disk it is. XFS, Btrfs and others call themselves something else for every snapshot, or for every place where they are plugged in, so there it is the time when the file was made, which
+  nobody can set. For all other disks the dates of folders have to do (`other_folders`, `Twins`, `Shared`).
 - Files that are not mapped are written from front to back (`io::FrontToBack`): a write behind a gap makes NTFS fill it with zeros first.
 - Map files only through `File`, `View` and `Mapping` in `io`. They ask which driver runs the disk and leave everything that is not NTFS, ReFS, exFAT or FAT by Microsoft
   unmapped. Never make sections of one file from several threads at once: StableBit DrivePool says it is NTFS, loses a lock then, and hangs the whole PC. The test
