@@ -5031,8 +5031,24 @@ impl World {
 /// Links, drives that come and go, names that are left out, files that others have open, other names of the archive itself and of other files, copies, two folders of the same name, an ordinary archive that begins to keep versions, jobs that are cancelled, and earlier versions that are forgotten: each of
 /// these works by itself, but backups were lost when some of them came together. Here all of it comes together, at random. Whatever happens, everything that is there is in the next version, nothing
 /// else is, and the last good copy of a file stays for as long as nobody can say that it was deleted or left out on purpose.
+/// In four parts, which can run at the same time.
 #[test]
-fn links_and_all_else_together() {
+fn links_and_all_else_together_1() {
+    links_and_all_else_together(0);
+}
+#[test]
+fn links_and_all_else_together_2() {
+    links_and_all_else_together(1);
+}
+#[test]
+fn links_and_all_else_together_3() {
+    links_and_all_else_together(2);
+}
+#[test]
+fn links_and_all_else_together_4() {
+    links_and_all_else_together(3);
+}
+fn links_and_all_else_together(part: usize) {
     let _alone = alone();
     {
         let s = Scratch::new("may-link");
@@ -5047,7 +5063,7 @@ fn links_and_all_else_together() {
         }
     }
     let mut kept: BTreeMap<&str, usize> = BTreeMap::new();
-    for round in 0..or_long(20, 600) {
+    for round in (part..or_long(20, 600)).step_by(4) {
         let mut w = World::new(round);
         w.itself.push((*w.c.rng.pick(&["one/v.furl", "v.furl"])).into());
         let archive = w.s.join(&w.itself[0]);

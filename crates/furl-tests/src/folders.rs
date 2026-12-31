@@ -257,12 +257,17 @@ pub fn leave_in_memory(words: &str) {
 /// Packs, tests and unpacks.
 #[track_caller]
 pub fn round_trip(s: &Scratch, folder: &Path, options: &CreateOptions, what: &str) {
-    let archive = s.join("round.furl");
-    good(pack(&archive, folder, options), &format!("{what}: create"));
-    let a = good(open_with(&archive, &options.password), &format!("{what}: open"));
+    round_trip_in(&s.join("round.furl"), s, folder, options, what);
+}
+/// The same with an archive that the test wants to look at afterwards. Returns what was said when it was made.
+#[track_caller]
+pub fn round_trip_in(archive: &Path, s: &Scratch, folder: &Path, options: &CreateOptions, what: &str) -> Stats {
+    let stats = good(pack(archive, folder, options), &format!("{what}: create"));
+    let a = good(open_with(archive, &options.password), &format!("{what}: open"));
     good(a.check(), &format!("{what}: test"));
     let to = s.fresh();
     good(a.extract_all(&to), &format!("{what}: extract"));
     same(&look(folder), &look(&to), what);
     remove_all(&to).unwrap();
+    stats
 }

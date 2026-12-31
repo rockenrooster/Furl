@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use furl_engine::archive::attributes::{NOT_SEEN, is_same_file, mode_of};
 use furl_engine::archive::container::Container;
+use furl_engine::archive::contents::thread_count;
 use furl_engine::archive::group::PATIENCE;
 use furl_engine::archive::index::{Codec, TARGETS, Vintage, WITH_SIDE};
 use furl_engine::archive::io::{
@@ -520,8 +521,7 @@ fn tables_of_numbers() {
     save(folder.join("text.txt"), &text);
     for way in WAYS {
         let what = format!("{way:?}");
-        round_trip(&s, &folder, &way.options(), &what);
-        let packed = good(pack(&archive, &folder, &way.options()), &what).bytes_packed as usize;
+        let packed = round_trip_in(&archive, &s, &folder, &way.options(), &what).bytes_packed as usize;
         // 32 bits each time by theory, and a third of the text at most
         let most = 160_000 * 5 + text.len() / 2;
         assert!(way == Store || packed < most, "{what}: {packed} bytes instead of {most}");
@@ -555,8 +555,7 @@ fn calls_in_programs_for_arm64() {
         for (name, data) in [("as it is", &program), ("beside", &beside)] {
             let folder = s.join(name);
             save(folder.join("lib.so"), data);
-            round_trip(&s, &folder, &way.options(), &format!("{way:?}, {name}"));
-            sizes.push(good(pack(&archive, &folder, &way.options()), "size").bytes_packed);
+            sizes.push(round_trip_in(&archive, &s, &folder, &way.options(), &format!("{way:?}, {name}")).bytes_packed);
         }
         assert!(sizes[0] * 100 < sizes[1] * 97, "{way:?}: {sizes:?}");
     }
@@ -599,8 +598,7 @@ fn little_text_goes_all_ways() {
         save(folder.join("text.txt"), text);
         for way in [Balanced, Little, Folder, Maximum, Ultra] {
             let what = format!("{name}, {way:?}");
-            round_trip(&s, &folder, &way.options(), &what);
-            good(pack(&archive, &folder, &way.options()), &what);
+            round_trip_in(&archive, &s, &folder, &way.options(), &what);
             let (all, best) = (ways_in(&archive), if way == Ultra { at_ultra } else { best });
             assert!(all.contains_key(best), "{what}: {all:?}, but {best} is shorter");
         }
@@ -625,8 +623,7 @@ fn only_ultra_foretells() {
     save(folder.join("program.dll"), c.code(1_500_000));
     let mut sizes = BTreeMap::new();
     for way in WAYS {
-        round_trip(&s, &folder, &way.options(), &format!("{way:?}"));
-        let packed = good(pack(&archive, &folder, &way.options()), "size").bytes_packed;
+        let packed = round_trip_in(&archive, &s, &folder, &way.options(), &format!("{way:?}")).bytes_packed;
         sizes.insert(format!("{way:?}"), packed);
         for codec in ["Mixed", "Foretold"] {
             assert_eq!(ways_in(&archive).contains_key(codec), way == Ultra, "{way:?}: {:?}", ways_in(&archive));
@@ -652,8 +649,7 @@ fn copies_of_what_is_foretold() {
     }
     save(folder.join("a.bin"), &first);
     save(folder.join("b.bin"), &second);
-    round_trip(&s, &folder, &Ultra.options(), "programs");
-    good(pack(&archive, &folder, &Ultra.options()), "create");
+    round_trip_in(&archive, &s, &folder, &Ultra.options(), "programs");
     let went = ways_in(&archive);
     let much = |codec: &str| went.get(codec).is_some_and(|n| *n > 1 << 20);
     assert!(much("Foretold") && much("Lz"), "{went:?}");
@@ -685,8 +681,7 @@ fn tables_that_come_again() {
         save(folder.join("table.bin"), &content);
         for way in WAYS {
             let what = format!("{name} rows, {way:?}");
-            round_trip(&s, &folder, &way.options(), &what);
-            let packed = good(pack(&archive, &folder, &way.options()), &what).bytes_packed as usize;
+            let packed = round_trip_in(&archive, &s, &folder, &way.options(), &what).bytes_packed as usize;
             let (left, went) = (packed * 1000 / content.len(), ways_in(&archive));
             let most = match way {
                 Store => 1001,
@@ -719,8 +714,7 @@ fn twins_of_a_table() {
         second[at] ^= 1 + c.rng.below(255) as u8;
     }
     let size = |what: &str, went: &str| {
-        round_trip(&s, &folder, &Fast.options(), what);
-        let packed = good(pack(&archive, &folder, &Fast.options()), what).bytes_packed;
+        let packed = round_trip_in(&archive, &s, &folder, &Fast.options(), what).bytes_packed;
         assert!(ways_in(&archive).contains_key(went), "{what}: {:?}", ways_in(&archive));
         packed
     };
@@ -759,8 +753,7 @@ fn ultra_for_a_small_folder() {
     }
     let mut sizes = Vec::new();
     for way in [Maximum, Ultra] {
-        round_trip(&s, &folder, &way.options(), &format!("{way:?}"));
-        sizes.push(good(pack(&archive, &folder, &way.options()), "size").bytes_packed);
+        sizes.push(round_trip_in(&archive, &s, &folder, &way.options(), &format!("{way:?}")).bytes_packed);
     }
     let ways = ways_in(&archive);
     let is_foretold = ways.contains_key("Mixed") || ways.contains_key("Foretold");
@@ -826,8 +819,7 @@ fn pictures_of_a_screen() {
     save(folder.join("both.doc"), [&vec![7; 5000][..], &photo, &[1, 2, 3], &picture(3), &[9; 700]].concat());
     let mut sizes = BTreeMap::new();
     for way in WAYS {
-        round_trip(&s, &folder, &way.options(), &format!("{way:?}"));
-        let packed = good(pack(&archive, &folder, &way.options()), "size").bytes_packed;
+        let packed = round_trip_in(&archive, &s, &folder, &way.options(), &format!("{way:?}")).bytes_packed;
         sizes.insert(format!("{way:?}"), packed);
         let of_photos = ways_in(&archive).get("Photos").copied().unwrap_or(0);
         let right = if way.level() >= Level::Maximum { photo.len() as u64 / 2..=photo.len() as u64 } else { 0..=0 };
@@ -879,8 +871,7 @@ fn pictures_like_each_other() {
         film.extend([1, 2, 3]);
     }
     save(folder.join("film.project"), &film);
-    round_trip(&s, &folder, &Way::Maximum.options(), "a film");
-    good(pack(&archive, &folder, &Way::Maximum.options()), "a film");
+    round_trip_in(&archive, &s, &folder, &Way::Maximum.options(), "a film");
     let ways = ways_in(&archive);
     assert!(!ways.contains_key("Photos"), "{ways:?}, of {} bytes", film.len());
 }
@@ -924,8 +915,7 @@ fn wav_headers_in_programs() {
         save(folder.join("program"), [before, &head, behind].concat());
         for way in WAYS.into_iter().filter(|way| *way != Store) {
             let what = format!("{name}, {way:?}");
-            round_trip(&s, &folder, &way.options(), &what);
-            let packed = good(pack(&archive, &folder, &way.options()), &what).bytes_packed;
+            let packed = round_trip_in(&archive, &s, &folder, &way.options(), &what).bytes_packed;
             sizes.entry(format!("{way:?}")).or_default().push(packed);
         }
     }
@@ -968,8 +958,7 @@ fn sounds_of_any_program() {
         let packed = |name: &str, content: &[u8]| {
             save(folder.join("sound"), content);
             let what = format!("{name}, {way:?}");
-            round_trip(&s, &folder, &way.options(), &what);
-            let packed = good(pack(&archive, &folder, &way.options()), &what).bytes_packed;
+            let packed = round_trip_in(&archive, &s, &folder, &way.options(), &what).bytes_packed;
             assert_eq!(ways_in(&archive).get("Samples"), Some(&u64::from(size)), "{what}");
             packed
         };
@@ -995,8 +984,7 @@ fn sound_in_the_middle() {
         let mut sizes = BTreeMap::new();
         for way in [Fast, Balanced, Little, Maximum, Ultra] {
             let what = format!("{size} bytes, {way:?}");
-            round_trip(&s, &folder, &way.options(), &what);
-            sizes.insert(format!("{way:?}"), good(pack(&archive, &folder, &way.options()), &what).bytes_packed);
+            sizes.insert(format!("{way:?}"), round_trip_in(&archive, &s, &folder, &way.options(), &what).bytes_packed);
         }
         eprintln!("{size}: {sizes:?}");
         let most = sizes["Little"] * 11 / 10;
@@ -1013,8 +1001,7 @@ fn halves_of_a_file() {
     for way in [Balanced, Maximum, Ultra] {
         let packed = |content: &[u8], what: &str| {
             save(folder.join("file"), content);
-            round_trip(&s, &folder, &way.options(), &format!("{what}, {way:?}"));
-            good(pack(&archive, &folder, &way.options()), what).bytes_packed
+            round_trip_in(&archive, &s, &folder, &way.options(), &format!("{what}, {way:?}")).bytes_packed
         };
         let apart = packed(&halves[0], "program") + packed(&halves[1], "sound");
         for (first, second) in [(0, 1), (1, 0)] {
@@ -1048,10 +1035,8 @@ fn a_few_packed_files_at_balanced() {
     for (name, file) in files {
         let folder = s.fresh();
         save(folder.join(&name), &file);
-        let [balanced, maximum] = [Balanced, Maximum].map(|way| {
-            round_trip(&s, &folder, &way.options(), &format!("{name}, {way:?}"));
-            good(pack(&archive, &folder, &way.options()), &name).bytes_packed
-        });
+        let [balanced, maximum] = [Balanced, Maximum]
+            .map(|way| round_trip_in(&archive, &s, &folder, &way.options(), &format!("{name}, {way:?}")).bytes_packed);
         assert!(balanced * 10 < maximum * 11, "{name}: {balanced} and {maximum}");
     }
 }
@@ -1066,8 +1051,7 @@ fn numbers_with_a_few_words() {
     let table: String = (0..15_000).map(|_| line()).collect();
     save(folder.join("table.csv"), &table);
     for (way, effort) in [(Balanced, lz::Effort::Normal), (Maximum, lz::Effort::Thorough)] {
-        round_trip(&s, &folder, &way.options(), &format!("{way:?}"));
-        let packed = good(pack(&archive, &folder, &way.options()), "numbers").bytes_packed as usize;
+        let packed = round_trip_in(&archive, &s, &folder, &way.options(), &format!("{way:?}")).bytes_packed as usize;
         let mut out = vec![0; lz::bound(table.len())];
         let text = [table.as_bytes(), &[0; SLACK]].concat();
         let (of, mut space) = (lz::Contents::Text, lz::Workspace::default());
@@ -1093,8 +1077,7 @@ fn a_few_megabytes_at_balanced() {
     let mut packed = |limit: u64| {
         let options = Balanced.options();
         PATIENCE.few.store(limit, Relaxed);
-        round_trip(&s, &folder, &options, &format!("{limit}"));
-        good(pack(&archive, &folder, &options), "few").bytes_packed
+        round_trip_in(&archive, &s, &folder, &options, &format!("{limit}")).bytes_packed
     };
     let [none, too_low, enough] = [0, all.len() as u64 - 1, all.len() as u64].map(&mut packed);
     assert!(too_low.abs_diff(none) < 100 && enough < none - none / 20, "{none}, {too_low}, {enough}");
@@ -1216,8 +1199,7 @@ fn streams_with_something_in_between() {
         let packed = |name: &str, content: &[u8]| {
             save(folder.join("file"), content);
             let what = format!("{name}, {way:?}");
-            round_trip(&s, &folder, &way.options(), &what);
-            let packed = good(pack(&archive, &folder, &way.options()), &what).bytes_packed as usize;
+            let packed = round_trip_in(&archive, &s, &folder, &way.options(), &what).bytes_packed as usize;
             eprintln!("{what}: {packed} of {}", content.len());
             assert!(packed <= content.len() + 1000, "{what}: {packed} of {}", content.len());
             packed
@@ -1267,20 +1249,23 @@ fn ultra_is_never_larger_than_maximum() {
     // the time of creation is in the packed index, and that takes some bytes more or less
     assert!(sizes[1] <= sizes[0] + 16, "Maximum makes {} bytes of it, and Ultra {}", sizes[0], sizes[1]);
 }
-/// Whatever a released version of Furl has made can be opened for ever, changed and unpacked. Checksums tell whether it is all right. See
-/// `released/make.py` for what is in there.
-#[test]
-fn released_archives() {
+// Whatever a released version of Furl has made can be opened for ever, changed and unpacked. Checksums tell whether it is all right. See
+// `released/make.py` for what is in there. A quarter of them each.
+one_for_each! { released_archives:
+    released_archives_1 0;
+    released_archives_2 1;
+    released_archives_3 2;
+    released_archives_4 3;
+}
+fn released_archives(part: usize) {
     let _alone = alone();
     let s = Scratch::new("released");
-    let mut count = 0;
-    for e in fs::read_dir("tests/released").unwrap() {
-        let path = e.unwrap().path();
+    let all = fs::read_dir("tests/released").unwrap().map(|e| e.unwrap().path());
+    let mut all: Vec<PathBuf> = all.filter(|path| path.extension().is_some_and(|x| x == "furl")).collect();
+    all.sort();
+    assert_eq!(all.len(), 46);
+    for path in all.into_iter().skip(part).step_by(4) {
         let what = path.file_name().unwrap().to_string_lossy().into_owned();
-        if !what.ends_with(".furl") {
-            continue;
-        }
-        count += 1;
         let password = if what.contains("secret") { "secret" } else { "" };
         let a = good(open_with(&path, password), &what);
         let is_latest = ["1.6", "1.7"].iter().any(|x| what.starts_with(x));
@@ -1338,7 +1323,6 @@ fn released_archives() {
             good(a.check(), &what);
         }
     }
-    assert_eq!(count, 46);
 }
 /// What 1.7.1 has noted for the next version: which files these were on the disk, on Windows and on Linux with all kinds of permissions, and what was out of reach.
 #[test]
@@ -1569,8 +1553,7 @@ fn only_what_is_worth_its_time() {
     for part in [0, content / 5, content / 2, content] {
         PATIENCE.content.store(part as u64, Relaxed);
         PATIENCE.share.store(u64::MAX, Relaxed);
-        round_trip(&s, &folder, &options, &format!("content of {part} bytes"));
-        good(pack(&archive, &folder, &options), "some");
+        round_trip_in(&archive, &s, &folder, &options, &format!("content of {part} bytes"));
         let opened = good(open_with(&archive, ""), "some").info().bytes_opened;
         assert!(
             if part == 0 { opened == 0 } else { opened > before },
@@ -1621,9 +1604,8 @@ fn pictures_that_move() {
     save(folder.join("many.gif"), chain.repeat(60_000));
     for way in [Fast, Balanced, Little, Much, Folder, Maximum, Ultra] {
         let what = format!("{way:?}");
-        round_trip(&s, &folder, &way.options(), &what);
         let least = good(pack(&archive, &plain, &way.options()), &what).bytes_packed;
-        let size = good(pack(&archive, &folder, &way.options()), &what).bytes_packed;
+        let size = round_trip_in(&archive, &s, &folder, &way.options(), &what).bytes_packed;
         let opened = good(open_with(&archive, ""), &what).info().bytes_opened;
         if way == Fast {
             assert_eq!(opened, 0, "the quickest level leaves them closed");
@@ -1668,9 +1650,8 @@ fn letters_for_bytes() {
     save(folder.join("nothing.eml"), "=".repeat(5000));
     for way in [Fast, Balanced, Little, Much, Folder, Maximum, Ultra] {
         let what = format!("{way:?}");
-        round_trip(&s, &folder, &way.options(), &what);
         let least = good(pack(&archive, &plain, &way.options()), &what).bytes_packed;
-        let size = good(pack(&archive, &folder, &way.options()), &what).bytes_packed;
+        let size = round_trip_in(&archive, &s, &folder, &way.options(), &what).bytes_packed;
         let opened = good(open_with(&archive, ""), &what).info().bytes_opened;
         if way == Fast {
             assert_eq!(opened, 0, "the quickest level leaves them closed");
@@ -1739,9 +1720,8 @@ fn numbers_that_hardly_shrink() {
     (0..3).for_each(|i| save(folder.join(format!("{i}")), numbers(500_000)));
     let archive = s.join("a.furl");
     for way in [Balanced, Maximum] {
-        let r = good(pack(&archive, &folder, &way.options()), &format!("{way:?}"));
+        let r = round_trip_in(&archive, &s, &folder, &way.options(), &format!("{way:?}"));
         assert!(r.bytes_packed * 100 < r.bytes_in * 93, "{way:?}: {} of {} bytes", r.bytes_packed, r.bytes_in);
-        round_trip(&s, &folder, &way.options(), &format!("{way:?}"));
     }
 }
 /// The lines of PNG pictures lose their filters in the archive, which makes it smaller, and get them back.
@@ -1763,10 +1743,9 @@ fn drawings() {
     for (drawing, size) in [&known, &strange].into_iter().zip(&mut sizes) {
         let stream = Packer::usual(2).pack(&drawing.content, &mut c.rng);
         save(folder.join("a.png"), drawing.file(&stream, &mut c.rng));
-        *size = good(pack(&archive, &folder, &Maximum.options()), "one").bytes_packed;
+        *size = round_trip_in(&archive, &s, &folder, &Maximum.options(), "one").bytes_packed;
         let info = good(open_with(&archive, ""), "one").info().bytes_opened;
         assert!(info * 100 > stream.len() as u64 * 95, "{info} bytes opened of {}", stream.len());
-        round_trip(&s, &folder, &Maximum.options(), "one");
     }
     assert!(sizes[0] * 2 < sizes[1], "{sizes:?}");
     // all kinds of them, large ones in several units, and the same one twice
@@ -1785,8 +1764,7 @@ fn drawings() {
         for megabytes in [0, 1] {
             let _small = (megabytes != 0).then(|| SmallGroups::of(megabytes));
             let what = format!("{way:?}, groups of {megabytes} MB");
-            round_trip(&s, &folder, &way.options(), &what);
-            good(pack(&archive, &folder, &way.options()), &what);
+            round_trip_in(&archive, &s, &folder, &way.options(), &what);
             let a = good(open_with(&archive, ""), &what);
             for (i, e) in a.entries().iter().enumerate().filter(|(_, e)| !e.is_folder()) {
                 let (want, n) = (&all[&e.path], c.rng.below(e.size as usize + 1));
@@ -1860,8 +1838,7 @@ fn drawings_with_odd_heads() {
     add("as it should be".into(), 61, (60, 1, 8, 0));
     for way in [Balanced, Little, Maximum, Ultra] {
         let what = format!("{way:?}");
-        round_trip(&s, &folder, &way.options(), &what);
-        good(pack(&archive, &folder, &way.options()), &what);
+        round_trip_in(&archive, &s, &folder, &way.options(), &what);
         let opened = good(open_with(&archive, ""), &what).info().bytes_opened;
         assert!(opened * 100 > packed * 95 || !matches!(way, Maximum | Ultra), "{what}: {opened} of {packed} bytes");
     }
@@ -5283,8 +5260,7 @@ fn large_blocks_of_prose() {
     let (folder, archive) = (s.join("in"), s.join("a.furl"));
     save(folder.join("book.txt"), c.make(Kind::Text, 11_000_000));
     save(folder.join("program.rs"), c.make(Kind::Code, 9_000_000)); // comes first, and up to half of a block at the border
-    round_trip(&s, &folder, &Much.options(), "prose");
-    good(pack(&archive, &folder, &Much.options()), "prose");
+    round_trip_in(&archive, &s, &folder, &Much.options(), "prose");
     let index = Container::open(&archive, "", &StopToken::default()).ok().unwrap().index;
     let blocks = index.groups.iter().flat_map(|g| &g.blocks).filter(|b| b.codec == Codec::Sorted);
     let sizes: Vec<u64> = blocks.map(|b| b.pieces.iter().map(|p| u64::from(p.size)).sum()).collect();
@@ -5328,11 +5304,14 @@ fn with_any_number_of_threads((way, small): (Way, bool)) {
         remove_all(&to).unwrap();
         (what, contents_of(&archive))
     };
+    // Nobody gets more than four for each processor, so with few of these the last ones are the same.
+    let counts: BTreeSet<u32> = [1, 2, 5, 32, 100].map(thread_count).into();
     // side by side, as those with few threads leave most processors with nothing to do
-    let archives = thread::scope(|scope| {
-        let tasks = [1, 2, 5, 32, 100].map(|threads| scope.spawn(move || made(threads)));
-        tasks.map(|t| t.join().unwrap())
+    let archives: Vec<_> = thread::scope(|scope| {
+        let tasks: Vec<_> = counts.iter().map(|&threads| scope.spawn(move || made(threads))).collect();
+        tasks.into_iter().map(|t| t.join().unwrap()).collect()
     });
+    assert!(archives.len() > 3);
     for (what, content) in &archives[1..] {
         assert!(*content == archives[0].1, "{what}: another archive than with one");
     }
