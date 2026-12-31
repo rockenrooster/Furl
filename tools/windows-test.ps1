@@ -1,27 +1,27 @@
-# Furl on another Windows, for real. Makes a virtual PC from an installation image of Microsoft, installs Furl there over an earlier one, works with it as people do, updates it while it is open, and
+# Furl on another Windows, for real. Starts a virtual PC with a Windows from Microsoft (see virtual-pc.ps1), installs Furl there over an earlier one, works with it as people do, updates it while it is open, and
 # removes it. Nothing else shows what an old Windows does not know: up to 1.6.1 no Furl started on Windows 10 1809, and nobody had noticed. Nobody has to sit in front of it.
-# Needs an elevated PowerShell 7, Hyper-V, what build.ps1 has made, 4 GB of memory, 15 GB on a disk and a quarter of an hour.
+# Needs an elevated PowerShell 7, Hyper-V, what build.ps1 has made, 4 GB of memory and ten minutes. The first time with an ISO takes five more and keeps 8 to 17 GB on the disk.
 #
-#   .\tools\windows-test.ps1 -Iso FILE [-WithoutAvx] [-Before FILE] [-App target\quick\FurlApp.exe] [-Index 1] [-Work FOLDER] [-Log FOLDER]
+#   .\tools\windows-test.ps1 -Iso FILE [-WithoutAvx] [-Before FILE] [-App target\quick\FurlApp.exe] [-Index 1] [-Base FOLDER] [-Work FOLDER] [-Log FOLDER]
 #
-# -Iso: for x64. Microsoft offers trial versions in its Evaluation Center. The oldest Windows that Furl is for is 10 1809, and that is LTSC 2019. Its trial period may be over: then it goes off an hour after
-#       it has started, which is long enough.
+# -Iso: an English one for x64. Microsoft offers trial versions in its Evaluation Center. The oldest Windows that Furl is for is 10 1809, and that is LTSC 2019. Its trial period may be over: then it goes off an
+#       hour after it has started, which is long enough.
 # -WithoutAvx: turns AVX off in that Windows, so FurlNoAVX2.dll has to do all the work, and any AVX instruction in it crashes. AVX stays on while the installer runs: Inno Setup only asks the CPU whether it has
 #       AVX, not whether Windows uses it, so its installers crash there. On CPUs that really have no AVX, they work.
 # -Before: the installer of an earlier version, usually the last release. The new one comes over it.
 # -App: the app with its fake engine, as tools/app-test.py builds it. Its self-test runs there as well. For -WithoutAvx, `app-test.py --no-avx2` also makes its FurlNoAVX2.dll, in ..\no-avx2\quick beside it.
+# -Base: where the disks with a finished Windows are kept. Whoever wants one made anew deletes it.
 #
-# The virtual PC has no network. Nothing is done to a disk that is not certainly the file that has just been made in the folder: Attach looks at that, and stops everything otherwise. In the end the virtual
-# PC and the folder are gone, whatever has happened; what it said and the pictures stay in a new folder in -Log. It never removes anything that was there before.
+# Nothing is attached to this PC, and the virtual one has no network. In the end it is gone, with its disk, whatever has happened; what it said and the pictures stay in a new folder in -Log. Nothing is ever
+# removed that was there before.
 param(
-    [Parameter(Mandatory)][string]$Iso, [switch]$WithoutAvx, [string]$Before, [string]$App, [int]$Index = 1, [string]$Work = (Join-Path ([IO.Path]::GetTempPath()) "furl-windows-test-$PID"), [string]$Log
+    [Parameter(Mandatory)][string]$Iso, [switch]$WithoutAvx, [string]$Before, [string]$App, [int]$Index = 1, [string]$Base, [string]$Work = (Join-Path ([IO.Path]::GetTempPath()) "furl-windows-test-$PID"), [string]$Log
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = Split-Path $PSScriptRoot
-if (!([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'This needs an elevated PowerShell.' }
-if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'This needs PowerShell 7 (pwsh).' }
-if (!(Get-Command New-VM -ErrorAction SilentlyContinue)) { throw 'This needs Hyper-V.' }
+. "$PSScriptRoot\virtual-pc.ps1"
+Assert-HyperV
 if ((Get-Content (Join-Path $root 'Cargo.toml') -Raw) -notmatch '(?m)^version = "(\d+\.\d+\.\d+)"') { throw 'No version in Cargo.toml.' }
 $version = $matches[1]
 $setup, $programs = "$root\dist\Furl-Setup.exe", "$root\dist\Furl-$version"
@@ -31,107 +31,17 @@ $Iso = (Resolve-Path $Iso).Path
 if ($App -and $WithoutAvx) { $appLibrary = Join-Path (Split-Path (Split-Path (Resolve-Path $App))) 'no-avx2\quick\FurlNoAVX2.dll' }
 foreach ($file in $Before, $App, $appLibrary) { if ($file -and !(Test-Path $file)) { throw "There is no $file." } }
 if (Test-Path $Work) { throw "There is a folder $Work already." }
+if (!$Base) { $Base = Join-Path $root 'target\windows-test\disks' }
 if (!$Log) { $Log = Join-Path $root 'target\windows-test' }
 $Log = Join-Path $Log "$(Get-Date -Format 'yyyy-MM-dd HH-mm-ss') $PID"
 if (Test-Path -LiteralPath $Log) { throw "There is a folder $Log already." }
-$vmName, $size = "furl-windows-test-$PID", 40GB
-$who = [pscredential]::new('FURLTEST\Furl', (ConvertTo-SecureString 'furl-test-1' -AsPlainText -Force)) # of a PC that nobody can reach and that is gone in the end
-
-# ---- the disk with Windows on it
-
-$attached = [Collections.Generic.List[string]]::new()
-function Attach([string]$File, [long]$Wanted) {
-    $n = (Mount-DiskImage -ImagePath $File -NoDriveLetter -PassThru | Get-DiskImage).Number
-    $attached.Add($File)
-    $disk = Get-Disk -Number $n
-    if ($disk.BusType -ne 'File Backed Virtual' -or $disk.Location -ne $File -or $disk.Size -ne $Wanted -or $disk.PartitionStyle -ne 'RAW') {
-        throw "Disk $n is not certainly ${File}: $($disk.BusType), $($disk.Location), $($disk.Size) bytes, $($disk.PartitionStyle)."
-    }
-    $n
-}
-function Detach([string]$File) { Dismount-DiskImage -ImagePath $File | Out-Null; [void]$attached.Remove($File) }
 function Run([string]$Program) {
     $said = & $Program @args 2>&1 | ForEach-Object { "$_" }
     if ($LASTEXITCODE) { throw "$Program $args failed ($LASTEXITCODE): $($said -join ' ')" }
 }
-# What Windows would ask whoever has just bought the PC. Somebody is signed in from the start.
-$answers = @'
-<?xml version="1.0" encoding="utf-8"?>
-<unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
-  <settings pass="specialize">
-    <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-      <ComputerName>FURLTEST</ComputerName><TimeZone>UTC</TimeZone>
-    </component>
-  </settings>
-  <settings pass="oobeSystem">
-    <component name="Microsoft-Windows-International-Core" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-      <InputLocale>en-US</InputLocale><SystemLocale>en-US</SystemLocale><UILanguage>en-US</UILanguage><UserLocale>en-US</UserLocale>
-    </component>
-    <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-      <OOBE>
-        <HideEULAPage>true</HideEULAPage><HideLocalAccountScreen>true</HideLocalAccountScreen><HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>
-        <HideOnlineAccountScreens>true</HideOnlineAccountScreens><HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE><ProtectYourPC>3</ProtectYourPC>
-      </OOBE>
-      <UserAccounts><LocalAccounts><LocalAccount wcm:action="add">
-        <Name>Furl</Name><Group>Administrators</Group><Password><Value>furl-test-1</Value><PlainText>true</PlainText></Password>
-      </LocalAccount></LocalAccounts></UserAccounts>
-      <AutoLogon><Enabled>true</Enabled><Username>Furl</Username><LogonCount>999</LogonCount><Password><Value>furl-test-1</Value><PlainText>true</PlainText></Password></AutoLogon>
-    </component>
-  </settings>
-</unattend>
-'@
-function New-System([string]$File) {
-    $image = Mount-DiskImage -ImagePath $Iso -NoDriveLetter -Access ReadOnly -PassThru
-    $attached.Add($Iso)
-    $sources = "$(($image | Get-Volume).UniqueId)sources"
-    $wim = 'install.wim', 'install.esd' | ForEach-Object { "$sources\$_" } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-    if (!$wim) { throw "There is no install.wim in $Iso." }
-    New-VHD -Path $File -SizeBytes $size -Dynamic | Out-Null
-    $n = Attach $File $size
-    Initialize-Disk -Number $n -PartitionStyle GPT
-    $start, $windows = "$Work\start", "$Work\windows"
-    New-Item -ItemType Directory $start, $windows | Out-Null
-    $first = New-Partition -DiskNumber $n -Size 200MB -GptType '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
-    $first | Format-Volume -FileSystem FAT32 -Confirm:$false | Out-Null
-    $second = New-Partition -DiskNumber $n -UseMaximumSize
-    $second | Format-Volume -FileSystem NTFS -Confirm:$false | Out-Null
-    $first | Add-PartitionAccessPath -AccessPath $start
-    $second | Add-PartitionAccessPath -AccessPath $windows
-    try {
-        Run dism.exe /English /Quiet /Apply-Image "/ImageFile:$wim" "/Index:$Index" "/ApplyDir:$windows"
-        Run bcdboot.exe "$windows\Windows" /s $start /f UEFI
-        New-Item -ItemType Directory "$windows\Windows\Panther" -Force | Out-Null
-        Set-Content "$windows\Windows\Panther\unattend.xml" $answers -Encoding utf8
-    } finally {
-        $first | Remove-PartitionAccessPath -AccessPath $start -ErrorAction SilentlyContinue
-        $second | Remove-PartitionAccessPath -AccessPath $windows -ErrorAction SilentlyContinue
-    }
-    Detach $File
-    Detach $Iso
-    icacls.exe $windows /reset /q | Out-Null # it has taken over the rights of the drive that was in there, and nobody could delete it
-}
 
 # ---- the virtual PC
 
-$there = $null
-$script:pc = $null # the one that this run has made, and no other that is called like it
-function Remove-Pc {
-    if (!$script:pc) { return }
-    $vm = Get-VM -Id $script:pc.Id
-    if ($vm.State -ne 'Off') { Stop-VM -VM $vm -TurnOff -Force -WarningAction SilentlyContinue }
-    Remove-VM -VM $vm -Force
-}
-# Until somebody is signed in and has a desktop.
-function Wait-There {
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    while ($clock.Elapsed.TotalMinutes -lt 15) {
-        $ready = try { Invoke-Command -VMName $vmName -Credential $who { [bool](Get-Process explorer -IncludeUserName -ErrorAction SilentlyContinue | Where-Object UserName -like '*\Furl') } -ErrorAction Stop } catch { $false }
-        if ($ready) { $script:there = New-PSSession -VMName $vmName -Credential $who; return "    signed in after $([int]$clock.Elapsed.TotalSeconds) s" }
-        Start-Sleep 3
-    }
-    throw 'Nobody is signed in after 15 minutes.'
-}
-function Restart-There { Remove-PSSession $script:there; Restart-VM -Name $vmName -Force -Type Reboot; Start-Sleep 5; Wait-There }
 function Set-Avx([bool]$On) {
     Invoke-Command -Session $there -ArgumentList $On { param($on) $(if ($on) { bcdedit.exe /deletevalue '{current}' xsavedisable } else { bcdedit.exe /set '{current}' xsavedisable 1 }) | Out-Null }
     Restart-There
@@ -408,14 +318,9 @@ try {
     $noise = [byte[]]::new(400000); [Random]::new(5).NextBytes($noise); [IO.File]::WriteAllBytes("$box\data\in\noise.bin", $noise)
     foreach ($level in 1, 2, 3, 4) { Run "$programs\furl.exe" a "$box\data\here-$level.furl" "$box\data\in" "-$level" -q }
 
-    New-System "$Work\pc.vhdx"
-    if (Get-VM -Name $vmName -ErrorAction SilentlyContinue) { throw "There is a virtual PC called $vmName already." }
-    $script:pc = $vm = New-VM -Name $vmName -Generation 2 -MemoryStartupBytes 4GB -VHDPath "$Work\pc.vhdx" -Path $Work
-    Set-VM -VM $vm -ProcessorCount 4 -StaticMemory -AutomaticCheckpointsEnabled $false -CheckpointType Disabled -AutomaticStartAction Nothing
-    Get-VMNetworkAdapter -VM $vm | Remove-VMNetworkAdapter
-    Set-VMVideo -VM $vm -ResolutionType Single -HorizontalResolution 1280 -VerticalResolution 800
-    Start-VM -VM $vm
-    "    Windows is on its disk after $([int]$clock.Elapsed.TotalSeconds) s"
+    New-Disk "$Work\pc.vhdx" (Get-Base $Iso $Index $Base $Log)
+    New-Pc "furl-windows-test-$PID" "$Work\pc.vhdx" $Work
+    Start-VM -VM $script:pc
     Wait-There
     Copy-Item $box C:\furl -ToSession $there -Recurse
     # nobody is there to say yes when a program wants the rights of an administrator
@@ -456,9 +361,8 @@ try {
     "WRONG: $_"
     $_.ScriptStackTrace
 } finally {
-    if ($there) { try { Copy-Item 'C:\furl\pictures\*' $Log -FromSession $there -ErrorAction SilentlyContinue } catch { }; Remove-PSSession $there }
+    if ($there) { try { Copy-Item 'C:\furl\pictures\*' $Log -FromSession $there -ErrorAction SilentlyContinue } catch { } }
     Remove-Pc
-    foreach ($file in @($attached)) { Detach $file }
     Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue
     "$(if ($script:bad) { "$($script:bad) WRONG" } else { 'Good' }), after $([Math]::Round($clock.Elapsed.TotalMinutes, 1)) minutes. What it said and the pictures: $Log"
     Stop-Transcript | Out-Null
