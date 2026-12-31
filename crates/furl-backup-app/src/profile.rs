@@ -1,0 +1,382 @@
+//! What is backed up, where to, and when. All profiles lie in one file that only administrators and the service can write (`service`). No password or key is ever in there.
+use std::path::{Component, Path, PathBuf};
+
+use furl_engine::archive::keep::Keep;
+use furl_engine::key_of;
+use serde_json::{Map, Value, json};
+
+use crate::when::Often;
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum What {
+    /// Whole drives, each with the disk that it is on: a PC can start from that.
+    Drives(Vec<PathBuf>),
+    /// Files and folders.
+    Files(Vec<PathBuf>),
+}
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Target {
+    /// On a disk of this PC, or one that another PC shares.
+    Folder(PathBuf),
+    /// A Furl Backup Server, by the fingerprint of its certificate. The name is only for people.
+    Server { fingerprint: String, name: String },
+}
+/// How much a backup may be in the way of everything else.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Urgency {
+    /// Only what nobody else wants.
+    #[default]
+    Lowest,
+    Low,
+    Normal,
+}
+impl Urgency {
+    const NAMES: [(Self, &str); 3] = [(Self::Lowest, "lowest"), (Self::Low, "low"), (Self::Normal, "normal")];
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Profile {
+    /// Never given to another one.
+    pub id: u32,
+    /// Also that of the archive.
+    pub name: String,
+    pub what: What,
+    pub target: Target,
+    pub often: Often,
+    /// None: all versions stay. On a server that is up to the server.
+    pub keep: Option<Keep>,
+    /// Names like "*.tmp".
+    pub exclude: Vec<String>,
+    pub cpu: Urgency,
+    pub disk: Urgency,
+    /// MB a second through the network, 0 for no limit.
+    pub most_mb: u32,
+    /// Nothing happens by itself until somebody goes on.
+    pub paused: bool,
+}
+impl Profile {
+    /// Every night at nine, with fewer versions the older they are, and out of everybody's way.
+    pub fn new(id: u32, name: &str, what: What, target: Target) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            what,
+            target,
+            often: Often::At { hour: 21, minute: 0, on: [true; 7] },
+            keep: Some(Keep { days: 7, weeks: 4, months: 12, ..Default::default() }),
+            exclude: Vec::new(),
+            cpu: Urgency::Lowest,
+            disk: Urgency::Lowest,
+            most_mb: 0,
+            paused: false,
+        }
+    }
+    /// What has to be changed before this can be used.
+    pub fn problem(&self) -> Option<&'static str> {
+        let (sources, are_drives) = match &self.what {
+            What::Drives(all) => (all, true),
+            What::Files(all) => (all, false),
+        };
+        if !is_name(&self.name) {
+            return Some("Give the backup a name that can also be the name of a file.");
+        }
+        if sources.is_empty() {
+            return Some("Choose what to back up.");
+        }
+        if !sources.iter().all(|x| is_whole(x)) || are_drives && !sources.iter().all(|x| is_drive(x)) {
+            return Some("One of the files, folders or drives has no complete path.");
+        }
+        match &self.often {
+            Often::Hours(0) => return Some("Choose how many hours to wait between two backups."),
+            Often::At { on, .. } if !on.contains(&true) => return Some("Choose at least one day of the week."),
+            Often::At { hour: 24.., .. } | Often::At { minute: 60.., .. } => return Some("Choose a time of day."),
+            _ => {}
+        }
+        match &self.target {
+            Target::Folder(to) if !is_whole(to) => Some("Choose a folder for the backup."),
+            // it would be lost together with the drive, and go into the next backup as well
+            Target::Folder(to) if are_drives && sources.iter().any(|x| is_below(to, x)) => {
+                Some("The backup can't be on a drive that it contains. Choose another drive.")
+            }
+            Target::Folder(to) if sources.iter().any(|x| is_below(to, x)) => {
+                Some("The backup can't be in a folder that it contains. Choose another folder.")
+            }
+            Target::Server { fingerprint, .. } if fingerprint.is_empty() => Some("Choose a server for the backup."),
+            _ => None,
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let paths = |all: &[PathBuf]| -> Vec<String> { all.iter().map(|x| x.to_string_lossy().into_owned()).collect() };
+        let (kind, sources) = match &self.what {
+            What::Drives(all) => ("drives", paths(all)),
+            What::Files(all) => ("files", paths(all)),
+        };
+        let target = match &self.target {
+            Target::Folder(to) => json!({ "folder": to.to_string_lossy() }),
+            Target::Server { fingerprint, name } => json!({ "server": fingerprint, "name": name }),
+        };
+        let often = match &self.often {
+            Often::Hours(n) => json!({ "hours": n }),
+            Often::At { hour, minute, on } => json!({ "hour": hour, "minute": minute, "on": on }),
+        };
+        let keep = self.keep.map(|k| json!([k.last, k.days, k.weeks, k.months, k.years]));
+        let called = |x: Urgency| Urgency::NAMES.iter().find(|y| y.0 == x).map(|y| y.1);
+        json!({
+            "id": self.id, "name": self.name, kind: sources, "to": target, "often": often, "keep": keep, "exclude": self.exclude, "cpu": called(self.cpu),
+            "disk": called(self.disk), "mostMB": self.most_mb, "paused": self.paused,
+        })
+    }
+    /// None if anything is missing, or is not known: a backup that does something else than people have chosen is worse than one that says it can't be read.
+    fn from_json(v: &Value) -> Option<Self> {
+        const KNOWN: [&str; 12] =
+            ["id", "name", "drives", "files", "to", "often", "keep", "exclude", "cpu", "disk", "mostMB", "paused"];
+        let fields = known(v, &KNOWN)?;
+        let (what, to, often) = (|name| fields.get(name).map(texts), &v["to"], &v["often"]);
+        let paths = |all: Vec<String>| all.into_iter().map(PathBuf::from).collect();
+        let what = match (what("drives"), what("files")) {
+            (Some(all), None) => What::Drives(paths(all?)),
+            (None, Some(all)) => What::Files(paths(all?)),
+            _ => return None,
+        };
+        let target = match known(to, &["folder", "server", "name"])?.contains_key("folder") {
+            true if to.as_object()?.len() == 1 => Target::Folder(text(&to["folder"])?.into()),
+            true => return None,
+            false => Target::Server { fingerprint: text(&to["server"])?, name: text(&to["name"])? },
+        };
+        let often = match known(often, &["hours", "hour", "minute", "on"])?.contains_key("hours") {
+            true if often.as_object()?.len() == 1 => Often::Hours(number(&often["hours"])?),
+            true => return None,
+            false => {
+                let on: Option<Vec<bool>> = often["on"].as_array()?.iter().map(Value::as_bool).collect();
+                let part = |name: &str| number(&often[name]).and_then(|n| u16::try_from(n).ok());
+                Often::At { hour: part("hour")?, minute: part("minute")?, on: on?.try_into().ok()? }
+            }
+        };
+        let keep = match fields.get("keep")? {
+            Value::Null => None,
+            v => {
+                let all: Option<Vec<u32>> = v.as_array()?.iter().map(number).collect();
+                let [last, days, weeks, months, years] = all?.try_into().ok()?;
+                // with nothing but zeros nobody knows what is meant
+                Some(Keep { last, days, weeks, months, years }).filter(|k| *k != Keep::default()).map(Some)?
+            }
+        };
+        let urgency = |name: &str| Urgency::NAMES.iter().find(|x| v[name].as_str() == Some(x.1)).map(|x| x.0);
+        Some(Self {
+            id: number(&v["id"])?,
+            name: text(&v["name"])?,
+            what,
+            target,
+            often,
+            keep,
+            exclude: texts(&v["exclude"])?,
+            cpu: urgency("cpu")?,
+            disk: urgency("disk")?,
+            most_mb: number(&v["mostMB"])?,
+            paused: v["paused"].as_bool()?,
+        })
+    }
+}
+
+/// Of the file. A newer Furl Backup that writes something others would misunderstand makes it larger.
+const VERSION: u32 = 1;
+pub fn write(all: &[Profile]) -> String {
+    let all: Vec<Value> = all.iter().map(Profile::to_json).collect();
+    format!("{:#}\n", json!({ "version": VERSION, "profiles": all }))
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unreadable {
+    /// A newer Furl Backup has written it.
+    Newer,
+    Damaged,
+}
+/// All of them, or none. Whoever cannot read the file must not write it either, or the profiles would be gone.
+pub fn read(file: &str) -> Result<Vec<Profile>, Unreadable> {
+    let v: Value = serde_json::from_str(file).map_err(|_| Unreadable::Damaged)?;
+    match number(&v["version"]) {
+        Some(VERSION) => {}
+        Some(n) if n > VERSION => return Err(Unreadable::Newer),
+        _ => return Err(Unreadable::Damaged),
+    }
+    let all: Option<Vec<Profile>> =
+        v["profiles"].as_array().and_then(|all| all.iter().map(Profile::from_json).collect());
+    let all = all.ok_or(Unreadable::Damaged)?;
+    let is_new = |(i, x): (usize, &Profile)| all[..i].iter().all(|y| x.id != y.id);
+    if all.iter().enumerate().all(is_new) { Ok(all) } else { Err(Unreadable::Damaged) }
+}
+fn known<'a>(v: &'a Value, names: &[&str]) -> Option<&'a Map<String, Value>> {
+    v.as_object().filter(|all| all.keys().all(|name| names.contains(&&name[..])))
+}
+fn text(v: &Value) -> Option<String> {
+    v.as_str().map(Into::into)
+}
+fn texts(v: &Value) -> Option<Vec<String>> {
+    v.as_array()?.iter().map(text).collect()
+}
+fn number(v: &Value) -> Option<u32> {
+    v.as_u64()?.try_into().ok()
+}
+
+/// Whether a file can be called that, on every Windows and also with ".furl" behind it.
+fn is_name(name: &str) -> bool {
+    const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    let is_port =
+        port.is_some_and(|n| matches!(n.chars().next(), Some('0'..='9' | '¹' | '²' | '³')) && n.chars().count() == 1);
+    !name.trim().is_empty()
+        && name.chars().count() <= 100
+        && !name.contains(|c: char| c.is_control() || r#"\/:*?"<>|"#.contains(c))
+        && !name.starts_with(' ')
+        && !name.ends_with(['.', ' '])
+        && !DEVICES.contains(&&stem[..])
+        && !is_port
+}
+/// "C:\Users" or "\\PC\folder", without any ".." in it.
+fn is_whole(path: &Path) -> bool {
+    path.is_absolute() && !path.components().any(|x| x == Component::ParentDir)
+}
+/// Nothing but a drive: "C:\".
+fn is_drive(path: &Path) -> bool {
+    is_whole(path) && path.parent().is_none()
+}
+/// Whether this lies in that folder, or is the same one, by their names.
+fn is_below(path: &Path, folder: &Path) -> bool {
+    let names =
+        |x: &Path| -> Vec<String> { x.components().map(|x| key_of(&x.as_os_str().to_string_lossy())).collect() };
+    names(path).starts_with(&names(folder))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn some() -> Vec<Profile> {
+        let server = Target::Server { fingerprint: "a1b2".into(), name: "Büro \"2\"".into() };
+        let drives = Profile::new(1, "Whole PC", What::Drives(vec![r"C:\".into()]), server);
+        let files = What::Files(vec![r"D:\Work".into(), r"\\PC\Photos\2026".into()]);
+        let mut second = Profile::new(7, "Arbeit.alt", files, Target::Folder(r"E:\Backups".into()));
+        (second.often, second.keep, second.paused, second.most_mb) = (Often::Hours(6), None, true, 40);
+        (second.cpu, second.disk) = (Urgency::Low, Urgency::Normal);
+        second.exclude = vec!["*.tmp".into(), "node_modules".into()];
+        vec![drives, second]
+    }
+    #[test]
+    fn written_and_read() {
+        for all in [vec![], some()] {
+            assert_eq!(read(&write(&all)), Ok(all));
+        }
+        assert!(some().iter().all(|x| x.problem().is_none()));
+        let new = &some()[0];
+        assert_eq!((new.cpu, new.disk, new.most_mb), (Urgency::Lowest, Urgency::Lowest, 0), "unless people change it");
+    }
+    /// Whatever is missing, unknown or of another kind: nobody guesses, and nothing is left out in silence.
+    #[test]
+    fn whatever_else_is_in_the_file() {
+        let good: Value = serde_json::from_str(&write(&some())).unwrap();
+        let reads = |v: &Value| read(&v.to_string());
+        for i in 0..2 {
+            let names: Vec<String> = good["profiles"][i].as_object().unwrap().keys().cloned().collect();
+            assert_eq!(names.len(), 11);
+            for name in &names {
+                let mut v = good.clone();
+                v["profiles"][i].as_object_mut().unwrap().remove(name);
+                assert_eq!(reads(&v), Err(Unreadable::Damaged), "without {name}");
+                for other in [json!(-1), json!(1.5), json!({}), json!([[]]), json!("?!"), json!(1u64 << 40)] {
+                    // any text is a name, and the file does not say which ones are good
+                    if name == "name" && other.is_string() {
+                        continue;
+                    }
+                    let mut v = good.clone();
+                    v["profiles"][i][name] = other.clone();
+                    assert_eq!(reads(&v), Err(Unreadable::Damaged), "{name}: {other}");
+                }
+            }
+        }
+        for (at, value) in [
+            ("/profiles/0/new", json!(1)),
+            ("/profiles/0/files", json!([])),
+            ("/profiles/0/keep", json!([0, 0, 0, 0, 0])),
+            ("/profiles/0/keep", json!([1, 2, 3, 4])),
+            ("/profiles/0/to/folder", json!("E:\\")),
+            ("/profiles/0/often/hours", json!(3)),
+            ("/profiles/0/often/on", json!([true, true])),
+            ("/profiles/1/id", json!(1)),
+        ] {
+            let mut v = good.clone();
+            let (parent, name) = at.rsplit_once('/').unwrap();
+            v.pointer_mut(parent).unwrap()[name] = value;
+            assert_eq!(reads(&v), Err(Unreadable::Damaged), "{at}");
+        }
+        let with = |version: Value| {
+            let mut v = good.clone();
+            v["version"] = version;
+            reads(&v).unwrap_err()
+        };
+        assert_eq!(
+            (with(json!(2)), with(json!(0)), with(json!("1"))),
+            (Unreadable::Newer, Unreadable::Damaged, Unreadable::Damaged)
+        );
+        let text = write(&some());
+        assert!(
+            (0..text.trim_end().len()).filter(|&n| text.is_char_boundary(n)).all(|n| read(&text[..n]).is_err()),
+            "cut off"
+        );
+    }
+    #[test]
+    fn what_cannot_be_used() {
+        let says = |change: &dyn Fn(&mut Profile)| {
+            let mut x = some().remove(1);
+            change(&mut x);
+            x.problem().unwrap_or("")
+        };
+        assert_eq!(says(&|_| ()), "");
+        for name in [
+            "",
+            " ",
+            "a/b",
+            "C:",
+            "what?",
+            "end.",
+            "end ",
+            " a",
+            "con",
+            "Aux.old",
+            "nul ",
+            "com1",
+            "LPT².x",
+            "a\nb",
+            &"x".repeat(101),
+        ] {
+            assert!(says(&|x| x.name = name.into()).contains("name"), "{name:?}");
+        }
+        for name in ["Whole PC", "conference", "com", "com10", "Büro 2", "备份", "a.b"] {
+            assert_eq!(says(&|x| x.name = name.into()), "", "{name:?}");
+        }
+        assert!(says(&|x| x.what = What::Files(vec![])).contains("what to back up"));
+        for path in ["Work", r"\Work", "D:Work", r"D:\Work\..\Private", ""] {
+            assert!(says(&|x| x.what = What::Files(vec![path.into()])).contains("complete path"), "{path:?}");
+            assert!(says(&|x| x.target = Target::Folder(path.into())).contains("folder for the backup"), "{path:?}");
+        }
+        assert!(says(&|x| x.what = What::Drives(vec![r"C:\Users".into()])).contains("complete path"));
+        assert!(says(&|x| x.often = Often::Hours(0)).contains("hours"));
+        assert!(says(&|x| x.often = Often::At { hour: 1, minute: 1, on: [false; 7] }).contains("day of the week"));
+        for (hour, minute) in [(24, 0), (0, 60)] {
+            assert!(says(&|x| x.often = Often::At { hour, minute, on: [true; 7] }).contains("time of day"));
+        }
+        let server = |x: &mut Profile| x.target = Target::Server { fingerprint: String::new(), name: "?".into() };
+        assert!(says(&server).contains("server"));
+    }
+    /// A backup in itself would grow with every version, and be gone with what it is there for.
+    #[test]
+    fn a_backup_in_itself() {
+        let says = |what: What, to: &str| Profile::new(1, "x", what, Target::Folder(to.into())).problem().unwrap_or("");
+        let drive = |to| says(What::Drives(vec![r"D:\".into(), r"C:\".into()]), to);
+        assert!([r"C:\Backups", r"c:\", r"d:\a\b"].iter().all(|to| drive(to).contains("another drive")));
+        assert_eq!((drive(r"E:\"), drive(r"\\C\C$\x")), ("", ""));
+        let folder = |to| says(What::Files(vec![r"D:\Work".into()]), to);
+        assert!([r"D:\Work", r"d:\WORK\Backups", r"D:/work/x/"].iter().all(|to| folder(to).contains("another folder")));
+        assert_eq!((folder(r"D:\Work 2"), folder(r"D:\")), ("", ""));
+    }
+}

@@ -190,6 +190,7 @@ name = "furl-backup-app"
 version = "1.7.2"
 dependencies = [
  "furl-engine",
+ "serde_json",
 ]
 
 [[package]]
