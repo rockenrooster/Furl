@@ -28,11 +28,11 @@ Still to come, these first:
 - [ ] [#18](https://github.com/rockenrooster/Furl/issues/18): processors without AVX2, with the same download. That goes back to 2009, and many cheap laptops of today have none either. Furl looks at the processor and loads a second build of itself. Archives are the same, and most things take 10 to 20% longer there. Most of it is built. Before it is released, somebody has to try it on such a PC
 - [ ] **Furl Backup** (the owner on 31 December): a simple app of its own that backs up drives and folders on a schedule, for everyone.
   1. Choose what to back up, where to and how often. Only the first backup has everything, each later one just adds what's new. You decide how many old versions stay.
-  2. Back up to another drive or to a shared folder with a password. Furl Backup stays quiet unless a backup fails or hasn't run for days.
+  2. **Furl Backup Server** runs on the PC that keeps the backups. Your other PCs find it on the network and connect with a passcode. They can add and restore backups, but not delete any, so old backups survive if one of these PCs is hacked. Backups to a USB drive or a shared folder work too, but without that protection.
   3. Get back single files, also from the backup of a whole drive, or the whole PC: start from a USB stick that Furl Backup has made and choose a version. The new drive may be smaller, as long as everything fits.
-  4. Old backups survive if the PC is hacked. The PC that keeps the backups makes copies of its own every night, and nobody can reach them through the shared folder. On ReFS they should take hardly any space.
+  4. Furl Backup stays quiet unless a backup fails or hasn't run for days.
 
-  Every backup is a normal `.furl` archive that Furl opens. A server for several PCs may follow later.
+  Every backup is a normal `.furl` archive that Furl opens.
 - [ ] **Full support for ZPAQ archives** (the owner on 29 December), including those made with [zpaqfranz](https://github.com/fcorbelli/zpaqfranz):
   1. Done: open, list, extract and test `.zpaq` files, with every version in them, multi-part and encrypted archives. JPEG files that zpaqfranz has packed with `-jpg` take minutes.
   2. Create them and add new versions, so that zpaq and zpaqfranz can read the result.
@@ -141,6 +141,7 @@ Still to come, these first:
 - Linux has the command line tool. The app is made of parts of Windows.
 - Drive images are still experimental. Furl Backup depends on them, so they have to be as reliable as everything else before 1.8 comes out.
 - Furl Backup is a separate app, but part of this project. It needs administrator rights and runs in the background, and Furl itself never should.
+- It has a server from the start (the owner on 31 December). A PC that can delete its own backups can't protect them from whoever hacks it, even if the password is stored safely.
 
 **Working together**
 
