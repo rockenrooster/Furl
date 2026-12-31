@@ -674,6 +674,10 @@ impl<'a> Pieces<'a> {
         unsafe { columns::find(bytes, size, copy, &mut columns::Workspace::default()) }
     }
 
+    /// So little that nobody notices if some of it is packed twice.
+    pub fn has_little(&self) -> bool {
+        self.live.size() <= 8 << 20
+    }
     /// Where neighbouring pieces begin and end in the group.
     fn place_of(&self, works: &[Work]) -> (u64, u64) {
         let (Some(first), Some(last)) = (works.first(), works.last()) else { return (0, 0) };

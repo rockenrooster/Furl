@@ -942,6 +942,45 @@ fn stereo(c: &mut Content, size: usize) -> Vec<u8> {
     }
     sound
 }
+/// The same recording in the files of different programs, also inside of a TAR file. Up to 1.7.0 Furl only read the headers of WAV and AIFF files, and other sounds became up to 20% larger.
+#[test]
+fn sounds_of_any_program() {
+    let _alone = alone();
+    let (s, mut c) = (Scratch::new("containers"), Content::new("containers"));
+    let (folder, archive) = (s.join("in"), s.join("a.furl"));
+    let sound = stereo(&mut c, 600_000);
+    let size = sound.len() as u32;
+    let format = [1u16, 2, 0xac44, 0, 0, 0, 4, 16].map(u16::to_le_bytes).concat();
+    let wav = [b"RIFF", &(size + 36).to_le_bytes()[..], b"WAVEfmt \x10\0\0\0", &format, b"data", &size.to_le_bytes()]
+        .concat();
+    let desc = [2u32, 4, 1, 2, 16].map(u32::to_be_bytes).concat();
+    let edits = [&(u64::from(size) + 4).to_be_bytes()[..], &[0; 4]].concat();
+    let caf = [b"caff\0\x01\0\0desc\0\0\0\0\0\0\0\x20", &44_100f64.to_be_bytes()[..], b"lpcm", &desc, b"data", &edits]
+        .concat();
+    let au = [0x2e73_6e64, 24, size, 3, 44_100, 2].map(u32::to_le_bytes).concat();
+    let long = |name: &[u8; 4], n: u32| [&name[..], &[0; 12], &u64::from(n + 24).to_le_bytes()].concat();
+    let riff = b"riff\x2e\x91\xcf\x11\xa5\xd6\x28\xdb\x04\xc1\0\0\0\0\0\0\0\0\0\0wave\0\0\0\0\0\0\0\0\0\0\0\0";
+    let w64 = [&riff[..], &long(b"fmt ", 16), &format, &long(b"data", size)].concat();
+    let files = [("a.wav", wav), ("a.caf", caf), ("a.au", au), ("a.w64", w64)]
+        .map(|(n, head)| (n, [&head[..], &sound].concat()));
+    for way in [Fast, Balanced, Little, Maximum, Ultra] {
+        let packed = |name: &str, content: &[u8]| {
+            save(folder.join("sound"), content);
+            let what = format!("{name}, {way:?}");
+            round_trip(&s, &folder, &way.options(), &what);
+            let packed = good(pack(&archive, &folder, &way.options()), &what).bytes_packed;
+            assert_eq!(ways_in(&archive).get("Samples"), Some(&u64::from(size)), "{what}");
+            packed
+        };
+        let wav = packed("a.wav", &files[0].1);
+        for (name, content) in &files[1..] {
+            let alone = packed(name, content);
+            let tar = handmade::tar(&[handmade::entry("text", [b'x'; 3000]), handmade::entry(name, content)]);
+            let tar = packed(&format!("{name} in a TAR file"), &tar);
+            assert!(alone.max(tar) < wav + 1000, "{name}, {way:?}: {alone} and {tar} instead of {wav}");
+        }
+    }
+}
 /// A file with sound in the middle and other data around it: the sample from the middle promises too much. Up to 1.6.1 such a file could be 2x as large at Maximum as at
 /// Balanced.
 #[test]

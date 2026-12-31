@@ -46,7 +46,7 @@ pictures that come in several scans (progressive ones), `model.rs` the kernel. P
 - A photo is taken only if it can be written in one way: what `Reading` and `BitReader` accept has to be what `Writing` and `BitWriter` make of it. Whoever teaches one of
   them something teaches the other.
 
-**`samples`.** What the head of a WAV or AIFF file says is taken as it is (`archive/sounds.rs`); all other data is looked at by `guess.rs`. Samples of three and four
+**`samples`.** What the head of a WAV, AIFF, CAF, AU or W64 file or of a SoundFont says is taken as it is (`archive/sounds.rs`); all other data is looked at by `guess.rs`. Samples of three and four
 bytes and floats become numbers of 24 bits with some noise below (`wide.rs`); `Shape::settle` finds out how, and has to see all that is coded with a shape.
 `learn.rs` works out by least squares what foretells a sound best.
 

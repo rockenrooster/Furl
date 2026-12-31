@@ -1164,7 +1164,10 @@ impl<'a> Coder<'a> {
     /// Stores a block of numbers. If it came out much larger than expected, LZ gets a try as well, and the smaller result wins.
     fn put_numbers(&self, i: usize, w: &mut Work, payload: Buffer<u8>, codec: Codec) -> Res {
         let (mut payload, mut codec, mut lane) = (payload, codec, Lane::Samples);
-        if is_no_promise_kept(payload.len(), w.piece.size, w.percent) {
+        // Numbers of which hardly anything is left repeat themselves, like the tone of a telephone, and LZ may see more of that.
+        let repeats = payload.len() * 10 < w.piece.size as usize && self.p.has_little();
+        let is_kept = !is_no_promise_kept(payload.len(), w.piece.size, w.percent);
+        if repeats || !is_kept {
             let _span = trace::span("lz");
             let (mut space, mut coded) = (self.lz_space.take(), self.buffers.take());
             // the encoder reads a few bytes past the end, where another thread may be writing
@@ -1172,7 +1175,8 @@ impl<'a> Coder<'a> {
             bytes.clear_slack();
             coded.resize(lz::bound(bytes.len()) + SLACK);
             let (from, to, of) = (bytes.ptr(), coded.mut_ptr(), lz::Contents::Other);
-            let size = unsafe { lz::encode(from, 0, bytes.len(), of, &[], self.t.search, to, &mut space) };
+            let search = if is_kept { lz::Effort::Fast } else { self.t.search };
+            let size = unsafe { lz::encode(from, 0, bytes.len(), of, &[], search, to, &mut space) };
             let other = matched_payload(&bytes, &coded[..size], &ByteWriter::new());
             if other.len() < payload.len() {
                 (payload, codec, lane) = (other, Codec::Lz, Lane::Code);

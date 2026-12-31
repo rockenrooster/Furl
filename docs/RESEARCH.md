@@ -515,7 +515,7 @@ Fast is 6.5% and 7.8% smaller than zstd, but larger for 17 and 13 of the folders
   measured shrinks to 99%, and 95% would be possible in the same way.
 - *E-books.* EPUB files are 32% smaller at Balanced and 43% at Maximum, because they are opened and their pictures packed anew. Kindle files hold text in a packer of their own that Furl does not open: only their pictures shrink, 13% in all at Maximum.
 - *Drawings with layers.* Krita 46% and Paint.NET 59% smaller. GIMP packs its tiles in runs, Krita its own with LZF, and both stay as they are.
-- *Sounds.* AIFF is 17% smaller. Headers of CAF, AU and W64 files were not read: the same 22 recordings took 9 to 19% more in these than as WAV files.
+- *Sounds.* AIFF is 17% smaller. Headers of CAF, AU and W64 files were not read: the same 22 recordings took 9 to 19% more in these than as WAV files. Now they take the same. AU is also what Audacity up to version 2 keeps its projects in.
 
 **For version 6 of the format**
 

@@ -768,7 +768,9 @@ impl<'a> Direct<'a> {
             true => best.0.len() * 100 <= bytes.len() * 97,
             false => !is_no_promise_kept(best.0.len(), w.piece.size, w.percent),
         };
-        if !is_kept {
+        // numbers of which hardly anything is left repeat themselves, like the tone of a telephone
+        let repeats = best.0.len() * 10 < bytes.len() && self.p.has_little();
+        if repeats || !is_kept {
             let other = self.match_alone(bytes);
             if other.0.len() < best.0.len() {
                 best = other;

@@ -150,12 +150,12 @@ In the source: [`codec/exe`](../crates/furl-engine/src/codec/exe), [`codec/targe
 
 ### Sound and uncompressed pictures
 
-A recording is a long row of numbers, and each one is close to the ones before it. So Furl predicts the next number and only stores the difference. After 1000, 1004 and 1008, Furl predicts 1012. If the next number is 1013, it only needs to store a 1. That works for WAV and AIFF files, for uncompressed pictures such as BMP files, and for many measurements.
+A recording is a long row of numbers, and each one is close to the ones before it. So Furl predicts the next number and only stores the difference. After 1000, 1004 and 1008, Furl predicts 1012. If the next number is 1013, it only needs to store a 1. That works for sound files such as WAV, AIFF and CAF, for uncompressed pictures such as BMP files, and for many measurements.
 
 <details>
 <summary><b>In more detail</b></summary>
 
-WAV and AIFF files say how their numbers are stored: with 8 to 32 bits, as integers or floating-point numbers, in up to eight channels. In other data, Furl looks for such patterns. For sound, it works out again after every 256 numbers how to predict a number best from the 24 before it (least squares). A second, small filter corrects the rest as it goes along (LMS). Pictures only use the second one, which looks at the pixels to the left and above. The errors go through models that know how large the errors nearby were.
+WAV, AIFF, CAF, AU and W64 files and SoundFonts say how their numbers are stored: with 8 to 32 bits, as integers or floating-point numbers, in up to eight channels. In other data, Furl looks for such patterns. For sound, it works out again after every 256 numbers how to predict a number best from the 24 before it (least squares). A second, small filter corrects the rest as it goes along (LMS). Pictures only use the second one, which looks at the pixels to the left and above. The errors go through models that know how large the errors nearby were.
 
 In the source: [`sounds.rs`](../crates/furl-engine/src/archive/sounds.rs), [`codec/samples`](../crates/furl-engine/src/codec/samples).
 
