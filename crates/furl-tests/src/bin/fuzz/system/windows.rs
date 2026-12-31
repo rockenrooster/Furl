@@ -10,10 +10,11 @@ use std::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 
 use furl_engine::base::heap;
 use furl_tests::system::{original, redirect};
+use windows_sys::Wdk::System::Threading::NtQueryInformationThread;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_CRC, ERROR_DISK_FULL, ERROR_IO_PENDING, ERROR_NOT_ENOUGH_MEMORY,
     ERROR_NOT_READY, ERROR_SHARING_VIOLATION, EXCEPTION_ACCESS_VIOLATION, EXCEPTION_IN_PAGE_ERROR, GetLastError,
-    HANDLE, HMODULE, INVALID_HANDLE_VALUE, SetLastError,
+    HANDLE, HMODULE, INVALID_HANDLE_VALUE, LocalFree, SetLastError,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_READ, FileEndOfFileInfo, GetDiskFreeSpaceExW, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
@@ -31,7 +32,10 @@ use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW,
+    GetModuleHandleExW, GetModuleHandleW,
+};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW as map_file, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_BASIC_INFORMATION,
     MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_NOACCESS, PAGE_READWRITE, UnmapViewOfFile, VirtualProtect,
@@ -42,7 +46,8 @@ use windows_sys::Win32::System::ProcessStatus::{
 };
 use windows_sys::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentProcessId, GetPriorityClass, GetProcessAffinityMask,
-    GetProcessHandleCount, IDLE_PRIORITY_CLASS, SetPriorityClass, SetProcessAffinityMask,
+    GetProcessHandleCount, GetThreadDescription, IDLE_PRIORITY_CLASS, OpenThread, SetPriorityClass,
+    SetProcessAffinityMask, THREAD_QUERY_INFORMATION,
 };
 use windows_sys::core::BOOL;
 
@@ -278,21 +283,47 @@ pub fn usage() -> (usize, usize) {
         (m.PrivateUsage, m.PeakPagefileUsage)
     }
 }
-/// How many things of the system this process has open, and how many threads.
-pub fn handles_and_threads() -> (usize, usize) {
+/// How many things of the system this process has open, and its threads: what they are called, or else in which module they have begun.
+/// Without those of Windows, which begin in ntdll.dll: it starts some to load libraries, for example, and they stay for a while.
+pub fn handles_and_threads() -> (usize, Vec<String>) {
     unsafe {
         let (me, mut handles) = (GetCurrentProcess(), 0);
         GetProcessHandleCount(me, &mut handles);
         let (id, all) = (GetCurrentProcessId(), CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0));
         let mut t = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
-        let (mut threads, mut more) = (0, Thread32First(all, &mut t));
+        let (mut threads, mut more) = (Vec::new(), Thread32First(all, &mut t));
         while more != 0 {
-            threads += usize::from(t.th32OwnerProcessID == id);
+            if t.th32OwnerProcessID == id {
+                threads.push(told_of(t.th32ThreadID));
+            }
             more = Thread32Next(all, &mut t);
         }
         CloseHandle(all);
+        threads.retain(|x| !x.eq_ignore_ascii_case("ntdll.dll"));
         (handles as usize, threads)
     }
+}
+unsafe fn told_of(thread: u32) -> String {
+    let h = OpenThread(THREAD_QUERY_INFORMATION, 0, thread);
+    if h.is_null() {
+        return "one that has just ended".into();
+    }
+    let (mut name, mut begin, mut module, mut file) = (null_mut(), null_mut::<c_void>(), null_mut(), [0u16; 300]);
+    GetThreadDescription(h, &mut name);
+    // where it has begun, which has no name in the headers
+    NtQueryInformationThread(h, 9, (&raw mut begin).cast(), size_of_val(&begin) as u32, null_mut());
+    CloseHandle(h);
+    let length = if name.is_null() { 0 } else { (0..).take_while(|&i| *name.add(i) != 0).count() };
+    let own = (0..length).map(|i| *name.add(i)).collect::<Vec<u16>>();
+    LocalFree(name.cast());
+    if !own.is_empty() {
+        return String::from_utf16_lossy(&own);
+    }
+    let how = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    GetModuleHandleExW(how, begin.cast(), &mut module);
+    let n = GetModuleFileNameW(module, file.as_mut_ptr(), file.len() as u32) as usize;
+    let file = PathBuf::from(String::from_utf16_lossy(&file[..n]));
+    file.file_name().map_or_else(String::new, |x| x.to_string_lossy().into_owned())
 }
 /// There is no such limit here.
 pub struct FewFiles;

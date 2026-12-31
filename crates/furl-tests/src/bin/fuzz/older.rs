@@ -318,8 +318,11 @@ pub fn again_and_again(desk: &Desk, rng: &mut Rng) {
             let mut least = handles_and_threads();
             while begin.elapsed().as_millis() < 300 {
                 std::thread::sleep(std::time::Duration::from_millis(10));
-                let now = handles_and_threads();
-                least = (least.0.min(now.0), least.1.min(now.1));
+                let (handles, threads) = handles_and_threads();
+                least.0 = least.0.min(handles);
+                if threads.len() < least.1.len() {
+                    least.1 = threads;
+                }
             }
             (least, usage().0)
         };
@@ -330,7 +333,8 @@ pub fn again_and_again(desk: &Desk, rng: &mut Rng) {
         let ((handles_now, threads_now), bytes_now) = rest();
         begin_story(&format!("{before}; {archive}, after {rounds} rounds"));
         check(handles_now <= handles + 4, format!("{handles} open files and the like have become {handles_now}"));
-        check(threads_now <= threads + 1, format!("{threads} threads have become {threads_now}"));
+        let more = threads_now.len() > threads.len() + 1;
+        check(!more, format!("the threads {threads:?} have become {threads_now:?}"));
         check(bytes_now < bytes + (24 << 20), format!("{} MB have become {} MB", bytes >> 20, bytes_now >> 20));
         few_files_at_once(&t, &new_archive);
         t.begin(Job::Extract);

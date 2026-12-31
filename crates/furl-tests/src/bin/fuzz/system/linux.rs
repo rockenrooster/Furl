@@ -207,10 +207,12 @@ pub fn usage() -> (usize, usize) {
     let now = of("RssAnon:").unwrap_or(0);
     (now, MOST.fetch_max(now, Relaxed).max(now))
 }
-/// How many files this process has open, and how many threads.
-pub fn handles_and_threads() -> (usize, usize) {
-    let count = |folder: &str| fs::read_dir(folder).map_or(0, |all| all.count());
-    (count("/proc/self/fd") - 1, count("/proc/self/task"))
+/// How many files this process has open, and what its threads are called.
+pub fn handles_and_threads() -> (usize, Vec<String>) {
+    let files = fs::read_dir("/proc/self/fd").map_or(0, |all| all.count());
+    let threads = fs::read_dir("/proc/self/task").into_iter().flatten().flatten();
+    let name = |t: fs::DirEntry| fs::read_to_string(t.path().join("comm")).unwrap_or_default().trim().to_string();
+    (files - 1, threads.map(name).collect())
 }
 /// For as long as it lives, this process cannot have more open files.
 pub struct FewFiles(libc::rlimit);
