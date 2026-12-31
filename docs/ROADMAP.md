@@ -139,7 +139,7 @@ Still to come, these first:
 - The menu of Windows 11 comes with a package that nobody has signed. If a later Windows refuses it, the entry is still in the old menu.
 - The library of Windows opens rare kinds of archives, `7z.dll` the rest. No further library: somebody would have to follow its security fixes.
 - Linux has the command line tool. The app is made of parts of Windows.
-- Drive images are an experiment and stay as they are for now.
+- Drive images are still experimental. Furl Backup depends on them, so they have to be as reliable as everything else before 1.8 comes out.
 - Furl Backup is a separate app, but part of this project. It needs administrator rights and runs in the background, and Furl itself never should.
 
 **Working together**
