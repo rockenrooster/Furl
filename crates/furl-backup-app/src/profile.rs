@@ -105,7 +105,7 @@ impl Profile {
         }
     }
 
-    fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         let paths = |all: &[PathBuf]| -> Vec<String> { all.iter().map(|x| x.to_string_lossy().into_owned()).collect() };
         let (kind, sources) = match &self.what {
             What::Drives(all) => ("drives", paths(all)),
@@ -127,7 +127,7 @@ impl Profile {
         })
     }
     /// None if anything is missing, or is not known: a backup that does something else than people have chosen is worse than one that says it can't be read.
-    fn from_json(v: &Value) -> Option<Self> {
+    pub(crate) fn from_json(v: &Value) -> Option<Self> {
         const KNOWN: [&str; 14] = [
             "id", "owner", "name", "file", "drives", "files", "to", "often", "keep", "exclude", "cpu", "disk",
             "mostMB", "paused",

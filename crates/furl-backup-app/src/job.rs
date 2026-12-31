@@ -1,0 +1,287 @@
+//! Each backup runs in a process of its own. Priorities go for a whole process, and one that crashes, or runs out of memory, takes nothing else along.
+//!
+//! The service starts this program once more with `BACK_UP` and tells it in one line what to do. Nothing of that stands in the command line, which everybody on the PC can read. Then it hears how far
+//! that is, one line for each step, and at the end what has become of it. `STOP`, or the end of the pipe because the service is gone, stops the backup: the archive is as it was then.
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use furl_engine::{Errc, Error, Progress, StopToken, set_priority, stay_awake};
+use serde_json::{Value, json};
+
+use crate::profile::Profile;
+use crate::run::{Done, KeptAll, back_up};
+
+pub const BACK_UP: &str = "--back-up";
+const STOP: &str = "stop";
+/// So many files that could not be read are named at most. How many there were is always said.
+const MOST_NAMED: usize = 1000;
+/// Between two lines about how far it is.
+const PACE: Duration = Duration::from_millis(200);
+
+/// What to do.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Order {
+    pub profile: Profile,
+    pub archive: PathBuf,
+    /// See `run::back_up`.
+    pub had_one: bool,
+    pub shadow_copy: bool,
+}
+impl Order {
+    fn write(&self) -> String {
+        let archive = self.archive.to_string_lossy();
+        json!({ "profile": self.profile.to_json(), "archive": archive, "hadOne": self.had_one, "shadowCopy": self.shadow_copy })
+            .to_string()
+    }
+    fn read(line: &str) -> Option<Self> {
+        let v: Value = serde_json::from_str(line).ok()?;
+        Some(Self {
+            profile: Profile::from_json(&v["profile"])?,
+            archive: v["archive"].as_str()?.into(),
+            had_one: v["hadOne"].as_bool()?,
+            shadow_copy: v["shadowCopy"].as_bool()?,
+        })
+    }
+}
+
+/// What people can read about a backup that has a new version.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Report {
+    pub version: u32,
+    pub size: u64,
+    /// Files that could not be read, and why. Not all of them if there are very many ...
+    pub skipped: Vec<(String, String)>,
+    /// ... but this is how many there were.
+    pub skipped_count: u32,
+    /// Drives without a shadow copy.
+    pub without_copy: Vec<String>,
+    /// Links that nobody followed.
+    pub links: Vec<String>,
+    pub forgotten: u32,
+    /// Why no old version was deleted although it was time.
+    pub kept_all: Option<String>,
+}
+impl Report {
+    fn of(done: Done) -> Self {
+        let shown = |path: &Path| path.to_string_lossy().into_owned();
+        let why = |why: KeptAll| match why {
+            KeptAll::Unread(path) => {
+                format!("{} couldn't be read, so an older version may be the last good one.", shown(&path))
+            }
+            KeptAll::Flaw(flaw) => flaw,
+            KeptAll::Failed(e) => e.to_string(),
+        };
+        Self {
+            version: done.version,
+            size: done.size,
+            skipped_count: done.skipped.len() as u32,
+            skipped: done.skipped.iter().take(MOST_NAMED).map(|x| (shown(&x.path), x.reason.to_string())).collect(),
+            without_copy: done.without_copy.iter().map(|x| shown(x)).collect(),
+            links: done.links.iter().take(MOST_NAMED).map(|x| shown(&x.path)).collect(),
+            forgotten: done.forgotten as u32,
+            kept_all: done.kept_all.map(why),
+        }
+    }
+    fn to_json(&self) -> Value {
+        json!({
+            "version": self.version, "size": self.size, "skipped": self.skipped, "skippedCount": self.skipped_count, "withoutCopy": self.without_copy, "links": self.links,
+            "forgotten": self.forgotten, "keptAll": self.kept_all,
+        })
+    }
+    fn from_json(v: &Value) -> Option<Self> {
+        let number = |name: &str| v[name].as_u64().and_then(|n| u32::try_from(n).ok());
+        let text = |v: &Value| v.as_str().map(String::from);
+        let texts = |name: &str| v[name].as_array()?.iter().map(text).collect::<Option<Vec<_>>>();
+        let pair = |v: &Value| Some((text(v.get(0)?)?, text(v.get(1)?)?));
+        Some(Self {
+            version: number("version")?,
+            size: v["size"].as_u64()?,
+            skipped: v["skipped"].as_array()?.iter().map(pair).collect::<Option<_>>()?,
+            skipped_count: number("skippedCount")?,
+            without_copy: texts("withoutCopy")?,
+            links: texts("links")?,
+            forgotten: number("forgotten")?,
+            kept_all: if v.get("keptAll")?.is_null() { None } else { Some(text(&v["keptAll"])?) },
+        })
+    }
+}
+/// What has become of it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum End {
+    Good(Report),
+    /// The archive is as it was before. In words for people.
+    Failed(String),
+    /// Somebody wanted that.
+    Stopped,
+    /// The process ended without a word.
+    Crashed,
+}
+
+// ---- in the process of the backup
+
+/// Does what the first line says. `input`, `output`: the pipes to the service.
+pub fn work(input: impl BufRead + Send + 'static, mut output: impl Write + Send) {
+    let (stop, input) = (Arc::new(StopToken::new()), Arc::new(Mutex::new(input)));
+    let mut line = String::new();
+    let _ = lock(&input).read_line(&mut line);
+    let Some(order) = Order::read(&line) else {
+        let _ = writeln!(
+            output,
+            "{}",
+            json!({ "failed": "Furl Backup and its service are from different versions. Please restart your PC." })
+        );
+        return;
+    };
+    let its_stop = stop.clone();
+    // it waits for ever, and goes with the process
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        // a word, or the end because the service is gone
+        let _ = lock(&input).read_line(&mut line);
+        its_stop.stop();
+    });
+    set_priority(order.profile.cpu, order.profile.disk);
+    stay_awake(true);
+    let output = Mutex::new((output, None::<Instant>));
+    let tell = |p: &Progress| {
+        let (output, last) = &mut *lock(&output);
+        if last.is_none_or(|last| last.elapsed() >= PACE) {
+            *last = Some(Instant::now());
+            // if nobody hears it, the end of the other pipe says so as well
+            let _ = writeln!(output, "{}", json!({ "done": p.bytes_done, "total": p.bytes_total }));
+            let _ = output.flush();
+        }
+    };
+    let done = back_up(&order.profile, &order.archive, order.had_one, order.shadow_copy, Some(&tell), &stop);
+    let last = match done {
+        Ok(done) => json!({ "good": Report::of(done).to_json() }),
+        Err(Error { code: Errc::Cancelled, .. }) => json!({ "stopped": true }),
+        Err(e) => json!({ "failed": e.to_string() }),
+    };
+    let output = &mut lock(&output).0;
+    let _ = writeln!(output, "{last}");
+    let _ = output.flush();
+    stay_awake(false);
+}
+fn lock<T>(x: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    x.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// ---- in the service
+
+#[derive(Default)]
+struct Heard {
+    progress: (u64, u64),
+    end: Option<End>,
+}
+/// A backup that is going on. Whoever drops it stops it, and waits until it has ended.
+pub struct Job {
+    child: Child,
+    input: Option<ChildStdin>,
+    heard: Arc<Mutex<Heard>>,
+    reader: Option<JoinHandle<()>>,
+    was_stopped: AtomicBool,
+}
+impl Job {
+    /// `program`: this one.
+    pub fn start(program: &Path, order: &Order) -> std::io::Result<Self> {
+        let mut command = Command::new(program);
+        command.arg(BACK_UP).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // no window
+        let mut child = command.spawn()?;
+        let (mut input, output) = (child.stdin.take(), child.stdout.take());
+        let heard: Arc<Mutex<Heard>> = Arc::default();
+        let its = heard.clone();
+        let reader = std::thread::spawn(move || {
+            for line in output.into_iter().flat_map(|x| BufReader::new(x).lines()).map_while(Result::ok) {
+                hear(&its, &line);
+            }
+        });
+        // if it is gone already, it has ended without a word
+        let _ = input.as_mut().map(|x| writeln!(x, "{}", order.write()).and_then(|()| x.flush()));
+        Ok(Self { child, input, heard, reader: Some(reader), was_stopped: AtomicBool::new(false) })
+    }
+    /// Bytes that are done, and all of them, or 0 while nobody knows.
+    pub fn progress(&self) -> (u64, u64) {
+        lock(&self.heard).progress
+    }
+    /// It ends soon after that, and the archive is as it was. Unless it was done already.
+    pub fn stop(&mut self) {
+        self.was_stopped.store(true, Ordering::Relaxed);
+        if let Some(mut input) = self.input.take() {
+            let _ = writeln!(input, "{STOP}");
+        }
+    }
+    /// None as long as it is going on.
+    pub fn end(&mut self) -> Option<End> {
+        self.child.try_wait().ok()??;
+        Some(self.last())
+    }
+    fn last(&mut self) -> End {
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join(); // all that it has said
+        }
+        let was_stopped = self.was_stopped.load(Ordering::Relaxed);
+        lock(&self.heard).end.clone().unwrap_or(if was_stopped { End::Stopped } else { End::Crashed })
+    }
+}
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop();
+        let _ = self.child.wait();
+        self.last();
+    }
+}
+fn hear(heard: &Mutex<Heard>, line: &str) {
+    let Ok(v) = serde_json::from_str::<Value>(line) else { return };
+    let mut heard = lock(heard);
+    if let (Some(done), Some(total)) = (v["done"].as_u64(), v["total"].as_u64()) {
+        heard.progress = (done, total);
+    } else if let Some(report) = Report::from_json(&v["good"]) {
+        heard.end = Some(End::Good(report));
+    } else if let Some(why) = v["failed"].as_str() {
+        heard.end = Some(End::Failed(why.into()));
+    } else if v["stopped"] == true {
+        heard.end = Some(End::Stopped);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::{Target, What};
+
+    #[test]
+    fn what_is_said_arrives() {
+        let what = What::Files(vec!["a \"b\"\n".into()]);
+        let profile = Profile::new(3, 4, "Täglich", what, Target::Folder("x".into()));
+        let order = Order { profile, archive: "x/y.furl".into(), had_one: true, shadow_copy: false };
+        let line = order.write();
+        assert!(!line.contains('\n') && Order::read(&line) == Some(order), "{line}");
+        let report = Report {
+            version: 7,
+            size: 1 << 40,
+            skipped: vec![("a".into(), "in use".into())],
+            skipped_count: 5000,
+            without_copy: vec!["D:\\".into()],
+            links: vec!["l".into()],
+            forgotten: 2,
+            kept_all: Some("why".into()),
+        };
+        for report in [report, Report::default()] {
+            assert_eq!(Report::from_json(&report.to_json()), Some(report));
+        }
+        // whatever else is in a line says nothing
+        let heard = Mutex::new(Heard::default());
+        for line in ["", "x", "{}", "[1]", "{\"good\":{}}", "{\"done\":1}", "{\"stopped\":false}"] {
+            hear(&heard, line);
+        }
+        assert!(lock(&heard).end.is_none() && lock(&heard).progress == (0, 0));
+    }
+}

@@ -12,6 +12,11 @@ publish.workspace = true
 name = "furl_backup_app"
 doctest = false
 
+[[bin]]
+name = "FurlBackup"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 furl-engine.workspace = true
 serde_json.workspace = true
