@@ -22,7 +22,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::container::{Container, FOR_PAGES, FOR_SHEETS, HEADER_SIZE, Header, Versions, corrupt, stored_size};
+use super::container::{
+    Container, FOR_MORE, FOR_PAGES, FOR_SHEETS, HEADER_SIZE, Header, Versions, corrupt, stored_size,
+};
 use super::crypto::Cipher;
 use super::decode::unpack_parts;
 use super::group::pack_in_parts;
@@ -46,7 +48,9 @@ pub const FIRST_DATA: u64 = 3 * PAGE as u64;
 const COPY: usize = PAGE - HEADER_SIZE;
 /// On one shelf. Each has at least twice as much on it as the one behind it, so this is more than anybody will ever need, and as many
 /// as fit on a page.
-const MOST_SHEETS: usize = 24;
+pub const MOST_SHEETS: usize = 24;
+/// On the shelf behind the others there is only room for so many.
+pub const MOST_SCATTERED: usize = 8;
 /// No version is told as a difference to one that is told as a difference to one, and so on, so many times.
 const LONGEST_CHAIN: u32 = 32;
 
@@ -96,15 +100,26 @@ pub struct Ledger {
     pub versions: Vec<Sheet>,
     pub groups: Vec<Sheet>,
     pub prints: Vec<Sheet>,
+    /// Fingerprints of pieces that have copies from other groups in them. They came with Furl 1.8 and stand behind everything else on the page, where older ones do not look: these would take such a sheet for damage, and up to 1.7.0
+    /// they would not add another version then. An older Furl that changes the archive leaves this shelf out, and the worst that comes of that is a version that takes longer.
+    pub scattered: Vec<Sheet>,
     /// Which Furl has written this page, as in `Header`.
     pub program: u32,
 }
-/// What is authenticated along with a page that is encrypted. `header`: the copy on it. Pages of version 4 have none and say so with a zero.
-fn page_context(count: u64, header: Option<&[u8; HEADER_SIZE]>) -> Vec<u64> {
+/// What is authenticated along with a page that is encrypted. `header`: the copy on it. Pages of version 4 have none and say so with a zero. `what`: `FOR_PAGES` or `FOR_MORE`.
+fn page_context(what: u64, count: u64, header: Option<&[u8; HEADER_SIZE]>) -> Vec<u64> {
     match header {
-        Some(h) => [&[FOR_PAGES, count][..], &Header::context(h)].concat(),
-        None => vec![FOR_PAGES, count, 0],
+        Some(h) => [&[what, count][..], &Header::context(h)].concat(),
+        None => vec![what, count, 0],
     }
+}
+fn write_shelf(shelf: &[Sheet], w: &mut ByteWriter) {
+    w.number(shelf.len() as u64);
+    shelf.iter().for_each(|s| s.write(w));
+}
+fn read_shelf(r: &mut ByteReader, most: usize) -> Vec<Sheet> {
+    let n = r.number_up_to(most as u64);
+    heap::gather((0..n).map(|_| Sheet::read(r)))
 }
 impl Ledger {
     pub fn new() -> Self {
@@ -122,20 +137,31 @@ impl Ledger {
             w.number(n);
         }
         for shelf in [&self.versions, &self.groups, &self.prints] {
-            w.number(shelf.len() as u64);
-            shelf.iter().for_each(|s| s.write(&mut w));
-        }
-        let mut data = w.into_data();
-        if let Some(cipher) = cipher {
-            let mut sealed = heap::filled(0, data.len() + Cipher::OVERHEAD);
-            cipher.seal(&data, &page_context(self.count, Some(header)), &mut sealed)?;
-            data = sealed;
+            write_shelf(shelf, &mut w);
         }
         let mut page = [0; PAGE];
         page[8..16].copy_from_slice(&self.count.to_le_bytes());
-        page[16..20].copy_from_slice(&(data.len() as u32).to_le_bytes());
         page[COPY..].copy_from_slice(header);
-        page[20..20 + data.len()].copy_from_slice(&data); // it always fits, see `MOST_SHEETS`
+        let mut at = 16;
+        // size and content; all of it always fits, see `MOST_SHEETS`
+        let mut put = |what: u64, w: ByteWriter| -> Res {
+            let mut data = w.into_data();
+            if let Some(cipher) = cipher {
+                let mut sealed = heap::filled(0, data.len() + Cipher::OVERHEAD);
+                cipher.seal(&data, &page_context(what, self.count, Some(header)), &mut sealed)?;
+                data = sealed;
+            }
+            page[at..at + 4].copy_from_slice(&(data.len() as u32).to_le_bytes());
+            page[at + 4..at + 4 + data.len()].copy_from_slice(&data);
+            at += 4 + data.len();
+            Ok(())
+        };
+        put(FOR_PAGES, w)?;
+        if !self.scattered.is_empty() {
+            let mut w = ByteWriter::new();
+            write_shelf(&self.scattered, &mut w);
+            put(FOR_MORE, w)?;
+        }
         let check = hash_leaf(&page[8..], 0);
         page[..8].copy_from_slice(&check.to_le_bytes());
         Ok(page)
@@ -177,7 +203,7 @@ impl Ledger {
         if let Some(cipher) = cipher {
             let mut plain = heap::filled(0, size.saturating_sub(Cipher::OVERHEAD));
             let copy = page.last_chunk().filter(|h| Header::is_whole(h));
-            if !cipher.open(&data, &page_context(count, copy), &mut plain) {
+            if !cipher.open(&data, &page_context(FOR_PAGES, count, copy), &mut plain) {
                 return Err(Error { code: Errc::WrongPassword, path: path.to_path_buf(), ..Default::default() }.into());
             }
             // The page knows its copy of the header, so that has to be the header, but for the Furl that has written it and for the version: a later one may have been written since. Before that, only a page without a state has the
@@ -197,13 +223,32 @@ impl Ledger {
         (x.next_version, x.next_serial, x.end) =
             (r.number_up_to(u32::MAX.into()), r.number(), r.number_up_to(MOST_RAW));
         for shelf in [&mut x.versions, &mut x.groups, &mut x.prints] {
-            let n = r.number_up_to(MOST_SHEETS as u64);
-            *shelf = heap::gather((0..n).map(|_| Sheet::read(&mut r)));
+            *shelf = read_shelf(&mut r, MOST_SHEETS);
         }
         let is_right = r.ok() && r.at_end() && (count != 0 || x == Self::new());
         let copy = page.last_chunk().filter(|h| Header::is_whole(h));
+        if count != 0 {
+            let more = page[..COPY].get(20 + size..).unwrap_or_default();
+            x.scattered = Self::unpack_more(more, &page_context(FOR_MORE, count, copy), cipher);
+        }
         x.program = copy.and_then(|h| Header::unpack(h, path).ok()).map_or(0, |h| h.program);
         Ok(is_right.then_some(x))
+    }
+    /// The shelf behind the others. Nobody needs it to read the archive, so if it is not as it should be there is nothing on it.
+    fn unpack_more(page: &[u8], context: &[u64], cipher: Option<&Cipher>) -> Vec<Sheet> {
+        let look = || {
+            let (size, rest) = page.split_first_chunk::<4>()?;
+            let mut data = heap::copy_of(rest.get(..u32::from_le_bytes(*size) as usize)?);
+            if let Some(cipher) = cipher {
+                let mut plain = heap::filled(0, data.len().checked_sub(Cipher::OVERHEAD)?);
+                cipher.open(&data, context, &mut plain).then_some(())?;
+                data = plain;
+            }
+            let mut r = ByteReader::new(&data);
+            let shelf = read_shelf(&mut r, MOST_SCATTERED);
+            (r.ok() && r.at_end()).then_some(shelf)
+        };
+        look().unwrap_or_default()
     }
     /// What stands on the pages, the newer one first, and whether there was, or may have been, a still newer one that nobody can read.
     fn read(
@@ -305,8 +350,8 @@ pub fn turn_page(file: &Arc<File>, ledger: &Ledger, cipher: &Option<Arc<Cipher>>
             c.items_of(k)?;
         }
         // the other shelves have been read to come so far
-        let sheets = c.book.as_ref().unwrap().versions.iter().map(|v| &v.items).chain(&ledger.prints);
-        for s in sheets.filter(|s| s.at >= fresh.from) {
+        let sheets = c.book.as_ref().unwrap().versions.iter().map(|v| &v.items);
+        for s in sheets.chain(&ledger.prints).chain(&ledger.scattered).filter(|s| s.at >= fresh.from) {
             c.read_sheet(s)?;
         }
         if fresh.files.is_empty() { Ok(()) } else { read_back(&c, fresh.files, fresh.pool, fresh.stop, fresh.status) }
@@ -344,7 +389,8 @@ fn is_damaged(file: &Arc<File>, cipher: &Option<Arc<Cipher>>, fresh: &Fresh) -> 
         c.open_book(None)?;
         // that a still newer state is lost is known, and no reason why this one could not be read
         c.book.as_mut().unwrap().lost = None;
-        for s in &c.book.as_ref().unwrap().ledger.prints {
+        let ledger = &c.book.as_ref().unwrap().ledger;
+        for s in ledger.prints.iter().chain(&ledger.scattered) {
             c.read_sheet(s)?;
         }
         read_back(&c, &c.all_files()?, fresh.pool, fresh.stop, None)
@@ -541,14 +587,16 @@ impl Book {
     }
     /// `index`: gets all groups.
     fn open(
-        ledger: Ledger, file: &File, start: u64, file_size: u64, cipher: Option<&Cipher>, refused: &Refused,
+        mut ledger: Ledger, file: &File, start: u64, file_size: u64, cipher: Option<&Cipher>, refused: &Refused,
         index: &mut Index,
     ) -> Res<Self> {
         let mut book = Self::default();
         refuse(ledger.end >= FIRST_DATA && ledger.end <= file_size - start)?;
         // before anybody asks for the memory
-        let sheets = [&ledger.versions, &ledger.groups, &ledger.prints].into_iter().flatten();
-        refuse(sheets.into_iter().all(|s| s.at >= FIRST_DATA && s.at.saturating_add(s.size) <= ledger.end))?;
+        let end = ledger.end;
+        let is_there = |s: &Sheet| s.at >= FIRST_DATA && s.at.saturating_add(s.size) <= end;
+        refuse([&ledger.versions, &ledger.groups, &ledger.prints].into_iter().flatten().all(is_there))?;
+        ledger.scattered.retain(is_there);
         for sheet in &ledger.versions {
             let data = read_sheet(file, start, sheet, cipher, refused)?;
             let before = book.versions.len();
@@ -566,14 +614,20 @@ impl Book {
         refuse(last.is_none_or(|g| g.end() <= ledger.stream && g.held_end() <= ledger.held))?;
         book.ledger = ledger;
         // Nothing is there twice, or a small archive could hold any amount of work.
-        let used = book.used(&index.groups, cipher.is_some());
-        refuse(used.windows(2).all(|x| x[0].1 <= x[1].0))?;
+        let is_twice = |used: &[(u64, u64)]| used.windows(2).any(|x| x[0].1 > x[1].0);
+        let mut used = book.used(&index.groups, cipher.is_some());
+        if is_twice(&used) && !book.ledger.scattered.is_empty() {
+            // nobody needs these to read the archive
+            book.ledger.scattered.clear();
+            used = book.used(&index.groups, cipher.is_some());
+        }
+        refuse(!is_twice(&used))?;
         refuse(used.first().is_none_or(|x| x.0 >= FIRST_DATA) && used.last().is_none_or(|x| x.1 <= book.ledger.end))?;
         Ok(book)
     }
     /// Everything in the file that belongs to something, sorted: beginnings and ends.
     pub fn used(&self, groups: &[Group], encrypted: bool) -> Vec<(u64, u64)> {
-        let sheets = [&self.ledger.versions, &self.ledger.groups, &self.ledger.prints];
+        let sheets = [&self.ledger.versions, &self.ledger.groups, &self.ledger.prints, &self.ledger.scattered];
         let sheets = sheets.into_iter().flatten().chain(self.versions.iter().map(|v| &v.items));
         let mut all: Vec<(u64, u64)> = heap::gather(sheets.map(|s| (s.at, s.at.saturating_add(s.size))));
         for g in groups {
@@ -836,17 +890,18 @@ impl Scribe<'_> {
         self.at += s.size;
         Ok(Sheet { at: self.at - s.size, ..*s })
     }
-    /// Puts what is new on a shelf, together with the sheets at its end that have hardly more on them. `all`: how many there are,
+    /// Puts what is new on a shelf that has room for `most` sheets, together with those at its end that have hardly more on them. `all`: how many there are,
     /// `counts`: how many of these stand on each sheet; the rest is new. `write` brings those from a certain one on.
     pub fn shelve(
-        &mut self, shelf: &mut Vec<Sheet>, counts: &mut Vec<usize>, all: usize, write: impl Fn(usize) -> Vec<u8>,
+        &mut self, shelf: &mut Vec<Sheet>, most: usize, counts: &mut Vec<usize>, all: usize,
+        write: impl Fn(usize) -> Vec<u8>,
     ) -> Res {
         let mut from = counts.iter().sum::<usize>();
         if from == all {
             return Ok(());
         }
         let mut plain = write(from);
-        while shelf.last().is_some_and(|s| s.plain <= 2 * plain.len() as u64) || shelf.len() >= MOST_SHEETS {
+        while shelf.last().is_some_and(|s| s.plain <= 2 * plain.len() as u64) || shelf.len() >= most {
             shelf.pop();
             from -= counts.pop().unwrap();
             plain = write(from);
@@ -893,15 +948,16 @@ impl Book {
         }
         v.items = scribe.put(&plain)?;
         drop(plain);
-        scribe
-            .shelve(&mut self.ledger.groups, &mut self.of_groups, groups.len(), |from| write_groups(&groups[from..]))?;
+        scribe.shelve(&mut self.ledger.groups, MOST_SHEETS, &mut self.of_groups, groups.len(), |from| {
+            write_groups(&groups[from..])
+        })?;
         self.versions.add(v);
         Ok(())
     }
     /// The last thing before a page is written: the list of versions.
     pub fn close(&mut self, scribe: &mut Scribe) -> Res {
         let Self { ledger, versions, of_versions, .. } = self;
-        scribe.shelve(&mut ledger.versions, of_versions, versions.len(), |from| {
+        scribe.shelve(&mut ledger.versions, MOST_SHEETS, of_versions, versions.len(), |from| {
             Self::write_versions(&versions[from..])
         })?;
         ledger.count = one_more(ledger.count)?;
@@ -916,13 +972,15 @@ impl Book {
         let write = |at: u64, data: &[u8]| -> Res { Ok(file.write_at(at, data)?) };
         let serial = self.ledger.next_serial;
         let mut scribe = Scribe { write: &write, cipher: cipher.as_deref(), pool, at, serial };
-        for sheet in self.versions.iter_mut().map(|v| &mut v.items).chain(&mut self.ledger.prints) {
+        let sheets = self.versions.iter_mut().map(|v| &mut v.items);
+        for sheet in sheets.chain(&mut self.ledger.prints).chain(&mut self.ledger.scattered) {
             *sheet = scribe.copy(file, sheet)?;
         }
         self.ledger.groups.clear();
         self.of_groups.clear();
-        scribe
-            .shelve(&mut self.ledger.groups, &mut self.of_groups, groups.len(), |from| write_groups(&groups[from..]))?;
+        scribe.shelve(&mut self.ledger.groups, MOST_SHEETS, &mut self.of_groups, groups.len(), |from| {
+            write_groups(&groups[from..])
+        })?;
         self.ledger.versions.clear();
         self.of_versions.clear();
         self.close(&mut scribe)?;
@@ -963,13 +1021,76 @@ mod tests {
         let shelf = || vec![sheet; MOST_SHEETS];
         let (n, versions, groups, prints) = (u64::MAX, shelf(), shelf(), shelf());
         let (count, stream, held, next_version, next_serial, end) = (n, n, n, n, n, n);
-        let ledger =
-            Ledger { count, stream, held, next_version, next_serial, end, versions, groups, prints, program: 0 };
+        let scattered = vec![sheet; MOST_SCATTERED];
+        let ledger = Ledger {
+            count,
+            stream,
+            held,
+            next_version,
+            next_serial,
+            end,
+            versions,
+            groups,
+            prints,
+            scattered,
+            program: 0,
+        };
         let (header, cipher) = (Header::default().pack(), Cipher::new("secret", &[0; Cipher::SALT], 1).ok());
         for cipher in [None, cipher.as_ref()] {
             let page = ledger.page(&header, cipher).ok().unwrap();
-            assert!(20 + u32::from_le_bytes(page[16..20].try_into().unwrap()) as usize <= COPY);
+            let size = |at: usize| u32::from_le_bytes(page[at..at + 4].try_into().unwrap()) as usize;
+            let more = 20 + size(16);
+            assert!(size(more) != 0 && more + 4 + size(more) <= COPY);
             assert_eq!(page[COPY..], header);
+        }
+    }
+
+    /// A Furl that knows nothing of what stands behind the rest of a page finds the same there as ever. Whatever stands there, and however little sense it makes, nobody loses an archive because of it.
+    #[test]
+    fn what_stands_behind_the_rest() {
+        let sheet = |n: u64| Sheet { at: 10_000 * n, size: 100 * n, check: n, serial: n, plain: 300 * n };
+        let header = Header::default();
+        let program = header.program;
+        let (count, stream, held, next_version, next_serial, end) = (7, 5, 6, 4, 9, 99_999);
+        let numbers = Ledger { count, stream, held, next_version, next_serial, end, program, ..Default::default() };
+        let old = Ledger { versions: vec![sheet(2)], groups: vec![sheet(3)], prints: vec![sheet(4)], ..numbers };
+        let new = Ledger { scattered: vec![sheet(5), sheet(6)], ..old.clone() };
+        let (copy, cipher) = (header.pack(), Cipher::new("secret", &[0; Cipher::SALT], 1).ok());
+        let unpack = |page: &mut [u8; PAGE], cipher: Option<&Cipher>| {
+            let check = hash_leaf(&page[8..], 0);
+            page[..8].copy_from_slice(&check.to_le_bytes());
+            Ledger::unpack(page, &header, cipher, Path::new("a.furl"))
+        };
+        for cipher in [None, cipher.as_ref()] {
+            let [mut before, mut page] = [&old, &new].map(|x| x.page(&copy, cipher).ok().unwrap());
+            let size = |page: &[u8], at: usize| u32::from_le_bytes(page[at..at + 4].try_into().unwrap()) as usize;
+            let more = 20 + size(&page, 16);
+            assert!(before[more..COPY].iter().all(|x| *x == 0));
+            assert!(cipher.is_some() || before[8..more] == page[8..more]);
+            assert_eq!(unpack(&mut before, cipher).ok().unwrap().as_ref(), Some(&old));
+            assert_eq!(unpack(&mut page, cipher).ok().unwrap().as_ref(), Some(&new));
+            // every byte wrong, one by one, and every size that there can be
+            let with = |change: &dyn Fn(&mut [u8; PAGE])| {
+                let mut page = page;
+                change(&mut page);
+                unpack(&mut page, cipher).ok().unwrap()
+            };
+            for at in more..more + 4 + size(&page, more) + 5 {
+                let mut found = with(&|page| page[at] ^= 0x55).unwrap();
+                assert!(cipher.is_none() || found.scattered.is_empty() || at >= more + 4 + size(&page, more));
+                found.scattered.clear();
+                assert_eq!(found, old, "byte {at}");
+            }
+            for size in (0..PAGE as u32 + 10).chain([u32::MAX, u32::MAX - 3, 1 << 31]) {
+                let found = with(&|page| page[more..more + 4].copy_from_slice(&size.to_le_bytes())).unwrap();
+                assert!(found == new || found == old, "{size} bytes");
+            }
+        }
+        // the first size as well: that makes it another page, or none, but nobody may fall over it
+        for size in 0..PAGE as u32 + 10 {
+            let mut page = new.page(&copy, None).ok().unwrap();
+            page[16..20].copy_from_slice(&size.to_le_bytes());
+            assert!(unpack(&mut page, None).ok().unwrap().is_none_or(|x| x == new), "{size} bytes");
         }
     }
 }

@@ -51,7 +51,6 @@ fn versions_in(archive: &Path) -> Result<Known> {
 /// Of a page that was begun and is not right: whether it still says that it is the one after the other. None if there is no such page. An archive of version 4 has zeros until its second version is written, and if there is
 /// nothing behind the first one, that has not been begun.
 fn broken_page(archive: &Path) -> Option<bool> {
-    const COPY: usize = PAGE - HEADER_SIZE;
     let file = fs::read(archive).unwrap_or_default();
     let (one, two) = (file.get(PAGE..2 * PAGE)?, file.get(2 * PAGE..3 * PAGE)?);
     let count = |page: &[u8]| u64::from_le_bytes(page[8..16].try_into().unwrap());
@@ -68,6 +67,8 @@ fn broken_page(archive: &Path) -> Option<bool> {
         (!is_right && !is_unused).then(|| count(page) == count(other).wrapping_add(1))
     })
 }
+/// Where the copy of the header lies on a page.
+const COPY: usize = PAGE - HEADER_SIZE;
 /// Whether it says that there was something newer.
 fn is_flawed(archive: &Path) -> bool {
     open_with(archive, "").is_ok_and(|a| !a.info().flaw.is_empty())
@@ -176,7 +177,9 @@ fn as_an_older_one(file: &mut [u8]) {
                 page.fill(0);
                 continue;
             }
-            page[PAGE - HEADER_SIZE..].fill(0);
+            // nor anything else behind what it tells
+            let size = u32::from_le_bytes(page[16..20].try_into().unwrap()) as usize;
+            page[20 + size..].fill(0);
             let check = hash_leaf(&page[8..], 0);
             page[..8].copy_from_slice(&check.to_le_bytes());
         }
@@ -382,20 +385,23 @@ pub fn no_memory(desk: &Desk, rng: &mut Rng) {
 struct Parts {
     book: Book,
     index: Index,
-    /// What stands on the sheets: a list for every version, and fingerprints.
+    /// What stands on the sheets: a list for every version, and fingerprints of both kinds.
     lists: Vec<Vec<u8>>,
-    prints: Vec<u8>,
+    prints: [Vec<u8>; 2],
     /// Whether these do not say any more what is where.
     prints_lie: bool,
+    /// Only the shelf with pieces that lie apart is wrong. Nobody needs it to read the archive.
+    harmless: bool,
 }
 impl Parts {
     fn of(file: &Path) -> Self {
         let mut c = Container::open(file, "", &StopToken::new()).unwrap_or_else(|_| panic!("a good archive"));
         let sheets: Vec<Sheet> = c.book.as_ref().unwrap().versions.iter().map(|v| v.items).collect();
         let lists = sheets.iter().map(|s| c.read_sheet(s).unwrap_or_else(|_| panic!("a good sheet"))).collect();
-        let prints = write_prints(&Prints::load(&c).unwrap_or_else(|_| panic!("good fingerprints")).all);
+        let Prints { own, scattered, .. } = Prints::load(&c).unwrap_or_else(|_| panic!("good fingerprints"));
+        let prints = [own, scattered].map(|shelf| write_prints(&shelf.all));
         let book = *c.book.take().unwrap();
-        Self { book, index: std::mem::take(&mut c.index), lists, prints, prints_lie: false }
+        Self { book, index: std::mem::take(&mut c.index), lists, prints, prints_lie: false, harmless: false }
     }
     /// All sheets once more behind everything, whatever stands on them, and a page that knows of them. Some more of that is wrong if it may.
     fn put_together(&mut self, file: &mut Vec<u8>, lies: bool, rng: &mut Rng) {
@@ -428,13 +434,14 @@ impl Parts {
             spoil_bytes(if of_groups { &mut groups } else { &mut versions }, rng);
         }
         let ledger = &mut self.book.ledger;
-        ledger.prints = vec![put(&self.prints, file)];
+        ledger.prints = vec![put(&self.prints[0], file)];
+        ledger.scattered = vec![put(&self.prints[1], file)];
         ledger.groups = vec![put(&groups, file)];
         ledger.versions = vec![put(&versions, file)];
         (ledger.count, ledger.end) = (ledger.count + 1, file.len() as u64);
         if sometimes(rng) {
-            let all = [&mut ledger.versions, &mut ledger.groups, &mut ledger.prints];
-            let sheet = &mut all.into_iter().nth(rng.below(3)).unwrap()[0];
+            let all = [&mut ledger.versions, &mut ledger.groups, &mut ledger.prints, &mut ledger.scattered];
+            let sheet = &mut all.into_iter().nth(rng.below(4)).unwrap()[0];
             let which = rng.below(3);
             let x = [&mut sheet.at, &mut sheet.size, &mut sheet.plain].into_iter().nth(which).unwrap();
             *x = odd_number(*x, rng);
@@ -448,6 +455,13 @@ impl Parts {
             *x = odd_number(*x, rng);
             note(format!("number {which} of the page is {x}"));
         }
+        if self.harmless && rng.one_in(2) {
+            let (sheet, which) = (&mut ledger.scattered[0], rng.below(4));
+            let all = [&mut sheet.at, &mut sheet.size, &mut sheet.plain, &mut sheet.check];
+            let x = all.into_iter().nth(which).unwrap();
+            *x = odd_number(*x, rng);
+            note(format!("number {which} of the sheet is {x}"));
+        }
         let mut header: [u8; HEADER_SIZE] = file[..HEADER_SIZE].try_into().unwrap();
         if sometimes(rng) {
             let at = SIGNATURE.len() + rng.below(HEADER_SIZE - 8 - SIGNATURE.len());
@@ -456,7 +470,17 @@ impl Parts {
             header[HEADER_SIZE - 8..].copy_from_slice(&check.to_le_bytes());
             note("the copy of the header says something else");
         }
-        let page = ledger.page(&header, None).unwrap_or_else(|_| panic!("no memory for a page"));
+        let mut page = ledger.page(&header, None).unwrap_or_else(|_| panic!("no memory for a page"));
+        if self.harmless && rng.one_in(3) {
+            note("the end of the page");
+            let from = 20 + u32::from_le_bytes(page[16..20].try_into().unwrap()) as usize;
+            for _ in 0..1 + rng.below(3) {
+                let most = if rng.one_in(2) { 8 } else { COPY - from };
+                page[from + rng.below(most)] = rng.number() as u8;
+            }
+            let check = hash_leaf(&page[8..], 0);
+            page[..8].copy_from_slice(&check.to_le_bytes());
+        }
         let place = ledger.place() as usize;
         let older = rng.below(6);
         if older < 4 {
@@ -485,8 +509,9 @@ impl Parts {
                 spoil_bytes(&mut self.lists[k], rng);
             }
             1 => {
-                note("fingerprints");
-                spoil_bytes(&mut self.prints, rng);
+                let kind = rng.below(2);
+                note(["fingerprints", "fingerprints of pieces that lie apart"][kind]);
+                spoil_bytes(&mut self.prints[kind], rng);
                 self.prints_lie = true;
             }
             2 if count != 0 => {
@@ -566,17 +591,24 @@ pub fn run(seconds: f64) {
         let mut file = bases[k].clone();
         fs::write(&desk.archive, &file).unwrap();
         let mut parts = Parts::of(&desk.archive);
-        let honest = rng.one_in(20);
-        if honest {
+        let good = rng.one_in(6);
+        parts.harmless = good && !rng.one_in(3);
+        if parts.harmless {
+            note("only the list of pieces that lie apart is wrong");
+            parts.prints_lie = rng.one_in(2);
+            if parts.prints_lie {
+                spoil_bytes(&mut parts.prints[1], rng);
+            }
+        } else if good {
             note("as it is");
         } else {
             (0..rng.below(3)).for_each(|_| parts.spoil(rng));
         }
-        parts.put_together(&mut file, !honest, rng);
+        parts.put_together(&mut file, !good, rng);
         memory::trim();
-        let expected = Expected { good: honest, ..Default::default() };
+        let expected = Expected { good, ..Default::default() };
         desk.try_everything(&file, "", rng, expected);
-        use_versions(&desk, &file, &diary, rng, honest, parts.prints_lie);
+        use_versions(&desk, &file, &diary, rng, good, parts.prints_lie);
     });
     print_tally();
 }
@@ -671,6 +703,7 @@ fn use_versions(desk: &Desk, file: &[u8], diary: &Diary, rng: &mut Rng, good: bo
         } else if r.is_ok() || r.as_ref().err().map(|e| e.code) != refused {
             // what nobody can open, nobody can add to either, for the same reason
             judge("snapshot", &r);
+            check(r.is_ok() || !good, "a good archive takes no other version");
         }
         if r.is_ok() {
             let a = open_with(&desk.archive, "");
@@ -692,6 +725,7 @@ fn use_versions(desk: &Desk, file: &[u8], diary: &Diary, rng: &mut Rng, good: bo
         note(format!("without {gone:?}"));
         let r = diary.forget(&gone);
         judge("forget", &r);
+        check(r.is_ok() || !good, "no version of a good archive can go");
         if r.is_ok() {
             let a = open_with(&desk.archive, "");
             if check(a.is_ok(), "an archive cannot be opened after versions have gone") {

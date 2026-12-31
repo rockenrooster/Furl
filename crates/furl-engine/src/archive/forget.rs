@@ -18,8 +18,10 @@ use super::encode::encode_group;
 use super::group::{FilePart, Job, Owner, PATIENCE, RawBytes, RawGroup};
 use super::index::{Group, Item, LiveMap, Remake, Repeat, Vintage, group_at};
 use super::io::{File, FrontToBack, is_about_refused};
-use super::ledger::{Book, Edition, FIRST_DATA, Ledger, PayloadPiece, Scribe, Undo, mistake, pieces_of};
-use super::older::{Prints, note, write_prints};
+use super::ledger::{
+    Book, Edition, FIRST_DATA, Ledger, MOST_SCATTERED, MOST_SHEETS, PayloadPiece, Scribe, Undo, mistake, pieces_of,
+};
+use super::older::{Print, Prints, SHORTEST, note, parts_of, write_prints};
 use super::progress::{Status, reporting};
 use super::read::{Kept, restore};
 use super::repeats::RepeatFinder;
@@ -43,8 +45,10 @@ struct Live {
     /// The parts of far copies among it.
     far: Vec<Repeat>,
 }
-/// Of every group, or nothing if nobody needs it. `files`: where they lie in the stream, sorted.
-fn what_is_needed(groups: &[Group], files: &BTreeMap<u64, u64>) -> Vec<Option<Live>> {
+/// Of every group, or nothing if nobody needs it. `files`: where they lie in the stream, sorted. `prints`: what the archive remembers.
+fn what_is_needed(
+    groups: &[Group], files: &BTreeMap<u64, u64>, prints: &Prints, check: &dyn Fn() -> Res,
+) -> Res<Vec<Option<Live>>> {
     let mut wanted: Vec<Ranges> = heap::gather(groups.iter().map(|_| Ranges::default()));
     for (&start, &size) in files {
         let end = start + size;
@@ -54,6 +58,29 @@ fn what_is_needed(groups: &[Group], files: &BTreeMap<u64, u64>) -> Vec<Option<Li
             to.add(a - g.start, b - a);
         }
     }
+    let live = with_sources(groups, heap::gather(wanted.iter().cloned()));
+    // Copies end a few bytes earlier than what they come from if what follows stays in step then, and very short ones are not made at all. So there are pieces that nobody needs all of, although they are in a file. If next to nothing
+    // is missing, that stays as well: the next version finds such a piece by its fingerprint, and does not have to look for it.
+    let mut is_complete = true;
+    for some in prints.own.all.chunks(4096).chain(prints.scattered.all.chunks(4096)) {
+        check()?;
+        for p in some {
+            let (parts, size, mut there) = (parts_of(groups, p).unwrap_or_default(), u64::from(p.size), 0);
+            for &(g, from, size) in &parts {
+                live[g].iter().for_each(|live| live.all.each(from, size, |_, n| there += n));
+            }
+            if there < size && there + FEW.min(size / 64) >= size {
+                parts.iter().for_each(|&(g, from, size)| wanted[g].add(from, size));
+                is_complete = false;
+            }
+        }
+    }
+    Ok(if is_complete { live } else { with_sources(groups, wanted) })
+}
+/// So many bytes of a piece. What only a version had that goes has to go as well, and blocks of a disk, for example, are larger than that.
+const FEW: u64 = 2 * SHORTEST;
+/// What it takes to restore this, in all groups.
+fn with_sources(groups: &[Group], mut wanted: Vec<Ranges>) -> Vec<Option<Live>> {
     let mut out: Vec<Option<Live>> = heap::gather(groups.iter().map(|_| None));
     // copies always come from earlier groups
     for (i, g) in groups.iter().enumerate().rev() {
@@ -85,6 +112,28 @@ fn waste_in(g: &Group, live: &Live) -> u64 {
     }
     waste
 }
+/// Those that lie in a group.
+fn pieces_in<'a>(g: &Group, all: &'a [Print]) -> &'a [Print] {
+    &all[all.partition_point(|p| p.at < g.held)..all.partition_point(|p| p.at < g.held_end())]
+}
+/// Which stretches of the old groups are still there, and still their own.
+struct Rest {
+    live: Vec<Option<Live>>,
+    /// Of groups that are packed again: what these have then.
+    renewed: Vec<Option<Ranges>>,
+}
+impl Rest {
+    /// `group`: one of the old ones, `from`: in it.
+    fn has(&self, group: usize, from: u64, size: u64) -> bool {
+        let Some(own) = &self.renewed[group] else { return self.live[group].is_some() };
+        let mut there = 0;
+        own.each(from, size, |_, n| there += n);
+        there == size
+    }
+    fn has_all_parts_of(&self, groups: &[Group], p: &Print) -> bool {
+        parts_of(groups, p).is_some_and(|all| all.iter().all(|&(g, from, size)| self.has(g, from, size)))
+    }
+}
 /// Far copies that nobody needs become holes: what they were copied from may be one.
 fn without_dead_copies(g: &Group, live: &Live) -> Group {
     let mut repeats = heap::list(g.repeats.len());
@@ -95,11 +144,6 @@ fn without_dead_copies(g: &Group, live: &Live) -> Group {
             continue;
         }
         let mut at = c.to;
-        let hole = |at: u64, end: u64, repeats: &mut Vec<Repeat>| {
-            if at < end {
-                repeats.add(Repeat { to: at, from: at as i64, size: end - at });
-            }
-        };
         while let Some(x) = far.next_if(|x| x.to < c.end()) {
             hole(at, x.to, &mut repeats);
             repeats.add(*x);
@@ -108,6 +152,38 @@ fn without_dead_copies(g: &Group, live: &Live) -> Group {
         hole(at, c.end(), &mut repeats);
     }
     Group { repeats, ..g.copy() }
+}
+fn hole(at: u64, end: u64, repeats: &mut Vec<Repeat>) {
+    if at < end {
+        repeats.add(Repeat { to: at, from: at as i64, size: end - at });
+    }
+}
+/// The other way round: copies that the group had once come back where there are holes now, as far as they lie in one of the `pieces` of it. These can still be found by their fingerprints then.
+fn with_copies_in(pieces: &Ranges, g: Group, old: &Group) -> Group {
+    if pieces.is_empty() {
+        return g;
+    }
+    let mut copies: Vec<Repeat> = Vec::new();
+    for c in old.far_copies() {
+        pieces.each(c.to, c.size, |to, size| copies.add(Repeat { to, from: c.from + (to - c.to) as i64, size }));
+    }
+    let mut repeats = heap::list(g.repeats.len() + 2 * copies.len());
+    for r in &g.repeats {
+        let mut at = r.to;
+        if r.is_hole() {
+            let first = copies.partition_point(|c| c.end() <= r.to);
+            for c in copies[first..].iter().take_while(|c| c.to < r.end()) {
+                let (from, to) = (c.to.max(r.to), c.end().min(r.end()));
+                hole(at, from, &mut repeats);
+                repeats.add(Repeat { to: from, from: c.from + (from - c.to) as i64, size: to - from });
+                at = to;
+            }
+            hole(at, r.end(), &mut repeats);
+        } else {
+            repeats.add(*r);
+        }
+    }
+    Group { repeats, ..g }
 }
 
 /// Where the pieces of a stretch begin, and their sizes.
@@ -181,50 +257,60 @@ impl Work<'_> {
         let mut new = Book::new();
         new.ledger = Ledger { versions: Vec::new(), groups: Vec::new(), ..book.ledger.clone() };
         let files = self.rewrite_lists(&c, book, &stay, &mut new, &mut scribe)?;
-        let live = what_is_needed(&c.index.groups, &files);
+        let prints = Prints::load(&c)?;
+        let live = what_is_needed(&c.index.groups, &files, &prints, &|| self.check())?;
         let mut groups = heap::list(live.len());
-        // what those that are packed again have as their own then
-        let mut renewed: Vec<Option<Ranges>> = heap::filled(None, live.len());
-        let dead: Vec<u64> =
-            heap::gather(c.index.groups.iter().zip(&live).map(|(g, l)| l.as_ref().map_or(0, |l| waste_in(g, l))));
-        let is_waste = |i: usize| dead[i] * WASTE >= c.index.groups[i].size.max(1);
-        let total =
-            (0..live.len()).filter(|&i| live[i].is_some() && is_waste(i)).map(|i| c.index.groups[i].whole()).sum();
+        let old = &c.index.groups;
+        let dead: Vec<u64> = heap::gather(old.iter().zip(&live).map(|(g, l)| l.as_ref().map_or(0, |l| waste_in(g, l))));
+        let is_waste = |i: usize| dead[i] * WASTE >= old[i].size.max(1);
+        let total = (0..live.len()).filter(|&i| live[i].is_some() && is_waste(i)).map(|i| old[i].whole()).sum();
         self.status.bytes_total.store(total, Ordering::Relaxed);
-        for (i, g) in c.index.groups.iter().enumerate() {
+        let mut rest = Rest { renewed: heap::filled(None, live.len()), live };
+        let Prints { own, scattered, .. } = prints;
+        for (i, g) in old.iter().enumerate() {
             self.check()?;
-            let Some(l) = &live[i] else { continue };
-            if !is_waste(i) {
-                groups.add(without_dead_copies(g, l));
-                continue;
+            let Some(l) = &rest.live[i] else { continue };
+            let mut new = None;
+            if is_waste(i) {
+                let size = |g: &Group| stored_size(g, c.cipher.is_some());
+                new = self.renew(&c, i, l, &files, scribe.at, &pool)?.filter(|(new, _)| size(new) < size(g));
             }
-            let size = |g: &Group| stored_size(g, c.cipher.is_some());
-            match self.renew(&c, i, l, &files, scribe.at, &pool)? {
-                Some((new, own)) if size(&new) < size(g) => {
-                    scribe.at += size(&new);
-                    renewed[i] = Some(own);
-                    groups.add(new);
+            let new = match new {
+                Some((new, own)) => {
+                    scribe.at += stored_size(&new, c.cipher.is_some());
+                    rest.renewed[i] = Some(own);
+                    new
                 }
-                _ => groups.add(without_dead_copies(g, l)),
+                None => without_dead_copies(g, l),
+            };
+            // copies come from groups before this one, and what becomes of these is known by now
+            let mut pieces = Ranges::default();
+            for p in pieces_in(g, &scattered.all).iter().filter(|p| rest.has_all_parts_of(old, p)) {
+                pieces.add(p.at - g.held, p.size.into());
             }
+            groups.add(with_copies_in(&pieces, new, g));
         }
 
-        let there = Prints::load(&c)?;
-        let is_changed = there.drop_lost(&mut new.ledger.prints);
-        let mut prints = there.all;
-        let before = prints.len();
-        prints.retain(|p| {
-            let Some(i) = group_at(&c.index.groups, p.at) else { return false };
-            let from = p.at - c.index.groups[i].held;
-            let Some(own) = &renewed[i] else { return live[i].is_some() };
-            let mut there = 0;
-            own.each(from, p.size.into(), |_, n| there += n);
-            there == u64::from(p.size)
-        });
-        if is_changed || prints.len() != before {
-            new.ledger.prints.clear();
-            let write = |from: usize| write_prints(&prints[from..]);
-            scribe.shelve(&mut new.ledger.prints, &mut Vec::new(), prints.len(), write)?;
+        let is_there = |p: &Print| group_at(old, p.at).is_some_and(|i| rest.has(i, p.at - old[i].held, p.size.into()));
+        let places = |all: &[Group], p: &Print| -> Option<Vec<(u64, u64)>> {
+            parts_of(all, p).map(|x| heap::gather(x.into_iter().map(|(g, from, size)| (all[g].held + from, size))))
+        };
+        // of those that lie apart, every part has to be where it was
+        let is_the_same = |p: &Print| {
+            rest.has_all_parts_of(old, p) && places(&groups, p).is_some_and(|now| Some(now) == places(old, p))
+        };
+        let Ledger { prints: own_sheets, scattered: scattered_sheets, .. } = &mut new.ledger;
+        let shelves: [(_, _, _, &dyn Fn(&Print) -> bool); 2] =
+            [(own, own_sheets, MOST_SHEETS, &is_there), (scattered, scattered_sheets, MOST_SCATTERED, &is_the_same)];
+        for (shelf, sheets, most, stays) in shelves {
+            let is_changed = shelf.drop_lost(sheets);
+            let mut prints = shelf.all;
+            let before = prints.len();
+            prints.retain(stays);
+            if is_changed || prints.len() != before {
+                sheets.clear();
+                scribe.shelve(sheets, most, &mut Vec::new(), prints.len(), |from| write_prints(&prints[from..]))?;
+            }
         }
         new.ledger.next_serial = scribe.serial;
         self.check()?;
@@ -573,7 +659,7 @@ impl Work<'_> {
         }
         // The sheets lie side by side now, somewhere behind the rest. There they go in the end, but never over themselves.
         let sheets = book.versions.iter().map(|v| &v.items).chain(&book.ledger.versions);
-        let sheets = sheets.chain(&book.ledger.groups).chain(&book.ledger.prints);
+        let sheets = sheets.chain(&book.ledger.groups).chain(&book.ledger.prints).chain(&book.ledger.scattered);
         let (mut first, mut size) = (u64::MAX, 0);
         sheets.for_each(|s| (first, size) = (first.min(s.at), size + s.size));
         if first > end {

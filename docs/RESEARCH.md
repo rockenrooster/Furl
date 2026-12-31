@@ -947,6 +947,21 @@ Without versions a second archive takes another 18.1 MB, and one that has both f
 - **Bytes between the slices of a picture** made whole groups useless for comparing: to restore these 12 bytes somebody tried to make the whole packed stream again, for which contents of other groups were needed. Such a failure is silent, it only takes room. So it is
   worth a look why something is stored that should be known.
 - **Packed files** are opened if they are the best of all that a group has. When a snapshot looked at 64 MB at a time instead of the whole group, it was 3% larger.
+- **Pieces that lie apart.** Up to 1.7, only pieces that were new from the first byte to the last had a fingerprint. All others, which have something in them that was in the archive already, were read from there and compared for every new version, however little had changed. That was 30% of
+  a large file with mixed contents (2.4 GB, 717 MB with `-2`). Now they are on a list of their own, which earlier versions of Furl do not see, and every part is copied from where it really is:
+
+  | another version of | before | now |
+  |---|---:|---:|
+  | that file, with nothing but another date | 13.7 s, 1,690 MB read from the archive | 1.5 s, 389 MB |
+  | 3,000 blocks of 4 KB changed in it | 16.8 s, 1,960 MB, 12.7 MB added | 11.0 s, 1,365 MB, 12.9 MB added |
+  | another date, after four versions have gone | 12.7 s, 1,660 MB | 1.5 s, 389 MB |
+  | the disk of a Windows 11 (16.4 GB, 6.1 GB with `-2`), unchanged | 118 s, 1.8 GB | 27 s, nothing |
+
+  The 389 MB are what it takes to read back 2 GB of the new version, which larger ones like that disk go without.
+  - What repeats itself for more than a megabyte has no place to cut, so nobody had a fingerprint of that either: 81 MB of the first file.
+  - Several pieces that lie apart can have the same place in the archive. Old contents were left out as soon as their place was known, and with that ten small changes took 85 KB instead of 7. Now it counts how often the old file has a place, and how often the new one.
+  - Of more than 10,000 such pieces two had more than 255 parts, so 512 is the limit.
+  - What does not get better: 3,000 changes all over a file still take most of the archive, because LZ needs what comes before a block. So does 1% of 976 documents, with 180 to 230 of 243 MB as before. Half of that is for reading back, the other half for 3 to 22 MB of old contents.
 - **What is in packed files** has fingerprints as well, from 64 KB on, and is looked up like a file of its own. 60 packages of .NET (110.0 MB) in one version, and in the next one beside them all that is packed in there, as 313.5 MB in files: with `-3` that adds
   1.46 instead of 53.4 MB, and 3.55 instead of 52.4 MB if the files come first. `-2` leaves most of these packages closed, so there it is 56.1 instead of 64.5 and 87.2 instead of 95.3 MB. The first version of a folder with nothing but packages takes
   2.49 instead of 2.38 s with `-3`, 0.65 instead of 0.59 s with `-2`.

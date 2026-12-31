@@ -396,6 +396,8 @@ pub const FOR_PAGES: u64 = 1;
 pub const FOR_SHEETS: u64 = 2;
 const FOR_BLOCKS: u64 = 3;
 const FOR_INDEX: u64 = 4;
+/// What stands on a page behind the rest, see `Ledger::scattered`.
+pub const FOR_MORE: u64 = 5;
 /// Ties a block to its place in the stream, so blocks cannot be swapped. An update keeps old groups as they are, so their vintage says how that was done.
 pub fn block_context(vintage: Vintage, group_start: u64, block: usize) -> Vec<u64> {
     match vintage {

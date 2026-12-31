@@ -11,11 +11,12 @@ use furl_engine::archive::attributes::with_mark;
 use furl_engine::archive::container::{Container, HEADER_SIZE};
 use furl_engine::archive::crypto::Cipher;
 use furl_engine::archive::group::PATIENCE;
-use furl_engine::archive::index::{Group, Repeat};
+use furl_engine::archive::index::{Group, Index, LATEST_VERSION, Repeat};
 use furl_engine::archive::io::{self, BadDisk, Found, HAS_LINKS, IN_USE, never_map, pretend_bad, repair};
-use furl_engine::archive::ledger::{Book, Edition, Ledger, PAGE, Scribe, VERSIONS};
+use furl_engine::archive::ledger::{Book, Edition, Ledger, PAGE, Scribe, Sheet, VERSIONS};
 use furl_engine::archive::older::{Print, Prints, write_prints};
 use furl_engine::archive::versions::keeps_versions;
+use furl_engine::base::bytes::ByteWriter;
 use furl_engine::base::hash::hash_leaf;
 use furl_engine::base::pool::Pool;
 use furl_engine::*;
@@ -43,6 +44,12 @@ fn drop_versions(archive: &Path, numbers: &[u32], options: &CreateOptions) -> Re
 }
 fn open_at(archive: &Path, number: u32, password: &str) -> Result<Box<dyn Archive>> {
     open_version(archive, password, number, &never())
+}
+/// Whoever adds a version relies on it that every fingerprint says what lies there.
+#[track_caller]
+fn fingerprints_are_right(archive: &Path, password: &str, what: &str) {
+    let (all, wrong) = fingerprints(archive, password).unwrap_or_else(|| panic!("{what}: no fingerprints"));
+    assert!(wrong.is_empty(), "{what}: {} of {} fingerprints are wrong: {:?}", wrong.len(), all.len(), wrong[0]);
 }
 /// Unpacks a version and compares it with what was there then.
 #[track_caller]
@@ -218,6 +225,7 @@ fn live_with_it(name: &str, options: impl Fn(usize) -> CreateOptions, rounds: us
         assert!(there.iter().eq(trees.keys()), "{what}: {there:?}");
         good(a.check(), what);
         drop(a);
+        fingerprints_are_right(&archive, &o.password, what);
         let some = *trees.keys().nth(desk.c.rng.below(trees.len())).unwrap();
         let last = *trees.keys().last().unwrap();
         for n in [some, last] {
@@ -374,6 +382,179 @@ fn large_files() {
     for (i, tree) in trees.iter().enumerate() {
         is_as_it_was(&s, &archive, i as u32 + 1, "", tree, "large files");
     }
+}
+
+/// All of an older file in disorder, with something new in between.
+fn put_together(c: &mut Content, old: &[u8]) -> Vec<u8> {
+    let (mut parts, mut rest) = (Vec::new(), old);
+    while !rest.is_empty() {
+        let n = (200 + c.rng.below(60_000)).min(rest.len());
+        parts.push(rest.split_off(..n).unwrap());
+    }
+    c.rng.shuffle(&mut parts);
+    let mut out = Vec::new();
+    for part in parts {
+        let new = c.rng.below(3000);
+        out.extend(part);
+        out.extend(c.make(Kind::Random, new));
+    }
+    out
+}
+/// Six small changes, but not where the same thing comes over and over, nor in the megabyte in front of that. It is cut into pieces of a megabyte from the last border on, and if that one moves, nothing is known for miles.
+fn change_a_little(c: &mut Content, data: &mut [u8]) {
+    let is_usual = |x: &[u8]| x.iter().collect::<BTreeSet<_>>().len() > 12;
+    for _ in 0..6 {
+        let at = loop {
+            let at = c.rng.below(data.len() - 100);
+            let behind = &data[at..data.len().min(at + (1 << 20) + 200)];
+            if behind.chunks_exact(100).step_by(50).all(is_usual) {
+                break at;
+            }
+        };
+        data[at..at + 100].copy_from_slice(&c.make(Kind::Random, 100));
+    }
+}
+/// Fingerprints of an archive, as somebody finds them who adds a version.
+struct Remembered {
+    ledger: Ledger,
+    prints: Prints,
+    /// What its groups are, wherever they lie in the file, and what stands on the sheets with fingerprints.
+    state: (Vec<u8>, Vec<Vec<u8>>),
+}
+impl Remembered {
+    fn of(archive: &Path, password: &str) -> Self {
+        let c = Container::open(archive, password, &never()).unwrap_or_else(|_| panic!("open"));
+        let ledger = c.book.as_ref().unwrap().ledger.clone();
+        let groups: Vec<Group> = c.index.groups.iter().map(|g| Group { at: PAGE as u64, ..g.copy() }).collect();
+        let mut w = ByteWriter::new();
+        Index::write_groups(&groups, &mut w, LATEST_VERSION);
+        let sheets = ledger.prints.iter().chain(&ledger.scattered).map(|x| c.read_sheet(x).unwrap_or_default());
+        let state = (w.into_data(), sheets.collect());
+        Self { prints: Prints::load(&c).unwrap_or_else(|_| panic!("fingerprints")), ledger, state }
+    }
+    /// How much of a file nobody has to look for in the archive, in thousandths.
+    fn of_file(&self, file: &[u8]) -> usize {
+        self.prints.known_of(file) * 1000 / file.len()
+    }
+}
+/// A large file that is made of parts of older ones, one thing over and over, and zeros. The archive remembers all of it, so that the next version is there about as quickly as somebody can read the file. That
+/// stays so when older versions go. An older Furl leaves out the list for pieces that lie apart, and it can be damaged: then the next version takes longer, but it is right, and after that all of it is known again.
+#[test]
+fn large_files_made_of_others() {
+    let _alone = alone();
+    let mut states = Vec::new();
+    for (level, password, threads) in
+        [(Level::Balanced, "", 1), (Level::Balanced, "", 8), (Level::Fast, "secret", 2), (Level::Maximum, "", 3)]
+    {
+        let s = Scratch::new("made-of-others");
+        let (archive, mut desk) = (s.join("a.furl"), Desk::new(s.join("in"), "made-of-others"));
+        let o = CreateOptions { password: password.into(), threads, ..at_level(level) };
+        let all = format!("{level:?}, {threads} threads");
+        let mut trees: BTreeMap<u32, Tree> = BTreeMap::new();
+        let added = |desk: &mut Desk, trees: &mut BTreeMap<u32, Tree>, what: &str| {
+            let tree = desk.settle();
+            let v = good(keep(&archive, &desk.folder, &o), &format!("{all}: {what}")).version.unwrap();
+            trees.insert(v.number, tree);
+            fingerprints_are_right(&archive, password, &format!("{all}: {what}"));
+            v.added
+        };
+        let remembered = || Remembered::of(&archive, password);
+        let (old, image) = (desk.folder.join("old.bin"), desk.folder.join("disk.img"));
+        let first = [desk.c.make(Kind::Random, 2 << 20), desk.c.make(Kind::Text, 1 << 20)].concat();
+        desk.write(&old, &first);
+        added(&mut desk, &mut trees, "the older one");
+        fs::remove_file(&old).unwrap();
+        let parts = put_together(&mut desk.c, &first);
+        let (again, zeros) = (b"the same once more. ".repeat(110_000), vec![0; (1 << 20) + 5]);
+        let mut data = [&parts[..1 << 21], &again, &parts[1 << 21..5 << 19], &zeros, &parts[5 << 19..]].concat();
+        desk.write(&image, &data);
+        added(&mut desk, &mut trees, "made of it");
+        let now = remembered();
+        assert!(!now.ledger.scattered.is_empty(), "{all}: nothing lies apart, so this says nothing");
+        assert_eq!(now.of_file(&data), 1000, "{all}: made of it");
+        desk.touch(&image);
+        let n = added(&mut desk, &mut trees, "another date");
+        assert!(n < 1000, "{all}: another date takes {n} bytes");
+        assert_eq!(remembered().state.1, now.state.1, "{all}: something is remembered twice");
+
+        // some changes, something in front, and a part of it somewhere else
+        change_a_little(&mut desk.c, &mut data);
+        data.splice(0..0, *b"something in front");
+        data.rotate_left(1_500_000);
+        desk.write(&image, &data);
+        let n = added(&mut desk, &mut trees, "some changes");
+        assert!(n < 20_000, "{all}: some changes take {n} bytes");
+        assert_eq!(remembered().of_file(&data), 1000, "{all}: some changes");
+        // Under another name, nobody can say what file it was. So what lies beside the pieces that are known has to tell what the changed ones were.
+        change_a_little(&mut desk.c, &mut data);
+        fs::remove_file(&image).unwrap();
+        let image = desk.folder.join("another name.img");
+        desk.write(&image, &data);
+        let n = added(&mut desk, &mut trees, "changes and another name");
+        // Both neighbours can have been stored somewhere else first, where others lie beside them. Then a piece comes into the archive once more, which some other contents show.
+        let most = if seed() == 1 { 20_000 } else { 600_000 };
+        assert!(n < most, "{all}: changes and another name take {n} bytes");
+        let drop_some = |trees: &mut BTreeMap<u32, Tree>, gone: &[u32]| {
+            good(drop_versions(&archive, gone, &o), &format!("{all}: without {gone:?}"));
+            gone.iter().for_each(|n| drop(trees.remove(n)));
+            fingerprints_are_right(&archive, password, &format!("{all}: without {gone:?}"));
+        };
+        // the last version has its copies from where the parts are, and does not need those of the first ones any more
+        drop_some(&mut trees, &[1, 2, 3, 4]);
+        let known = remembered().of_file(&data);
+        // a piece that lacks more than a few bytes then does not stay for its fingerprint
+        assert!(known > 900, "{all}: older versions are gone, and only {known} of 1000 are known");
+        states.push((level, remembered().state));
+        if threads == 8 {
+            continue;
+        }
+
+        // As an older Furl leaves it, with damage, and with nonsense. All else is there, so that hardly anything is stored once more.
+        let with = |ledger: &Ledger, scattered: Vec<Sheet>| {
+            let mut b = load(&archive);
+            let header: [u8; HEADER_SIZE] = *b.first_chunk().unwrap();
+            let page = Ledger { scattered, ..ledger.clone() }.page(&header, key_of(&header, password).as_ref());
+            b[ledger.place() as usize..][..PAGE].copy_from_slice(&page.unwrap_or_else(|_| panic!("a page")));
+            save(&archive, b);
+        };
+        let away = |ledger: &Ledger| with(ledger, Vec::new());
+        let beyond = |ledger: &Ledger| with(ledger, vec![Sheet { at: ledger.end - 1, ..ledger.scattered[0] }]);
+        let twice = |ledger: &Ledger| with(ledger, vec![Sheet { at: 3 * PAGE as u64 + 5, ..ledger.scattered[0] }]);
+        let damage = |ledger: &Ledger| {
+            let mut b = load(&archive);
+            ledger.scattered.iter().for_each(|x| b[(x.at + x.size / 2) as usize] ^= 1);
+            save(&archive, b);
+        };
+        let ways: [(&str, &dyn Fn(&Ledger)); 4] = [
+            ("without the list", &away),
+            ("with a damaged list", &damage),
+            ("with a list beyond the end", &beyond),
+            ("with a list where something else is", &twice),
+        ];
+        for (what, change) in ways.into_iter().take(if level == Level::Balanced { 4 } else { 2 }) {
+            change(&remembered().ledger);
+            let known = remembered().of_file(&data);
+            assert!((100..900).contains(&known), "{all}, {what}: {known} of 1000 are known");
+            for (n, tree) in &trees {
+                is_as_it_was(&s, &archive, *n, password, tree, &format!("{all}, {what}"));
+            }
+            // a file with nothing but another date stays where it is
+            data[5 << 20..][..50].fill(b'x');
+            data.truncate(data.len() - 1000);
+            desk.write(&image, &data);
+            let n = added(&mut desk, &mut trees, what);
+            assert!(n < 30_000, "{all}, {what}: two changes take {n} bytes");
+            assert_eq!(remembered().of_file(&data), 1000, "{all}, {what}, and one more");
+        }
+        let first = *trees.keys().next().unwrap();
+        damage(&remembered().ledger);
+        drop_some(&mut trees, &[first]);
+        assert!(remembered().ledger.scattered.is_empty(), "{all}: what is damaged stays in the list");
+        for (n, tree) in &trees {
+            is_as_it_was(&s, &archive, *n, password, tree, &format!("{all}, in the end"));
+        }
+    }
+    assert!(states[0] == states[1], "one thread makes something else than eight");
 }
 
 /// What has the same size and date is not even opened. What cannot be opened stays as it was, and somebody says so.
@@ -1478,6 +1659,34 @@ fn a_list_that_is_wrong_about_a_packed_file() {
     }
 }
 
+/// What only a version had that is deleted goes with it, also in the middle of a piece of which all else is still needed. That it could be found by its fingerprint then is no reason to keep it.
+#[test]
+fn what_only_a_deleted_version_had() {
+    let _alone = alone();
+    let s = Scratch::new("gone-blocks");
+    let (archive, mut desk) = (s.join("a.furl"), Desk::new(s.join("in"), "gone-blocks"));
+    let (o, image) = (at_level(Level::Store), desk.folder.join("disk.img"));
+    let as_it_was = desk.c.make(Kind::Random, 5_000_000);
+    let blocks: Vec<Vec<u8>> = (0..10).map(|_| desk.c.make(Kind::Random, 1000)).collect();
+    let mut changed = as_it_was.clone();
+    for (i, block) in blocks.iter().enumerate() {
+        changed[i * 500_000 + 123_456..][..1000].copy_from_slice(block);
+    }
+    let there = || {
+        let all = load(&archive);
+        blocks.iter().filter(|block| all.windows(32).any(|x| x == &block[500..532])).count()
+    };
+    for (data, count) in [(&as_it_was, 0), (&changed, 10), (&as_it_was, 10)] {
+        desk.write(&image, data);
+        desk.settle();
+        good(keep(&archive, &desk.folder, &o), "a version");
+        assert_eq!(there(), count);
+    }
+    let tree = desk.settle();
+    good(drop_versions(&archive, &[1, 2], &o), "without the first two");
+    assert_eq!(there(), 0, "blocks that only a deleted version had");
+    is_as_it_was(&s, &archive, 3, "", &tree, "the last one");
+}
 /// Contents of packed files go with the last version that has them, and notes about other packed files can take their place. No fingerprint may tell of these contents any more then. Up to 1.7.1 they stayed, and when such contents came back the next version failed. With
 /// more than 2 GB of new files, which nobody reads back, a file was damaged in it without a word. There are archives with such fingerprints and with such files, and if versions are deleted once more, the wrong place looks like any other. So here is, by hand, what 1.7.1 has made
 /// of an archive, and the next version has to be right in spite of all that.
@@ -1496,12 +1705,13 @@ fn contents_that_come_back() {
     let by_hand = |change: &dyn Fn(&mut Vec<Group>, &mut Vec<Print>)| {
         let file = io::File::open_to_change(&archive, true).unwrap_or_else(|_| panic!("open"));
         let mut c = Container::of(file, "", None, Some(&VERSIONS), &never()).unwrap_or_else(|_| panic!("open"));
-        let mut prints = Prints::load(&c).unwrap_or_else(|_| panic!("fingerprints")).all;
+        let mut prints = Prints::load(&c).unwrap_or_else(|_| panic!("fingerprints")).own.all;
         let mut groups = std::mem::take(&mut c.index.groups);
         change(&mut groups, &mut prints);
         let old = c.book.as_deref().unwrap();
         let mut new = Book::new();
-        new.ledger = Ledger { versions: Vec::new(), groups: Vec::new(), ..old.ledger.clone() };
+        let (versions, groups_there, scattered) = (Vec::new(), Vec::new(), Vec::new());
+        new.ledger = Ledger { versions, groups: groups_there, scattered, ..old.ledger.clone() };
         let (file, pool) = (c.file.clone(), Pool::new(2).unwrap_or_else(|_| panic!("threads")));
         let write = |at: u64, data: &[u8]| Ok(file.write_at(at, data)?);
         let (at, serial) = (old.ledger.end, old.ledger.next_serial);
@@ -1743,10 +1953,11 @@ fn a_new_version_of_what_is_damaged() {
 /// The page that says that nobody has written a state there so far, as Furl writes it for this archive.
 fn page_of_nothing(header: &[u8], password: &str) -> Vec<u8> {
     let header: &[u8; HEADER_SIZE] = header.first_chunk().unwrap();
+    Ledger::new().page(header, key_of(header, password).as_ref()).unwrap_or_else(|_| panic!("a page")).to_vec()
+}
+fn key_of(header: &[u8; HEADER_SIZE], password: &str) -> Option<Cipher> {
     let (salt, rounds) = (header[40..56].try_into().unwrap(), u32::from_le_bytes(header[12..16].try_into().unwrap()));
-    let cipher =
-        (!password.is_empty()).then(|| Cipher::new(password, salt, rounds).unwrap_or_else(|_| panic!("a key")));
-    Ledger::new().page(header, cipher.as_ref()).unwrap_or_else(|_| panic!("a page")).to_vec()
+    (!password.is_empty()).then(|| Cipher::new(password, salt, rounds).unwrap_or_else(|_| panic!("a key")))
 }
 /// Gives a page a checksum that is right.
 fn seal_page(page: &mut [u8]) {

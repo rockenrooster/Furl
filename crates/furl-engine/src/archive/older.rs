@@ -32,6 +32,10 @@ const AVERAGE: usize = 64 << 10;
 const LEAST: u64 = AVERAGE as u64;
 /// Large files are cut at multiples of this as well, so that many threads can do it.
 const STEP: u64 = 4 << 20;
+/// No piece is larger. What goes on for so long without a place to cut is cut there.
+const LARGEST: usize = 16 * AVERAGE;
+/// So many parts can a piece have that lie in different groups. Each of them is a copy of its own when the piece is found again. Among a thousand that have some, two have more than 256 of them.
+pub const MOST_PARTS: usize = 512;
 
 /// The first 24 bytes of SHA-256. Nobody can make two contents that have the same.
 type Digest = [u64; 3];
@@ -44,7 +48,7 @@ fn digest(bytes: &[u8]) -> Digest {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Print {
     pub digest: Digest,
-    /// Where it lies among all that groups have. It is its group's own from the first byte to the last.
+    /// Where it lies among all that groups have.
     pub at: u64,
     pub size: u32,
 }
@@ -76,7 +80,7 @@ fn read_prints(data: &[u8], after: u64, out: &mut Vec<Print>) -> Option<()> {
     new.iter_mut().for_each(|p| p.at = r.number_up_to(MOST_RAW));
     let mut last = 0;
     for p in &mut *new {
-        p.size = r.number_up_to(16 * AVERAGE as u64) as u32;
+        p.size = r.number_up_to(LARGEST as u64) as u32;
         p.at += last;
         last = p.end();
     }
@@ -85,77 +89,39 @@ fn read_prints(data: &[u8], after: u64, out: &mut Vec<Print>) -> Option<()> {
     good.then_some(())
 }
 
-/// All fingerprints of an archive, and a table to find them.
+/// Fingerprints that stand on the sheets of one shelf, in the order of their places.
 #[derive(Default)]
-pub struct Prints {
+pub struct Shelf {
     pub all: Vec<Print>,
     /// How many of them stand on each sheet that can be read.
     pub counts: Vec<usize>,
     /// The numbers of the others. Nobody needs what stands there: without it, something may only be stored a second time. So they go when the list is written again.
     lost: Vec<usize>,
-    /// Numbers plus 1; 0 is free. Nobody who makes an archive knows in which order it is filled.
-    table: Vec<u32>,
-    key: [u64; 2],
-    /// Beginnings and ends of the places where they can be wrong, see `Group::unsure`.
-    unsure: Vec<(u64, u64)>,
 }
-impl Prints {
-    pub fn load(c: &Container) -> Res<Self> {
-        let _span = trace::span("(load fingerprints)");
+impl Shelf {
+    /// `is_right`: whether somebody can copy a piece from there.
+    fn load(c: &Container, sheets: &[Sheet], is_right: impl Fn(&Print) -> bool) -> Res<Self> {
         let mut x = Self::default();
-        let Some(book) = &c.book else { return Ok(x) };
-        for (i, sheet) in book.ledger.prints.iter().enumerate() {
+        for (i, sheet) in sheets.iter().enumerate() {
             let before = x.all.len();
-            match x.load_sheet(c, sheet) {
+            let mut load = || {
+                let data = c.read_sheet(sheet)?;
+                let after = x.all.last().map_or(0, Print::end);
+                read_prints(&data, after, &mut x.all).ok_or(Fault::Damaged)?;
+                if x.all[before..].iter().all(&is_right) { Ok(()) } else { Err(Fault::Damaged) }
+            };
+            match load() {
                 Err(fault) if fault.is_damage() => {
                     x.all.truncate(before);
                     x.lost.add(i);
                 }
-                done => done?,
+                done => {
+                    done?;
+                    x.counts.add(x.all.len() - before);
+                }
             }
         }
-        let mut key = [0; 16];
-        random(&mut key)?;
-        x.key = key.as_chunks().0.iter().map(|k| u64::from_le_bytes(*k)).collect::<Vec<_>>().try_into().unwrap();
-        x.table = heap::zeros((2 * x.all.len()).next_power_of_two());
-        for (i, p) in x.all.iter().enumerate() {
-            // the last one counts, so that a wrong one does not hide the right one that has come later
-            let slot = x.slot_of(&p.digest);
-            x.table[slot] = i as u32 + 1;
-        }
-        x.unsure = heap::gather(c.index.groups.iter().filter_map(Group::unsure));
         Ok(x)
-    }
-    /// The place in the table of the one with this digest, or where it would be.
-    fn slot_of(&self, digest: &Digest) -> usize {
-        let mask = self.table.len() - 1;
-        let mut slot = fold_multiply(digest[0] ^ self.key[0], digest[1] ^ self.key[1]) as usize & mask;
-        while let Some(i) = self.table[slot].checked_sub(1)
-            && self.all[i as usize].digest != *digest
-        {
-            slot = (slot + 1) & mask;
-        }
-        slot
-    }
-    fn load_sheet(&mut self, c: &Container, sheet: &Sheet) -> Res {
-        let data = c.read_sheet(sheet)?;
-        let before = self.all.len();
-        let after = self.all.last().map_or(0, Print::end);
-        read_prints(&data, after, &mut self.all).ok_or(Fault::Damaged)?;
-        // Whoever copies from there relies on it that all of it is a group's own.
-        let groups = &c.index.groups;
-        let is_own = |p: &Print| {
-            let Some(g) = group_at(groups, p.at).filter(|g| p.end() <= groups[*g].held_end()) else { return false };
-            let (from, to) = (p.at - groups[g].held, p.end() - groups[g].held);
-            let mut whole = false;
-            each_own(groups, g, from, to, &mut |s| whole = (s.group, s.from, s.size) == (g, from, to - from));
-            whole
-        };
-        if !self.all[before..].iter().all(is_own) {
-            return Err(Fault::Damaged);
-        }
-        self.counts.add(self.all.len() - before);
-        Ok(())
     }
     /// Leaves only the sheets in the ledger that can be read. True if some went.
     pub fn drop_lost(&self, sheets: &mut Vec<Sheet>) -> bool {
@@ -166,12 +132,81 @@ impl Prints {
         });
         !self.lost.is_empty()
     }
-    fn find(&self, digest: &Digest, size: u32) -> Option<u64> {
+}
+/// All fingerprints of an archive, and a table to find them.
+#[derive(Default)]
+pub struct Prints {
+    /// Of pieces that are their group's own from the first byte to the last.
+    pub own: Shelf,
+    /// Of pieces that have copies from other groups in them.
+    pub scattered: Shelf,
+    /// Numbers plus 1, those of the scattered ones behind the others; 0 is free. Nobody who makes an archive knows in which order it is filled.
+    table: Vec<u32>,
+    key: [u64; 2],
+    /// Beginnings and ends of the places where they can be wrong, see `Group::unsure`.
+    unsure: Vec<(u64, u64)>,
+}
+impl Prints {
+    pub fn load(c: &Container) -> Res<Self> {
+        let _span = trace::span("(load fingerprints)");
+        let mut x = Self::default();
+        let Some(book) = &c.book else { return Ok(x) };
+        let groups = &c.index.groups;
+        let is_own = |p: &Print| {
+            let g = group_at(groups, p.at);
+            let mut whole = false;
+            each_part(groups, p.at, p.size.into(), &mut |s| whole = Some(s.group) == g && s.size == p.size.into());
+            whole
+        };
+        x.own = Shelf::load(c, &book.ledger.prints, is_own)?;
+        x.scattered = Shelf::load(c, &book.ledger.scattered, |p| parts_of(groups, p).is_some())?;
+        let mut key = [0; 16];
+        random(&mut key)?;
+        x.key = key.as_chunks().0.iter().map(|k| u64::from_le_bytes(*k)).collect::<Vec<_>>().try_into().unwrap();
+        let count = x.own.all.len() + x.scattered.all.len();
+        x.table = heap::zeros((2 * count).next_power_of_two());
+        for i in 0..count {
+            // the last one counts, so that a wrong one does not hide the right one that has come later
+            let slot = x.slot_of(&x.number(i).digest);
+            if x.table[slot].checked_sub(1).is_none_or(|there| x.number(there as usize).at < x.number(i).at) {
+                x.table[slot] = i as u32 + 1;
+            }
+        }
+        x.unsure = heap::gather(groups.iter().filter_map(Group::unsure));
+        Ok(x)
+    }
+    fn number(&self, i: usize) -> &Print {
+        self.own.all.get(i).unwrap_or_else(|| &self.scattered.all[i - self.own.all.len()])
+    }
+    /// The place in the table of the one with this digest, or where it would be.
+    fn slot_of(&self, digest: &Digest) -> usize {
+        let mask = self.table.len() - 1;
+        let mut slot = fold_multiply(digest[0] ^ self.key[0], digest[1] ^ self.key[1]) as usize & mask;
+        while let Some(i) = self.table[slot].checked_sub(1)
+            && self.number(i as usize).digest != *digest
+        {
+            slot = (slot + 1) & mask;
+        }
+        slot
+    }
+    fn find(&self, digest: &Digest, size: u32) -> Option<&Print> {
         if self.table.is_empty() {
             return None;
         }
-        let found = self.table[self.slot_of(digest)].checked_sub(1).map(|i| &self.all[i as usize]);
-        found.filter(|p| p.size == size).map(|p| p.at)
+        let found = self.table[self.slot_of(digest)].checked_sub(1).map(|i| self.number(i as usize));
+        found.filter(|p| p.size == size)
+    }
+    /// How many bytes of a file nobody would have to look for in the archive. For tests.
+    pub fn known_of(&self, file: &[u8]) -> usize {
+        let mut known = 0;
+        for bytes in file.chunks(STEP as usize) {
+            each_large_piece(bytes, |from, to| {
+                let bytes = &bytes[from..to];
+                let is_known = is_plain(bytes) || self.find(&digest(bytes), bytes.len() as u32).is_some();
+                known += if is_known { bytes.len() } else { 0 };
+            });
+        }
+        known
     }
 }
 
@@ -192,14 +227,22 @@ pub struct NewPrint {
     pub at: u64,
     pub size: u32,
 }
-/// A piece of a file, and where the archive has it among all that groups have.
-type Found = (NewPrint, Option<u64>);
 /// A stretch of the group whose content lies elsewhere already.
 struct Run {
     at: u64,
     size: u64,
-    /// Among all that groups have.
-    place: u64,
+    /// Among all that groups have. Copies from other groups can be in there. None if it is the same byte all the way, like zeros: that takes next to no room as it is, so nobody has to look for it anywhere.
+    place: Option<u64>,
+}
+/// A piece of a file, and what is known of it: where it lies in the group, its size, and that.
+type Found<'a> = (u64, u32, Seen<'a>);
+/// What is known of a piece that somebody has just looked at.
+#[derive(Clone, Copy)]
+enum Seen<'a> {
+    New(Digest),
+    There(&'a Print),
+    /// The same byte all the way.
+    Plain,
 }
 /// A stretch of an older file, and which group has it as its own.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -358,42 +401,49 @@ impl<'a> Older<'a> {
     pub fn compare(
         &self, raw: RawBytes, held: u64, parts: &[NewPart], pieces: &[Vec<Piece>], knife: &Knife, hands: Hands,
     ) -> Res<Compared> {
-        let (runs, new) = self.find_large_pieces(raw, parts, hands)?;
+        let (found, new) = self.find_large_pieces(raw, parts, hands)?;
         let mut out = Compared { new, ..Default::default() };
         let groups = self.groups();
         if groups.is_empty() {
             return Ok(out);
         }
-        // what is there already does not have to be read from the archive
-        let mut there: Vec<(u64, u64)> = heap::gather(runs.iter().map(|r| (r.place, r.place + r.size)));
-        there.sort_unstable();
-        let mut wanted: Vec<(usize, Ranges)> = Vec::new();
-        let (mut open, mut contents) = (Vec::new(), Vec::new());
+        let runs = self.parts_of_runs(&found, parts);
+        // All that the older ones have. If the new ones have it as often, it does not have to be read from the archive: something can be there several times, and only one of them has changed.
+        let mut segments: Vec<Vec<(Segment, bool)>> = heap::list(parts.len());
+        let same = |p: &NewPart| p.whole.and_then(|w| self.same.get(&w).map(|start| (*start, w.0)));
         for p in parts {
-            let mine = &runs[runs.partition_point(|r| r.at < p.at.offset)..];
-            let mine = &mine[..mine.partition_point(|r| r.at < p.at.offset + p.at.size)];
-            if mine.iter().map(|r| r.size).sum::<u64>() == p.at.size {
-                continue;
-            }
-            let same = p.whole.and_then(|w| self.same.get(&w).map(|start| (*start, w.0)));
-            let mut segments = Vec::new();
-            let mut add = |s: Segment, is_content: bool| {
-                without(&there, groups[s.group].held, s, &mut |s| {
-                    note(&mut wanted, s.group, s.from, s.size);
-                    if is_content { &mut contents } else { &mut segments }.add(s);
-                });
-            };
-            let older = same.or(p.older);
-            if let Some((start, size)) = older {
+            let mut all = Vec::new();
+            if let Some((start, size)) = same(p).or(p.older) {
                 // something may have come in or gone in front of it
                 const MARGIN: u64 = 1 << 20;
                 let from = p.at.file_offset.saturating_sub(MARGIN).min(size);
                 let to = (p.at.file_offset + p.at.size + MARGIN).min(size);
-                self.each_segment(start, from, to, &mut add);
+                self.each_segment(start, from, to, &mut |s, is_content| all.add((s, is_content)));
+            }
+            segments.push(all);
+        }
+        let place = |s: &Segment| (groups[s.group].held + s.from, s.size);
+        let old = segments.iter().flatten().map(|x| place(&x.0));
+        let unknown = more_often(old, runs.iter().filter_map(|r| Some((r.place?, r.size))));
+        let mut wanted: Vec<(usize, Ranges)> = Vec::new();
+        let (mut open, mut contents) = (Vec::new(), Vec::new());
+        for (p, all) in parts.iter().zip(segments) {
+            let mine = &found[found.partition_point(|r| r.at < p.at.offset)..];
+            let mine = &mine[..mine.partition_point(|r| r.at < p.at.offset + p.at.size)];
+            if mine.iter().map(|r| r.size).sum::<u64>() == p.at.size {
+                continue;
+            }
+            let mut segments = Vec::new();
+            let mut add = |s: Segment, is_content: bool| {
+                note(&mut wanted, s.group, s.from, s.size);
+                if is_content { &mut contents } else { &mut segments }.add(s);
+            };
+            for (s, is_content) in all {
+                within(&unknown, place(&s).0, s, &mut |s| add(s, is_content));
             }
             each_neighbour(groups, &p.at, mine, &mut |s| add(s, false));
             segments.sort_unstable_by_key(|s| s.at);
-            let size = older.map_or(0, |x| x.1);
+            let size = same(p).or(p.older).map_or(0, |x| x.1);
             if !segments.is_empty() {
                 open.add(OldFile { new: p, size, runs: mine, segments });
             }
@@ -401,16 +451,20 @@ impl<'a> Older<'a> {
         // Where there is damage nobody should copy from. The new files are stored as a whole, as if they were the first ones.
         let old = Restored::new(self.c.unwrap(), wanted, hands)?;
         let pieces: Vec<&Piece> = heap::gather(pieces.iter().flatten());
-        let mut found: Vec<Vec<Repeat>> = heap::gather(open.iter().map(|_| Vec::new()));
+        let mut found: Vec<Vec<Run>> = heap::gather(open.iter().map(|_| Vec::new()));
         hands.pool.each_of(&mut found, hands.priority, |i, found| {
             let _span = trace::span("compare");
-            *found = open[i].compare(raw, held, &pieces, knife, &old);
+            *found = open[i].compare(raw, &pieces, knife, &old);
             Ok(())
         })?;
-        let from_run = |r: &Run| Repeat { to: r.at, from: r.place as i64 - held as i64, size: r.size };
-        out.copies.add_each(runs.iter().map(from_run));
-        out.copies.add_each(found.into_iter().flatten());
-        out.copies.sort_unstable_by_key(|c| c.to);
+        let mut all: Vec<Run> = heap::gather(runs.into_iter().filter(|r| r.place.is_some()));
+        all.add_each(found.into_iter().flatten());
+        all.sort_unstable_by_key(|r| r.at);
+        // what goes on beside a known piece is one copy with it
+        let mut copies = heap::list(all.len());
+        all.into_iter().for_each(|r| self.add_run(&mut copies, parts, r));
+        let from = |r: &Run| r.place.unwrap() as i64 - held as i64;
+        out.copies = heap::gather(copies.iter().map(|r| Repeat { to: r.at, from: from(r), size: r.size }));
         let mut next = out.copies.iter().peekable();
         for p in pieces {
             while next.next_if(|c| c.end() <= p.at()).is_some() {}
@@ -429,13 +483,16 @@ impl<'a> Older<'a> {
     ) -> Res<Compared> {
         let parts: Vec<NewPart> =
             heap::gather(streams.iter().map(|at| NewPart { at: *at, older: None, whole: None, ends: true }));
-        let (runs, new) = self.find_large_pieces(contents, &parts, hands)?;
+        let (found, new) = self.find_large_pieces(contents, &parts, hands)?;
         let mut out = Compared { new, ..Default::default() };
+        let runs = self.parts_of_runs(&found, &parts);
         let mut next = runs.iter().peekable();
         for p in pieces.iter().flatten() {
             while next.next_if(|r| r.at + r.size <= p.at()).is_some() {}
-            if let Some(r) = next.peek().filter(|r| r.at <= p.at() && p.end() <= r.at + r.size) {
-                out.known.add(Known::as_in(p, r.place + (p.at() - r.at)));
+            if let Some(r) = next.peek().filter(|r| r.at <= p.at() && p.end() <= r.at + r.size)
+                && let Some(place) = r.place
+            {
+                out.known.add(Known::as_in(p, place + (p.at() - r.at)));
             }
         }
         Ok(out)
@@ -460,56 +517,96 @@ impl<'a> Older<'a> {
             let _span = trace::span("large fingerprints");
             let (begin, size) = slices[i];
             let bytes = unsafe { raw.part(begin as usize, size as usize) };
-            cut_by(AVERAGE, bytes, |from, to| {
-                let (digest, size) = (digest(&bytes[from..to]), (to - from) as u32);
-                found.add((NewPrint { digest, at: begin + from as u64, size }, prints.find(&digest, size)));
+            each_large_piece(bytes, |from, to| {
+                let (bytes, size) = (&bytes[from..to], (to - from) as u32);
+                let seen = if is_plain(bytes) {
+                    Seen::Plain
+                } else {
+                    let digest = digest(bytes);
+                    prints.find(&digest, size).map_or(Seen::New(digest), Seen::There)
+                };
+                found.add((begin + from as u64, size, seen));
             });
             Ok(())
         })?;
         self.leave_out_wrong(&mut found, raw, hands)?;
-        let (mut runs, mut new) = (Vec::<Run>::new(), Vec::new());
-        let starts = |place: u64| self.groups().binary_search_by_key(&place, |g| g.held).is_ok();
-        let is_file = |at: u64| parts.binary_search_by_key(&at, |p| p.at.offset).is_ok();
-        for (p, place) in found.into_iter().flatten() {
-            let Some(place) = place else {
-                new.add(p);
-                continue;
-            };
-            match runs.last_mut() {
-                // it lies in one group and belongs to one file
-                Some(r) if r.at + r.size == p.at && r.place + r.size == place && !starts(place) && !is_file(p.at) => {
-                    r.size += u64::from(p.size);
-                }
-                _ => runs.add(Run { at: p.at, size: p.size.into(), place }),
+        let (mut runs, mut new) = (Vec::new(), Vec::new());
+        for (at, size, seen) in found.into_iter().flatten() {
+            match seen {
+                Seen::New(digest) => new.add(NewPrint { digest, at, size }),
+                Seen::There(p) => self.add_run(&mut runs, parts, Run { at, size: size.into(), place: Some(p.at) }),
+                Seen::Plain => self.add_run(&mut runs, parts, Run { at, size: size.into(), place: None }),
             }
         }
         Ok((runs, new))
     }
-
-    /// Up to Furl 1.7.1 a fingerprint could stay although the place that it tells of had got other contents, see `Group::unsure`. Nothing about it says so. So where that is possible, what the archive has there is compared before anybody relies on it.
+    /// Up to Furl 1.7.1 a fingerprint could stay although the place that it tells of had got other contents, see `Group::unsure`. Nothing about it says so. So where that is possible for some part of a piece, what the archive has there is compared before anybody relies on it.
     fn leave_out_wrong(&self, found: &mut [Vec<Found>], raw: RawBytes, hands: Hands) -> Res {
         let (groups, unsure) = (self.groups(), &self.prints()?.unsure);
-        let look = |p: &NewPrint, place: &Option<u64>| -> Option<Segment> {
-            let place = place.filter(|at| any_between(unsure, *at, at + u64::from(p.size)))?;
-            let group = group_at(groups, place)?;
-            Some(Segment { at: p.at, size: p.size.into(), group, from: place - groups[group].held })
+        if unsure.is_empty() {
+            return Ok(());
+        }
+        // the parts in question of a piece that begins at `at`
+        let look = |at: u64, p: &Print, f: &mut dyn FnMut(Segment)| {
+            each_part(groups, p.at, p.size.into(), &mut |s| {
+                let place = groups[s.group].held + s.from;
+                if any_between(unsure, place, place + s.size) {
+                    f(Segment { at: at + s.at, ..s });
+                }
+            });
         };
         let mut wanted: Vec<(usize, Ranges)> = Vec::new();
-        for s in found.iter().flatten().filter_map(|(p, place)| look(p, place)) {
-            note(&mut wanted, s.group, s.from, s.size);
+        for (at, _, seen) in found.iter().flatten() {
+            if let Seen::There(p) = seen {
+                look(*at, p, &mut |s| note(&mut wanted, s.group, s.from, s.size));
+            }
         }
         if wanted.is_empty() {
             return Ok(());
         }
         let there = Restored::new(self.c.unwrap(), wanted, hands)?;
-        for (p, place) in found.iter_mut().flatten() {
-            if let Some(s) = look(p, place)
-                && there.bytes(&s) != Some(unsafe { raw.part(p.at as usize, p.size as usize) })
-            {
-                *place = None;
+        for (at, _, seen) in found.iter_mut().flatten() {
+            let Seen::There(p) = *seen else { continue };
+            let mut is_right = true;
+            look(*at, p, &mut |s| {
+                is_right &= there.bytes(&s) == Some(unsafe { raw.part(s.at as usize, s.size as usize) });
+            });
+            if !is_right {
+                *seen = Seen::New(p.digest);
             }
         }
         Ok(())
+    }
+    /// Another one, or the last one gets longer, if both lie side by side in one group and belong to one file.
+    fn add_run(&self, runs: &mut Vec<Run>, parts: &[NewPart], new: Run) {
+        let starts = |place: u64| self.groups().binary_search_by_key(&place, |g| g.held).is_ok();
+        let is_file = |at: u64| parts.binary_search_by_key(&at, |p| p.at.offset).is_ok();
+        match runs.last_mut() {
+            Some(r)
+                if r.at + r.size == new.at
+                    && r.place.map(|x| x + r.size) == new.place
+                    && !new.place.is_some_and(starts)
+                    && !is_file(new.at) =>
+            {
+                r.size += new.size;
+            }
+            _ => runs.add(new),
+        }
+    }
+    /// The same runs, but in parts, each where a group has it as its own: whoever copies from there must not copy from a copy.
+    fn parts_of_runs(&self, found: &[Run], parts: &[NewPart]) -> Vec<Run> {
+        let (groups, mut runs) = (self.groups(), heap::list(found.len()));
+        for r in found {
+            let Some(place) = r.place else {
+                self.add_run(&mut runs, parts, Run { ..*r });
+                continue;
+            };
+            each_part(groups, place, r.size, &mut |s| {
+                let place = Some(groups[s.group].held + s.from);
+                self.add_run(&mut runs, parts, Run { at: r.at + s.at, size: s.size, place });
+            });
+        }
+        runs
     }
 
     /// Calls f(segment, whether it is a content) for what some group has of an older file between two places in it. `start`: where the
@@ -531,6 +628,29 @@ impl<'a> Older<'a> {
     }
 }
 
+/// The same byte all the way.
+fn is_plain(bytes: &[u8]) -> bool {
+    bytes[1..] == bytes[..bytes.len() - 1]
+}
+/// Cuts a stretch of a file into large pieces, and leaves nothing out: f(from, to). What repeats itself for longer than a piece may be has no place to cut, and `cut_by` says
+/// nothing about it. That is cut from its beginning on.
+fn each_large_piece(bytes: &[u8], mut f: impl FnMut(usize, usize)) {
+    let mut pieces: Vec<(usize, usize)> = Vec::new();
+    cut_by(AVERAGE, bytes, |from, to| pieces.add((from, to)));
+    let mut at = 0;
+    for (from, to) in pieces.into_iter().chain([(bytes.len(), bytes.len())]) {
+        while at < from {
+            let end = (at + LARGEST).min(from);
+            f(at, end);
+            at = end;
+        }
+        if from < to {
+            f(from, to);
+        }
+        at = to;
+    }
+}
+
 pub fn note(wanted: &mut Vec<(usize, Ranges)>, g: usize, from: u64, size: u64) {
     let i = wanted.partition_point(|x| x.0 < g);
     if wanted.get(i).is_none_or(|x| x.0 != g) {
@@ -540,51 +660,97 @@ pub fn note(wanted: &mut Vec<(usize, Ranges)>, g: usize, from: u64, size: u64) {
     wanted[i].1.add(from, size);
 }
 /// Calls f for what lies beside the large pieces of a file that are known, wherever that is: most likely the file goes on in the same way,
-/// at least for a while. `at` is no place in an older file then, but far behind the end of all.
+/// at least for a while. What the file has anyway is left out. `at` is no place in an older file then, but far behind the end of all.
 fn each_neighbour(groups: &[Group], file: &FilePart, runs: &[Run], f: &mut impl FnMut(Segment)) {
     const MOST: u64 = 1 << 20;
-    let mut at = 1 << 61;
-    let mut beside = |place: u64, before: u64, behind: u64| {
-        let Some(g) = group_at(groups, place) else { return };
-        // what follows files and contents are only notes about packers
-        let (held, end) = (groups[g].held, groups[g].notes_begin());
-        let from = place - held;
-        let (a, b) = (from.saturating_sub(before), (from + behind).min(end));
-        each_own(groups, g, a, b, &mut |s| f(Segment { at: at + (s.at - a), ..s }));
-        at += 2 * MOST; // apart from the next one
-    };
-    let mut end = file.offset;
-    for (i, r) in runs.iter().enumerate() {
-        let gap = (r.at - end).min(MOST);
-        if gap != 0 {
-            if let Some(last) = i.checked_sub(1).map(|i| &runs[i]) {
-                beside(last.place + last.size - 1, 0, gap + 1);
-            }
-            beside(r.place, gap, 0);
+    let (mut beside, mut known) = (Ranges::default(), Ranges::default());
+    let mut last = Run { at: file.offset, size: 0, place: None };
+    let end = Run { at: file.offset + file.size, size: 0, place: None };
+    for r in runs.iter().chain([&end]) {
+        let gap = (r.at - last.at - last.size).min(MOST);
+        if let Some(place) = last.place.filter(|_| gap != 0)
+            && let Some(g) = group_at(groups, place)
+        {
+            let from = place + last.size;
+            // what follows files and contents are only notes about packers
+            let to = (from + gap).min(groups[g].held + groups[g].notes_begin());
+            beside.add(from, to.saturating_sub(from));
         }
-        end = r.at + r.size;
+        if let Some(place) = r.place
+            && let Some(g) = group_at(groups, place)
+        {
+            let from = place.saturating_sub(gap).max(groups[g].held);
+            beside.add(from, place - from);
+            known.add(place, r.size);
+        }
+        last = Run { ..*r };
     }
-    let gap = (file.offset + file.size - end).min(MOST);
-    if let Some(last) = runs.last().filter(|_| gap != 0) {
-        beside(last.place + last.size - 1, 0, gap + 1);
+    let mut at = 1 << 61;
+    let mut part = |mut from: u64, to: u64| {
+        while from < to
+            && let Some(g) = group_at(groups, from)
+        {
+            let (held, end) = (groups[g].held, to.min(groups[g].held_end()));
+            each_own(groups, g, from - held, end - held, &mut |s| f(Segment { at: at + (held + s.at - from), ..s }));
+            at += end - from;
+            from = end;
+        }
+        at += 1; // apart from the next one
+    };
+    for s in beside.iter() {
+        let (mut from, to) = (s.offset, s.offset + s.size);
+        known.each(from, s.size, |at, n| {
+            part(from, at);
+            from = at + n;
+        });
+        part(from, to);
     }
 }
-/// The parts of a segment that are not `there`: a sorted list of beginnings and ends among all that groups have. `held`: where its group
-/// begins.
-fn without(there: &[(u64, u64)], held: u64, s: Segment, f: &mut impl FnMut(Segment)) {
-    let end = held + s.from + s.size;
-    let mut at = held + s.from;
-    let mut part = |a: u64, b: u64| {
-        if a < b {
-            let skip = a - held - s.from;
-            f(Segment { at: s.at + skip, size: b - a, from: s.from + skip, ..s });
+/// Calls f for the parts of what lies between two places among all that groups have, with the groups that have them as their own. `at` counts from the first one.
+fn each_part(groups: &[Group], place: u64, size: u64, f: &mut impl FnMut(Segment)) {
+    let Some(g) = group_at(groups, place).filter(|g| place + size <= groups[*g].held_end()) else { return };
+    let from = place - groups[g].held;
+    each_own(groups, g, from, from + size, &mut |s| f(Segment { at: s.at - from, ..s }));
+}
+/// All parts of a piece, as groups and places in these with their sizes. None if something of it is nowhere, or if there are too many.
+pub fn parts_of(groups: &[Group], p: &Print) -> Option<Vec<(usize, u64, u64)>> {
+    let (mut all, mut size, mut count) = (Vec::<(usize, u64, u64)>::new(), 0, 0);
+    each_part(groups, p.at, p.size.into(), &mut |s| {
+        (size, count) = (size + s.size, count + 1);
+        match all.last_mut() {
+            // two copies side by side, of what lies side by side as well
+            Some((group, from, size)) if *group == s.group && *from + *size == s.from => *size += s.size,
+            _ if count <= MOST_PARTS => all.add((s.group, s.from, s.size)),
+            _ => {}
         }
-    };
-    for &(a, b) in there[there.partition_point(|x| x.1 <= at)..].iter().take_while(|x| x.0 < end) {
-        part(at, a);
-        at = at.max(b);
+    });
+    (size == u64::from(p.size) && count <= MOST_PARTS).then_some(all)
+}
+/// The stretches that there are more of in `old` than in `new`, sorted: beginnings and ends. Both are places and sizes, in any order.
+fn more_often(old: impl Iterator<Item = (u64, u64)>, new: impl Iterator<Item = (u64, u64)>) -> Vec<(u64, u64)> {
+    let mut steps: Vec<(u64, i64)> = Vec::new();
+    let all = old.map(|x| (x, 1)).chain(new.map(|x| (x, -1)));
+    all.for_each(|((at, size), n)| steps.add_each([(at, n), (at + size, -n)]));
+    steps.sort_unstable();
+    let (mut out, mut from, mut more) = (Vec::new(), 0, 0);
+    for same in steps.chunk_by(|a, b| a.0 == b.0) {
+        let (at, now) = (same[0].0, more + same.iter().map(|x| x.1).sum::<i64>());
+        if more <= 0 && now > 0 {
+            from = at;
+        } else if more > 0 && now <= 0 {
+            out.add((from, at));
+        }
+        more = now;
     }
-    part(at, end);
+    out
+}
+/// The parts of a segment that lie in one of these stretches, which are sorted: beginnings and ends. `place`: where it begins itself.
+fn within(all: &[(u64, u64)], place: u64, s: Segment, f: &mut impl FnMut(Segment)) {
+    let end = place + s.size;
+    for &(a, b) in all[all.partition_point(|x| x.1 <= place)..].iter().take_while(|x| x.0 < end) {
+        let (a, b) = (a.max(place), b.min(end));
+        f(Segment { at: s.at + (a - place), size: b - a, from: s.from + (a - place), ..s });
+    }
 }
 /// Calls f for everything between two places in a group that is its own, and for what lies there as a copy from another group, where that
 /// one has it. `at` is the place in this group. Holes are left out.
@@ -675,7 +841,7 @@ struct Stretch {
 impl OldFile<'_> {
     /// Finds everything that both have, up to the last byte: large pieces of the new one that the old one has as well are followed in both
     /// directions, and so are both ends.
-    fn compare(&self, raw: RawBytes, held: u64, pieces: &[&Piece], knife: &Knife, old: &Restored) -> Vec<Repeat> {
+    fn compare(&self, raw: RawBytes, pieces: &[&Piece], knife: &Knife, old: &Restored) -> Vec<Run> {
         let mut bytes: Vec<u8> = heap::list(self.segments.iter().map(|s| s.size as usize).sum());
         let mut stretches: Vec<Stretch> = Vec::new();
         for s in &self.segments {
@@ -749,9 +915,8 @@ impl OldFile<'_> {
             for s in self.segments[first..].iter().take_while(|s| s.at < from + size) {
                 let (a, b) = (from.max(s.at), (from + size).min(s.at + s.size));
                 let place = old.groups[s.group].held + s.from + (a - s.at);
-                let c = Repeat { to: new.offset + to + (a - from), from: place as i64 - held as i64, size: b - a };
-                if c.size >= SHORTEST {
-                    copies.add(c);
+                if b - a >= SHORTEST {
+                    copies.add(Run { at: new.offset + to + (a - from), size: b - a, place: Some(place) });
                 }
             }
         }
@@ -828,10 +993,133 @@ mod tests {
             (s(220, 1, 200, 20), false),
         ];
         assert_eq!((&all[..4], &all[4..]), (&expected[..], &[(s(1100, 1, 1100, 200), true)][..]));
-        // without what is known
-        let mut rest = Vec::new();
-        without(&[(5, 10), (1020, 1030), (1090, 1200)], 1000, s(7, 1, 10, 90), &mut |s| rest.push(s));
-        assert_eq!(rest, [s(7, 1, 10, 10), s(27, 1, 30, 60)]);
+    }
+
+    /// What the older files have more often than the new ones has to be looked at, and nothing else.
+    #[test]
+    fn what_is_not_known() {
+        let more = |old: &[(u64, u64)], new: &[(u64, u64)]| more_often(old.iter().copied(), new.iter().copied());
+        assert_eq!(more(&[], &[(5, 10)]), []);
+        assert_eq!(more(&[(5, 10)], &[]), [(5, 15)]);
+        assert_eq!(more(&[(5, 10), (15, 5)], &[(8, 4)]), [(5, 8), (12, 20)]);
+        // twice, and one of them is known
+        assert_eq!(more(&[(0, 10), (5, 10)], &[(0, 10)]), [(5, 15)]);
+        assert_eq!(more(&[(0, 10), (5, 10)], &[(0, 10), (5, 10)]), []);
+        assert_eq!(more(&[(0, 10)], &[(0, 10), (0, 10), (20, 5)]), []);
+        // the same by counting, byte by byte
+        let mut x = 7u64;
+        for _ in 0..300 {
+            let mut some = || -> Vec<(u64, u64)> {
+                let mut next = |n: u64| {
+                    x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+                    (x >> 33) % n
+                };
+                (0..next(6)).map(|_| (next(40), 1 + next(12))).collect()
+            };
+            let (old, new) = (some(), some());
+            let count = |all: &[(u64, u64)], at: u64| all.iter().filter(|x| x.0 <= at && at < x.0 + x.1).count();
+            let found = more(&old, &new);
+            for at in 0..60 {
+                let is_there = found.iter().any(|x| x.0 <= at && at < x.1);
+                assert_eq!(is_there, count(&old, at) > count(&new, at), "{at} of {old:?} and {new:?}: {found:?}");
+            }
+            assert!(found.windows(2).all(|x| x[0].1 < x[1].0), "{found:?}");
+        }
+        let (mut rest, s) = (Vec::new(), Segment { at: 7, size: 90, group: 1, from: 10 });
+        within(&[(5, 10), (1010, 1020), (1030, 1090), (1100, 1200)], 1010, s, &mut |s| rest.push(s));
+        assert_eq!(rest, [Segment { size: 10, ..s }, Segment { at: 27, size: 60, from: 30, ..s }]);
+    }
+
+    /// What follows a piece that is known, and what comes before it, as far as something of the file is missing there: where the archive has seen it, through copies as well, but nothing that the file has anyway.
+    #[test]
+    fn what_lies_beside() {
+        let far = [Repeat { to: 4000, from: -4000, size: 1000 }].to_vec();
+        let group =
+            |i: u64, repeats| Group { start: i * 9000, held: i * 9000, raw_size: 9000, repeats, ..Default::default() };
+        let groups = [group(0, vec![]), group(1, far)];
+        let beside = |size: u64, runs: &[(u64, u64, u64)]| {
+            let runs: Vec<Run> = runs.iter().map(|&(at, size, place)| Run { at, size, place: Some(place) }).collect();
+            let mut all = Vec::new();
+            let file = FilePart { offset: 100, size, file_offset: 0 };
+            each_neighbour(&groups, &file, &runs, &mut |s| all.push((s.at - (1 << 61), s.group, s.from, s.size)));
+            all
+        };
+        assert_eq!(beside(500, &[]), []);
+        assert_eq!(beside(500, &[(100, 500, 3000)]), []);
+        // 50 bytes are missing in the end, or in the beginning, but nobody goes beyond a group
+        assert_eq!(beside(500, &[(100, 450, 3000)]), [(0, 0, 3450, 50)]);
+        assert_eq!(beside(500, &[(150, 450, 3000)]), [(0, 0, 2950, 50)]);
+        assert_eq!(beside(500, &[(150, 450, 9020)]), [(0, 1, 0, 20)]);
+        assert_eq!(beside(500, &[(100, 450, 17_540)]), [(0, 1, 8990, 10)]);
+        // in between: once, through the copy
+        assert_eq!(beside(500, &[(100, 100, 12_900), (300, 300, 13_100)]), [(0, 0, 5000, 100)]);
+        assert_eq!(beside(500, &[(100, 100, 12_850), (300, 300, 13_050)]), [(0, 1, 3950, 50), (50, 0, 5000, 50)]);
+        // something new came in, and what followed is there behind it
+        assert_eq!(beside(500, &[(100, 100, 1000), (300, 300, 1100)]), []);
+        assert_eq!(beside(500, &[(100, 100, 1000), (300, 300, 1150)]), [(1, 0, 1100, 50)]);
+    }
+
+    /// Nothing of a file is left out, whatever is in it, and what `cut_by` says stays as it is.
+    #[test]
+    fn large_pieces_of_everything() {
+        let mut x = 1u64;
+        let mut noise = |n: usize| -> Vec<u8> {
+            let mut next = || {
+                x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+                (x >> 56) as u8
+            };
+            (0..n).map(|_| next()).collect()
+        };
+        let words = |n: usize| b"the same again. ".repeat(n.div_ceil(16))[..n].to_vec();
+        let (big, few) = (3 << 20, 100_000);
+        for (parts, count) in [
+            (vec![], 0),
+            (vec![noise(1)], 1),
+            (vec![noise(63)], 1),
+            (vec![noise(few)], 0),
+            (vec![words(big + 5)], 4),
+            (vec![vec![0; big], noise(1)], 0),
+            (vec![noise(few), words(big), noise(few)], 0),
+            (vec![noise(few), words(few), noise(few), vec![7; big], noise(few), words(2 * big + 1)], 0),
+        ] {
+            let bytes = parts.concat();
+            let (mut all, mut told) = (Vec::new(), Vec::new());
+            each_large_piece(&bytes, |from, to| all.push((from, to)));
+            cut_by(AVERAGE, &bytes, |from, to| told.push((from, to)));
+            assert!(all.iter().all(|(from, to)| from < to && to - from <= LARGEST), "{all:?}");
+            let ends = [0].into_iter().chain(all.iter().map(|x| x.1));
+            assert!(all.iter().map(|x| x.0).chain([bytes.len()]).eq(ends), "{all:?} of {}", bytes.len());
+            assert!(told.iter().all(|x| all.contains(x)), "{told:?}, but {all:?}");
+            assert!(count == 0 || all.len() == count, "{all:?}");
+        }
+    }
+
+    /// Where a piece lies apart, every part is found with the group that has it as its own. If something is missing, or if there are too many, it is not known at all.
+    #[test]
+    fn pieces_that_lie_apart() {
+        let group = |i: u64, repeats: Vec<Repeat>| Group {
+            start: i * 5000,
+            held: i * 5000,
+            raw_size: 5000,
+            repeats,
+            ..Default::default()
+        };
+        // from the first one, from the second one, within the group, a hole
+        let far = [(1000, -9000, 100), (1100, -1000, 50), (2000, 0, 500), (3000, 3000, 10)];
+        let far = far.map(|(to, from, size)| Repeat { to, from, size }).to_vec();
+        let many = (0..MOST_PARTS as u64).map(|i| Repeat { to: 4 * i, from: i as i64 - 9000, size: 1 }).collect();
+        let groups = [group(0, vec![]), group(1, vec![]), group(2, far), group(3, many)];
+        let parts = |at: u64, size: u32| parts_of(&groups, &Print { digest: [0; 3], at, size });
+        assert_eq!(parts(100, 4000), Some(vec![(0, 100, 4000)]));
+        let all = vec![(2, 900, 100), (0, 1000, 100), (1, 4000, 50), (2, 1150, 1000)];
+        assert_eq!(parts(10_900, 1250), Some(all));
+        assert_eq!(parts(11_050, 60), Some(vec![(0, 1050, 50), (1, 4000, 10)]));
+        for (at, size) in [(12_999, 2), (13_005, 1), (4999, 2), (14_990, 11), (20_000, 1), (0, 5001)] {
+            assert_eq!(parts(at, size), None, "{size} bytes at {at}");
+        }
+        // two for each copy, up to the largest number
+        assert_eq!(parts(15_000, 2 * MOST_PARTS as u32).unwrap().len(), MOST_PARTS);
+        assert_eq!(parts(15_000, 2 * MOST_PARTS as u32 + 1), None);
     }
 
     #[test]

@@ -16,8 +16,11 @@ use super::create::{
 use super::decode::Ranges;
 use super::index::{Group, Item, any_between};
 use super::io::{self, File, Found, Original, Refused, Scanned, There};
-use super::ledger::{Book, Edition, FIRST_DATA, Fresh, Scribe, Undo, begin, put_in_order, settle, turn_page};
-use super::older::{Older, Prints, write_prints};
+use super::ledger::{
+    Book, Edition, FIRST_DATA, Fresh, Ledger, MOST_SCATTERED, MOST_SHEETS, Scribe, Undo, begin, put_in_order, settle,
+    turn_page,
+};
+use super::older::{Older, Prints, Shelf, write_prints};
 use super::progress::{Status, reporting};
 use super::same::{self, Content};
 use super::writer::{Place, Writer, Written};
@@ -1411,7 +1414,7 @@ impl Work<'_> {
         {
             stats.stale = Some(path);
         }
-        let prints = if written.prints.is_empty() { None } else { older.into_prints() };
+        let prints = if written.prints.iter().all(Vec::is_empty) { None } else { older.into_prints() };
 
         let mut items = core::mem::take(&mut sorted.items);
         // whether there is something in this version that nobody has looked for on the disk
@@ -1537,10 +1540,17 @@ fn finish(
     }
     groups.add_each(core::mem::take(&mut written.groups));
     if let Some(prints) = prints {
-        prints.drop_lost(&mut book.ledger.prints);
-        let Prints { mut all, mut counts, .. } = prints;
-        all.add_each(core::mem::take(&mut written.prints));
-        scribe.shelve(&mut book.ledger.prints, &mut counts, all.len(), |from| write_prints(&all[from..]))?;
+        let [own, scattered] = core::mem::take(&mut written.prints);
+        let Ledger { prints: own_sheets, scattered: scattered_sheets, .. } = &mut book.ledger;
+        for (there, sheets, most, new) in [
+            (prints.own, own_sheets, MOST_SHEETS, own),
+            (prints.scattered, scattered_sheets, MOST_SCATTERED, scattered),
+        ] {
+            there.drop_lost(sheets);
+            let Shelf { mut all, mut counts, .. } = there;
+            all.add_each(new);
+            scribe.shelve(sheets, most, &mut counts, all.len(), |from| write_prints(&all[from..]))?;
+        }
     }
     edition.about.number = book.ledger.next_version as u32;
     book.ledger.next_version += 1;

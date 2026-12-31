@@ -237,8 +237,12 @@ What old ZIP files are written in, and passwords for them, is ANSI and OEM (`old
 **Fingerprints**
 - They stand for contents that nobody can compare any more. Pieces are only remembered if their bytes really go into the archive. Whatever has been read for them and cannot
   be read again later ends the job (`Works::lost`), because other groups may rely on it.
-- Those that are kept for later versions (`older.rs`) are of pieces that are their group's own from the first byte to the last. How `cut_by()` cuts must not change: old
-  ones would find nothing any more.
+- Those that are kept for later versions (`older.rs`) stand on two shelves. One has pieces that are their group's own from the first byte to the last. The other one, `Ledger::scattered`, has pieces with copies from other groups in them.
+  It stands on a page where no Furl before 1.8 looks: up to 1.7.0 they could not add a version if they found such a piece on the shelf that they know. Whoever finds one takes every part from the group that has it as its own (`each_part`), so
+  that nobody copies from a copy.
+- How `cut_by()` cuts must not change: old ones would find nothing any more.
+- Several pieces of a file can have the same place in the archive. Whoever does not read old contents because they are known has to count how often the old files have them, and how often the new ones (`more_often`). Otherwise what is left of a
+  changed piece is stored once more.
 - What lies behind the files of a group doesn't always stay there. When a group is packed again, the notes about packed files move to where contents were that nobody needs any more. Up to 1.7.1 the fingerprints of these contents stayed, and a file in the next version could get the
   notes instead of its contents. There are archives with such fingerprints and such files, and nothing in them says so. That's why `leave_out_wrong` compares what a fingerprint tells of in such places (`Group::unsure`) before anybody relies on it, and `made_of_unsure` has files from
   there read once more. The fuzzer looks at every fingerprint (`fingerprints.rs`).

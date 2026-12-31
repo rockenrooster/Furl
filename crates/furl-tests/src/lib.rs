@@ -43,6 +43,10 @@ use furl_engine::archive::group::GROUP_SIZES;
 pub fn quick() -> bool {
     var("FURL_TESTS").as_deref() != Ok("long")
 }
+/// Which contents the tests have, see above. The usual ones are number 1.
+pub fn seed() -> u64 {
+    var("FURL_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1)
+}
 /// One of two numbers of rounds, sizes and the like.
 pub fn or_long<T>(quick: T, long: T) -> T {
     if self::quick() { quick } else { long }
@@ -124,7 +128,7 @@ pub struct Rng(u64);
 impl Rng {
     /// `name`: of the test, so that each has its own.
     pub fn new(name: &str) -> Self {
-        let seed = var("FURL_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1u64);
+        let seed = seed();
         Self(name.bytes().fold(seed.wrapping_mul(1_000_003), |n, c| n.wrapping_mul(31).wrapping_add(c.into())))
     }
     pub fn from(seed: u64) -> Self {

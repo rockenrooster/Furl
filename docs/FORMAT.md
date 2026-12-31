@@ -80,6 +80,7 @@ What something is and where it belongs is authenticated along with it, so nothin
 | block | 3, the start of its group in the stream, its number in the group | start x 65537 + number, a single one |
 | index | 4, the header | 2^64 - 1, a single one |
 | page, see "Archives that keep versions" | 1, its count, the copy of the header that stands on it | 1, its count, 0 |
+| what follows on a page | 5, the count of the page, the copy of the header that stands on it | |
 | sheet | 2, its number | the same |
 
 "The header" is its first 56 bytes without the checksum of the index, so six numbers. Nobody can change it without the password then, or say that the index lies elsewhere. An update keeps old groups as they are, so for
@@ -185,6 +186,10 @@ large it was before it was packed. From version 5 on, the last 64 bytes of a pag
 knows of, makes sure that the disk has it, and then writes the other page with the next count. The first page has the even ones, the second page the odd ones, from 1 on. So the current state is always there, whatever happens
 to that page while it is being written. If the newer page is right but what it tells of is not, the older one still counts, but the archive is damaged, and Furl says so.
 
+From Furl 1.8 on, something more can follow on a page: four bytes with its size, and a fourth shelf with 8 sheets at most, for the fingerprints of pieces that lie apart (see "Sheets"). With a password it is encrypted by itself.
+An earlier Furl does not look there. It opens such an archive as always, and if it changes the archive, these fingerprints are gone and the next version takes longer. Nobody needs them to read an archive, so a reader has to go on as if nothing was
+there if this part makes no sense, if a sheet on that shelf cannot be read, or if it lies where something else is.
+
 If the checksum of a page is wrong, it was the newer one if its count is one higher than that of the other page, or if the file goes on behind the place where the other page says that the next data goes.
 Then the other page counts, and there was a newer state that nobody can read: either the power went off while its page was written, or the page is damaged. Nothing in the file tells which, so Furl says both.
 Otherwise it was the older page, and nothing is missing. The next version after a state that is lost leaves out one number, as that state may have had a version of its own.
@@ -221,9 +226,12 @@ they are.
   kind of file, and 12 bits. Whoever adds the next version reads a file if it is another one than before, and all files in a folder in which at least half are others, whatever size and date say. A folder with only one or two files says little by itself, so there it counts what is around it. Without a mark, nobody knows which file it was. How a mark is
   made is up to the program that writes it: if two of them do that in different ways, some files are read once more than necessary. A reader ignores marks.
 - *Groups:* like the first half of an index, without what stands there in front of the groups. The first group of a sheet counts its place in memory from 0.
-- *Fingerprints:* how many, the gaps between them (in the memory of all groups, see "Contents behind files"), their sizes, and of each the first 24 bytes of SHA-256. A fingerprint stands for a piece of a group, 64 KB on average, that is the
+- *Fingerprints:* how many, the gaps between them (in the memory of all groups, see "Contents behind files"), their sizes, and of each the first 24 bytes of SHA-256. A fingerprint stands for a piece of a group, 64 KB on average and 1 MB at most, that is the
   group's own from the first byte to the last, so that a later group can copy it. Pieces are cut at places that depend on the content alone, and at every multiple of
-  4 MB in a file (`cut_by()` in `earlier.rs`). Files below 64 KB have none. The contents of packed files count as files here.
+  4 MB in a file (`cut_by()` in `earlier.rs`). What goes on for more than 1 MB without such a place repeats itself: from Furl 1.8 on it is cut after every megabyte, and before it had no fingerprints. Files below 64 KB have none. The contents of packed files count as files here.
+  The fourth shelf has pieces that lie apart: with copies from other groups in them, but in 512 parts at most, and with nothing that is made again. Whoever finds such a piece copies every part from the group that has it as its own.
+  Up to Furl 1.7.1 a fingerprint could stay when versions went, although notes about packed files had taken the place of what it stands for. Nothing in the archive says so. So whoever wants to rely on one that reaches behind the files of its group has to compare first, unless this group
+  has no holes but those of what is made again: then it has never been packed once more.
 
 Whoever adds something writes it on a sheet of its own, together with what stands on the last sheets of that shelf if they have at most twice as much on them. So there are never many.
 

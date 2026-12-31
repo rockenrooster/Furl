@@ -17,7 +17,7 @@ use super::group::{FilePart, GROUP_SIZES, Job, Owner, PATIENCE, RawBytes, RawGro
 use super::index::{Group, Index, Item, LATEST_VERSION, MOST_RAW, Remake, Repeat, Vintage};
 use super::io::{self, File, Found, FrontToBack, Mapping, NewFile, There, View};
 use super::ledger::FIRST_DATA;
-use super::older::{Compared, Hands as Comparing, NewPart, NewPrint, Older, Print, SHORTEST};
+use super::older::{Compared, Hands as Comparing, MOST_PARTS, NewPart, NewPrint, Older, Print, SHORTEST};
 use super::opened::{self, Batch, Hands, Opened, Placed, Thrift, Unfinished};
 use super::other::content_of_zip;
 use super::progress::Status;
@@ -150,8 +150,8 @@ struct Loaded {
     repeats: Option<RepeatFinder>,
     /// What earlier groups have already.
     far: Vec<Repeat>,
-    /// What an archive that keeps versions is to remember of it.
-    prints: Vec<NewPrint>,
+    /// What an archive that keeps versions is to remember of it: pieces that are its own, and those with something of other groups in them.
+    prints: [Vec<NewPrint>; 2],
     /// If only samples of it have been seen so far: the words in them, ...
     words: Vec<WordCounter>,
     /// ... and whose checksums are still to be made.
@@ -387,7 +387,8 @@ pub struct Writer<'a> {
     stream: u64,
     /// The end of what all groups have, see `Group::held`.
     held: u64,
-    prints: Vec<Print>,
+    /// See `Loaded`.
+    prints: [Vec<Print>; 2],
 }
 /// What a writer has made, for whoever finishes the archive in another way.
 pub struct Written {
@@ -396,7 +397,8 @@ pub struct Written {
     pub cipher: Option<Arc<Cipher>>,
     pub groups: Vec<Group>,
     pub items: Vec<Item>,
-    pub prints: Vec<Print>,
+    /// Of pieces that are a group's own, and of those with something of other groups in them.
+    pub prints: [Vec<Print>; 2],
     /// Where it goes on, in the file, in the stream, and among all that groups have.
     pub position: u64,
     pub stream: u64,
@@ -481,7 +483,7 @@ impl<'a> Writer<'a> {
             position,
             stream: 0,
             held: 0,
-            prints: Vec::new(),
+            prints: Default::default(),
         }
     }
     pub fn stop_here(self) -> Written {
@@ -700,8 +702,9 @@ impl<'a> Writer<'a> {
             while let Some(mut loaded) = next {
                 let mut reading: Option<Aside<Loaded>> = None;
                 let (start, held, last) = (loaded.start, loaded.held, loaded.last);
-                let new = core::mem::take(&mut loaded.prints).into_iter();
-                prints.add_each(new.map(|p| Print { digest: p.digest, at: held + p.at, size: p.size }));
+                for (all, new) in prints.iter_mut().zip(core::mem::take(&mut loaded.prints)) {
+                    all.add_each(new.into_iter().map(|p| Print { digest: p.digest, at: held + p.at, size: p.size }));
+                }
                 *held_end = held + loaded.size + loaded.opened;
                 // some checksums are only made while the group is packed
                 late |= loaded.unread.is_some();
@@ -1197,7 +1200,7 @@ impl Reading<'_> {
             survey,
             repeats: None,
             far: Vec::new(),
-            prints: Vec::new(),
+            prints: Default::default(),
             words: Vec::new(),
             unread: None,
         }
@@ -1342,12 +1345,14 @@ impl Reading<'_> {
             there.add_each(placed.files);
             (remakes, holes) = (placed.remakes, placed.holes);
         }
-        // Whoever copies from there later must find it all in this group.
-        let of_others = |all: &[Repeat], p: &NewPrint| {
+        // What is made again nobody can copy. What comes from other groups can be copied from these, piece by piece.
+        let within = |all: &[Repeat], p: &NewPrint| {
             let first = all.partition_point(|c| c.end() <= p.at);
-            all.get(first).is_some_and(|c| c.to < p.at + u64::from(p.size))
+            all[first..].iter().take_while(|c| c.to < p.at + u64::from(p.size)).count()
         };
-        prints.retain(|p| !of_others(&far, p) && !of_others(&holes, p));
+        prints.retain(|p| within(&holes, p) == 0 && 2 * within(&far, p) < MOST_PARTS);
+        let scattered = heap::gather(prints.iter().filter(|p| within(&far, p) != 0).copied());
+        prints.retain(|p| within(&far, p) == 0);
         let whole = size + more as usize;
         let repeats = if several { RepeatFinder::with(whole, near) } else { RepeatFinder::new(whole) };
         let survey = self.look(RawBytes::new(memory.ptr(), whole), &files, (!several).then_some(&repeats))?;
@@ -1361,7 +1366,7 @@ impl Reading<'_> {
             parts: there,
             repeats: Some(repeats),
             far,
-            prints,
+            prints: [prints, scattered],
             ..self.nothing(survey)
         })
     }
