@@ -50,7 +50,6 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 **The app** (from the audit of 30 December)
 
-- [ ] Extract over identical files while reading them only once, not twice
 - [ ] Start tests and "Unfurl here" of very large archives without preparing a list that nobody sees
 
 **Everywhere**

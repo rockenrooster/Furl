@@ -3622,10 +3622,13 @@ fn files_that_are_the_same_already() {
     save(folder.join("end.bin"), c.make(Kind::Random, 1_100_000));
     save(folder.join("longer.txt"), "longer");
     save(folder.join("gone.txt"), "gone");
+    // these will have the size and the date of the ones in the archive, and other contents
+    save(folder.join("sly.txt"), "9876543210");
+    save(folder.join("sly.bin"), c.make(Kind::Random, 1_300_000));
     let wanted = files_in(&folder);
     let time_of = |p: &Path| fs::metadata(p).unwrap().modified().unwrap();
     let times: BTreeMap<String, SystemTime> = wanted.keys().map(|n| (n.clone(), time_of(&folder.join(n)))).collect();
-    let other = ["changed.txt", "end.bin", "longer.txt"];
+    let other = ["changed.txt", "end.bin", "longer.txt", "sly.bin", "sly.txt"];
     for name in ["a.furl", "a.zip"] {
         good(pack(s.join(name), &folder, &Fast.options()), name);
         let a = good(open_with(s.join(name), ""), name);
@@ -3641,6 +3644,12 @@ fn files_that_are_the_same_already() {
             *end.last_mut().unwrap() ^= 1;
             save(to.join("end.bin"), end);
             save(to.join("longer.txt"), "longer than before");
+            for name in ["sly.txt", "sly.bin"] {
+                let mut data = wanted[name].clone();
+                *data.last_mut().unwrap() ^= 1;
+                save(to.join(name), data);
+                fs::File::options().write(true).open(to.join(name)).unwrap().set_modified(times[name]).unwrap();
+            }
             save(to.join("only here.txt"), "nobody touches this");
             fs::remove_file(to.join("gone.txt")).unwrap();
             let other_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);

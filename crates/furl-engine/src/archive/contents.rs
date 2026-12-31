@@ -377,7 +377,9 @@ impl<K: Kind> Contents<K> {
                     !is_link(item.attributes) && beside_others(path) && io::size_of_plain(path) == Some(item.size)
                     // its time and attributes would change under its other names as well, which may lie anywhere
                     && !io::has_other_names(path);
-                same[k].store(may_be && has_checksum(path, item, &job)?, Ordering::Relaxed);
+                // With the same date as well it is hardly ever another one, and large files need not be read twice. If it is another one all the same, the comparison finds that.
+                let has_its_date = || io::in_the_way(path).is_some_and(|(_, modified)| modified == item.modified);
+                same[k].store(may_be && (has_its_date() || has_checksum(path, item, &job)?), Ordering::Relaxed);
                 Ok(())
             })?;
         }
