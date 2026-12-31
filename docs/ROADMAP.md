@@ -17,11 +17,11 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 **1.8 is being made.** Ready so far:
 
-- **Open more:** ZPAQ archives with all their versions, and [virtual disks and images of drives](GUIDE.md#open-disk-images), with a folder for each partition. Furl also shows what's inside an archive before you type its password.
+- **Open more:** ZPAQ archives with all their versions, and [virtual disks and images of drives](GUIDE.md#open-disk-images), with a folder for each partition. The command line tool gets single files out of an image in a `.furl` archive without extracting the image. Furl also shows what's inside an archive before you type its password.
 - **Smaller archives** for small folders, tables, backups of PostgreSQL and more kinds of sound files: over 309 kinds of files, 0.35% at Balanced and 0.7% at Maximum. Maximum is larger than 7-Zip Ultra for 27 of them, down from 44.
 - **Get more back** from damaged CAB and XAR archives, and from downloads whose end is missing. Disks that are failing give back more files, too.
 - **CPUs without AVX2** work with the same download: Intel since 2009, AMD since 2011, and many cheap laptops of today. Archives are the same, and Furl is 10 to 20% slower there.
-- **Backups:** keep fewer old versions the longer ago they are, such as one a day for a week and one a month for a year. There's a filter for the changes between two versions, and files with several names keep their right dates. Large files that hardly change are saved up to 9x faster.
+- **Backups:** keep fewer old versions the longer ago they are, such as one a day for a week and one a month for a year. There's a filter for the changes between two versions, and files with several names keep their right dates. Large files that hardly change are saved up to 9x faster. On Windows, `--shadow-copy` also saves files that are open in other programs. That still has to be tried in a virtual PC.
 - **The app** says when there's an update, without slowing down.
 
 Still to come, these first:
@@ -33,6 +33,8 @@ Still to come, these first:
   3. Get back single files, also from the backup of a whole drive, or the whole PC: start from a USB stick that Furl Backup has made and choose a version. The new drive may be smaller, as long as everything fits.
   4. Furl Backup stays quiet unless a backup fails or hasn't run for days.
   5. Backups stay out of your way. Each backup profile has its own CPU and disk priority, both at the lowest setting by default, and a speed limit for the network if you want one. Restoring runs at normal priority.
+
+  The groundwork is done: Furl's engine can save to an archive on another PC, include open files, and keep fewer old versions over time. The server is next.
 
   Every backup is a normal `.furl` archive that Furl opens.
 - [ ] **Full support for ZPAQ archives** (the owner on 29 December), including those made with [zpaqfranz](https://github.com/fcorbelli/zpaqfranz):
@@ -84,7 +86,7 @@ Still to come, these first:
 **Everywhere**
 
 - [x] Open virtual disks (VHDX, VMDK, QCOW2, VDI) and images of drives (NTFS, FAT, ext4) and get files out of them. A complete Windows 11 takes 3 seconds
-- [ ] The same for an image that lies in a `.furl` archive, without extracting it first. Furl Backup needs that to get single files from the backup of a whole drive
+- [x] The same for an image that lies in a `.furl` archive, without extracting it first: `furl x backup.furl/C.vhdx Users/Anna/letter.docx`. It takes 4 seconds with a complete Windows 11 packed at Balanced. So far only the command line tool can do it
 - [ ] Files in such images that Windows has compressed in its own way (XPRESS and LZX, as `compact /exe` does it). Furl names them today. In a fresh Windows 11 they are about 500 of 150,000
 - [ ] More codecs in 7z archives: Zstandard works since 1.6. Brotli, LZ4, LZ5, Lizard and Density are not known yet
 - [ ] [#13](https://github.com/rockenrooster/Furl/issues/13): somebody who speaks Chinese reads the translation, also the texts that changed in 1.7
