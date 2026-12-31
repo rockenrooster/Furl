@@ -36,7 +36,7 @@ For parts of that:
 | `python tools/app-test.py` | The app's self-test, in 30 seconds. Run it after every change to the app. Names of parts run only those |
 | `python tools/no_avx2.py test` | All tests with the build for [CPUs without AVX2](#cpus-without-avx2) |
 | `python tools/fuzz.py` | All stages of the fuzzer side by side, 40 seconds each. With `--guard`, every block of memory ends at a page that nobody may touch |
-| `cargo fuzz [--quick] [--seconds N] [--seed N] [--only STAGE] [--guard]` | The stages one after the other: `attacks`, `codecs`, `archives`, `leftovers`, `folders`, `versions`, `images`, `formats`. A failure prints the command that repeats it |
+| `cargo fuzz [--quick] [--seconds N] [--seed N] [--only STAGE] [--guard]` | The stages one after the other: `attacks`, `codecs`, `archives`, `leftovers`, `folders`, `versions`, `server`, `images`, `formats`. A failure prints the command that repeats it |
 | `python tools/readers.py` | Whether Python and 7-Zip can read what Furl writes, and the other way round. Two seconds, part of `check.py` |
 | `python tools/selftest.py` | Whether the tools themselves notice mistakes, part of `check.py`. If you change how a tool decides that something is right, add a mistake here that it has to find |
 

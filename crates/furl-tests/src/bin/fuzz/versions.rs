@@ -6,6 +6,7 @@ use std::panic;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use furl_backup::{Kept, pages_of};
 use furl_engine::archive::container::{Container, HEADER_SIZE, SIGNATURE};
 use furl_engine::archive::group::pack_small;
 use furl_engine::archive::index::{Index, LATEST_VERSION};
@@ -14,8 +15,10 @@ use furl_engine::archive::older::{Prints, write_prints};
 use furl_engine::base::bytes::ByteReader;
 use furl_engine::base::hash::hash_leaf;
 use furl_engine::base::memory;
+use furl_engine::base::pool::attempt;
 use furl_engine::*;
 use furl_tests::elsewhere::{self, Everywhere};
+use furl_tests::server::as_the_server;
 use furl_tests::{Content, Kind, Packer, Quietly, Rng, SmallGroups, Wrap, fingerprints, inputs_in, open_with, save};
 
 use crate::damage::{odd_number, spoil_bytes};
@@ -27,11 +30,11 @@ use crate::watch::{
 };
 
 /// What every version of an archive has: paths and checksums.
-type Known = BTreeMap<u32, Vec<(String, u64, u64)>>;
-fn list_of(a: &dyn Archive) -> Vec<(String, u64, u64)> {
+pub type Known = BTreeMap<u32, Vec<(String, u64, u64)>>;
+pub fn list_of(a: &dyn Archive) -> Vec<(String, u64, u64)> {
     a.entries().iter().map(|e| (e.path.clone(), e.size, e.checksum)).collect()
 }
-fn versions_in(archive: &Path) -> Result<Known> {
+pub fn versions_in(archive: &Path) -> Result<Known> {
     let a = open_with(archive, "")?;
     let is_flawed = !a.info().flaw.is_empty();
     // a test of all of it only says that then, and whoever says it needs a reason
@@ -76,7 +79,7 @@ fn is_flawed(archive: &Path) -> bool {
 }
 
 /// A folder that changes, and its archive.
-struct Diary {
+pub struct Diary {
     folder: PathBuf,
     archive: PathBuf,
     c: Content,
@@ -84,7 +87,7 @@ struct Diary {
     inputs: Vec<Input>,
 }
 impl Diary {
-    fn new(desk: &Desk, rng: &mut Rng) -> Self {
+    pub fn new(desk: &Desk, rng: &mut Rng) -> Self {
         let mut c = Content::new("versions");
         c.rng = Rng::from(rng.number());
         let folder = desk.more.join("diary");
@@ -103,7 +106,7 @@ impl Diary {
         x.inputs = inputs_in(&x.folder);
         x
     }
-    fn change(&mut self) {
+    pub fn change(&mut self) {
         for _ in 0..1 + self.c.rng.below(3) {
             let name = format!("{}.dat", self.c.rng.below(9));
             let path = if self.c.rng.one_in(4) { self.folder.join("big/file.dat") } else { self.folder.join(name) };
@@ -122,11 +125,15 @@ impl Diary {
         }
         self.inputs = inputs_in(&self.folder);
     }
-    fn snapshot(&self) -> Result<Stats> {
-        let o = CreateOptions { threads: options().threads, ..Default::default() };
-        elsewhere::snapshot(&self.archive, &self.inputs, &o, NO_PROGRESS, &StopToken::new())
+    pub fn snapshot(&self) -> Result<Stats> {
+        self.snapshot_of(&self.archive)
     }
-    fn forget(&self, numbers: &[u32]) -> Result<Stats> {
+    /// The same folder in another archive.
+    pub fn snapshot_of(&self, archive: &Path) -> Result<Stats> {
+        let o = CreateOptions { threads: options().threads, ..Default::default() };
+        elsewhere::snapshot(archive, &self.inputs, &o, NO_PROGRESS, &StopToken::new())
+    }
+    pub fn forget(&self, numbers: &[u32]) -> Result<Stats> {
         let o = CreateOptions { threads: options().threads, ..Default::default() };
         forget(&self.archive, numbers, &o, NO_PROGRESS, &StopToken::new())
     }
@@ -155,7 +162,7 @@ fn is_whole(archive: &Path, before: &Known, after: Option<&Known>, gone: &[u32])
     };
     check(is_before || is_after, format!("versions {:?} instead of {:?}", there.keys(), before.keys()))
 }
-fn check_versions(archive: &Path) -> Option<Known> {
+pub fn check_versions(archive: &Path) -> Option<Known> {
     let there = versions_in(archive);
     if check(there.is_ok(), format!("an archive is damaged: {}", there.as_ref().err().map_or(String::new(), full))) {
         // or the next version has something else in place of what it is looking for
@@ -185,6 +192,10 @@ fn as_an_older_one(file: &mut [u8]) {
             page[..8].copy_from_slice(&check.to_le_bytes());
         }
     }
+}
+/// A page with the time in front of it.
+fn is_note(op: &Op) -> bool {
+    matches!(op, Op::Write(_, data) if data.len() == 8 + PAGE && data[8..16] == hash_leaf(&data[16..], 0).to_le_bytes())
 }
 /// A disk after a power failure: what was flushed is there, and of the rest some sectors are, others not. Of one that was being written, a part may be there, and something else instead of the rest.
 fn after_a_failure(file: &[u8], ops: &[Op], until: usize, rng: &mut Rng) -> Vec<u8> {
@@ -232,13 +243,30 @@ fn is_over(start: Instant) -> bool {
 }
 
 pub fn power(desk: &Desk, rng: &mut Rng) {
+    power_of(desk, rng, false);
+}
+/// A backup server has the archives, and whatever has come to its disk by then, it goes on by itself.
+pub fn power_of_a_server(desk: &Desk, rng: &mut Rng) {
+    power_of(desk, rng, true);
+}
+fn power_of(desk: &Desk, rng: &mut Rng, is_served: bool) {
     let (before, start) = (story(), Instant::now());
     for round in 0..if options().quick { 3 } else { 30 } {
         let _small = (round % 3 == 1).then(|| SmallGroups::of(1));
         // in some rounds on another PC, where it is begun in its place
-        let _elsewhere = Everywhere::if_(round % 4 == 2);
+        let _elsewhere = if is_served { Everywhere::served(true) } else { Everywhere::if_(round % 4 == 2) };
         let mut diary = Diary::new(desk, rng);
-        if !check(diary.snapshot().is_ok(), "the first version fails") {
+        faults::record();
+        let first = diary.snapshot();
+        // the last page that a PC has sent, as it stands beside the archive, and the one before
+        let (mut note, mut note_before) = (Vec::new(), Vec::new());
+        for op in faults::recorded().into_iter().filter(is_note) {
+            if let Op::Write(_, data) = op {
+                note = data;
+            }
+        }
+        check(note.is_empty() != is_served, "the first page is not noted, or by somebody else");
+        if !check(first.is_ok(), "the first version fails") {
             return;
         }
         let Some(mut known) = check_versions(&diary.archive) else { return };
@@ -255,7 +283,14 @@ pub fn power(desk: &Desk, rng: &mut Rng) {
             let gone = diary.next(&known);
             faults::record();
             let r = diary.go_on(&gone);
-            let ops = faults::recorded();
+            let mut ops = faults::recorded();
+            // The server notes every page in a file beside the archive, and that has to be on the disk before the page is begun.
+            let noted_at = ops.iter().position(is_note).inspect(|&at| {
+                check(matches!(ops.get(at + 1), Some(Op::Flush)), "a page is noted, but not for certain");
+                if let Some(Op::Write(_, data)) = ops.drain(at..at + 2).next() {
+                    note_before = std::mem::replace(&mut note, data);
+                }
+            });
             let what = if gone.is_empty() { "another version".into() } else { format!("versions {gone:?} go") };
             let what = if older { format!("{what} of an older archive") } else { what };
             begin_story(&format!("{before}; round {round}, step {step}, {what}"));
@@ -276,6 +311,23 @@ pub fn power(desk: &Desk, rng: &mut Rng) {
                     "{before}; round {round}, step {step}, {what}; the power fails after {until} of {}",
                     ops.len()
                 ));
+                if is_served && !older {
+                    // whatever has come to the disk, the server goes on by itself
+                    let there = match noted_at {
+                        Some(at) if until < at => note_before.clone(),
+                        Some(at) if until == at => {
+                            let some = &note[..*rng.pick(&[0, 100, note.len()])];
+                            if rng.one_in(4) { vec![0; some.len()] } else { [&note_before[..], some].concat() }
+                        }
+                        _ => note.clone(),
+                    };
+                    fs::write(pages_of(&diary.archive), there).unwrap();
+                    let r = attempt(|| as_the_server(|| Kept::begin(&diary.archive).map(|_| ())));
+                    check(r.is_ok(), "the server does not go on");
+                    check(!is_flawed(&diary.archive), "the server leaves something that nobody can read");
+                    _ = fs::remove_file(pages_of(&diary.archive));
+                    count("the server goes on");
+                }
                 let flawed = is_flawed(&diary.archive);
                 // Whoever adds a version always hears that it is lost. If some are forgotten, the lists go to the front in the end. Then nothing lies behind what the page before knows of, and if the
                 // first sector of the new page has not come to the disk, it looks like the older one. Nothing is lost by that: the versions are the same.

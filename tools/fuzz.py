@@ -1,7 +1,7 @@
 """The fuzzer with all of its stages side by side, each in a folder of its own: hostile archives, codecs, whole archives, what is left of damaged ones, folders that
-nobody spoils, versions, images of drives, other formats.
+nobody spoils, versions, a backup server and whoever has taken over a PC, images of drives, other formats.
 
-    python tools/fuzz.py [--seconds N] [--seed N] [--only attacks,codecs,archives,leftovers,folders,versions,images,formats] [--guard] [--no-avx2]
+    python tools/fuzz.py [--seconds N] [--seed N] [--only attacks,codecs,archives,leftovers,folders,versions,server,images,formats] [--guard] [--no-avx2]
 
 Every stage but `attacks`, which takes as long as it takes, runs for so many seconds (40). It holds the lock of tools/benchlock.py meanwhile. For long
 runs, and to repeat a single case, there is `cargo fuzz`; a failure prints the command for that. --guard: every block of memory ends at a page that
@@ -48,7 +48,7 @@ def run_all(names, seconds, seed, more):
 def main():
     if sys.argv[1:2] == ["--run"]:
         sys.exit(run_all(*json.loads(sys.argv[2])))
-    names, seconds, seed, more, rest = "attacks,codecs,archives,leftovers,folders,versions,images,formats", "40", "1", [], sys.argv[1:]
+    names, seconds, seed, more, rest = "attacks,codecs,archives,leftovers,folders,versions,server,images,formats", "40", "1", [], sys.argv[1:]
     while rest:
         word = rest.pop(0)
         if word in ("--guard", "--no-avx2"):

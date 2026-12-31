@@ -2023,7 +2023,7 @@ use How::{Archive as A, ByHand as H};
 /// The slow ones are not for the quick run.
 const SLOW: bool = true;
 #[rustfmt::skip]
-const ATTACKS: [(&str, How, bool); 107] = [
+const ATTACKS: [(&str, How, bool); 108] = [
     ("mixed text of nothing", A(mixed_nothing), false),
     ("an index of no bytes", A(no_index), false),
     ("an index of two empty halves", A(empty_halves), false),
@@ -2131,6 +2131,7 @@ const ATTACKS: [(&str, How, bool); 107] = [
     ("a system that does things by halves", H(crate::older::by_halves), false),
     ("one job after the other, many of which fail", H(crate::older::again_and_again), false),
     ("wrong from the start", H(wrong_from_the_start), false),
+    ("the power fails on a backup server", H(crate::versions::power_of_a_server), false),
 ];
 
 pub fn run() {
