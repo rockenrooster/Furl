@@ -1,0 +1,40 @@
+name: Public benchmark
+
+# The benchmark of docs/BENCHMARKS-PUBLIC.md on a computer that has nothing of ours: with the latest released Furl, as everybody downloads it, and 14
+# collections of data that others have published. The page of a run shows the means, its log every single number. That takes an hour, so it only runs when
+# somebody starts it, and when this file changes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [experimental]
+    paths: [.github/workflows/benchmark.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  public:
+    runs-on: windows-latest
+    timeout-minutes: 300
+    steps:
+      # pinned to the commit of its major tag
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Fetch Furl, the other programs and the data
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern 'Furl-*.zip' --dir furl
+          unzip -q furl/Furl-*.zip -d furl
+          python bench/public.py programs programs
+          python bench/public.py get data
+
+      # 7-Zip is on these computers already. The other programs of the page take hours.
+      - name: Measure
+        shell: bash
+        run: >
+          python bench/public.py measure data -- -n 2 --furl "$(find furl -name furl.exe)" --programs programs
+          --tools "Furl,zstd (default,7-Zip (default,7-Zip -mx9"

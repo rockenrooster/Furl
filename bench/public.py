@@ -5,14 +5,14 @@
     python bench/public.py programs FOLDER                        fetches the programs to compare with, 5 MB, from those who make them: zstd, xz, Brotli, LZ4 and ZPAQ (bench/programs.json)
     python bench/public.py check FOLDER [NAME...]                 whether what is there is what was measured, by SHA-256
     python bench/public.py measure FOLDER [NAME...] [-- OPTION...] checks it, then bench/compare.py measures Furl, 7-Zip and zstd and compares every byte that comes out again;
-                                                                  options are those of compare.py, such as -n 3 --furl PATH --7z PATH --programs FOLDER. At the end: your sizes beside the published ones
+                                                                  options are those of compare.py, such as -n 3 --furl PATH --7z PATH --programs FOLDER. At the end: your sizes beside the published ones, and the means
     python bench/public.py note FOLDER [NAME...]                  for whoever adds a set: writes down what has been fetched and unpacked
 
 bench/public.json is the list. Nothing in there is ours, and nothing of it is passed on with Furl; whose it is and on what terms stands beside each. Programs in it are only packed, never run. A download has to have
 the size and the checksum of the list before it is opened. If a server packs its files anew, the contents still tell: `check` looks at names, sizes and contents, not at dates.
 Needs Python 3.12 or newer and nothing else; `measure` needs Windows, 7-Zip and at least zstd of the programs.
 """
-import bz2, concurrent.futures, contextlib, gzip, hashlib, http.client, json, lzma, os, shutil, subprocess, sys, tarfile, time, urllib.error, urllib.request, zipfile
+import bz2, concurrent.futures, contextlib, gzip, hashlib, http.client, json, lzma, math, os, shutil, subprocess, sys, tarfile, time, urllib.error, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIST = os.path.join(HERE, "public.json")
@@ -188,6 +188,26 @@ def beside(mine):
                 print(f"{name + ': ' + tool:50}{t['size']:15,}{old['size']:15,}{'' if t['size'] == old['size'] else '   not the same'}")
 
 
+def in_short(mine):
+    """The means, as a table in Markdown. They are geometric ones, so each set counts the same, however large it is."""
+    with open(mine, encoding="utf-8") as f:
+        inputs = json.load(f)["inputs"]
+    for x in inputs.values():
+        # some programs need tar for a folder, which makes them no other ones
+        x["tools"] = {name.removeprefix("tar + "): t for name, t in x["tools"].items()}
+    mean = lambda values: math.exp(sum(map(math.log, values)) / len(inputs))
+    ultra = "7-Zip -mx9"
+    tools = [t for t in next(iter(inputs.values()))["tools"] if all(t in x["tools"] for x in inputs.values())]
+    lines = [f"| Mean of {len(inputs)} sets | Size against 7-Zip Ultra | Pack 1 GB | Unpack 1 GB |", "|---|---:|---:|---:|"]
+    for t in tools:
+        size = mean(x["tools"][t]["size"] / x["tools"][ultra]["size"] for x in inputs.values()) - 1 if ultra in tools else 0
+        pack, unpack = (mean(x["tools"][t][what][0] / x["bytes"] for x in inputs.values()) * 1e9 for what in ("pack", "unpack"))
+        lines.append(f"| {t} | {size:+.1%} | {pack:.1f} s | {unpack:.1f} s |")
+    first = next(iter(inputs.values()))
+    lines += ["", f"{first['furl'].replace('furl', 'Furl')}, {first['threads']} threads"]
+    return "\n".join(lines)
+
+
 def main():
     words = sys.argv[1:]
     options = words[words.index("--") + 1:] if "--" in words else []
@@ -233,6 +253,12 @@ def main():
         if code:
             sys.exit(code)
         beside(out)
+        short = in_short(out)
+        print("\n" + short)
+        # what GitHub shows on the page of a run, see .github/workflows/benchmark.yml
+        if page := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(page, "a", encoding="utf-8") as f:
+                f.write(short + "\n")
 
 
 if __name__ == "__main__":
