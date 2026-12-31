@@ -122,8 +122,12 @@ pub fn check(ok: bool, what: impl Display) -> bool {
     ok
 }
 pub fn die(what: impl Display, code: i32) -> ! {
-    println!("  {what}\n    {}", story());
+    say(what);
     exit(code);
+}
+/// With what was going on.
+pub fn say(what: impl Display) {
+    println!("  {what}\n    {}", story());
 }
 /// A panic in the engine is a mistake, though the engine makes an error of it. What it throws on purpose does not come
 /// here.

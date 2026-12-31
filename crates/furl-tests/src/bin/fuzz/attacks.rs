@@ -14,7 +14,7 @@ use furl_engine::archive::read::KEEP_AT_MOST;
 use furl_engine::base::bytes::ByteWriter;
 use furl_engine::base::hash::{HASH_LEAF, hash_bytes, hash_combine, hash_leaf};
 use furl_engine::base::pool::{Pool, Priority, attempt as attempt_to};
-use furl_engine::base::{SLACK, memory};
+use furl_engine::base::{SLACK, guard, memory};
 use furl_engine::card::Program;
 use furl_engine::codec::lines::{Lines, redo};
 use furl_engine::codec::lz::Sequence;
@@ -288,7 +288,9 @@ fn damaged_groups(desk: &Desk, _: &mut Rng) {
         let seconds = start.elapsed().as_secs_f64();
         let right = if codec == Codec::Stored { GROUPS - 1 } else { GROUPS };
         check(r.as_ref().is_ok_and(|r| r.skipped.len() == right), format!("{codec:?}: {}", full(&r)));
-        check(seconds < 10.0, format!("{codec:?}: that takes {seconds:.1} s"));
+        // a guard behind every block of memory takes most of the time
+        let limit = if guard::is_on() { 60.0 } else { 10.0 };
+        check(seconds < limit, format!("{codec:?}: that takes {seconds:.1} s"));
     }
 }
 /// Very many groups, each of which wants a little of all that came before it.

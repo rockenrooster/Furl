@@ -20,7 +20,7 @@ use crate::faults::{
     Op, as_many, bad_page_in, hit, instead, is_full, is_interrupted, is_recording, lied, note_op, note_page_error,
     part_of,
 };
-use crate::watch::die;
+use crate::watch::say;
 
 /// Which mappings a bad page can be in.
 pub const READ: u32 = 0;
@@ -177,7 +177,9 @@ pub fn install() {
 // ---- this process
 
 unsafe extern "C" fn on_crash(signal: c_int, info: *mut siginfo_t, _: *mut c_void) {
-    die(format!("CRASHED: signal {signal} because of {:p}", (*info).si_addr()), 2);
+    say(format!("CRASHED: signal {signal} because of {:p}", (*info).si_addr()));
+    // This runs on a stack for signals. `exit` gives that of the first thread back, which would be another crash, and nobody would know this one by its number.
+    libc::_exit(2);
 }
 /// Reports what would end the process otherwise.
 pub fn watch_for_crashes() {
