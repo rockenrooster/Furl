@@ -31,6 +31,7 @@ Still to come, these first:
   2. **Furl Backup Server** runs on the PC that keeps the backups. Your other PCs find it on the network and connect with a passcode. They can add and restore backups, but not delete any, so old backups survive if one of these PCs is hacked. Backups to a USB drive or a shared folder work too, but without that protection.
   3. Get back single files, also from the backup of a whole drive, or the whole PC: start from a USB stick that Furl Backup has made and choose a version. The new drive may be smaller, as long as everything fits.
   4. Furl Backup stays quiet unless a backup fails or hasn't run for days.
+  5. Backups stay out of your way. Each backup profile has its own CPU and disk priority, and both are at the lowest setting by default.
 
   Every backup is a normal `.furl` archive that Furl opens.
 - [ ] **Full support for ZPAQ archives** (the owner on 29 December), including those made with [zpaqfranz](https://github.com/fcorbelli/zpaqfranz):
