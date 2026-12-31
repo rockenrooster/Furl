@@ -4633,28 +4633,60 @@ fn links_that_change_after_the_shadow_copy() {
         link("between", &place.join("work/two"));
     }
     let real = |path: &Path| io::usual_path(&real(path).unwrap());
-    let shot = || {
+    let shot = |archive: &Path, input: &str| {
         pretend_copies(Some(vec![(real(&drive), fs::canonicalize(&copy).unwrap().join(""))]));
-        let r = snapshot(&archive, &[drive.join("work").into()], &o, NO_PROGRESS, &never());
+        let r = snapshot(archive, &[drive.join(input).into()], &o, NO_PROGRESS, &never());
         pretend_copies(None);
         let (r, to) = (good(r, "a version"), s.fresh());
-        good(good(open_with(&archive, ""), "open").extract_all(&to), "extract");
+        good(good(open_with(archive, ""), "open").extract_all(&to), "extract");
         (r, files_in(&to))
     };
     let want = files([("work/own.txt", "own"), ("work/link/x.txt", "old"), ("work/two/x.txt", "old")]);
-    let (r, there) = shot();
+    let (r, there) = shot(&archive, "work");
     assert!(r.skipped.is_empty(), "{:?}", r.skipped);
     same_files(&there, &want, "nothing has changed");
+    // Whoever names the link itself, or something behind it, gets what it led to at that moment as well. What is found there is called by the last part of that.
+    let direct = [
+        ("work/link", "link/x.txt"),
+        ("work/link/x.txt", "x.txt"),
+        ("work/two", "two/x.txt"),
+        ("work/two/x.txt", "x.txt"),
+    ];
+    for (i, (input, name)) in direct.iter().enumerate() {
+        let (r, there) = shot(&s.join(format!("{i}.furl")), input);
+        assert!(r.skipped.is_empty(), "{input}: {:?}", r.skipped);
+        same_files(&there, &files([(*name, "old")]), input);
+    }
     for (changed, named) in [("work/link", vec!["work/link"]), ("between", vec!["work/link", "work/two"])] {
         fs::remove_dir(drive.join(changed)).or_else(|_| fs::remove_file(drive.join(changed))).unwrap();
         link("new", &drive.join(changed));
-        let (r, there) = shot();
+        let (r, there) = shot(&archive, "work");
         let mut skipped: Vec<_> = r.skipped.iter().map(|x| x.path.clone()).collect();
         skipped.sort();
         assert_eq!(skipped, named.iter().map(|x| drive.join(x)).collect::<Vec<_>>(), "{changed}");
         assert!(r.skipped.iter().all(|x| x.reason.detail.contains("changed during the backup")), "{:?}", r.skipped);
         assert!(r.stale.is_some(), "no earlier version may go");
         same_files(&there, &want, changed);
+        for (i, (input, name)) in direct.iter().enumerate() {
+            let has_changed = named.iter().any(|x| input.starts_with(x));
+            let (r, there) = shot(&s.join(format!("{i}.furl")), input);
+            let skipped: Vec<_> = r.skipped.iter().map(|x| x.path.clone()).collect();
+            assert_eq!(skipped, if has_changed { vec![drive.join(input)] } else { vec![] }, "{changed}: {input}");
+            assert_eq!(r.stale.is_some(), has_changed, "{changed}: {input}");
+            same_files(&there, &files([(*name, "old")]), input);
+        }
+        // and without an earlier version there is nothing of it, rather than something else
+        let first = s.join(format!("{}.furl", s.fresh().file_name().unwrap().display()));
+        pretend_copies(Some(vec![(real(&drive), fs::canonicalize(&copy).unwrap().join(""))]));
+        let r = snapshot(
+            &first,
+            &[drive.join("work/two/x.txt").into(), drive.join("work/own.txt").into()],
+            &o,
+            NO_PROGRESS,
+            &never(),
+        );
+        pretend_copies(None);
+        assert_eq!(good(r, "the first one").skipped.len(), usize::from(changed == "between"), "{changed}");
     }
 }
 /// Of all that could not be read people hear why, and which of it the new version has as it was the last time.

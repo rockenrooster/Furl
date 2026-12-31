@@ -129,6 +129,10 @@ impl Copies {
             }
             let folder = at.clone();
             at.push(part);
+            // "C:" alone is where this program is on that drive
+            if !at.has_root() {
+                continue;
+            }
             if at.parent().is_none() {
                 // a drive can be another name for a folder
                 at = std::fs::canonicalize(&at).map_or(at, |real| usual_path(&real));
@@ -646,8 +650,15 @@ pub fn scan(
         if source.file_name().is_some_and(|leaf| is_excluded(leaf, exclude)) {
             continue;
         }
-        let way = copies.and_then(|copies| copies.way(&source));
-        let facts = match facts_of(&place(&way, &source)) {
+        // people can name a link as well, or something behind one
+        let has_changed = copies.is_some_and(|copies| !copies.leads_as_before(&source));
+        let way = copies.filter(|_| !has_changed).and_then(|copies| copies.way(&source));
+        let facts = if has_changed {
+            Err(Error::new(Errc::Io, LINK_HAS_CHANGED, &source))
+        } else {
+            facts_of(&place(&way, &source))
+        };
+        let facts = match facts {
             Ok(facts) => facts,
             Err(reason) => {
                 let reason = Error { path: source.clone(), ..reason };
