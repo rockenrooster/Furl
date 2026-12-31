@@ -307,7 +307,9 @@ impl<'a> Test<'a> {
         }
         true
     }
+    /// Without Ctrl, Shift and Alt, whatever somebody holds at this moment who works on this PC: a new program begins with that.
     fn key(&self, vk: u16) {
+        _ = unsafe { SetKeyboardState(&[0; 256]) };
         self.post(WM_KEYDOWN, vk.into(), LPARAM(1));
         self.post(WM_KEYUP, vk.into(), LPARAM(0xC000_0001));
         self.settle();
