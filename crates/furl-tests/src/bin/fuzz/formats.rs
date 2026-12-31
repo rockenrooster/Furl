@@ -1,4 +1,4 @@
-//! Hostile archives of other kinds: ZIP, TAR, GZIP, ZPAQ and 7z files put together from random parts, and disks. Their checksums are right,
+//! Hostile archives of other kinds: ZIP, TAR, ZPAQ and 7z files put together from random parts, TAR files packed with GZIP, LZ4, BZIP2, XZ or Zstandard, and disks. Their checksums are right,
 //! but sizes, offsets, names, kinds and flags often are not. The engine may refuse them. It must not crash or hang, list
 //! names that lead elsewhere or come twice, write outside the chosen folder, keep quiet about files that are missing, or
 //! change or lose anything in an update that only adds a file. All of that goes for a disk that does not read some places as well, and there
@@ -462,6 +462,95 @@ fn lz4(rng: &mut Rng) -> Bytes {
     all.0
 }
 
+/// Now and then a few wrong bits, or something is missing at the end.
+fn with_wrong_bits(mut b: Bytes, rng: &mut Rng) -> Bytes {
+    for _ in 0..if rng.one_in(2) && !b.is_empty() { rng.below(4) } else { 0 } {
+        // half of them in front, where it says what follows
+        let most = if rng.one_in(2) { b.len() } else { b.len().min(40) };
+        b[rng.below(most)] ^= 1 << rng.below(8);
+    }
+    if rng.one_in(20) {
+        b.truncate(rng.below(b.len() + 1));
+    }
+    b
+}
+/// Files of BZIP2 or XZ, one behind the other.
+fn squeezed(method: Method, rng: &mut Rng) -> Bytes {
+    let mut all = out();
+    for _ in 0..if rng.one_in(6) { 1 + rng.below(3) } else { 1 } {
+        let data = if rng.one_in(4) { some_data(rng) } else { tar(rng) };
+        let packed = pack_part(method, Level::Fast, &data, &StopToken::new()).unwrap_or_default();
+        let mut b = with_wrong_bits(packed, rng);
+        if method == Method::Xz && !rng.one_in(4) {
+            sum_up_xz(&mut b);
+        }
+        all.b(b);
+        if rng.one_in(10) {
+            let n = rng.below(20);
+            all.b(if rng.one_in(2) { vec![0; n] } else { noise(n, rng) });
+        }
+    }
+    all.0
+}
+/// Makes the checksums of an .xz file right for what it says about its parts: at its beginning, in front of its first block, in the list of blocks, and at its end.
+fn sum_up_xz(b: &mut Bytes) {
+    let n = b.len();
+    let mut sum = |from: usize, to: usize, at: usize| {
+        if from < to && to <= n && at + 4 <= n {
+            let sum = crc32(0, &b[from..to]);
+            b[at..at + 4].copy_from_slice(&sum.to_le_bytes());
+        }
+    };
+    if n < 32 {
+        return;
+    }
+    sum(6, 8, 8);
+    let head = |b: &Bytes| 4 * (usize::from(b[12]) + 1);
+    let list = |b: &Bytes| 4 * (u32::from_le_bytes(b[n - 8..n - 4].try_into().unwrap()) as usize + 1);
+    sum(n - 8, n - 2, n - 12);
+    let (head, list) = (head(b), list(b));
+    let mut sum = |from: usize, to: usize| {
+        let sum = crc32(0, &b[from..to]);
+        b[to..to + 4].copy_from_slice(&sum.to_le_bytes());
+    };
+    if 12 + head <= n {
+        sum(12, 12 + head - 4);
+    }
+    if list >= 8 && list + 24 <= n {
+        sum(n - 12 - list, n - 12 - 4);
+    }
+}
+/// Frames of Zstandard, made by hand: every block is stored or one byte many times, and some say something else about themselves.
+fn zstandard(rng: &mut Rng) -> Bytes {
+    let mut all = out();
+    for _ in 0..if rng.one_in(6) { 1 + rng.below(3) } else { 1 } {
+        if rng.one_in(10) {
+            let n = rng.below(30);
+            all.n(0x184d_2a50 + rng.below(16) as u64, 4).n(spoiled(n as u64, 10, rng), 4).b(noise(n, rng));
+        }
+        let data = if rng.one_in(4) { some_data(rng) } else { tar(rng) };
+        let mut o = out();
+        // with its size in one segment, or with a window
+        let (is_single, window) = (rng.one_in(2), if rng.one_in(10) { rng.number() & 0xff } else { 0x48 });
+        o.n(0xfd2f_b528, 4).n(if is_single { 0xa0 } else { 0x80 }, 1);
+        if !is_single {
+            o.n(window, 1);
+        }
+        o.n(spoiled(data.len() as u64, 20, rng), 4);
+        let most = 1 + rng.size(100_000);
+        let parts: Vec<&[u8]> = if data.is_empty() { vec![&[]] } else { data.chunks(most).collect() };
+        for (i, part) in parts.iter().enumerate() {
+            let is_run = part.len() > 1 && part.iter().all(|b| *b == part[0]);
+            let kind = if rng.one_in(60) { rng.below(4) } else { usize::from(is_run) };
+            let is_last = (i + 1 == parts.len()) != rng.one_in(200);
+            o.n(spoiled((part.len() << 3 | kind << 1 | usize::from(is_last)) as u64, 200, rng), 3);
+            o.b(if kind == 1 { &part[..part.len().min(1)] } else { part });
+        }
+        all.b(with_wrong_bits(o.0, rng));
+    }
+    all.0
+}
+
 /// The first byte tells with its upper bits how many more there are.
 fn count(v: u64, rng: &mut Rng) -> Bytes {
     let v = spoiled(v, 100, rng);
@@ -827,11 +916,15 @@ pub fn run(seconds: f64) {
         let memory = crate::zpaq::memory(&bytes);
         (bytes, memory)
     };
-    const KINDS: [(&str, Make); 9] = [
+    const KINDS: [(&str, Make); 12] = [
         ("a.zip", |rng| (zip(rng), 0)),
         ("a.tar", |rng| (tar(rng), 0)),
         ("a.tar.gz", |rng| (gzip(rng), 0)),
         ("a.tar.lz4", |rng| (lz4(rng), 0)),
+        // the library believes what these say about their dictionaries as well
+        ("a.tar.bz2", |rng| (squeezed(Method::Bzip2, rng), 0)),
+        ("a.tar.xz", |rng| (squeezed(Method::Xz, rng), FOR_THE_LIBRARY)),
+        ("a.tar.zst", |rng| (zstandard(rng), FOR_THE_LIBRARY)),
         ("a.7z", |rng| (seven_zip(rng), FOR_THE_LIBRARY)),
         ("a.zpaq", ZPAQ),
         ("a.zpaq", ZPAQ),
