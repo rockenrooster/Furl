@@ -34,6 +34,8 @@ pub trait Web: Send + Sync {
     /// Follows redirects. A good answer's body goes to `take` piece by piece, until that returns false; the answer then has an
     /// error. `Answer::body` stays empty.
     fn fetch(&self, url: &str, take: &mut dyn FnMut(&[u8]) -> bool) -> Answer;
+    /// The address that this one leads to, without going there. None if it leads nowhere or if there is no telling.
+    fn leads_to(&self, url: &str) -> Option<String>;
     /// From another thread: ends the request that is under way at once, and every later one, until `resume()`.
     fn stop(&self);
     fn resume(&self);
@@ -144,6 +146,14 @@ impl Drop for Request<'_> {
     }
 }
 
+/// What somebody wants of an address.
+enum Want<'a> {
+    /// What is there, piece by piece, until this returns false.
+    Body(&'a mut dyn FnMut(&[u8]) -> bool),
+    /// Only where it leads to. That becomes the body.
+    Target,
+}
+
 pub struct WindowsWeb {
     /// How the program introduces itself.
     name: String,
@@ -156,7 +166,8 @@ impl WindowsWeb {
     fn broken(&self, e: &Error) -> Answer {
         Answer::failed(if self.line.news().stopped { STOPPED.into() } else { describe(e) })
     }
-    fn ask(&self, url: &[u16], take: &mut dyn FnMut(&[u8]) -> bool) -> Result<Answer> {
+    fn ask(&self, url: &str, want: Want) -> Result<Answer> {
+        let url: &[u16] = &url.encode_utf16().collect::<Vec<u16>>();
         // a length of 0 would mean "up to the next zero", wherever that may be
         if url.is_empty() {
             return Ok(Answer::failed(NO_ADDRESS));
@@ -187,9 +198,14 @@ impl WindowsWeb {
             _ = WinHttpSetTimeouts(session.0, 15_000, 15_000, 30_000, 30_000);
             let connection = some(WinHttpConnect(session.0, &host, parts.nPort, 0))?;
             // redirects are followed, but never from a secure address to one that is not
+            let verb = if matches!(want, Want::Target) { w!("HEAD") } else { w!("GET") };
             let request =
-                WinHttpOpenRequest(connection.0, w!("GET"), &path, none, none, std::ptr::null(), WINHTTP_FLAG_SECURE);
+                WinHttpOpenRequest(connection.0, verb, &path, none, none, std::ptr::null(), WINHTTP_FLAG_SECURE);
             let handle = some(request)?;
+            if matches!(want, Want::Target) {
+                let stay = WINHTTP_DISABLE_REDIRECTS.to_ne_bytes();
+                WinHttpSetOption(Some(request), WINHTTP_OPTION_DISABLE_FEATURE, Some(&stay))?;
+            }
             let line = &raw const self.line as usize;
             WinHttpSetOption(Some(request), WINHTTP_OPTION_CONTEXT_VALUE, Some(&line.to_ne_bytes()))?;
             let events = WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
@@ -204,12 +220,10 @@ impl WindowsWeb {
             self.line.say(|news| (news.came, news.closed) = (None, false));
             let mut buffer = vec![0u8; 128 << 10]; // longer there than the request
             let _open = Request(Some(handle), &self.line);
-            self.answer(request, &mut buffer, take)
+            self.answer(request, &mut buffer, want)
         }
     }
-    unsafe fn answer(
-        &self, request: *mut c_void, buffer: &mut [u8], take: &mut dyn FnMut(&[u8]) -> bool,
-    ) -> Result<Answer> {
+    unsafe fn answer(&self, request: *mut c_void, buffer: &mut [u8], want: Want) -> Result<Answer> {
         unsafe {
             let (line, none) = (&self.line, std::ptr::null_mut());
             line.after(WinHttpSendRequest(request, None, None, 0, 0, &raw const *line as usize))?;
@@ -218,7 +232,19 @@ impl WindowsWeb {
             let what = WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER;
             let to = Some((&raw mut status).cast());
             WinHttpQueryHeaders(request, what, PCWSTR::null(), to, &mut size, std::ptr::null_mut())?;
-            let answer = Answer { status, ..Default::default() };
+            let mut answer = Answer { status, ..Default::default() };
+            let take = match want {
+                Want::Body(take) => take,
+                Want::Target => {
+                    let mut target = [0u16; 1024];
+                    let mut size = size_of_val(&target) as u32;
+                    let to = Some(target.as_mut_ptr().cast());
+                    let none = (PCWSTR::null(), std::ptr::null_mut());
+                    WinHttpQueryHeaders(request, WINHTTP_QUERY_LOCATION, none.0, to, &mut size, none.1)?;
+                    answer.body = String::from_utf16_lossy(&target[..size as usize / 2]).into_bytes();
+                    return Ok(answer);
+                }
+            };
             if !answer.good() {
                 return Ok(answer);
             }
@@ -237,8 +263,11 @@ impl WindowsWeb {
 }
 impl Web for WindowsWeb {
     fn fetch(&self, url: &str, take: &mut dyn FnMut(&[u8]) -> bool) -> Answer {
-        let url: Vec<u16> = url.encode_utf16().collect();
-        self.ask(&url, take).unwrap_or_else(|e| self.broken(&e))
+        self.ask(url, Want::Body(take)).unwrap_or_else(|e| self.broken(&e))
+    }
+    fn leads_to(&self, url: &str) -> Option<String> {
+        let answer = self.ask(url, Want::Target).ok().filter(|a| (300..400).contains(&a.status))?;
+        String::from_utf8(answer.body).ok()
     }
     fn stop(&self) {
         self.line.say(|news| news.stopped = true);
@@ -265,13 +294,20 @@ mod tests {
         for round in 0..60u64 {
             web.resume();
             let start = Instant::now();
-            let answer = std::thread::scope(|s| {
-                let asked = s.spawn(|| web.fetch(&url, &mut |_| true));
+            let (answer, target) = std::thread::scope(|s| {
+                let asked = s.spawn(|| {
+                    if round % 2 == 0 {
+                        (Some(web.fetch(&url, &mut |_| true)), None)
+                    } else {
+                        (None, web.leads_to(&url))
+                    }
+                });
                 std::thread::sleep(Duration::from_micros(round * round * 40));
                 web.stop();
                 asked.join().unwrap()
             });
-            assert_eq!((answer.status, &answer.error[..]), (0, STOPPED), "round {round}");
+            let answer = answer.unwrap_or_else(|| Answer::failed(STOPPED));
+            assert_eq!((answer.status, &answer.error[..], target), (0, STOPPED, None), "round {round}");
             assert!(start.elapsed() < Duration::from_secs(5), "round {round} took {:?}", start.elapsed());
         }
         // stopped before it begins, and an address where nobody is

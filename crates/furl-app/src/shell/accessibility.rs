@@ -127,7 +127,7 @@ impl Accessibility {
         ui.layout_now();
         if parent.widget == 0 {
             let main = ui.top().map(|o| o as Rc<dyn Widget>).or_else(|| ui.view());
-            main.iter().for_each(|w| flatten(w, &mut out));
+            main.iter().chain(&ui.strip()).for_each(|w| flatten(w, &mut out));
             ui.frame().into_iter().for_each(|frame| flatten(&(frame as Rc<dyn Widget>), &mut out));
         } else if let Some(w) = ui.by_id(parent.widget).filter(|_| parent.item.is_none()) {
             w.children().iter().for_each(|child| flatten(child, &mut out));

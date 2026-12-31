@@ -44,7 +44,7 @@ Furl is written in Rust, which rules out many of the bugs that make archivers da
 
 ## Updates
 
-If you leave update checks on, Furl asks GitHub for a newer version at most once a day and sends nothing but its own version number. It only accepts an update whose signature fits the key built into Furl, and it only downloads and installs when you say so. Furl's programs aren't signed with a certificate that Windows knows, because that costs money every year. Windows may therefore say "unknown publisher".
+If you leave update checks on, Furl asks GitHub for a newer version each time you open it and sends nothing but its own version number. It only accepts an update whose signature fits the key built into Furl, and it only downloads and installs when you say so. Furl's programs aren't signed with a certificate that Windows knows, because that costs money every year. Windows may therefore say "unknown publisher".
 
 ## What Furl doesn't do
 

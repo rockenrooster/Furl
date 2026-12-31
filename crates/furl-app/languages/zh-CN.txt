@@ -1234,6 +1234,9 @@ Try again
 This copy of Furl can't update automatically. Download the latest version manually.
 此副本不是由安装程序安装的，因此无法自行更新。
 
+This copy can't update itself.
+此副本无法自行更新。
+
 Windows will ask for permission. Furl will restart after the update.
 Windows 会请求许可，然后 Furl 会短暂关闭并重新打开。
 

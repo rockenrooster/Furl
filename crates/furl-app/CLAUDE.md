@@ -66,8 +66,11 @@ takes the settings of whoever uses this PC.
 - The command line, `Furl.sfx`, the entries in Explorer and the installer are only in English.
 
 **The updater**
-- It looks at the newest release on GitHub at most once a day and sends nothing but Furl's own version. It trusts nothing but the signature of the manifest (`key.rs`), and downloads
-  and installs only when told to.
+- It looks for the newest release on GitHub at every start and sends nothing but Furl's own version. First it only asks where the address of the newest release leads to: GitHub's
+  interface for programs answers 60 questions an hour for everybody behind one address, so that one comes only when there is something newer.
+- It trusts nothing but the signature of the manifest (`key.rs`), and downloads and installs only when told to.
+- Nothing of it may slow the app down: the look comes four seconds after the window, in a thread of its own, and the banner (`views/update_banner.rs`) is only made when there is
+  something to say. The view moves down for it when nobody has touched mouse and keyboard for a second (`Ui::hands_rest`). Whatever else moves the view by itself has to wait for that as well.
 - Never change the key in `update/key.rs`, the AppId in `update/installer.rs` and `installer/Furl.iss`, or the names and fields of the manifest: copies that people have installed
   know no others and would never be updated again.
 

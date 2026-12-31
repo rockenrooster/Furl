@@ -153,7 +153,7 @@ fn widgets(s: &Stage) -> Vec<Rc<dyn Widget>> {
     let mut all = Vec::new();
     match s.app.ui.top() {
         Some(top) => walk(&(top as Rc<dyn Widget>), &mut all),
-        None => s.app.ui.view().iter().for_each(|view| walk(view, &mut all)),
+        None => s.app.ui.view().iter().chain(&s.app.ui.strip()).for_each(|root| walk(root, &mut all)),
     }
     s.app.ui.frame().into_iter().for_each(|frame| walk(&(frame as Rc<dyn Widget>), &mut all));
     all
@@ -330,6 +330,9 @@ fn act(dice: &mut Dice, s: &Stage) {
             s.updates.stage(step, dice.between(0.0, 1.0).into(), message);
             if dice.percent(30) {
                 app.show_update();
+            }
+            if dice.percent(20) {
+                app.put_update_off();
             }
         }
         89..=91 => {

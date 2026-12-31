@@ -44,7 +44,7 @@ use crate::views::opening_view::OpeningView;
 use crate::views::unfurl_view::UnfurlView;
 use crate::views::versions_sheet::{ONE_STAYS, VersionList};
 
-pub const ALL: [(&str, fn(&Report)); 18] = [
+pub const ALL: [(&str, fn(&Report)); 19] = [
     ("command-line", command_line),
     ("small-window", small_window),
     ("pausing", pausing),
@@ -60,6 +60,7 @@ pub const ALL: [(&str, fn(&Report)); 18] = [
     ("versions", versions),
     ("explorer", explorer_switches),
     ("updates", updates),
+    ("update-banner", update_banner),
     ("compact", compact),
     ("languages", languages),
     ("labels", labels),
@@ -2682,7 +2683,7 @@ fn labels(r: &Report) {
             s.draw();
             s.app.ui.layout_now();
             let frame = s.app.ui.frame().map(|f| f as Rc<dyn Widget>);
-            [s.app.ui.view(), frame, top(&s)].iter().flatten().for_each(|w| walk(w, &fits));
+            [s.app.ui.view(), s.app.ui.strip(), frame, top(&s)].iter().flatten().for_each(|w| walk(w, &fits));
         };
         let job = |start: &dyn Fn()| {
             start();
@@ -2742,6 +2743,20 @@ fn labels(r: &Report) {
         s.focus("get-update");
         s.key(key::ENTER);
         wait_and_look();
+        // The banner comes with a new view at once. It was made for a copy of the installer, or is made for one that has none.
+        for installed in [false, true] {
+            s.key(key::ESCAPE);
+            s.key(key::ESCAPE);
+            s.app.put_update_off();
+            s.updates.from_installer.set(installed);
+            s.app.forget_later();
+            s.app.show_home();
+            wait_and_look();
+        }
+        s.click("banner-update");
+        wait_and_look();
+        s.updates.stage(Step::Failed, 0.0, "");
+        wait_and_look();
         let (seen, cut) = (seen.borrow(), cut.borrow());
         if !cut.is_empty() {
             r.note(format!("cut off: {cut:?}"));
@@ -2757,6 +2772,7 @@ fn labels(r: &Report) {
             "Update",
             "Update now",
             "Later",
+            "What's new",
             "Cancel",
             "Try again",
             "Open download page",
@@ -2929,16 +2945,46 @@ fn updates(r: &Report) {
         s.advance(2.0);
         let early = checks(&s) > 0;
         s.advance(4.0);
-        r.check(
-            !early && checks(&s) == 1 && s.app.settings.borrow().updates_checked > 0,
-            "Furl looks a few seconds after the start, and remembers when",
-        );
+        r.check(!early && checks(&s) == 1, "Furl looks a few seconds after the start");
         tell(&s, Step::Current, 0.0, "");
-        s.app.look_for_updates();
-        s.advance(6.0);
         r.check(
-            checks(&s) == 1 && !shows(&s, "update") && !s.app.ui.modal(),
-            "not again on the same day, and it keeps quiet when there is nothing",
+            !shows(&s, "update") && s.app.ui.strip().is_none() && !s.app.ui.modal(),
+            "and keeps quiet when there is nothing",
+        );
+        // the next one, right after that
+        let next = stage();
+        *next.app.settings.borrow_mut() = Settings::from_json(&s.app.settings.borrow().to_json());
+        next.app.show_home();
+        next.app.look_for_updates();
+        next.advance(6.0);
+        r.check(checks(&next) == 1, "it does so at every start");
+        // by hand, before it has come to that
+        let s = stage();
+        s.app.show_home();
+        s.app.look_for_updates();
+        s.app.check_for_updates();
+        tell(&s, Step::Current, 0.0, "");
+        s.advance(6.0);
+        r.check(checks(&s) == 1, "but not when somebody has just done so by hand");
+        // at work: first with the mouse, then with a job
+        let s = stage();
+        s.app.show_create(Vec::new());
+        s.app.look_for_updates();
+        for i in 0..80 {
+            s.advance(0.1);
+            s.hover_at(point(300.0 + (i % 2) as f32 * 3.0, 300.0));
+        }
+        let moving = checks(&s);
+        create_view(&s).add_ready("D:\\x\\Harbour", true, Default::default());
+        s.app.draft_or_new().borrow_mut().folder = "C:\\".into();
+        create_view(&s).create();
+        s.advance(5.0);
+        let working = (s.app.working(), checks(&s));
+        finished(&s);
+        s.advance(2.5);
+        r.check(
+            (moving, working, checks(&s)) == (0, (true, 0), 1),
+            "it waits until nobody is at work and no job is running",
         );
     }
     {
@@ -2962,6 +3008,7 @@ fn updates(r: &Report) {
         let downloads = || s.updates.downloads.get();
         let installs = || s.updates.installs.get();
         s.app.show_home();
+        s.app.put_update_off();
         s.focus("open");
         s.updates.tell(PretendUpdates::news());
         s.advance(0.3);
@@ -2973,7 +3020,7 @@ fn updates(r: &Report) {
                 && reachable
                 && has_focus(&s, "open")
                 && !s.app.ui.modal(),
-            "a new version is a button in the title bar, and nothing else happens",
+            "after \"Later\" a new version is a button in the title bar, and nothing else happens",
         );
         s.focus("update");
         s.key(key::ENTER);
@@ -3091,8 +3138,8 @@ fn updates(r: &Report) {
         }
         s.app.show_home();
         s.updates.tell(news);
-        s.advance(0.2);
-        click(&s, "update");
+        s.advance(0.5);
+        click(&s, "banner-news");
         fn list(w: &Rc<dyn Widget>) -> Option<Rc<dyn Widget>> {
             if w.role() == Role::List { Some(w.clone()) } else { w.children().iter().find_map(list) }
         }
@@ -3141,6 +3188,7 @@ fn updates(r: &Report) {
         s.advance(0.2);
         r.check(
             !shows(&s, "update")
+                && s.app.ui.strip().is_none()
                 && !shows(&s, "get-update")
                 && shows(&s, "check-updates")
                 && state() == doubtful.message,
@@ -3168,8 +3216,8 @@ fn updates(r: &Report) {
         s.updates.from_installer.set(false);
         s.app.show_home();
         s.updates.tell(PretendUpdates::news());
-        s.advance(0.2);
-        click(&s, "update");
+        s.advance(0.5);
+        click(&s, "banner-news");
         let told = line(&s).starts_with("This copy of Furl can't update automatically");
         let offered = text_of(&s, "update-now") == "Open download page";
         click(&s, "update-now");
@@ -3224,4 +3272,287 @@ fn updates(r: &Report) {
             "after an update Furl says so",
         );
     }
+}
+
+/// The banner under the title bar that tells of a new version, and what it must not do to whoever is at work.
+fn update_banner(r: &Report) {
+    r.section("The banner of an update");
+    let news = PretendUpdates::news;
+    let name = format!("Furl {} is available", news().latest);
+    let there = |s: &Stage| s.app.ui.strip().is_some();
+    let view = |s: &Stage| {
+        s.app.ui.layout_now();
+        s.app.ui.view().unwrap().rect()
+    };
+    let told = |s: &Stage| {
+        s.updates.tell(news());
+        s.advance(0.5);
+    };
+    let click = |s: &Stage, tag: &str| {
+        s.click(tag);
+        s.advance(0.4);
+    };
+    {
+        let s = stage();
+        let said = listen(&s);
+        s.app.show_home();
+        s.focus("open");
+        s.advance(8.0); // the ribbon on the start page lies still
+        let (before, order) = (view(&s), s.app.ui.tab_order().len());
+        s.updates.tell(news());
+        // It takes its room step by step, and the view gives it exactly that.
+        let (mut last, mut steps) = (before.y, 0);
+        let mut smooth = true;
+        for _ in 0..20 {
+            s.advance(1.0 / 60.0);
+            let now = view(&s);
+            smooth &= now.y >= last && now.bottom() == before.bottom() && now.w == before.w;
+            steps += u32::from(now.y > last);
+            last = now.y;
+        }
+        let banner = s.app.ui.strip().unwrap();
+        r.check(
+            smooth && steps > 5 && banner.rect().bottom() == last && banner.rect().y == before.y,
+            format!("the view makes room for it in {steps} small steps, {} in all", last - before.y),
+        );
+        s.advance(0.5);
+        r.check(
+            !s.host.dirty.get() && s.host.wake.get() == f64::INFINITY,
+            "then nothing moves and nothing is drawn any more",
+        );
+        r.check(
+            banner.label().starts_with(&name) && *said.borrow() == banner.label() && !shows(&s, "update"),
+            "it is said once, and the button in the title bar would say the same",
+        );
+        let buttons = ["banner-news", "banner-update", "banner-later"].map(|tag| (text_of(&s, tag), shows(&s, tag)));
+        r.check(
+            buttons
+                == [("What's new", true), ("Update now", true), ("Later", true)].map(|(text, on)| (text.into(), on))
+                && s.app.ui.tab_order().len() == order + 3
+                && has_focus(&s, "open")
+                && !s.app.ui.modal(),
+            "it has three buttons that the keyboard reaches as well, and leaves the focus where it is",
+        );
+        click(&s, "banner-news");
+        r.check(top(&s).is_some_and(|w| w.label() == name), "\"What's new\" opens the sheet");
+        escape(&s);
+        r.check(!s.app.ui.modal() && there(&s), "Escape closes that, and the banner is still there");
+        click(&s, "banner-later");
+        let button = shows(&s, "update") && s.app.settings.borrow().update_put_off > 0;
+        s.advance(0.5);
+        r.check(
+            !there(&s) && button && view(&s) == before && s.app.ui.tab_order().len() == order + 1,
+            "\"Later\" puts everything back to where it was, and leaves a small button",
+        );
+        s.app.show_create(Vec::new());
+        s.advance(3.0);
+        r.check(!there(&s) && shows(&s, "update"), "it does not come back in this window");
+        click(&s, "update");
+        click(&s, "update-later");
+        r.check(!s.app.ui.modal() && !there(&s), "nor after the sheet");
+    }
+    {
+        let s = stage();
+        open(&s, "D:\\Backups\\Harbour.furl");
+        let list = archive(&s).list().rect();
+        s.hover_at(point(300.0, 300.0));
+        s.updates.tell(news());
+        for i in 0..40 {
+            s.advance(0.1);
+            s.hover_at(point(300.0 + (i % 2) as f32 * 3.0, 300.0));
+        }
+        let moving = !there(&s) && !shows(&s, "update");
+        s.press_at(point(300.0, 300.0));
+        s.advance(4.0);
+        let held = !there(&s);
+        s.app.ui.mouse_up(&MouseEvent { at: point(300.0, 300.0), ..Default::default() });
+        s.advance(0.8);
+        let soon = !there(&s);
+        s.advance(0.8);
+        r.check(
+            moving && held && soon && there(&s) && archive(&s).list().rect().bottom() == list.bottom(),
+            "nothing moves while the mouse is moved or a button held, only a second after that",
+        );
+        // in the other direction
+        let s = stage();
+        open(&s, "D:\\Backups\\Harbour.furl");
+        s.focus("files");
+        s.updates.tell(news());
+        for _ in 0..12 {
+            s.key(key::DOWN);
+            s.advance(0.3);
+        }
+        let typing = !there(&s);
+        s.advance(1.3);
+        r.check(typing && there(&s) && has_focus(&s, "files"), "nor while somebody uses the keyboard");
+        let e = MouseEvent { at: s.app.ui.strip().unwrap().rect().centre(), ..Default::default() };
+        s.app.ui.mouse_move(&e);
+        let still = s.app.ui.hands_rest(0.5);
+        s.advance(1.0);
+        s.app.ui.mouse_move(&e); // Windows says this when something has moved under the pointer
+        r.check(!still && s.app.ui.hands_rest(0.5), "a pointer that stays where it is does not count");
+    }
+    {
+        let s = stage();
+        let said = listen(&s);
+        open(&s, "D:\\Backups\\Harbour.furl");
+        told(&s);
+        let line = || s.app.ui.strip().unwrap().label().replace(&format!("{name}. "), "");
+        s.focus("banner-update");
+        s.key(key::ENTER);
+        s.advance(0.1);
+        s.updates.stage(Step::Downloading, 0.42, "");
+        let high = s.app.ui.strip().unwrap().rect();
+        s.advance(0.2);
+        r.check(
+            s.updates.downloads.get() == 1
+                && line() == "Downloading... 42%"
+                && *said.borrow() == "Downloading"
+                && !s.app.ui.modal()
+                && text_of(&s, "banner-later") == "Cancel"
+                && has_focus(&s, "banner-later")
+                && !shows(&s, "banner-update")
+                && s.app.ui.strip().unwrap().rect() == high,
+            "\"Update now\" downloads at once, and the banner shows how far it is",
+        );
+        s.key(key::ENTER);
+        s.advance(0.2);
+        r.check(
+            s.updates.cancels.get() == 1
+                && there(&s)
+                && has_focus(&s, "banner-later")
+                && line().starts_with("Windows will"),
+            "\"Cancel\" stops it and leaves the banner",
+        );
+        click(&s, "banner-update");
+        s.updates.stage(Step::Failed, 0.0, "The connection was interrupted.");
+        s.advance(0.2);
+        r.check(
+            text_of(&s, "banner-update") == "Try again"
+                && line() == "The connection was interrupted."
+                && *said.borrow() == line(),
+            "a failure is told there, together with a way to try again",
+        );
+        click(&s, "banner-update");
+        s.host.others.set(true);
+        s.updates.stage(Step::Ready, 1.0, "");
+        s.advance(0.2);
+        let waits = line().starts_with("Another Furl window") && s.updates.installs.get() == 0;
+        s.host.others.set(false);
+        click(&s, "banner-update");
+        let reopen = s.app.settings.borrow().reopen.clone();
+        r.check(
+            waits && s.updates.installs.get() == 1 && s.updates.downloads.get() == 3 && line() == "Installing...",
+            "it waits for other windows, and then installs without a second download",
+        );
+        r.check(reopen == Some(session_path(&s)), "the archive that is open is remembered for afterwards");
+        s.updates.stage(Step::Ready, 1.0, "The update was not installed.");
+        s.advance(0.2);
+        r.check(
+            line() == "The update was not installed." && text_of(&s, "banner-update") == "Try again",
+            "whoever does not let Windows install it can change their mind",
+        );
+        // as the installer does it
+        let after = stage();
+        let said = listen(&after);
+        after.app.settings.borrow_mut().reopen = reopen;
+        after.app.run_command_line(&["--updated".into()]);
+        after.wait_for(|| after.app.model().is_some());
+        after.advance(0.3);
+        r.check(
+            session_path(&after) == session_path(&s)
+                && *said.borrow() == format!("Furl has been updated to {}.", Version::current())
+                && after.app.settings.borrow().reopen.is_none(),
+            "after the update the same archive is open again, and only this once",
+        );
+        s.app.show_home();
+        s.advance(0.2);
+        click(&s, "banner-update");
+        r.check(s.app.settings.borrow().reopen.is_none(), "from the start page Furl comes back to the start page");
+    }
+    {
+        let s = stage();
+        told(&s);
+        r.check(!there(&s), "without a view there is no place for it yet");
+        s.app.show_create(Vec::new());
+        s.hover_at(point(200.0, 200.0));
+        let at_once = there(&s);
+        create_view(&s).add_ready("D:\\x\\Harbour", true, Default::default());
+        s.app.draft_or_new().borrow_mut().folder = "C:\\".into();
+        create_view(&s).create();
+        s.advance(0.4);
+        let during = job_view(&s).is_some() && !there(&s) && shows(&s, "update");
+        finished(&s);
+        s.advance(0.4);
+        let after = !there(&s) && shows(&s, "update");
+        s.app.show_home();
+        s.advance(0.4);
+        r.check(
+            at_once && during && after && there(&s) && !shows(&s, "update"),
+            "it comes with a new view at once, leaves a job the whole window, and is back afterwards",
+        );
+    }
+    {
+        // Files are taken out of an archive, which takes a moment and has no page of its own.
+        let s = stage();
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let to = said.clone();
+        s.app.ui.on_message.set_with(move |text: &str| to.borrow_mut().push(text.to_string()));
+        open(&s, "D:\\Backups\\quick clean.zip");
+        told(&s);
+        let label = s.app.ui.strip().unwrap().label();
+        s.app.delete_from_archive(vec!["src".into()]);
+        let working = s.app.working();
+        s.advance(0.05);
+        let same = s.app.ui.strip().unwrap().label() == label && enabled(&s, "banner-update");
+        s.wait_for(|| !s.app.working());
+        s.advance(0.5);
+        let heard = said.borrow().iter().filter(|x| x.contains("Windows will ask") || x.contains("Wait for")).count();
+        r.check(
+            working && same && there(&s) && heard == 1,
+            "a job that only takes a moment changes nothing about it, and nobody hears of it again",
+        );
+    }
+    {
+        // Each archive that somebody opens is a start of its own.
+        let start = |put_off: u64, path: Option<&str>| {
+            let s = stage();
+            s.app.settings.borrow_mut().update_put_off = put_off;
+            let arguments: Vec<_> = path.iter().map(Into::into).collect();
+            s.app.run_command_line(&arguments);
+            s.app.look_for_updates();
+            s.wait_for(|| path.is_none() || s.app.model().is_some());
+            s.advance(5.0);
+            told(&s);
+            (checks_of(&s), there(&s), shows(&s, "update"))
+        };
+        let (now, day, path) = (crate::base::format::now(), 864_000_000_000, Some("D:\\Backups\\Harbour.furl"));
+        r.check(
+            start(now, path) == (1, false, true) && start(now, None) == (1, true, false),
+            "who has said \"Later\" is left alone with archives, and is asked again when Furl itself is opened",
+        );
+        r.check(start(now - day, path) == (1, true, false) && start(0, path) == (1, true, false), "for one day");
+        let s = command(&["--extract-here", "D:\\Backups\\Harbour.furl"]);
+        s.app.look_for_updates();
+        finished(&s);
+        s.advance(6.0);
+        told(&s);
+        r.check(checks_of(&s) == 0 && !there(&s) && !shows(&s, "update"), "a window for one task never tells of it");
+    }
+    {
+        // the narrowest window, and a copy that cannot replace itself
+        let s = Stage::new(Setup { size: size(760.0, 520.0), ..Default::default() }).unwrap();
+        s.updates.from_installer.set(false);
+        s.app.show_home();
+        told(&s);
+        let page = text_of(&s, "banner-update") == "Open download page";
+        click(&s, "banner-update");
+        r.check(
+            page && *s.host.page.borrow() == s.updates.page() && !there(&s) && s.updates.downloads.get() == 0,
+            "a copy that cannot replace itself opens the download page",
+        );
+    }
+}
+fn checks_of(s: &Stage) -> u32 {
+    s.updates.checks.get()
 }

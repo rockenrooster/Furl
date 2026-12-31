@@ -94,7 +94,18 @@ fn flaw_of(manifest: &Value, tag: &str, version: Version, installer: &Value) -> 
     if sha.len() != 64 || !digits { Some("the checksum is missing") } else { None }
 }
 
+/// The version of the newest release, by the address of its page. Nothing but a hint: it only spares us further questions.
+fn newest_number(web: &dyn Web) -> Option<Version> {
+    let page = web.leads_to(&format!("{PROJECT}/releases/latest"))?;
+    Version::parse(page.strip_prefix(PROJECT)?.strip_prefix("/releases/tag/")?)
+}
+
 pub fn newest_release(web: &dyn Web, current: Version, public_key: &str) -> Verdict {
+    // Nearly always there is nothing newer, and then this small question is the only one. Furl asks at every start, and the
+    // one below may only be asked 60 times an hour by all who share an address.
+    if newest_number(web).is_some_and(|newest| newest <= current) {
+        return Verdict::NothingNewer;
+    }
     let project = PROJECT.split(".com/").last().unwrap_or_default();
     let latest = get(web, &format!("https://api.github.com/repos/{project}/releases/latest"), SMALL);
     match latest.status {

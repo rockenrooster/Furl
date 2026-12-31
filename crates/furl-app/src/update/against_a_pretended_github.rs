@@ -72,6 +72,8 @@ fn sha256_of(data: &[u8]) -> String {
 }
 
 const API: &str = "https://api.github.com/repos/rockenrooster/Furl/releases/latest";
+/// Leads to the page of the newest release.
+const LATEST: &str = "https://github.com/rockenrooster/Furl/releases/latest";
 const SETUP: &str = "https://github.com/rockenrooster/Furl/releases/download/v1.1.0/Furl-Setup.exe";
 const CHANGES: &str = "https://raw.githubusercontent.com/rockenrooster/Furl/v1.1.0/CHANGELOG.md";
 fn manifest() -> String {
@@ -123,20 +125,31 @@ fn no_answer(error: &str) -> Answer {
 fn answer(status: u32) -> Answer {
     Answer { status, ..Default::default() }
 }
-impl Web for PretendWeb {
-    fn fetch(&self, url: &str, take: &mut dyn FnMut(&[u8]) -> bool) -> Answer {
+impl PretendWeb {
+    /// What keeps every request from an answer.
+    fn trouble(&self) -> Option<Answer> {
         let s = &self.server;
-        s.requests.fetch_add(1, SeqCst);
         assert!(!s.slips.load(SeqCst), "this one is on purpose");
         while s.hangs.load(SeqCst) && !self.stopped.load(SeqCst) {
             std::thread::sleep(Duration::from_millis(1));
         }
         if self.stopped.load(SeqCst) {
-            return no_answer("The download was stopped.");
+            return Some(no_answer("The download was stopped."));
         }
         let network = s.network.lock().unwrap().clone();
-        if !network.is_empty() {
-            return no_answer(&network);
+        (!network.is_empty()).then(|| no_answer(&network))
+    }
+}
+impl Web for PretendWeb {
+    fn leads_to(&self, url: &str) -> Option<String> {
+        let page = || self.server.files.lock().unwrap().get(url).cloned();
+        if self.trouble().is_some() { None } else { page().map(|page| String::from_utf8(page).unwrap()) }
+    }
+    fn fetch(&self, url: &str, take: &mut dyn FnMut(&[u8]) -> bool) -> Answer {
+        let s = &self.server;
+        s.requests.fetch_add(1, SeqCst);
+        if let Some(trouble) = self.trouble() {
+            return trouble;
         }
         if let Some(&status) = s.status.lock().unwrap().get(url) {
             return answer(status);
@@ -185,6 +198,7 @@ fn publish(signer: &Signer, tag: &str, change: impl Fn(&mut Value)) -> Arc<Serve
     let facts = facts.to_string().into_bytes();
     let asset = |url: &str, size: usize| json!({"name": url.rsplit('/').next().unwrap(), "browser_download_url": url, "size": size});
     let assets = [asset(SETUP, data.len()), asset(&manifest(), facts.len()), asset(&signature(), 256)];
+    server.put(LATEST, format!("https://github.com/rockenrooster/Furl/releases/tag/{tag}"));
     server.put(API, json!({"tag_name": tag, "assets": assets}).to_string());
     server.put(SETUP, data);
     server.put(&signature(), signer.sign(&facts));
@@ -219,7 +233,23 @@ fn releases() {
     assert!(matches!(ask(&signer, &s), Verdict::Good(r) if r.notes.is_empty()), "no notes are no obstacle");
 
     for tag in ["v1.0.0", "v0.9.9", "v1.0"] {
-        assert_eq!(ask(&signer, &publish(&signer, tag, |_| {})), Verdict::NothingNewer, "{tag}");
+        let s = publish(&signer, tag, |_| {});
+        assert_eq!(
+            (ask(&signer, &s), s.requests.load(SeqCst)),
+            (Verdict::NothingNewer, 0),
+            "{tag}: one small question"
+        );
+    }
+    // when that is of no use, the others are asked as if it had never been
+    let page = |rest: &str| format!("https://github.com/rockenrooster/Furl/releases{rest}");
+    let elsewhere = "https://example.com/rockenrooster/Furl/releases/tag/v1.0.0".to_string();
+    for target in [String::new(), page(""), page("/tag/"), page("/tag/next"), page("/tag/v1.0.0/x"), elsewhere] {
+        for (tag, newer) in [("v1.1.0", true), ("v1.0.0", false)] {
+            let s = publish(&signer, tag, |_| {});
+            s.put(LATEST, target.clone());
+            let (verdict, asked) = (ask(&signer, &s), s.requests.load(SeqCst));
+            assert_eq!((matches!(verdict, Verdict::Good(_)), asked > 0), (newer, true), "{target}: {verdict:?}");
+        }
     }
     let s = good();
     s.answer(API, 404);
@@ -515,7 +545,16 @@ fn web() {
 #[test]
 #[ignore = "goes to the network"]
 fn online() {
-    let verdict = newest_release(&WindowsWeb::new("Furl/test"), Version::parse("0.1").unwrap(), RELEASE_KEY);
-    println!("{verdict:#?}");
-    assert!(matches!(verdict, Verdict::Good(_)));
+    let web = WindowsWeb::new("Furl/test");
+    let start = Instant::now();
+    let page = web.leads_to(LATEST);
+    println!("{page:?} after {:?}", start.elapsed());
+    let verdict = newest_release(&web, Version::parse("0.1").unwrap(), RELEASE_KEY);
+    println!("{verdict:#?} after {:?}", start.elapsed());
+    let Verdict::Good(release) = verdict else { panic!("the newest release is not what it should be") };
+    let page = page.expect("the address leads somewhere");
+    assert!(page.ends_with(&format!("/releases/tag/v{}", release.version)), "{page}");
+    assert_eq!(newest_release(&web, release.version, RELEASE_KEY), Verdict::NothingNewer);
+    // an address that leads nowhere
+    assert_eq!(web.leads_to("https://github.com/rockenrooster/Furl"), None);
 }

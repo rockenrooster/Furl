@@ -49,6 +49,7 @@ use crate::views::opening_view::OpeningView;
 use crate::views::settings_sheet::settings_sheet;
 use crate::views::title_bar::TitleBar;
 use crate::views::unfurl_view::{UnfurlView, suggested_folder};
+use crate::views::update_banner::UpdateBanner;
 use crate::views::update_sheet::UpdateSheet;
 use crate::views::{DragFiles, View};
 use crate::{EXTRACTOR, engine};
@@ -66,6 +67,9 @@ const AFTER_PICTURE: f64 = 0.2;
 const LONG_JOB: f64 = 5.0;
 /// After the start, before looking for a new version.
 const UPDATE_PATIENCE: f64 = 4.0;
+/// So long nobody may have touched mouse and keyboard before Furl does something about updates by itself: the look for them takes
+/// some work, and the view moves down for the banner.
+const HANDS_REST: f64 = 1.0;
 /// Explorer starts us once for every selected file; when none has come for this long, that was all.
 const GATHER_PATIENCE: f64 = 0.4;
 /// The same once it is clear that there are several.
@@ -207,6 +211,7 @@ pub struct App {
     load_timer: u32,
     job_timer: u32,
     update_timer: u32,
+    banner_timer: u32,
     gather_timer: u32,
     drop_timer: u32,
     sheet_timer: u32,
@@ -241,6 +246,10 @@ pub struct App {
     updating: Cell<bool>,
     /// What kept us from installing, although the installer is ready.
     update_trouble: RefCell<String>,
+    /// Only made when there is something to say.
+    banner: RefCell<Option<Rc<UpdateBanner>>>,
+    /// Somebody has said "Later".
+    update_later: Cell<bool>,
 }
 
 impl App {
@@ -275,6 +284,7 @@ impl App {
             load_timer: next_id(),
             job_timer: next_id(),
             update_timer: next_id(),
+            banner_timer: next_id(),
             gather_timer: next_id(),
             drop_timer: next_id(),
             sheet_timer: next_id(),
@@ -299,6 +309,8 @@ impl App {
             update_offered: Cell::default(),
             updating: Cell::default(),
             update_trouble: RefCell::default(),
+            banner: RefCell::default(),
+            update_later: Cell::default(),
         });
         app.ui.set_frame(app.title_bar.clone(), TitleBar::HEIGHT);
         let me = app.me.clone();
@@ -457,6 +469,9 @@ impl App {
         self.title_bar.refresh();
         next.shown();
         drop(old);
+        if self.update_offered() {
+            self.place_banner(true);
+        }
     }
     pub fn show_home(&self) {
         if EXTRACTOR {
@@ -1481,9 +1496,8 @@ impl App {
     }
     fn paint_drag_outline(&self, c: &Canvas) {
         let shown = c.follow(&self.drag_in);
-        if shown > 0.0 {
-            let mut r = rect(0.0, 0.0, self.ui.size().w, self.ui.size().h);
-            r.cut_top(self.ui.frame_height(), 0.0);
+        if let Some(view) = self.view().filter(|_| shown > 0.0) {
+            let r = view.rect();
             let r = rect(r.x + 8.0, r.y, r.w - 16.0, r.h - 8.0).inset(4.0 * (1.0 - shown));
             c.stroke_wide(r, c[Tok::Accent].alpha(shown), 8.0, 2.0);
         }
@@ -1538,12 +1552,54 @@ impl App {
                 _ => self.updating.set(false),
             }
         }
-        self.title_bar.updates_changed();
+        self.place_banner(false);
         for tag in ["update-sheet", "settings-body"] {
             if let Some(w) = self.ui.find(tag) {
                 w.updates_changed();
             }
         }
+    }
+    /// Whether the banner is the place to tell of a new version. Otherwise it is the small button in the title bar.
+    pub fn banner_wanted(&self) -> bool {
+        // a job has the window to itself
+        let has_room = || self.view().is_some() && self.view_as::<JobView>().is_none();
+        !EXTRACTOR && self.update_offered() && !self.update_later.get() && !self.small.get() && has_room()
+    }
+    /// `anew`: the view has just changed, so nothing moves away from under the pointer.
+    fn place_banner(&self, anew: bool) {
+        self.ui.cancel_timers(self.banner_timer);
+        let (wanted, there) = (self.banner_wanted(), self.banner.borrow().clone());
+        match there {
+            Some(banner) if wanted => banner.updates_changed(),
+            Some(_) => {
+                self.banner.take();
+                self.ui.hide_strip();
+            }
+            None if !wanted => {}
+            None if anew || (self.ui.hands_rest(HANDS_REST) && !self.dragging.get() && !self.dragging_out.get()) => {
+                let (Some(me), Some(updates)) = (self.me.upgrade(), self.updates()) else { return };
+                let banner = UpdateBanner::new(&me, updates.installed());
+                self.ui.show_strip(banner.clone());
+                self.ui.announce(&banner.label());
+                *self.banner.borrow_mut() = Some(banner);
+            }
+            None => {
+                let again = when(&self.me, |app: &Self| app.place_banner(false));
+                self.ui.after(HANDS_REST / 4.0, self.banner_timer, again);
+            }
+        }
+        self.title_bar.updates_changed();
+    }
+    #[cfg(feature = "mock")]
+    pub fn forget_later(&self) {
+        self.update_later.set(false);
+    }
+    /// "Later": from now on there is only the small button.
+    pub fn put_update_off(&self) {
+        self.update_later.set(true);
+        self.settings.borrow_mut().update_put_off = format::now();
+        self.save_settings();
+        self.place_banner(false);
     }
     fn install_update(&self) {
         let free = !self.working();
@@ -1552,32 +1608,36 @@ impl App {
             let trouble = t!("Another Furl window is still working. Try again when it is done.");
             *self.update_trouble.borrow_mut() = trouble.into();
         } else if free && self.updates().is_some_and(|u| u.install()) {
-            // It closes this window.
+            // It closes this window, and then Furl opens again where somebody has been.
+            let session = self.session.borrow().clone().filter(|_| self.view_as::<ArchiveView>().is_some());
+            self.settings.borrow_mut().reopen = session.map(|s| s.path.clone());
             return self.flush_settings();
         }
         self.updating.set(false);
     }
-    /// In a few seconds, if it is time to do so.
+    /// In a few seconds: nothing of it may slow down the start. In a window for one task it is never done.
     pub fn look_for_updates(&self) {
-        let due = |app: &Self| app.settings.borrow().updates_due(format::now());
-        if self.has_updates() && !self.one_task.get() && due(self) {
-            // Meanwhile somebody may have switched it off, or looked by hand.
-            self.ui.after(
-                UPDATE_PATIENCE,
-                self.update_timer,
-                when(&self.me, move |app: &Self| {
-                    if due(app) {
-                        app.check_for_updates();
-                    }
-                }),
-            );
+        if !self.has_updates() || self.one_task.get() || !self.settings.borrow().look_for_updates {
+            return;
         }
+        // Every archive that somebody opens is a start as well, and whoever has said "Later" does not want to hear of it each time.
+        let alone = self.view_as::<HomeView>().is_some();
+        self.update_later.set(!alone && self.settings.borrow().update_is_put_off(format::now()));
+        self.ui.after(UPDATE_PATIENCE, self.update_timer, when(&self.me, Self::look_when_idle));
+    }
+    fn look_when_idle(&self) {
+        // Meanwhile somebody may have switched it off, or looked by hand.
+        if !self.settings.borrow().look_for_updates || self.update_status().stage != Stage::Unknown {
+            return;
+        }
+        if self.ui.hands_rest(HANDS_REST) && !self.working() && !self.is_opening() {
+            return self.check_for_updates();
+        }
+        self.ui.after(HANDS_REST, self.update_timer, when(&self.me, Self::look_when_idle));
     }
     /// Now.
     pub fn check_for_updates(&self) {
         let Some(updates) = self.updates().filter(|u| u.status().stage != Stage::Checking) else { return };
-        self.settings.borrow_mut().updates_checked = format::now();
-        self.save_settings();
         self.update_offered.set(false);
         self.update_trouble.borrow_mut().clear();
         updates.check();
@@ -1624,8 +1684,14 @@ impl App {
     pub fn run_command_line(&self, arguments: &[OsString]) {
         let verb = arguments.first().and_then(|a| a.to_str()).filter(|a| a.starts_with("--")).unwrap_or("");
         if verb == "--updated" {
+            let news = t!("Furl has been updated to {}.", Version::current());
+            let archive = self.settings.borrow_mut().reopen.take();
+            if let Some(archive) = archive {
+                self.save_settings();
+                return self.load(&archive, "", None, Then::Browse, &news);
+            }
             self.show_home();
-            return self.ui.toast(t!("Furl has been updated to {}.", Version::current()), Icon::Check);
+            return self.ui.toast(news, Icon::Check);
         }
         let paths = arguments.iter().skip(usize::from(!verb.is_empty()));
         // Explorer passes a bare drive as D:" because of the closing quote after the backslash.

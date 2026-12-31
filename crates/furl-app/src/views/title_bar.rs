@@ -88,7 +88,7 @@ pub struct TitleBar {
     base: Base,
     app: Weak<App>,
     back: Rc<Button>,
-    /// Only there when there is something to be had.
+    /// Only there when there is something to be had, and the banner does not say so.
     update: Rc<Button>,
     settings: Rc<Button>,
     minimize: Rc<CaptionButton>,
@@ -226,7 +226,7 @@ impl Widget for TitleBar {
     }
     fn updates_changed(&self) {
         let Some(app) = self.app.upgrade() else { return };
-        self.update.show(app.update_offered() && !self.small.get());
+        self.update.show(app.update_offered() && !app.banner_wanted() && !self.small.get());
         if self.update.visible() {
             self.update.set_tooltip(available_text(app.update_status().latest));
         }

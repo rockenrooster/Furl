@@ -81,7 +81,7 @@ pub struct Settings {
     pub sources: Vec<(PathBuf, Vec<PathBuf>)>,
     /// Seconds that the small window of a job from Explorer shows its result. None = until somebody closes it.
     pub close_after: Option<u32>,
-    /// When Furl starts, once a day.
+    /// Each time Furl starts.
     pub look_for_updates: bool,
     /// Everything smaller, so that more fits into a window.
     pub compact: bool,
@@ -91,8 +91,10 @@ pub struct Settings {
     pub prove: bool,
     /// None: the one of Windows.
     pub language: Option<Language>,
-    /// FILETIME of the last time.
-    pub updates_checked: u64,
+    /// FILETIME of the last "Later".
+    pub update_put_off: u64,
+    /// The archive that was open when an update closed Furl.
+    pub reopen: Option<PathBuf>,
     pub old_records: [OldRecord; 4],
     /// There is a file, but it could not be read.
     pub unreadable: bool,
@@ -118,7 +120,8 @@ impl Default for Settings {
             ultra: false,
             prove: false,
             language: None,
-            updates_checked: 0,
+            update_put_off: 0,
+            reopen: None,
             old_records: Default::default(),
             unreadable: false,
         }
@@ -225,11 +228,11 @@ impl Settings {
     pub fn sources_of(&self, archive: &Path) -> Option<&[PathBuf]> {
         self.sources.iter().find(|s| same_path(&s.0, archive)).map(|s| &s.1[..])
     }
-    /// Whether it is time to look for a new version again.
-    pub fn updates_due(&self, now: u64) -> bool {
+    /// Whether somebody has said "Later" within the last day.
+    pub fn update_is_put_off(&self, now: u64) -> bool {
         const DAY: u64 = 864_000_000_000;
-        // A time in the future comes from a clock that was wrong; it must not put this off for years.
-        self.look_for_updates && now.checked_sub(self.updates_checked).is_none_or(|since| since >= DAY)
+        // A time in the future comes from a clock that was wrong; it must not keep this quiet for years.
+        now.checked_sub(self.update_put_off).is_some_and(|since| since < DAY)
     }
 
     pub fn to_json(&self) -> String {
@@ -265,7 +268,8 @@ impl Settings {
             "sources": self.sources.iter().map(sources).collect::<Vec<_>>(),
             "closeAfter": self.close_after.map_or(json!(false), |s| json!(s)),
             "lookForUpdates": self.look_for_updates,
-            "updatesChecked": self.updates_checked.to_string(),
+            "updatePutOff": self.update_put_off.to_string(),
+            "reopen": self.reopen.as_ref().map(|p| p.to_string_lossy()),
         });
         let all: &mut Map<String, Value> = out.as_object_mut().unwrap();
         let w = &self.window;
@@ -337,7 +341,8 @@ impl Settings {
                 _ => d.close_after,
             },
             look_for_updates: v["lookForUpdates"].as_bool().unwrap_or(d.look_for_updates),
-            updates_checked: time(&v["updatesChecked"]),
+            update_put_off: time(&v["updatePutOff"]),
+            reopen: v["reopen"].as_str().filter(|p| !p.is_empty()).map(PathBuf::from),
             old_records: OLD_RECORDS.map(|name| record(&v[name])),
             unreadable: false,
         })
@@ -377,7 +382,7 @@ impl Settings {
             };
         }
         changed!(theme level format beside folder threads window columns sort_column sort_descending close_after
-            look_for_updates compact ultra prove language updates_checked old_records; recent sources unreadable);
+            look_for_updates compact ultra prove language update_put_off reopen old_records; recent sources unreadable);
         // a list that is full has lost its last one to a new one, and nobody has taken that out
         if self.recent.len() < Self::MOST_RECENT {
             let gone = before.recent.iter().filter(|r| !self.recent.iter().any(|x| same_path(&x.path, &r.path)));
@@ -456,7 +461,8 @@ mod tests {
             ultra: true,
             prove: true,
             language: Some(Language::Chinese),
-            updates_checked: u64::MAX,
+            update_put_off: u64::MAX,
+            reopen: Some("D:\\Größe\\open.furl".into()),
             old_records: [record, Default::default(), Default::default(), Default::default()],
             unreadable: false,
         }
@@ -495,7 +501,7 @@ mod tests {
         assert_eq!((s.columns, s.sort_column, s.sort_descending), (vec![310.0, 90.5], 1, true));
         assert_eq!((s.recent.len(), s.recent[0].size, s.recent[0].opened), (1, 5_000_000_000, 133_800_000_000_000_000));
         assert_eq!(s.recent[0].stripes.len(), 2);
-        assert_eq!((s.close_after, s.updates_checked), (Some(1), 17));
+        assert_eq!((s.close_after, s.look_for_updates, s.update_put_off), (Some(1), true, 0));
         assert_eq!((s.old_records[1].values.len(), &s.old_records[1].keys[0][..]), (1, "*\\shell"));
         assert!(s.old_records[0].is_empty());
     }
@@ -505,7 +511,8 @@ mod tests {
         assert_eq!(Settings::from_json(""), Settings::default());
         assert_eq!(Settings::from_json("{\"theme\": \"li"), Settings::default());
         let odd = "{\"theme\": 5, \"level\": \"x\", \"format\": \".rar\", \"cores\": -3, \"window\": [], \"columns\": \"a\", \
-                   \"recent\": {}, \"closeAfter\": \"soon\", \"updatesChecked\": \"99999999999999999999999\"}";
+                   \"recent\": {}, \"closeAfter\": \"soon\", \"updatePutOff\": \"99999999999999999999999\", \
+                   \"reopen\": [\"C:\\\\a.furl\"]}";
         assert_eq!(Settings::from_json(odd), Settings::default());
     }
 
@@ -606,11 +613,11 @@ mod tests {
     }
 
     #[test]
-    fn when_to_look_for_updates() {
+    fn later_is_a_day() {
         let day = 864_000_000_000;
-        let s = Settings { updates_checked: 10 * day, ..Default::default() };
-        assert!(!s.updates_due(10 * day + 5) && s.updates_due(11 * day) && s.updates_due(9 * day));
-        assert!(!Settings { look_for_updates: false, ..s }.updates_due(20 * day));
+        let s = Settings { update_put_off: 10 * day, ..Default::default() };
+        assert!(s.update_is_put_off(10 * day + 5) && !s.update_is_put_off(11 * day) && !s.update_is_put_off(9 * day));
+        assert!(!Settings::default().update_is_put_off(10 * day), "nobody has ever said so");
     }
 
     #[test]

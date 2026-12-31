@@ -187,13 +187,19 @@ fn offer(s: &Stage, several: bool) {
         news.notes.push(notes("9.0.1", &["Fixed: the level in the settings was not used."]));
     }
     s.updates.tell(news);
-    s.advance(0.2);
+    s.advance(0.5);
 }
 fn open_update(s: &Stage, several: bool) {
     home(s);
     offer(s, several);
-    s.click("update");
+    s.click("banner-news");
     s.advance(0.6);
+}
+/// "Update now" in the banner, and what comes of it.
+fn update_now(s: &Stage, stage: Step, progress: f64, message: &str) {
+    s.click("banner-update");
+    s.updates.stage(stage, progress, message);
+    s.advance(0.4);
 }
 
 /// Plays a made-up job up to `fraction` of its way.
@@ -924,17 +930,49 @@ const SCENES: &[(&str, Scene)] = &[
         s.updates.stage(Step::Failed, 0.0, why);
         s.advance(0.6);
     }),
-    ("update-button", |s| {
+    ("update-banner", |s| {
         home(s);
         offer(s, false);
-        s.hover("update");
+        s.hover("banner-update");
         s.advance(1.2);
     }),
-    ("update-button-archive", |s| {
+    ("update-banner-archive", |s| {
         harbour(s);
         offer(s, false);
-        s.focus("update");
+        s.focus("banner-later");
         s.advance(0.4);
+    }),
+    ("update-banner-create", |s| {
+        fill_create(s);
+        offer(s, false);
+    }),
+    ("update-banner-loading", |s| {
+        harbour(s);
+        offer(s, false);
+        update_now(s, Step::Downloading, 0.42, "");
+    }),
+    ("update-banner-installing", |s| {
+        home(s);
+        offer(s, false);
+        update_now(s, Step::Ready, 1.0, "");
+    }),
+    ("update-banner-failed", |s| {
+        harbour(s);
+        offer(s, false);
+        update_now(s, Step::Failed, 0.0, "The connection was interrupted.");
+    }),
+    ("update-banner-by-hand", |s| {
+        s.updates.from_installer.set(false);
+        home(s);
+        offer(s, false);
+    }),
+    ("update-button", |s| {
+        harbour(s);
+        offer(s, false);
+        s.click("banner-later");
+        s.advance(0.4);
+        s.hover("update");
+        s.advance(1.2);
     }),
     ("update", |s| open_update(s, false)),
     ("update-several", |s| open_update(s, true)),
@@ -943,8 +981,8 @@ const SCENES: &[(&str, Scene)] = &[
         news.notes.clear();
         home(s);
         s.updates.tell(news);
-        s.advance(0.2);
-        s.click("update");
+        s.advance(0.5);
+        s.click("banner-news");
         s.advance(0.6);
     }),
     ("update-from-settings", |s| {

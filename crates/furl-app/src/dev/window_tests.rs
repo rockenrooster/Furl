@@ -400,6 +400,7 @@ impl<'a> Test<'a> {
             "every part of the title bar means the right thing to Windows (snap layouts, system menu, resizing)",
         );
         // Anything Windows takes for the title bar never gets a click.
+        app.put_update_off();
         self.updates.tell(PretendUpdates::news());
         self.pause(0.2);
         let there = centre("update");
@@ -1288,6 +1289,12 @@ impl<'a> Test<'a> {
         report("the wheel in a list", self.cost(60, |_| list.scroll_to(list.scroll_offset() + 40.0, true)));
         report("a page further in a list", self.cost(60, |_| list.scroll_to(list.scroll_offset() + 4000.0, true)));
         report("the arrow keys in a list", self.cost(60, |_| self.key(VK_DOWN.0)));
+        // the view takes back the room of the banner step by step, as it has given it away
+        self.updates.tell(PretendUpdates::news());
+        r.check(self.until(5.0, || app.ui.strip().is_some()), "the banner of a new version comes");
+        self.pause(0.5);
+        report("the banner on its way out", self.cost(10, |i| _ = (i == 0).then(|| app.put_update_off())));
+        self.updates.stage(Step::Current, 0.0, "");
         self.open("D:\\Backups\\Harbour.furl");
         self.archive().browse("", true);
         self.pause(0.5);
@@ -1660,10 +1667,18 @@ impl<'a> Test<'a> {
         self.pause(0.3);
 
         self.updates.tell(PretendUpdates::news());
-        self.pause(0.2);
         let there = format!("Furl {} is available", PretendUpdates::news().latest);
-        r.check(explained(&self.everything(), "Update", &there), "the update button says what it is for");
-        self.click("update");
+        // not before the keyboard has been left alone for a second
+        let came = self.until(5.0, || app.ui.strip().is_some());
+        self.pause(0.4);
+        let banner = self.everything();
+        r.check(
+            came && has(&banner, &format!("{there}. Windows will ask"), UIA_GroupControlTypeId)
+                && ["What's new", "Update now", "Later"].iter().all(|name| has(&banner, name, button))
+                && !banner.iter().any(|s| s.name == "Update"),
+            "the banner of a new version can be read out, with its buttons",
+        );
+        self.click("banner-news");
         self.pause(0.3);
         let news = self.everything();
         let text = UIA_TextControlTypeId;
@@ -1693,6 +1708,9 @@ impl<'a> Test<'a> {
             !self.modal() && self.updates.cancels.get() == 1 && self.updates.installs.get() == 0,
             "Escape stops the download, and once more closes the sheet",
         );
+        self.click("banner-later");
+        self.pause(0.4);
+        r.check(explained(&self.everything(), "Update", &there), "the button that stays says what it is for");
     }
 
     // ---- real files

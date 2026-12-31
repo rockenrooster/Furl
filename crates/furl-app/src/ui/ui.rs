@@ -74,6 +74,11 @@ pub struct Ui {
     active: Cell<bool>,
 
     frame: RefCell<Option<Rc<dyn Frame>>>,
+    /// News between title bar and view, which moves down for them.
+    strip: RefCell<Option<Rc<dyn Widget>>>,
+    strip_in: Cell<Fade>,
+    /// How much of its room it has in the last picture, 0 to 1.
+    strip_room: Cell<f32>,
     view: RefCell<Option<Rc<dyn Widget>>>,
     leaving: RefCell<Option<Rc<dyn Widget>>>,
     view_in: Cell<Fade>,
@@ -87,6 +92,8 @@ pub struct Ui {
     focus_visible: Cell<bool>,
     /// None while the pointer is elsewhere.
     mouse: Cell<Option<Point>>,
+    /// When a hand was at the mouse or the keyboard.
+    last_input: Cell<f64>,
 
     timers: RefCell<Vec<Timer>>,
     tooltip_timer: u32,
@@ -122,6 +129,9 @@ impl Ui {
             dirty_layout: Cell::new(true),
             active: Cell::new(true),
             frame: RefCell::default(),
+            strip: RefCell::default(),
+            strip_in: Cell::default(),
+            strip_room: Cell::default(),
             view: RefCell::default(),
             leaving: RefCell::default(),
             view_in: Cell::new(Fade::new(1.0)),
@@ -133,6 +143,7 @@ impl Ui {
             focus: Link::default(),
             focus_visible: Cell::default(),
             mouse: Cell::default(),
+            last_input: Cell::new(f64::NEG_INFINITY),
             timers: RefCell::default(),
             tooltip_timer: next_id(),
             toast_timer: next_id(),
@@ -177,6 +188,26 @@ impl Ui {
     }
     pub fn frame_height(&self) -> f32 {
         self.frame_height.get()
+    }
+    pub fn show_strip(&self, strip: Rc<dyn Widget>) {
+        strip.attach(&self.me, None);
+        *self.strip.borrow_mut() = Some(strip);
+        self.move_strip(1.0);
+    }
+    pub fn hide_strip(&self) {
+        if let Some(strip) = self.strip() {
+            self.hidden(&*strip);
+            self.move_strip(0.0);
+        }
+    }
+    fn move_strip(&self, to: f32) {
+        self.strip_in.go(to, self.now(), VIEW);
+        self.invalidate();
+        self.on_structure.call();
+    }
+    /// None as soon as it is on its way out.
+    pub fn strip(&self) -> Option<Rc<dyn Widget>> {
+        self.strip.borrow().clone().filter(|_| self.strip_in.target() > 0.0)
     }
     /// Cross-fades, the new view rises into place.
     pub fn set_view(&self, view: Rc<dyn Widget>) {
@@ -246,6 +277,7 @@ impl Ui {
             w.visible()
                 && w.enabled()
                 && (within(self.view())
+                    || within(self.strip())
                     || within(frame)
                     || all.iter().any(|o| !o.overlay().closing.get() && w.within(&**o)))
         };
@@ -273,6 +305,7 @@ impl Ui {
         let open = self.overlays().into_iter().rev().filter(|o| !o.overlay().closing());
         let mut roots: Vec<Rc<dyn Widget>> = open.map(|o| o as Rc<dyn Widget>).collect();
         roots.extend(self.view());
+        roots.extend(self.strip());
         roots.extend(self.frame().map(|f| f as Rc<dyn Widget>));
         roots
     }
@@ -350,6 +383,13 @@ impl Ui {
             if let Some(frame) = self.frame() {
                 frame.place(bar);
             }
+            let strip = self.strip.borrow().clone();
+            if let Some(strip) = strip {
+                // it comes out from under the title bar
+                let high = strip.measure(rest.w).h;
+                let room = rest.cut_top(high * self.strip_room.get(), 0.0);
+                strip.place(rect(room.x, room.bottom() - high, room.w, high));
+            }
             let leaving = self.leaving.borrow().clone();
             for view in self.view().iter().chain(&leaving) {
                 view.place(rest);
@@ -363,6 +403,10 @@ impl Ui {
         *self.paint_above_view.borrow_mut() = Some(Rc::new(f));
     }
     pub fn paint(&self, c: &Canvas) {
+        let strip = c.follow(&self.strip_in);
+        if self.strip_room.replace(strip) != strip {
+            self.dirty_layout.set(true);
+        }
         self.layout_now();
         let all = rect(0.0, 0.0, self.size().w, self.size().h);
 
@@ -385,6 +429,14 @@ impl Ui {
             } else {
                 view.paint(c);
             }
+        }
+        if strip > 0.0 {
+            let shown = self.strip.borrow().clone();
+            let _below = c.clip(rect(0.0, self.frame_height.get(), all.w, all.h));
+            let _fading = (strip < 1.0).then(|| c.layer(strip, all));
+            shown.iter().for_each(|w| w.paint(c));
+        } else if self.strip_in.target() == 0.0 {
+            drop(self.strip.take());
         }
         let above = self.paint_above_view.borrow().clone();
         if let Some(above) = above {
@@ -417,7 +469,7 @@ impl Ui {
         if let Some(overlay) = self.top() {
             return frame.and_then(|f| f.caption_hit(p)).or_else(|| overlay.hit(p));
         }
-        frame.and_then(|f| f.hit(p)).or_else(|| self.view()?.hit(p))
+        frame.and_then(|f| f.hit(p)).or_else(|| self.strip()?.hit(p)).or_else(|| self.view()?.hit(p))
     }
     fn set_hover(&self, w: Option<&Rc<dyn Widget>>) {
         let same = match (self.hover.get(), w) {
@@ -441,9 +493,18 @@ impl Ui {
             self.set_hover(self.mouse.get().and_then(|p| self.hit(p)).as_ref());
         }
     }
+    /// Whether nobody has touched mouse and keyboard for so many seconds. Until then nothing may move by itself under the pointer.
+    pub fn hands_rest(&self, seconds: f64) -> bool {
+        self.capture.get().is_none() && self.now() - self.last_input.get() >= seconds
+    }
+    fn hands_move(&self) {
+        self.last_input.set(self.now());
+    }
     pub fn mouse_move(&self, e: &MouseEvent) {
         self.layout_now();
-        self.mouse.set(Some(e.at));
+        if self.mouse.replace(Some(e.at)) != Some(e.at) {
+            self.hands_move(); // Windows also says so when only the window has changed
+        }
         if let Some(captured) = self.capture.get() {
             return captured.mouse_move(e);
         }
@@ -459,6 +520,7 @@ impl Ui {
         }
     }
     pub fn mouse_down(&self, e: &MouseEvent) {
+        self.hands_move();
         self.layout_now();
         self.mouse.set(Some(e.at));
         self.update_hover();
@@ -483,6 +545,7 @@ impl Ui {
         false
     }
     pub fn mouse_up(&self, e: &MouseEvent) {
+        self.hands_move();
         self.mouse.set(Some(e.at));
         if let Some(target) = self.capture.get().or_else(|| self.hit(e.at)) {
             target.mouse_up(e);
@@ -500,6 +563,7 @@ impl Ui {
         self.update_hover();
     }
     pub fn wheel(&self, e: &WheelEvent) {
+        self.hands_move();
         self.layout_now();
         let mut e = *e;
         // Windows can be set to send the wheel to the active window wherever the pointer is; then the focus decides.
@@ -600,7 +664,7 @@ impl Ui {
         if let Some(overlay) = self.top() {
             collect(&(overlay as Rc<dyn Widget>), &mut order);
         } else {
-            self.view().iter().for_each(|view| collect(view, &mut order));
+            self.view().iter().chain(&self.strip()).for_each(|root| collect(root, &mut order));
             self.frame().into_iter().for_each(|frame| collect(&(frame as Rc<dyn Widget>), &mut order));
         }
         order
@@ -624,6 +688,7 @@ impl Ui {
         *self.accelerator.borrow_mut() = Some(Rc::new(f));
     }
     pub fn key_down(&self, e: &KeyEvent) -> bool {
+        self.hands_move();
         self.layout_now();
         let moves = matches!(
             e.vk,
@@ -661,6 +726,7 @@ impl Ui {
         accelerator.is_some_and(|f| f(e))
     }
     pub fn character(&self, c: char) {
+        self.hands_move();
         self.offer(self.focus.get().or_else(|| self.scope()), |w| w.character(c));
     }
     pub fn window_active(&self, on: bool) {

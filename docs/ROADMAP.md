@@ -48,8 +48,20 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 - [ ] Incomplete archives, such as interrupted downloads. Cut-off `.tar.gz` files give all their complete files since 1.7, and 1.8 says that the end is missing. It also saves the readable part of half a `log.txt.gz` as `log (incomplete).txt`. Still open:
   - In version 6 of the format: get files out of a `.furl` archive without its end. Today the list of files is only there
 
+**Backups**
+
+- [ ] Keep the real date of a file on Windows. If a file was changed through another name of it (a hard link), or is still open, its folder can show an old date for it, and a first backup keeps that one. The contents are right (from the last audit of 30 December)
+- [ ] Notes about which file it was with more than 9 or 12 bits, in the next version of the format. A swapped file that lies all alone is missed once in 511 or 4,096 times
+
+**Tests** (from the last audit of 30 December)
+
+- [ ] Archives made by 1.7 among the test files that every later version has to open
+- [ ] The fuzzer also spoils what is inside of packed sounds, photos and tables, and tries `.tar.bz2`, `.tar.xz` and `.tar.zst`
+- [ ] GitHub runs the long fuzzer and the memory checks once a week, and says so if a test needed a second try
+
 **The app** (from the audit of 30 December)
 
+- [x] **Hear of updates when Furl starts** (the owner on 30 December): Furl looks at every start and shows a banner under the title bar. It may never slow down the app or get in anybody's way
 - [ ] Start tests and "Unfurl here" of very large archives without preparing a list that nobody sees
 
 **Everywhere**
@@ -120,6 +132,7 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 ## Open decisions
 
+- **A backup app of its own, "Furl Backup"** (the owner on 30 December): it would back up whole PCs on a schedule, as a replacement for Veeam. Should each PC write to a shared folder by itself, or should there be a server that keeps the backups of all PCs? Should it be a separate app?
 - For how many cores is the goal meant? Balanced packs as quickly as zstd with 16 cores, but takes longer for most data with 12 or fewer ([numbers](BENCHMARKS.md)). More speed would cost size.
 - `furl.exe` alone, without the `7z.dll` that comes with it, takes the one of an installed 7-Zip. Version 22.01 crashes with some damaged ZIP files, and Furl with it. Is Furl to refuse old ones?
 - A signature for the programs, so that Windows does not warn: SignPath signs open source for nothing if they accept the project, Certum takes from 69 euros a year.

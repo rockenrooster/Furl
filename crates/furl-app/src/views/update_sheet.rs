@@ -99,8 +99,8 @@ struct Progress {
     base: Base,
     text: RefCell<String>,
     ink: Cell<Tok>,
-    /// Of the download.
-    share: Cell<Option<f32>>,
+    /// Of the download, 0 to 1.
+    share: Cell<Option<f64>>,
 }
 impl Progress {
     fn new() -> Rc<Self> {
@@ -118,9 +118,9 @@ impl Progress {
         self.relayout();
     }
     fn percent(&self, share: f64) {
-        *self.text.borrow_mut() = t!("Downloading... {}%", format!("{:.0}", (share * 100.0).floor()));
+        *self.text.borrow_mut() = t!("Downloading... {}%", percent(share));
         self.ink.set(Tok::Text2);
-        if self.share.replace(Some(share.clamp(0.0, 1.0) as f32)).is_none() {
+        if self.share.replace(Some(share.clamp(0.0, 1.0))).is_none() {
             self.relayout();
         }
         self.repaint();
@@ -149,7 +149,7 @@ impl Widget for Progress {
         let bar = r.cut_top(6.0, 0.0);
         c.fill(bar, c[Tok::Text3].alpha(0.28), 3.0);
         if share > 0.0 {
-            c.fill(rect(bar.x, bar.y, (bar.w * share).max(6.0), bar.h), c[Tok::Accent], 3.0);
+            c.fill(rect(bar.x, bar.y, (bar.w * share as f32).max(6.0), bar.h), c[Tok::Accent], 3.0);
         }
     }
     fn role(&self) -> Role {
@@ -159,7 +159,7 @@ impl Widget for Progress {
         if self.share.get().is_some() { t!("Downloading").into() } else { self.text() }
     }
     fn value(&self) -> String {
-        self.share.get().map_or(String::new(), |share| format!("{:.0}%", (share * 100.0).floor()))
+        self.share.get().map_or(String::new(), |share| format!("{}%", percent(share)))
     }
 }
 
@@ -202,13 +202,71 @@ impl Widget for Body {
     }
 }
 
+/// How things stand with a new version.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Show {
+pub enum Show {
     Offer,
+    /// This copy cannot replace itself.
     Page,
     Loading,
     Installing,
     Failed,
+}
+/// The same for the sheet and for the banner under the title bar.
+pub struct Standing {
+    pub show: Show,
+    /// What the main button says.
+    pub main: &'static str,
+    /// What keeps us from starting, or empty.
+    pub wait: &'static str,
+    /// What is going on, will happen or went wrong.
+    pub line: String,
+    pub ink: Tok,
+}
+impl Standing {
+    pub fn of(app: &App, installed: bool) -> Self {
+        let (s, failure) = (app.update_status(), app.update_failure());
+        let show = match () {
+            _ if !installed => Show::Page,
+            _ if app.updating() && s.stage == Stage::Installing => Show::Installing,
+            _ if app.updating() => Show::Loading,
+            _ if failure.is_empty() => Show::Offer,
+            _ => Show::Failed,
+        };
+        // A download that was cancelled may need a moment to notice.
+        let wait = match show {
+            Show::Offer | Show::Failed if app.working() => t!("Wait for Furl to finish the current task."),
+            Show::Offer | Show::Failed if s.stage == Stage::Downloading => t!("Stopping the download..."),
+            _ => "",
+        };
+        let main = match show {
+            Show::Page => t!("Open download page"),
+            Show::Failed => t!("Try again"),
+            _ => t!("Update now"),
+        };
+        let line = match show {
+            Show::Loading => t!("Downloading... {}%", percent(s.progress)),
+            _ if !wait.is_empty() => wait.into(),
+            Show::Failed => failure,
+            Show::Page => {
+                t!("This copy of Furl can't update automatically. Download the latest version manually.").into()
+            }
+            Show::Offer => t!("Windows will ask for permission. Furl will restart after the update.").into(),
+            Show::Installing => t!("Installing...").into(),
+        };
+        let ink = if show == Show::Failed && wait.is_empty() { Tok::Bad } else { Tok::Text2 };
+        Self { show, main, wait, line, ink }
+    }
+    /// For whoever cannot see it. Percentages are there to be asked for; everything else is said once.
+    pub fn news(&self, before: Show, had: &str) -> Option<String> {
+        match self.show {
+            Show::Loading => (before != self.show).then(|| t!("Downloading").into()),
+            _ => (self.line != had).then(|| self.line.clone()),
+        }
+    }
+}
+pub fn percent(share: f64) -> String {
+    format!("{:.0}", (share.clamp(0.0, 1.0) * 100.0).floor())
 }
 pub struct UpdateSheet {
     app: Weak<App>,
@@ -243,16 +301,6 @@ impl UpdateSheet {
     fn app(&self) -> Rc<App> {
         self.app.upgrade().expect("the app outlives its views")
     }
-    fn what_to_show(&self) -> Show {
-        let app = self.app();
-        match () {
-            _ if !self.installed => Show::Page,
-            _ if app.updating() && app.update_status().stage == Stage::Installing => Show::Installing,
-            _ if app.updating() => Show::Loading,
-            _ if app.update_failure().is_empty() => Show::Offer,
-            _ => Show::Failed,
-        }
-    }
     fn go(&self) {
         let app = self.app();
         if self.show.get() == Show::Page {
@@ -263,7 +311,11 @@ impl UpdateSheet {
         }
     }
     fn leave(&self) {
-        if self.show.get() == Show::Loading { self.app().cancel_update() } else { self.dialog.close() }
+        if self.show.get() == Show::Loading {
+            return self.app().cancel_update();
+        }
+        self.dialog.close();
+        self.app().put_update_off();
     }
 }
 /// It is a dialog in all respects, and also listens to what there is to tell about the update.
@@ -304,46 +356,26 @@ impl Widget for UpdateSheet {
         self.dialog.value()
     }
     fn updates_changed(&self) {
-        let (app, now) = (self.app(), self.what_to_show());
-        let (s, before) = (app.update_status(), self.show.replace(now));
+        let app = self.app();
+        let standing = Standing::of(&app, self.installed);
+        let (now, before) = (standing.show, self.show.replace(standing.show));
         let loading = now == Show::Loading;
-        // What keeps us from starting. A download that was cancelled may need a moment to notice.
-        let wait = match now {
-            Show::Offer | Show::Failed if app.working() => t!("Wait for Furl to finish the current task."),
-            Show::Offer | Show::Failed if s.stage == Stage::Downloading => t!("Stopping the download..."),
-            _ => "",
-        };
         self.main.show(!loading && now != Show::Installing);
-        self.main.set_text(match now {
-            Show::Page => t!("Open download page"),
-            Show::Failed => t!("Try again"),
-            _ => t!("Update now"),
-        });
-        self.main.enable(wait.is_empty());
-        self.main.set_tooltip(wait);
+        self.main.set_text(standing.main);
+        self.main.enable(standing.wait.is_empty());
+        self.main.set_tooltip(standing.wait);
         self.other.set_text(if loading { t!("Cancel") } else { t!("Later") });
 
         let line = &self.body.progress;
         let had = line.text();
-        match now {
-            Show::Loading => line.percent(s.progress),
-            _ if !wait.is_empty() => line.say(wait, Tok::Text2),
-            Show::Failed => line.say(&app.update_failure(), Tok::Bad),
-            Show::Page => {
-                line.say(
-                    t!("This copy of Furl can't update automatically. Download the latest version manually."),
-                    Tok::Text2,
-                );
-            }
-            Show::Offer => {
-                line.say(t!("Windows will ask for permission. Furl will restart after the update."), Tok::Text2);
-            }
-            Show::Installing => line.say(t!("Installing..."), Tok::Text2),
+        if loading {
+            line.percent(app.update_status().progress);
+        } else {
+            line.say(&standing.line, standing.ink);
         }
         let Some(ui) = self.try_ui().filter(|_| !self.overlay().closing()) else { return };
-        // Percentages are there to be asked for; everything else is said once.
-        if if loading { before != now } else { line.text() != had } {
-            ui.announce(&if loading { t!("Downloading").into() } else { line.text() });
+        if let Some(news) = standing.news(before, &had) {
+            ui.announce(&news);
         }
         if ui.top().is_none_or(|top| top.id() != self.id()) {
             return;

@@ -94,8 +94,8 @@ must each be obvious at a glance, in both themes, without relying on hue alone.
 Custom frame with Mica (plain `bg` when unavailable), native resize, snap layouts on the maximise button, system
 menu, per-monitor DPI v2, minimum 760 x 520, default 1080 x 720, position remembered. Title bar: a back arrow (not
 on the start page), app roll, name of the open archive or "Furl", then a settings button left of the caption buttons.
-When a new version can be had, a small accent button "Update" stands beside it, with the tooltip "Furl 1.3.0 is
-available". That is all that happens by itself: nothing pops up and nothing takes the focus.
+When there is a new version, a banner under the title bar says so, see "Update". After "Later", a small accent button
+"Update" stands beside the settings instead, with the tooltip "Furl 1.3.0 is available". Neither of them takes the focus.
 Dialogs dim everything but the caption buttons. Follows the system theme live unless set.
 
 Closing is immediate. While a job runs it asks once, "Stop creating Harbour.furl?", with "Stop and close" and "Keep going". Then
@@ -336,6 +336,19 @@ the update sheet. "Look for updates when Furl starts" is on by default. The cred
 
 The sheet fits into the window as it opens for the first time. It scrolls in smaller ones, and while a folder for new archives is shown.
 
+### Update (banner)
+It lies between title bar and view: "Furl 1.3.0 is available", under it the same line as in the sheet, and the buttons "What's new"
+(opens the sheet), "Update now" and "Later". "Update now" begins at once. The banner then shows how far it is, with "Cancel", and what went
+wrong, with "Try again". In a narrow window "What's new" gives way to the text.
+
+Nobody may be disturbed by it at work:
+- The view makes room in 0.22 s, only at the top, and nothing is covered. That waits until mouse and keyboard have rested for a second, so
+  that nothing moves away under a click. With a new view it comes at once.
+- A running job and its result have the whole window. There, and after "Later", the small button in the title bar takes its place.
+- "Later" is for as long as the window is open. With archives it also counts for the next day, as each one that somebody opens is a start of
+  its own. Furl opened by itself, on the start page, says it again each time.
+- After an update the archive that was open is open again.
+
 ### Update (sheet)
 "Furl 1.3.0 is available", "You have 1.2.0.", what is new as a list (with the versions as small headings when there are
 several; it scrolls when it is long), and one line about what is going on. Buttons: "Update now" and "Later".
@@ -356,8 +369,9 @@ several; it scrolls when it is long), and one line about what is going on. Butto
 administrator rights first, and whoever says no still has Furl in front of them. When the installer gets to work it closes Furl, and
 opens it again with "--updated" and the toast "Furl has been updated to 1.3.0."
 
-Furl looks for updates by itself a few seconds after the start, at most once a day, and never in a window that Explorer
-has opened for a single task. Only what was really offered counts: a newer version without a valid signature is a sentence
+Furl looks for updates by itself at every start: four seconds after its window is there, in a thread of its own, and only when nobody
+is using the window and no job is running. A window that Explorer has opened for a single task never does. If there is nothing new, one
+small question to GitHub is all. Only what was really offered counts: a newer version without a valid signature is a sentence
 in the settings and never a button.
 
 ### The installer

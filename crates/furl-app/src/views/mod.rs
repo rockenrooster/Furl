@@ -11,6 +11,7 @@ pub mod opening_view;
 pub mod settings_sheet;
 pub mod title_bar;
 pub mod unfurl_view;
+pub mod update_banner;
 pub mod update_sheet;
 pub mod versions_sheet;
 

@@ -165,7 +165,7 @@ On Windows, Furl never creates links when it extracts an archive. If an archive 
 
 The Windows installer puts Furl in Program Files. You can add Furl to the right-click menu, associate `.furl` files with Furl, include other formats in **Open with**, and add the `furl` command to PATH. You can change Explorer integration later in **Settings**.
 
-By default, Furl checks GitHub for updates at startup, at most once a day. You can turn off automatic checks in **Settings**. Furl downloads the installer when you choose **Update now** and verifies the update before installing it. If you use the portable version, download the new release manually.
+By default, Furl checks GitHub for updates a few seconds after it starts. If there's a new version, a banner under the title bar tells you. Furl downloads the installer only when you choose **Update now**, and verifies it before installing it. **Later** hides the banner, and **What's new** shows the changes. You can turn off automatic checks in **Settings**. If you use the portable version, download the new release manually.
 
 To install an older version, uninstall the current one first. Check [archive compatibility](#limits) before downgrading.
 
