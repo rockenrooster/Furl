@@ -78,6 +78,7 @@ Still to come, these first:
 
 - [x] **Hear of updates when Furl starts** (the owner on 30 December): Furl looks at every start and shows a banner under the title bar. It may never slow down the app or get in anybody's way
 - [ ] Start tests and "Unfurl here" of very large archives without preparing a list that nobody sees
+- [ ] In some other file managers on Windows 11, Furl stands twice in the right-click menu: once from the registry and once from the package. They ask for the menu in a simpler way than Explorer, so Furl can't tell the two apart yet
 
 **Everywhere**
 
