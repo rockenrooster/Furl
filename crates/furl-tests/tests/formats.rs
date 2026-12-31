@@ -800,6 +800,30 @@ fn a_hundred_thousand_versions_of_a_file() {
     }
 }
 
+/// The files get names with numbers then, and these have to stay when an update leaves something out in front of them.
+#[test]
+fn names_that_nobody_can_read() {
+    let s = Scratch::new("unreadable");
+    let unreadable = |letter: u8, data: &str| {
+        let name = [b"10 path=", &[letter][..], b"\n"].concat();
+        [special(b'x', "x", name), entry("x", data)]
+    };
+    let twice = [entry("a.txt", "old"), entry("a.txt", "new")];
+    let file = s.join("a.tar");
+    save(&file, tar(&[&twice[..], &unreadable(0x84, "one"), &unreadable(0x85, "two")].concat()));
+    let there = || -> Files {
+        let a = good(open_with(&file, ""), "open");
+        a.entries().iter().enumerate().map(|(i, e)| (e.path.clone(), good(a.whole(i), &e.path))).collect()
+    };
+    let mut want = there();
+    assert_eq!(want.len(), 3, "{:?}", want.keys());
+    save(s.join("more.txt"), "more");
+    let u = UpdateRequest { add: vec![input(s.join("more.txt"), "more.txt")], ..Default::default() };
+    good(change(&file, &u, &CreateOptions::default()), "update");
+    want.insert("more.txt".into(), "more".into());
+    same_files(&there(), &want, "after an update");
+}
+
 #[test]
 fn hostile_names() {
     let s = Scratch::new("names");

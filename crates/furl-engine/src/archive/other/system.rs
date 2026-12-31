@@ -159,7 +159,7 @@ fn read_list(
     };
     // For further names of the same file: the entry, and the one that its content comes with; links have none.
     let mut by_name: HashMap<String, (u32, Option<u32>)> = HashMap::new();
-    let mut trying = Trying::default();
+    let (mut trying, mut unnamed) = (Trying::default(), 0);
     while next_of_damaged(&mut r, !a.sizes.is_empty(), &mut a.damage)? {
         let encrypted = r.is_encrypted();
         info.encrypted |= encrypted;
@@ -173,8 +173,11 @@ fn read_list(
         if found.is_none() && !manner.old_names {
             return Ok(Err(Manner { old_names: true, ..manner }));
         }
-        // what nobody can read is not the same name
-        let mut name = found.unwrap_or_else(|| format!("unnamed {}", entry + 1));
+        // What nobody can read is not the same name. These have numbers of their own: an update leaves out files that are there twice, and then all others are to be called what they were called.
+        let mut name = found.unwrap_or_else(|| {
+            unnamed += 1;
+            format!("unnamed {unnamed}")
+        });
         if r.is_single_file() {
             name = name_without_ending(path);
         }
