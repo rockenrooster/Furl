@@ -443,3 +443,12 @@ pub fn enter(r: &Report) {
     );
     r.check(t.pc.restarts.load(Relaxed) == 0, "nor restart the PC in the middle of it");
 }
+
+/// A mistake in the program must not look like work for ever.
+pub fn broken_restore(r: &Report) {
+    let t = Test::new(r, "A restore that ends without a word", |pc| pc.breaks.store(true, Relaxed));
+    t.to_the_plan();
+    t.go("next", Step::Working);
+    let ends = t.until(10.0, || t.app().step() != Step::Working);
+    r.check(ends, format!("says that it isn't going on. Restores at work: {}", t.pc.at_work.load(Relaxed)));
+}

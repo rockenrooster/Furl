@@ -37,6 +37,8 @@ pub struct PretendedPc {
     pub looks_for_long: std::sync::atomic::AtomicBool,
     /// What is really restored, in the order in which somebody has agreed.
     pub wished: Mutex<Vec<Wish>>,
+    /// A mistake in the program itself, after somebody has agreed.
+    pub breaks: std::sync::atomic::AtomicBool,
     /// So many restores are going on.
     pub at_work: AtomicU32,
 }
@@ -93,6 +95,7 @@ impl PretendedPc {
             looks_for_long: Default::default(),
             wished: Mutex::default(),
             at_work: AtomicU32::default(),
+            breaks: Default::default(),
         }
     }
     fn plan(&self, wish: &Wish) -> RestoreInfo {
@@ -191,6 +194,7 @@ impl Helper for PretendedPc {
             while n >= self.stops_at.load(Relaxed) && !stop.stopped() {
                 std::thread::sleep(Duration::from_millis(2));
             }
+            assert!(n < 500 || !self.breaks.load(Relaxed), "a mistake on purpose");
             let (phase, done) = match n {
                 0..400 => (Phase::Checking, n * total / 400),
                 400..900 => (Phase::Extracting, (n - 400) * total / 500),

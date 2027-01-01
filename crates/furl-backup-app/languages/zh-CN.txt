@@ -1066,6 +1066,12 @@ Windows 正在从虚拟磁盘运行，Furl 无法确定该虚拟磁盘是否在�
 Furl Backup ended unexpectedly (error {}). If a restore was running, the drive that you restored to is incomplete, and the PC won't start from it. Your backup is unharmed. You can start again below.
 Furl Backup 意外退出（错误 {}）。如果当时正在恢复，则目标驱动器上的内容不完整，电脑无法从该驱动器启动。您的备份完好无损。可以在下方重新开始。
 
+Something went wrong in Furl Backup
+Furl Backup 出现问题
+
+Something went wrong in Furl Backup itself. If it was writing already, the drive is incomplete, and the PC won't start from it. Your backup is unharmed, so you can start again.
+Furl Backup 自身出现问题。如果已经开始写入，则驱动器上的内容不完整，电脑无法从该驱动器启动。您的备份完好无损，可以重新开始。
+
 There isn't enough memory to restore. Restart the PC and try again.
 内存不足，无法恢复。请重新启动电脑后重试。
 

@@ -1,5 +1,6 @@
 //! What can be seen when a PC starts from the USB stick: choose a backup, choose a drive, read what will be deleted, and wait. One thing on each page, as whoever sits there has lost a PC.
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender as Answers, channel};
@@ -7,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use furl_app::base::{format, words};
 use furl_app::core::settings::{Settings, ThemeChoice};
-use furl_app::core::worker::{Inbox, LatestWorker, Sender, elsewhere};
+use furl_app::core::worker::{Inbox, LatestWorker, Sender, elsewhere, or_error};
 use furl_app::gfx::app_icon::draw_app_icon;
 use furl_app::gfx::canvas::translation;
 use furl_app::gfx::density;
@@ -49,6 +50,8 @@ enum News {
     /// The job with this number is ready to begin and waits for an answer. If nobody takes it, that is a no.
     Asks(u32, Box<RestoreInfo>, Answers<bool>),
     Ended(u32, Result<(), Failure>),
+    /// A mistake in the program itself, where somebody waits for one of the others.
+    Broken(String),
 }
 /// A restore, from the moment at which somebody has chosen a drive until it has ended. There is never more than one, and whatever another one still has to say is not heard.
 struct Job {
@@ -175,7 +178,9 @@ impl RescueApp {
     /// In a thread of its own. What comes of it is the next news, unless somebody has asked for something else since then.
     fn ask(&self, work: impl FnOnce(&dyn Helper, &StopToken) -> News + Send + 'static) {
         let (helper, me) = (self.helper.clone(), self.me.clone());
-        let work = move |stop: &StopToken| Some(work(&*helper, stop));
+        let work = move |stop: &StopToken| {
+            Some(or_error(|| Ok(work(&*helper, stop))).unwrap_or_else(|e| News::Broken(e.to_string())))
+        };
         self.opener.run(&*self.host(), work, move |news: News| {
             if let Some(app) = me.upgrade() {
                 app.hear(news);
@@ -234,6 +239,11 @@ impl RescueApp {
                     Ok(()) => self.show(Step::Done),
                     Err(why) => self.failed(why),
                 }
+            }
+            News::Broken(why) => {
+                self.is_looking.set(false);
+                self.say(t!("Something went wrong in Furl Backup"), &why);
+                self.show(self.step());
             }
         }
     }
@@ -354,8 +364,9 @@ impl RescueApp {
             let report = |p: &furl_engine::Progress| {
                 *lock(&far) = Far { phase: p.phase, done: p.bytes_done, total: p.bytes_total };
             };
-            let done = helper.restore(&wish, &ask, &report, &stop).map(drop);
-            sender.send(News::Ended(number, done));
+            // whoever waits for it has to hear of a mistake in there as well
+            let done = catch_unwind(AssertUnwindSafe(|| helper.restore(&wish, &ask, &report, &stop).map(drop)));
+            sender.send(News::Ended(number, done.unwrap_or_else(|_| Err(BROKEN.into()))));
         };
         // not in this thread if there is no other: it would wait for an answer that only this one can give
         if std::thread::Builder::new().name("furl restore".into()).spawn(work).is_err() {
@@ -774,6 +785,8 @@ fn show_servers(field: &Rc<TextField>, found: &Rc<Stack>, all: Vec<(String, Stri
     }
     found.relayout();
 }
+/// It is no answer of the engine, so nobody knows how far it has come.
+const BROKEN: &str = "Something went wrong in Furl Backup itself. If it was writing already, the drive is incomplete, and the PC won't start from it. Your backup is unharmed, so you can start again.";
 /// As long as it is there, nobody else gets one.
 struct Turn(Arc<AtomicBool>);
 impl Turn {
