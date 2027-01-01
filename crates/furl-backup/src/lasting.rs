@@ -52,7 +52,7 @@ impl Persistence {
         let trying = Trying(&self.is_trying);
         // from when something went wrong for the first time
         let (mut until, mut pause) = (None::<Instant>, Duration::from_millis(50));
-        let mut tries = TRIES.map(Duration::from_secs).into_iter().chain(std::iter::repeat(Duration::from_secs(30)));
+        let mut tries = (0..).map(|n: usize| Duration::from_secs(TRIES[n.min(TRIES.len() - 1)]));
         loop {
             let left = until.map_or(self.patience, |until| until.saturating_duration_since(Instant::now()));
             let why = match act(tries.next().unwrap_or_default().min(left.max(pause)))? {
