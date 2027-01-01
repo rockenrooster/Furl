@@ -5,9 +5,10 @@ use std::io::stdin;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{ERROR_OPERATION_ABORTED, GetLastError, SetLastError};
+use windows_sys::Win32::Foundation::{ERROR_OPERATION_ABORTED, GetLastError, SetLastError, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Console::*;
 use windows_sys::Win32::System::IO::CancelIoEx;
+use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 /// Other tools of Windows look for lines that end like this.
 pub const LINE_END: &str = "\r\n";
@@ -65,6 +66,11 @@ pub fn answer(secret: bool, ask: impl FnOnce()) -> Option<String> {
             let good = loop {
                 if PRESSED.load(SeqCst) {
                     break false;
+                }
+                // Whatever somebody types in the moment in which a reading begins can lie there without Windows telling the reading. It would wait for one more key. So it only begins when there is something.
+                const A_MOMENT: u32 = 50;
+                if WaitForSingleObject(keyboard, A_MOMENT) == WAIT_TIMEOUT {
+                    continue;
                 }
                 let mut n = 0;
                 SetLastError(0);

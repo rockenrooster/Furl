@@ -13,7 +13,33 @@ pub struct Terminal {
     reads: Option<JoinHandle<()>>,
 }
 impl Terminal {
+    /// On a busy PC, Windows 11 now and then makes a terminal that shows nothing and hears nobody: the program is there before the terminal is ready. Nobody can say anything about the program then, so it gets another one.
     pub fn start(program: &Path, args: &[&str], folder: &Path) -> Self {
+        for _ in 0..5 {
+            let t = Self::start_once(program, args, folder);
+            if !cfg!(windows) || t.says_something() {
+                return t;
+            }
+        }
+        panic!("{}: five terminals, and all of them stay empty", program.display());
+    }
+    /// The first words in a terminal are its own, before the program has written anything.
+    fn says_something(&self) -> bool {
+        let begin = Instant::now();
+        while self.screen.lock().unwrap().is_empty() {
+            if begin.elapsed() > Duration::from_secs(20) {
+                return false;
+            }
+            if self.program.ends_with().is_some() {
+                // what was there until the end may still be on its way
+                std::thread::sleep(Duration::from_millis(200));
+                return !self.screen.lock().unwrap().is_empty();
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+    fn start_once(program: &Path, args: &[&str], folder: &Path) -> Self {
         let (program, keyboard, mut from) = system::start(program, args, folder);
         let screen = Arc::new(Mutex::new(Vec::new()));
         let its = screen.clone();
