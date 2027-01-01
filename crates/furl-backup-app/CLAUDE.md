@@ -10,6 +10,7 @@ One program, `FurlBackup.exe`. What it does depends on its first word:
 | `--server` | an account of its own with few rights | keeps the backups of other PCs ([furl-backup](../furl-backup/CLAUDE.md)) |
 | `--tell TEXT` | whoever is signed in | shows one message from the service |
 | `--ask` | anybody | one message to the service from stdin, for `tools/backup-test.ps1` |
+| `--stick` | the system, in Windows' recovery environment | the window of the USB stick, which restores a PC |
 | `--install`, `--stop`, `--remove` | an administrator | for the installer |
 
 From the schedule to the disk:
@@ -19,6 +20,8 @@ From the schedule to the disk:
 - `service`: the loop; `job`: the process for a backup; `run`: the backup itself; `network`: the way to a server.
 - `host`: looks after the backups of other PCs: old versions, a monthly test, warnings.
 - `model`: what window and service tell each other, and the only thing that the window knows; `said`: the same as text; `pipe`: how it gets there; `office`: answers the window.
+- `rescue`: finds backups and the disks in them, for the USB stick; `stick`: does for its window what this PC really can. The window (`window/rescue.rs`) only knows the trait between them, so tests have a PC that isn't there.
+- `make`: makes the stick, out of this PC's own recovery environment; `drivers`: which drivers go along; `iso`: the same as an ISO file; `bitlocker`: unlocks drives when the PC has started from the stick.
 - `windows`, `tell`, `shares`, `find`: services, messages, folders on other PCs, servers on the network.
 
 ## Rules
@@ -31,5 +34,6 @@ From the schedule to the disk:
 - No password and no key ever goes into a file, a command line or a message. Windows keeps them.
 - What can't be read isn't written over, and what isn't understood isn't guessed: profiles, settings of the server, and every message between window and service.
 - A backup that is gone is never begun anew without a word. That would look as if all was well.
+- **Only `make::onto` erases a drive**, a USB drive that somebody has confirmed, and it looks once more right before whether that is still the same one. The stick itself restores with `furl_engine::restore`, which has its own checks.
 - Nothing disturbs: lowest priority by default, no message as long as all is well, and each problem is told once. Only a backup that has been stopped ends at normal priority, as somebody waits for it.
-- Tests stay away from real drives, services, the firewall, saved passwords and the network. `office::Around` is there for that. Services and the firewall are only tried in a virtual PC: `tools/backup-test.ps1`.
+- Tests stay away from real drives, services, the firewall, saved passwords and the network. `office::Around` is there for that. Services and the firewall are only tried in a virtual PC: `tools/backup-test.ps1`, and the USB stick with `tools/stick-test.ps1`.

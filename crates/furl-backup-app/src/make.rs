@@ -1,0 +1,550 @@
+//! Makes the USB stick that starts a PC which has lost its drive, or an ISO file with the same on it.
+//!
+//! Everything on it comes from this PC: its recovery environment (`Winre.wim`), the files that it starts with every day, which is why Secure Boot accepts the stick, and the drivers of its network and its drives.
+//! Nothing of Microsoft is passed on by us, and nothing changes on this PC: all of it happens to a copy.
+//!
+//! No test makes one. That only happens in a virtual PC: `tools/stick-test.ps1`.
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use furl_engine::archive::index::LATEST_VERSION;
+use furl_engine::archive::io::drives::{Taken, drives_of_windows, drives_under};
+use furl_engine::archive::io::{places_of, volumes};
+use furl_engine::{DriveInfo, StopToken, drives};
+use serde_json::json;
+use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS};
+
+use crate::model::{StickStep as Step, StickTo as To, UsbDrive};
+use crate::rescue::ABOUT;
+use crate::{drivers, iso};
+
+/// FAT can't be larger with what Windows makes of it, and the stick needs less than two.
+const LARGEST: u64 = 32 << 30;
+pub const SMALLEST: u64 = 2 << 30;
+
+/// Whoever makes one hears where it is, from 0 to 1 in each step.
+pub type Report<'a> = &'a (dyn Fn(Step, f64) + Sync);
+type Done<T = ()> = Result<T, String>;
+
+const STOPPED: &str = "Cancelled.";
+fn go_on(stop: &StopToken) -> Done {
+    if stop.stopped() { Err(STOPPED.into()) } else { Ok(()) }
+}
+/// Says what did not work, for people who may want to look for it.
+fn at(what: impl std::fmt::Display) -> impl FnOnce(io::Error) -> String {
+    move |e| format!("{what}: {e}")
+}
+
+// ---- which drives there are
+
+/// USB drives that are large enough. The engine says which of them have to stay as they are, as it does for a restore: those that Windows runs from, or a storage pool, or on which one of the folders in `needed` lies, and also those of which Windows doesn't
+/// say that. If it can't say it of any, nobody gets one.
+pub fn usb_drives(needed: &[PathBuf]) -> Done<Vec<UsbDrive>> {
+    let mut all: Vec<UsbDrive> = Vec::new();
+    for (i, place) in std::iter::once(&windows_folder()).chain(needed).enumerate() {
+        let now = drives(place).map_err(|e| e.to_string())?;
+        for drive in now.iter().filter(|x| may_be_one(x) && x.size >= SMALLEST) {
+            let why = drive.refused.as_deref().map(in_our_words);
+            match all.iter_mut().find(|x| path_of(x) == drive.path) {
+                Some(known) => known.refused = known.refused.take().or(why),
+                None if i == 0 => all.extend(about(drive, why)),
+                // it has come just now, and nobody has asked about Windows
+                None => {}
+            }
+        }
+    }
+    Ok(all)
+}
+fn path_of(x: &UsbDrive) -> PathBuf {
+    format!(r"\\.\PhysicalDrive{}", x.number).into()
+}
+fn about(x: &DriveInfo, refused: Option<String>) -> Option<UsbDrive> {
+    let number = x.path.to_str()?.rsplit("PhysicalDrive").next()?.parse().ok()?;
+    let volumes = x.volumes.iter().map(|(path, label)| shown(path, label)).collect();
+    Some(UsbDrive { number, model: x.model.clone(), serial: x.serial.clone(), size: x.size, volumes, refused })
+}
+/// The engine speaks of an image, and here it is about where backups go.
+fn in_our_words(why: &str) -> String {
+    match why {
+        "The image is on this drive." => "Your backups go to this drive.".into(),
+        _ if why.starts_with("Furl can't tell whether the image is on this drive.") => {
+            "Furl can't tell whether your backups go to this drive. Delete the partitions on it first, or use another one.".into()
+        }
+        why => why.into(),
+    }
+}
+/// A virtual PC has no USB drives, so there the tests use others. Programs that people get only know these.
+fn may_be_one(drive: &DriveInfo) -> bool {
+    drive.is_usb || cfg!(feature = "dev") && std::env::var_os("FURL_STICK_ON_ANY_DRIVE").is_some()
+}
+/// "E: (Photos)", or "" for one without a letter and a name.
+fn shown(path: &str, label: &str) -> String {
+    match (path.trim_end_matches('\\'), label) {
+        ("", label) => label.into(),
+        (path, "") => path.into(),
+        (path, label) => format!("{path} ({label})"),
+    }
+}
+
+// ---- making it
+
+/// What the service does for the window, in a folder of its own.
+pub fn for_service(to: &To, needed: &[PathBuf], report: Report, stop: &StopToken) -> Done {
+    let program = std::env::current_exe().map_err(at("Furl Backup"))?;
+    make(to, needed, &room()?, &program, report, stop)
+}
+fn room() -> Done<PathBuf> {
+    Ok(crate::windows::settings_folder().map_err(|e| e.to_string())?.join("Stick"))
+}
+/// What is left if the PC went off while one was made, nearly 2 GB. Once after the service has begun.
+pub fn clean_up() {
+    if let Ok(room) = room().as_deref()
+        && room.exists()
+    {
+        let _alone = alone();
+        _ = clear(room);
+    }
+}
+/// One at a time.
+fn alone() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+/// `room`: a folder that only the system and administrators can write to. Whatever is left in there from the last time goes.
+pub fn make(to: &To, needed: &[PathBuf], room: &Path, program: &Path, report: Report, stop: &StopToken) -> Done {
+    let _alone = alone();
+    clear(room)?;
+    fs::create_dir_all(room).map_err(at(room.display()))?;
+    let done = make_in(to, needed, room, program, report, stop);
+    // if that doesn't work, the next one does it
+    _ = clear(room);
+    done
+}
+/// Also closes the recovery environment if the PC went off while it was open.
+pub fn clear(room: &Path) -> Done {
+    let open = room.join("open");
+    // after an ordinary end it is there as well, and empty
+    if fs::read_dir(&open).is_ok_and(|mut all| all.next().is_some()) {
+        _ = dism(&["/Unmount-Image", &format!("/MountDir:{}", open.display()), "/Discard"]);
+    }
+    match fs::remove_dir_all(room) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at(room.display())(e)),
+        _ => Ok(()),
+    }
+}
+fn make_in(to: &To, needed: &[PathBuf], room: &Path, program: &Path, report: Report, stop: &StopToken) -> Done {
+    report(Step::Preparing, 0.0);
+    let windows = windows_folder();
+    let files = room.join("files");
+    let wim = files.join("sources").join("boot.wim");
+    for folder in ["sources", "boot", r"EFI\Boot", r"EFI\Microsoft\Boot"] {
+        fs::create_dir_all(files.join(folder)).map_err(at(folder))?;
+    }
+    let winre = recovery(&windows)?;
+    let copied = |share| report(Step::Preparing, 0.2 * share);
+    copy(&winre, &wim, &copied, stop)?;
+    prepare(&wim, &room.join("open"), &windows, program, report, stop)?;
+    report(Step::Preparing, 0.95);
+    boot_files(&files, &windows)?;
+    for (store, loader) in [(r"boot\BCD", "winload.exe"), (r"EFI\Microsoft\Boot\BCD", "winload.efi")] {
+        boot_entry(&files.join(store), loader)?;
+    }
+    let about = json!({ "made": crate::office::time(), "reads": LATEST_VERSION, "furl": furl_engine::VERSION });
+    fs::write(files.join(ABOUT), format!("{about:#}\n")).map_err(at(ABOUT))?;
+    go_on(stop)?;
+    match to {
+        To::Iso(path) => {
+            let path = Path::new(path);
+            // the old one stays until the new one is there
+            let new = room.join("new.iso");
+            iso::write(&files, &new, &windows, &|share| report(Step::Writing, share), stop)?;
+            put(&new, path, &|share| report(Step::Comparing, share), stop)
+        }
+        To::Usb(usb) => onto(usb, needed, &files, report, stop),
+    }
+}
+
+/// Where the recovery environment of this PC is. Normally on a partition without a letter, and as long as it is switched off beside Windows.
+fn recovery(windows: &Path) -> Done<PathBuf> {
+    let own = windows.join(r"System32\Recovery\Winre.wim");
+    let ours = drives_of_windows().map_err(|e| e.to_string())?;
+    let mut found = vec![own];
+    for name in volumes().map_err(|e| e.to_string())? {
+        // another Windows on a second drive has one as well, and a drive that somebody has plugged in could have anything
+        if places_of(&name).is_ok_and(|all| all.iter().any(|p| ours.contains(&p.disk))) {
+            found.push(Path::new(&name).join(r"Recovery\WindowsRE\Winre.wim"));
+        }
+    }
+    found.into_iter().find(|x| x.is_file()).ok_or_else(|| {
+        "This PC has no recovery environment of Windows, and the stick is made from it. Make the stick on another PC with Furl Backup.".into()
+    })
+}
+/// Opens the copy, puts ours in there, and closes it again.
+fn prepare(wim: &Path, open: &Path, windows: &Path, program: &Path, report: Report, stop: &StopToken) -> Done {
+    let normal = fs::metadata(wim).map_err(at(wim.display()))?.permissions();
+    if normal.readonly() {
+        return Err(format!("{} can't be changed.", wim.display()));
+    }
+    fs::create_dir_all(open).map_err(at(open.display()))?;
+    let (file, folder) = (format!("/ImageFile:{}", wim.display()), format!("/MountDir:{}", open.display()));
+    dism(&["/Mount-Image", &file, "/Index:1", &folder])?;
+    report(Step::Preparing, 0.45);
+    let done = go_on(stop).and_then(|()| fill(open, windows, program, report, stop));
+    if let Err(why) = done {
+        _ = dism(&["/Unmount-Image", &folder, "/Discard"]);
+        return Err(why);
+    }
+    dism(&["/Unmount-Image", &folder, "/Commit"])?;
+    Ok(())
+}
+/// The fonts of Furl's window that the recovery environment doesn't have, and how its registry calls them.
+const FONTS: [(&str, &str); 6] = [
+    ("segoeui.ttf", "Segoe UI (TrueType)"),
+    ("segoeuib.ttf", "Segoe UI Bold (TrueType)"),
+    ("seguisb.ttf", "Segoe UI Semibold (TrueType)"),
+    ("SegUIVar.ttf", "Segoe UI Variable (TrueType)"),
+    ("SegoeIcons.ttf", "Segoe Fluent Icons (TrueType)"),
+    ("segmdl2.ttf", "Segoe MDL2 Assets (TrueType)"),
+];
+/// What starts instead of Microsoft's own menu, and when it ends the PC restarts.
+const STARTS: &str = "[LaunchApps]\r\n%SYSTEMDRIVE%\\Furl\\FurlBackup.exe, --stick\r\n";
+fn fill(open: &Path, windows: &Path, program: &Path, report: Report, stop: &StopToken) -> Done {
+    let ours = open.join("Furl");
+    fs::create_dir_all(&ours).map_err(at("Furl"))?;
+    fs::copy(program, ours.join("FurlBackup.exe")).map_err(at(program.display()))?;
+    // for a processor without AVX2, and for other kinds of archives
+    for library in ["FurlNoAVX2.dll", "7z.dll"] {
+        let from = program.with_file_name(library);
+        if from.is_file() {
+            fs::copy(&from, ours.join(library)).map_err(at(library))?;
+        }
+    }
+    let (from, to) = (windows.join("Fonts"), open.join(r"Windows\Fonts"));
+    let hive = open.join(r"Windows\System32\config\SOFTWARE");
+    tell("reg.exe", &["load", HIVE, &hive.to_string_lossy()])?;
+    let mut done = Ok(());
+    for (file, name) in FONTS {
+        // those that it has belong to the system, and can't be written over
+        if !to.join(file).exists() && from.join(file).is_file() {
+            let key = format!(r"{HIVE}\Microsoft\Windows NT\CurrentVersion\Fonts");
+            let copied = fs::copy(from.join(file), to.join(file)).map_err(at(file));
+            done = copied.and_then(|_| tell("reg.exe", &["add", &key, "/v", name, "/d", file, "/f"]).map(drop));
+            if done.is_err() {
+                break;
+            }
+        }
+    }
+    // it can't be closed as long as the registry of the image is open
+    tell("reg.exe", &["unload", HIVE])?;
+    done?;
+    let image = format!("/Image:{}", open.display());
+    // It lives in the one of Microsoft otherwise, and people look at dates there to find the right version. The clock of most PCs says the local time as well.
+    if let Some(zone) = drivers::text_in(r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation", "TimeZoneKeyName") {
+        _ = dism(&[&image, &format!("/Set-TimeZone:{zone}")]);
+    }
+    let all = drivers::needed(open);
+    for (i, driver) in all.iter().enumerate() {
+        go_on(stop)?;
+        // one that doesn't go along is no reason for no stick
+        _ = dism(&[&image, "/Add-Driver", &format!("/Driver:{}", driver.display())]);
+        report(Step::Preparing, 0.5 + 0.2 * (i + 1) as f64 / all.len() as f64);
+    }
+    report(Step::Preparing, 0.7);
+    fs::write(open.join(r"Windows\System32\winpeshl.ini"), STARTS).map_err(at("winpeshl.ini"))
+}
+const HIVE: &str = r"HKLM\FurlBackupStick";
+
+/// What a PC starts from before there is a Windows, for EFI and for a BIOS.
+fn boot_files(files: &Path, windows: &Path) -> Done {
+    let boot = windows.join("Boot");
+    let (efi, pcat) = (files.join(r"EFI\Microsoft\Boot"), files.join("boot"));
+    fs::copy(boot.join(r"DVD\EFI\boot.sdi"), pcat.join("boot.sdi")).map_err(at("boot.sdi"))?;
+    fs::copy(boot.join(r"PCAT\bootmgr"), files.join("bootmgr")).map_err(at("bootmgr"))?;
+    // those that this PC starts with every day. Without an EFI partition those that Windows would put there.
+    let on_it = volumes().unwrap_or_default().into_iter().map(|name| PathBuf::from(name).join(r"EFI\Microsoft\Boot"));
+    let ours = drives_of_windows().map_err(|e| e.to_string())?;
+    let is_ours = |x: &PathBuf| {
+        x.join("bootmgfw.efi").is_file() && drives_under(x).is_ok_and(|all| all.iter().any(|n| ours.contains(n)))
+    };
+    let from = on_it.into_iter().find(is_ours).unwrap_or_else(|| boot.join("EFI"));
+    copy_folder(&from, &efi, &|name| !name.to_ascii_uppercase().starts_with("BCD"))?;
+    let name = if cfg!(target_arch = "aarch64") { "bootaa64.efi" } else { "bootx64.efi" };
+    fs::copy(from.join("bootmgfw.efi"), files.join(r"EFI\Boot").join(name)).map_err(at("bootmgfw.efi"))?;
+    // what a disc starts with looks for it there, see `iso`
+    fs::copy(from.join("bootmgr.efi"), files.join("bootmgr.efi")).map_err(at("bootmgr.efi"))?;
+    for to in [efi.join("Fonts"), pcat.join("fonts")] {
+        if !to.exists() {
+            copy_folder(&boot.join("Fonts"), &to, &|_| true)?;
+        }
+    }
+    Ok(())
+}
+fn copy_folder(from: &Path, to: &Path, wanted: &dyn Fn(&str) -> bool) -> Done {
+    fs::create_dir_all(to).map_err(at(to.display()))?;
+    for entry in fs::read_dir(from).map_err(at(from.display()))? {
+        let entry = entry.map_err(at(from.display()))?;
+        let (name, kind) = (entry.file_name(), entry.file_type().map_err(at(from.display()))?);
+        if !wanted(&name.to_string_lossy()) {
+            continue;
+        }
+        if kind.is_dir() {
+            copy_folder(&entry.path(), &to.join(&name), wanted)?;
+        } else if kind.is_file() {
+            // without the attributes: nothing here has to be hidden or to stay as it is
+            let bytes = fs::read(entry.path()).map_err(at(entry.path().display()))?;
+            fs::write(to.join(&name), bytes).map_err(at(to.display()))?;
+        }
+    }
+    Ok(())
+}
+/// What the boot manager starts: the recovery environment, out of memory.
+fn boot_entry(store: &Path, loader: &str) -> Done {
+    let store = store.to_string_lossy();
+    tell("bcdedit.exe", &["/createstore", &store])?;
+    let set = |words: &[&str]| tell("bcdedit.exe", &[&["/store", &store], words].concat());
+    set(&["/create", "{ramdiskoptions}", "/d", "Furl Backup"])?;
+    set(&["/set", "{ramdiskoptions}", "ramdisksdidevice", "boot"])?;
+    set(&["/set", "{ramdiskoptions}", "ramdisksdipath", r"\boot\boot.sdi"])?;
+    // a number of our own, so that nobody has to look for it in what bcdedit says in all languages
+    const ENTRY: &str = "{6f1c5a0e-42d7-4b6c-9a51-f0e1b2c3d4e5}";
+    set(&["/create", ENTRY, "/d", "Furl Backup", "/application", "osloader"])?;
+    let (ram, path) =
+        (r"ramdisk=[boot]\sources\boot.wim,{ramdiskoptions}", format!(r"\windows\system32\boot\{loader}"));
+    let all = [("device", ram), ("osdevice", ram), ("path", &path), ("systemroot", r"\windows"), ("winpe", "yes")];
+    for (name, value) in all.into_iter().chain([("detecthal", "yes")]) {
+        set(&["/set", ENTRY, name, value])?;
+    }
+    set(&["/create", "{bootmgr}", "/d", "Furl Backup"])?;
+    set(&["/set", "{bootmgr}", "device", "boot"])?;
+    set(&["/set", "{bootmgr}", "default", ENTRY])?;
+    set(&["/displayorder", ENTRY])?;
+    set(&["/timeout", "0"])?;
+    Ok(())
+}
+
+// ---- onto the drive
+
+/// From here on everything on the drive is gone. So it is looked at once more, right before.
+fn onto(usb: &UsbDrive, needed: &[PathBuf], files: &Path, report: Report, stop: &StopToken) -> Done {
+    // whatever was sent: only one that is offered right now, with the same things on it
+    if !usb_drives(needed)?.iter().any(|x| x == usb && x.refused.is_none()) {
+        return Err("This USB drive isn't there any more, or something on it has changed. Nothing was deleted. Choose it again.".into());
+    }
+    go_on(stop)?;
+    report(Step::Writing, 0.0);
+    let (disk, size) = (format!("select disk {}", usb.number), partition_size(usb.size));
+    let orders = [&disk, "clean", "convert mbr", &size, "active", "format quick fs=fat32 label=\"FURL\""].join("\r\n");
+    let script = files.with_file_name("orders.txt");
+    fs::write(&script, orders + "\r\n").map_err(at("orders.txt"))?;
+    tell("diskpart.exe", &["/s", &script.to_string_lossy()])?;
+    let root =
+        root_on(usb.number).ok_or("Windows doesn't show the new partition on the USB drive. Try another one.")?;
+    let all = all_files(files)?;
+    let total = all.iter().map(|x| x.1).sum::<u64>().max(1) as f64;
+    for (step, is_writing) in [(Step::Writing, true), (Step::Comparing, false)] {
+        let mut before = 0;
+        for (name, size) in &all {
+            let (from, to) = (files.join(name), root.join(name));
+            let share = |x: f64| report(step, (before as f64 + x * *size as f64) / total);
+            if is_writing {
+                fs::create_dir_all(to.parent().unwrap_or(&root)).map_err(at(name.display()))?;
+                copy(&from, &to, &share, stop)?;
+            } else {
+                compare(&from, &to, &share, stop)?;
+            }
+            before += size;
+        }
+        if is_writing {
+            // Windows still has all of it in memory. What counts is what comes back from the stick.
+            drop(Taken::take(usb.number).map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(())
+}
+fn partition_size(drive: u64) -> String {
+    match drive > LARGEST {
+        true => format!("create partition primary size={}", LARGEST >> 20),
+        false => "create partition primary".into(),
+    }
+}
+/// The only volume there, as soon as Windows has seen it. It doesn't need a letter.
+fn root_on(number: u32) -> Option<PathBuf> {
+    for _ in 0..50 {
+        let all = volumes().unwrap_or_default();
+        let is_its = |name: &String| places_of(name).is_ok_and(|p| p.iter().any(|p| p.disk == number));
+        if let Some(name) = all.into_iter().find(is_its) {
+            return Some(name.into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    None
+}
+/// Names below the folder, and sizes, always in the same order.
+fn all_files(folder: &Path) -> Done<Vec<(PathBuf, u64)>> {
+    let (mut all, mut open) = (Vec::new(), vec![PathBuf::new()]);
+    while let Some(inside) = open.pop() {
+        for entry in fs::read_dir(folder.join(&inside)).map_err(at(inside.display()))? {
+            let entry = entry.map_err(at(inside.display()))?;
+            let (name, about) = (inside.join(entry.file_name()), entry.metadata().map_err(at(inside.display()))?);
+            if about.is_dir() { open.push(name) } else { all.push((name, about.len())) }
+        }
+    }
+    all.sort();
+    Ok(all)
+}
+
+// ---- files and programs
+
+const PIECE: usize = 4 << 20;
+/// A copy that is either there as a whole or not at all. What has the name already stays until then.
+fn put(from: &Path, to: &Path, share: &dyn Fn(f64), stop: &StopToken) -> Done {
+    let mut name = to.as_os_str().to_os_string();
+    name.push(".part");
+    let part = PathBuf::from(name);
+    let done = copy(from, &part, &|x| share(x / 2.0), stop)
+        .and_then(|()| compare(from, &part, &|x| share(0.5 + x / 2.0), stop))
+        .and_then(|()| fs::rename(&part, to).map_err(at(to.display())));
+    if done.is_err() {
+        _ = fs::remove_file(&part);
+    }
+    done
+}
+/// It is on the disk when this comes back.
+fn copy(from: &Path, to: &Path, share: &dyn Fn(f64), stop: &StopToken) -> Done {
+    let mut source = File::open(from).map_err(at(from.display()))?;
+    let size = source.metadata().map_err(at(from.display()))?.len();
+    let mut target = File::create(to).map_err(at(to.display()))?;
+    let (mut piece, mut done) = (vec![0; PIECE], 0);
+    loop {
+        go_on(stop)?;
+        let n = source.read(&mut piece).map_err(at(from.display()))?;
+        if n == 0 {
+            break;
+        }
+        target.write_all(&piece[..n]).map_err(at(to.display()))?;
+        done += n as u64;
+        share(done as f64 / size.max(1) as f64);
+    }
+    target.sync_all().map_err(at(to.display()))
+}
+fn compare(a: &Path, b: &Path, share: &dyn Fn(f64), stop: &StopToken) -> Done {
+    let differs = || format!("{} isn't what was written. Try another USB drive.", b.display());
+    let [mut x, mut y] = [File::open(a).map_err(at(a.display()))?, File::open(b).map_err(at(b.display()))?];
+    let size = x.metadata().map_err(at(a.display()))?.len();
+    if y.metadata().map_err(at(b.display()))?.len() != size {
+        return Err(differs());
+    }
+    let (mut one, mut two, mut done) = (vec![0; PIECE], vec![0; PIECE], 0);
+    while done < size {
+        go_on(stop)?;
+        let n = (size - done).min(PIECE as u64) as usize;
+        x.read_exact(&mut one[..n]).map_err(at(a.display()))?;
+        y.read_exact(&mut two[..n]).map_err(at(b.display()))?;
+        if one[..n] != two[..n] {
+            return Err(differs());
+        }
+        done += n as u64;
+        share(done as f64 / size as f64);
+    }
+    Ok(())
+}
+fn windows_folder() -> PathBuf {
+    std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from)
+}
+fn dism(words: &[&str]) -> Done<String> {
+    tell("dism.exe", &[&["/English"], words].concat())
+}
+/// Starts a program of Windows that nobody sees, and waits for it. Somebody is waiting for the stick, so it doesn't run with the lowest priority that the service has.
+fn tell(program: &str, words: &[&str]) -> Done<String> {
+    let path = windows_folder().join("System32").join(program);
+    let mut command = Command::new(path);
+    command.args(words).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS);
+    let said = command.output().map_err(at(program))?;
+    let text = String::from_utf8_lossy(&said.stdout).into_owned();
+    match said.status.success() {
+        true => Ok(text),
+        false => {
+            let last = text.lines().map(str::trim).rfind(|x| !x.is_empty()).unwrap_or_default().to_string();
+            Err(format!("{program} didn't work ({}): {last}", said.status.code().unwrap_or(-1)))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Room(PathBuf);
+    impl Drop for Room {
+        fn drop(&mut self) {
+            _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn copies_are_compared() {
+        let room = Room(std::env::temp_dir().join(format!("furl-make-{}", std::process::id())));
+        fs::create_dir_all(room.0.join("a/b")).unwrap();
+        let (a, b, stop) = (room.0.join("a/b/one"), room.0.join("two"), StopToken::new());
+        let bytes: Vec<u8> = (0..PIECE + 100).map(|i| (i % 251) as u8).collect();
+        fs::write(&a, &bytes).unwrap();
+        fs::write(room.0.join("a/empty"), "").unwrap();
+        let last = std::cell::Cell::new(0.0);
+        copy(&a, &b, &|x| last.set(x), &stop).unwrap();
+        assert!(last.get() == 1.0 && compare(&a, &b, &|_| {}, &stop).is_ok());
+        // one wrong byte, at the very end, and one too few
+        let mut wrong = bytes.clone();
+        *wrong.last_mut().unwrap() ^= 1;
+        for x in [&wrong[..], &bytes[1..]] {
+            fs::write(&b, x).unwrap();
+            assert!(compare(&a, &b, &|_| {}, &stop).unwrap_err().contains("isn't what was written"));
+        }
+        let all = all_files(&room.0.join("a")).unwrap();
+        assert_eq!(all, [(PathBuf::from(r"b\one"), bytes.len() as u64), ("empty".into(), 0)]);
+        copy_folder(&room.0.join("a"), &room.0.join("c"), &|name| name != "empty").unwrap();
+        assert!(all_files(&room.0.join("c")).unwrap().len() == 1);
+        // what was there before stays until the new one is, and half of one is never left
+        put(&a, &b, &|_| {}, &stop).unwrap();
+        assert!(fs::read(&b).unwrap() == bytes);
+        fs::write(&b, "old").unwrap();
+        let halfway = |x: f64| {
+            if x > 0.4 {
+                stop.stop();
+            }
+        };
+        assert_eq!(put(&a, &b, &halfway, &stop).unwrap_err(), STOPPED);
+        assert!(fs::read(&b).unwrap() == b"old" && !room.0.join("two.part").exists());
+    }
+    #[test]
+    fn what_is_said_of_a_drive() {
+        let mut drive = DriveInfo {
+            path: r"\\.\PhysicalDrive12".into(),
+            volumes: vec![(r"E:\".into(), "Photos".into()), (String::new(), String::new())],
+            ..Default::default()
+        };
+        let x = about(&drive, None).unwrap();
+        assert!(x.number == 12 && x.volumes == ["E: (Photos)", ""] && path_of(&x) == drive.path);
+        drive.path = "C.img".into();
+        assert!(about(&drive, None).is_none());
+        assert_eq!(in_our_words("This drive is part of a storage pool."), "This drive is part of a storage pool.");
+        // what the engine says about an image is said about backups here
+        for why in [
+            "The image is on this drive.",
+            "Furl can't tell whether the image is on this drive. Delete the partitions on the drive first, or copy the image to an ordinary drive.",
+        ] {
+            assert!(!in_our_words(why).contains("image"), "{why}");
+        }
+    }
+    #[test]
+    fn how_drives_are_called() {
+        assert_eq!(shown(r"E:\", "Photos"), "E: (Photos)");
+        assert_eq!([shown(r"E:\", ""), shown("", "Photos"), shown("", "")], ["E:", "Photos", ""]);
+        // what Windows can't format with FAT is not asked of it
+        assert_eq!(partition_size(64 << 30), "create partition primary size=32768");
+        assert_eq!(partition_size(16 << 30), "create partition primary");
+    }
+}

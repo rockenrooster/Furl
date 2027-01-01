@@ -24,7 +24,7 @@ use furl_app::ui::widget::{Mods, Role, Widget, WidgetExt, key};
 use furl_engine::{Keep, Rank};
 
 use super::{SCENES, stage};
-use crate::model::{Command, State, Update, View};
+use crate::model::{Command, State, StickStep, StickTo, Update, View};
 use crate::profile::{Target, What};
 use crate::when::Often;
 use crate::window::app::{App, Place};
@@ -43,6 +43,7 @@ const ALL: &[(&str, fn(&Report))] = &[
     ("connecting", connecting),
     ("signing-in", signing_in),
     ("others", others),
+    ("usb-stick", usb_stick),
     ("silence", silence),
     ("rights", rights),
     ("keyboard", keyboard),
@@ -687,6 +688,47 @@ fn others(r: &Report) {
     t.key(key::ESCAPE);
     t.pause(0.3);
     r.check(t.app().place() == Place::Backups && t.says("Keep backups for other PCs"), "back on the first page");
+}
+
+fn usb_stick(r: &Report) {
+    let t = Test::new(r, "Making a USB stick", pretended::usual_view());
+    t.do_it("stick");
+    r.check(t.told() == [Command::FindUsb] && t.says("SanDisk Ultra, 32 GB"), "shows the USB drives");
+    r.check(!t.find("next").enabled(), "and none is chosen already");
+    r.check(t.says("Your backups go to this drive."), "the one with the backups says why it has to stay");
+    t.do_it("usb");
+    t.do_it("next");
+    let asked = t.modal() && t.says("F: (HOLIDAY)") && t.told().is_empty();
+    r.check(asked, "says what will be deleted, and nothing happens before that");
+    t.key(key::ESCAPE);
+    t.pause(0.3);
+    r.check(t.told().is_empty() && t.app().place() == Place::Stick, "Escape deletes nothing");
+    t.do_it("next");
+    t.do_it("yes");
+    let to = StickTo::Usb(pretended::usb_drives()[0].clone());
+    r.check(t.told() == [Command::MakeStick { to }], "a yes makes it, on exactly this drive");
+    r.check(t.says("Step 1 of 3") && t.says("You can close this window"), "and the page says where it is");
+    t.news(|v| v.sticks.making = Some((StickStep::Writing, 0.5)));
+    r.check(t.says("Step 2 of 3: Writing"), "it goes on");
+    t.key(key::ESCAPE);
+    t.pause(0.3);
+    r.check(t.says("Making a USB stick..."), "the first page says it as well");
+    t.do_it("stick");
+    t.news(|v| (v.sticks.making, v.sticks.last) = (None, Some(Ok(()))));
+    r.check(t.says("Your USB stick is ready") && t.says("the key for the boot menu"), "done, and how to use it");
+    t.do_it("next");
+    r.check(t.says("SanDisk Ultra"), "and back to the list");
+    t.told();
+    t.do_it("forget");
+    r.check(matches!(&t.told()[..], [Command::ForgetStick { .. }]), "one that is gone can be taken off the list");
+    t.click("usb");
+    t.pause(0.1);
+    t.do_it("next");
+    t.do_it("yes");
+    t.do_it("next");
+    r.check(matches!(&t.told()[..], [Command::MakeStick { .. }, Command::StopStick]), "it can be stopped");
+    t.news(|v| v.sticks.is_too_old = true);
+    r.check(t.says("too old for new backups"), "says when one is too old");
 }
 
 fn silence(r: &Report) {

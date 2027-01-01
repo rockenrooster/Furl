@@ -1,23 +1,29 @@
 //! The service as the window sees it: what there is to show, and what becomes of what people want. Whoever calls `act` has found out before that they may (`pipe`).
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use furl_backup::{About, Code, Identity, pair, to_text};
-use furl_engine::{Errc, disk_of, local_date};
+use furl_engine::{Errc, StopToken, disk_of, local_date};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
 };
 
 use crate::keeper::Now;
-use crate::model::{Answer, Backend, Backup, Command, Drive, Keeps, Server, State, Update, View, Warning};
+use crate::make::Report;
+use crate::model::{
+    Answer, Backend, Backup, Command, Drive, Keeps, Server, State, Stick, StickStep, StickTo, Sticks, Update, UsbDrive,
+    View, Warning,
+};
 use crate::network::{PORT, Way};
 use crate::pipe::Desk;
 use crate::profile::{Profile, Target, Unreadable, is_whole};
 use crate::renew::Seen;
+use crate::rescue::READS;
 use crate::run::archive_in;
 use crate::service::{self, Last, Refusal, Service};
 use crate::store::{Store, Trouble as StoreTrouble};
@@ -46,6 +52,9 @@ pub struct Around {
     /// See `shares::is_closed` and `shares::sign_in`.
     pub is_closed: fn(&Path) -> Option<String>,
     pub sign_in: fn(&Path, &str, &str) -> Result<(), String>,
+    /// See `make`.
+    pub usb_drives: fn(&[PathBuf]) -> Result<Vec<UsbDrive>, String>,
+    pub make_stick: fn(&StickTo, &[PathBuf], Report<'_>, &StopToken) -> Result<(), String>,
 }
 impl Around {
     pub const REAL: Self = Self {
@@ -53,6 +62,8 @@ impl Around {
         servers: crate::find::servers,
         is_closed: crate::shares::is_closed,
         sign_in: crate::shares::sign_in,
+        usb_drives: crate::make::usb_drives,
+        make_stick: crate::make::for_service,
     };
 }
 /// The service beside this one that keeps the backups of other PCs, see `host`.
@@ -60,6 +71,33 @@ pub trait Neighbour: Backend {
     /// From now on it keeps them in this folder, whatever it has done before. `reader`: who may read them besides administrators (SID).
     fn start(&self, folder: &Path, reader: &str) -> Result<(), String>;
     fn stop(&self) -> Result<(), String>;
+}
+/// The USB sticks, and the one that is being made.
+#[derive(Default)]
+struct Bench {
+    store: Option<Store>,
+    sticks: Sticks,
+    stop: StopToken,
+}
+impl Bench {
+    fn with(store: Store) -> Self {
+        let (made, _) = store.load_sticks();
+        let mut bench = Self { store: Some(store), ..Default::default() };
+        bench.keep(made);
+        bench
+    }
+    fn keep(&mut self, mut made: Vec<Stick>) {
+        made.sort_by_key(|x| std::cmp::Reverse(x.made));
+        self.sticks.is_too_old = made.iter().any(|x| x.reads < READS);
+        self.sticks.made = made;
+    }
+    fn save(&mut self, made: Vec<Stick>) -> std::io::Result<()> {
+        if let Some(store) = &self.store {
+            store.save_sticks(&made, store.load_sticks().1)?;
+        }
+        self.keep(made);
+        Ok(())
+    }
 }
 struct Kept {
     store: Store,
@@ -83,6 +121,7 @@ pub struct Office {
     wants_update: AtomicBool,
     asked: Mutex<Option<Instant>>,
     kept: Option<Mutex<Kept>>,
+    bench: Arc<Mutex<Bench>>,
     /// Why no backups can be made at the moment, such as a disk that is full.
     problem: Mutex<Option<String>>,
     /// Of all that was ever in `problem`, what people have heard since the service began.
@@ -104,6 +143,7 @@ impl Office {
             wants_update: AtomicBool::new(false),
             asked: Mutex::default(),
             kept: None,
+            bench: Arc::default(),
             problem: Mutex::default(),
             said: Mutex::default(),
             told: Mutex::default(),
@@ -117,6 +157,78 @@ impl Office {
         };
         self.kept = Some(Mutex::new(Kept { store, neighbour, folder, problem }));
         self
+    }
+    /// Remembers which USB sticks were made. `store`: as for the server.
+    pub fn with_sticks(mut self, store: Store) -> Self {
+        self.bench = Arc::new(Mutex::new(Bench::with(store)));
+        self
+    }
+    /// What people should hear about them, once for each newer format.
+    fn news_of_sticks(&self) -> Option<String> {
+        let bench = lock(&self.bench);
+        let store = bench.store.as_ref().filter(|_| bench.sticks.is_too_old)?;
+        if store.load_sticks().1 >= READS {
+            return None;
+        }
+        // whoever can't be told for certain that it was said hears it once more
+        _ = store.save_sticks(&bench.sticks.made, READS);
+        Some(
+            "Your USB stick for restoring this PC is too old for new backups. Open Furl Backup and make a new one."
+                .into(),
+        )
+    }
+    /// What must not be erased: where the backups of this PC go, and those that it keeps for others.
+    fn needed(&self) -> Vec<PathBuf> {
+        let folder = |x: service::State<'_>| match &x.profile.target {
+            Target::Folder(folder) => Some(folder.clone()),
+            Target::Server { .. } => None,
+        };
+        let mut all: Vec<PathBuf> =
+            self.service().as_ref().map_or(Vec::new(), |x| x.states().into_iter().filter_map(folder).collect());
+        all.extend(self.kept.as_ref().and_then(|x| Some(lock(x).folder.as_ref()?.0.clone())));
+        all
+    }
+    /// In a thread of its own. The window sees from the `View` how it goes.
+    fn make_stick(&self, to: StickTo) -> Answer {
+        let needed = self.needed();
+        let stop = StopToken::new();
+        {
+            let mut bench = lock(&self.bench);
+            if bench.sticks.making.is_some() {
+                return Answer::No("A USB stick is being made already.".into());
+            }
+            bench.sticks.making = Some((StickStep::Preparing, 0.0));
+            bench.sticks.last = None;
+            bench.stop = stop.clone();
+        }
+        let (bench, make) = (self.bench.clone(), self.around.make_stick);
+        let work = move || {
+            let report = |step: StickStep, share: f64| lock(&bench).sticks.making = Some((step, share));
+            let done = std::panic::catch_unwind(AssertUnwindSafe(|| make(&to, &needed, &report, &stop)));
+            let done = done.unwrap_or_else(|_| Err("Something unexpected went wrong in Furl Backup.".into()));
+            let mut bench = lock(&bench);
+            bench.sticks.making = None;
+            if done.is_ok() {
+                let mut made = bench.sticks.made.clone();
+                made.push(Stick { made: time(), reads: READS });
+                // the stick is good, and only nobody will hear when it is too old
+                _ = bench.save(made);
+            }
+            // whoever has stopped it knows
+            bench.sticks.last = (!stop.stopped() || done.is_ok()).then_some(done);
+        };
+        match std::thread::Builder::new().name("furl stick".into()).spawn(work) {
+            Ok(_) => Answer::Done,
+            Err(e) => {
+                lock(&self.bench).sticks.making = None;
+                Answer::No(e.to_string())
+            }
+        }
+    }
+    fn forget_stick(&self, made: u64) -> Answer {
+        let mut bench = lock(&self.bench);
+        let rest = bench.sticks.made.iter().filter(|x| x.made != made).cloned().collect();
+        bench.save(rest).map_or_else(|e| Answer::No(e.to_string()), |()| Answer::Done)
     }
     /// Starts the server if it should be there and isn't. Once a minute is often enough. Returns what people should hear of the backups of other PCs, each thing once until it is over, and nothing as long as nobody is there.
     pub fn watch_server(&self, is_anybody_there: bool) -> Vec<String> {
@@ -154,10 +266,11 @@ impl Office {
             Ok(service) => service.states().iter().any(|x| x.progress.is_some()),
             Err(_) => false,
         };
+        let is_making = lock(&self.bench).sticks.making.is_some();
         let now = self.wants_update.load(Relaxed);
         // somebody may be in the middle of a new backup, unless it is he who wants the update
         let has_window = lock(&self.asked).is_some_and(|x| x.elapsed() < Duration::from_secs(60));
-        let is_nearly_idle = is_free && !is_backing_up;
+        let is_nearly_idle = is_free && !is_backing_up && !is_making;
         Seen {
             time,
             is_nearly_idle,
@@ -239,7 +352,10 @@ impl Office {
     /// The same as `tick`, for the service. If no backup can be made at all people hear that as well, once: with the window closed nobody would know.
     pub fn news(&self, now: Now) -> Vec<String> {
         match self.tick(now) {
-            Ok(news) => news,
+            Ok(mut news) => {
+                news.extend(now.is_anybody_there.then(|| self.news_of_sticks()).flatten());
+                news
+            }
             Err(why) if now.is_anybody_there && lock(&self.said).insert(why.clone()) => vec![why],
             Err(_) => Vec::new(),
         }
@@ -332,11 +448,12 @@ impl Desk for Office {
         *lock(&self.asked) = Some(Instant::now());
         let (drives, keeps, now) = (self.drives(), self.keeps(), time());
         let update = lock(&self.update).clone();
+        let sticks = lock(&self.bench).sticks.clone();
         let updates_itself = self.kept.as_ref().is_some_and(|x| lock(x).store.updates_itself());
         match &*self.service() {
             Err(why) => {
                 let problem = Some(why.clone());
-                View { problem, keeps, may_change, update, updates_itself, ..Default::default() }
+                View { problem, keeps, may_change, update, updates_itself, sticks, ..Default::default() }
             }
             Ok(service) => {
                 let states = service.states();
@@ -350,6 +467,7 @@ impl Desk for Office {
                     update,
                     updates_itself,
                     keeps,
+                    sticks,
                     may_change,
                 }
             }
@@ -371,6 +489,13 @@ impl Desk for Office {
                 return Answer::Done;
             }
             Command::UpdateItself { on } => return self.update_itself(on),
+            Command::FindUsb => return (self.around.usb_drives)(&self.needed()).map_or_else(Answer::No, Answer::Usb),
+            Command::MakeStick { to } => return self.make_stick(to),
+            Command::StopStick => {
+                lock(&self.bench).stop.stop();
+                return Answer::Done;
+            }
+            Command::ForgetStick { made } => return self.forget_stick(made),
             Command::SignIn { folder, user, password } => {
                 let done = (self.around.sign_in)(Path::new(&folder), &user, &password);
                 return done.map_or_else(Answer::No, |()| Answer::Done);

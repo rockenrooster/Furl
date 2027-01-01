@@ -90,6 +90,15 @@ impl Backend for Pretended {
         match command {
             Command::UpdateNow => view.update.iter_mut().for_each(|x| x.is_coming = true),
             Command::UpdateItself { on } => view.updates_itself = on,
+            Command::FindUsb => return Answer::Usb(usb_drives()),
+            Command::MakeStick { .. } => {
+                (view.sticks.making, view.sticks.last) = (Some((StickStep::Preparing, 0.1)), None);
+            }
+            Command::StopStick => view.sticks.making = None,
+            Command::ForgetStick { made } => {
+                view.sticks.made.retain(|x| x.made != made);
+                view.sticks.is_too_old = false;
+            }
             Command::BackUpNow { id } => change(view, id, &|b| b.state = State::Running { done: 0, total: 0 }),
             Command::Stop { id } => {
                 change(view, id, &|b| b.state = if b.last_good.is_some() { State::Good } else { State::New });
@@ -190,6 +199,25 @@ fn drive(root: &str, label: &str, used: u64, size: u64) -> Drive {
 }
 
 /// The four of the first sketch.
+pub fn usb_drives() -> Vec<UsbDrive> {
+    let one = |number, model: &str, size, volumes: &[&str]| UsbDrive {
+        number,
+        model: model.into(),
+        serial: format!("4C53000{number}"),
+        size,
+        volumes: volumes.iter().map(|x| x.to_string()).collect(),
+        refused: None,
+    };
+    vec![
+        one(4, "SanDisk Ultra", 32_000_000_000, &["F: (HOLIDAY)"]),
+        one(5, "Kingston DataTraveler 3.0", 64_000_000_000, &[]),
+        one(6, "Samsung PSSD T7", 2_000_000_000_000, &["G: (Photos)", "H:"]),
+        UsbDrive {
+            refused: Some("Your backups go to this drive.".into()),
+            ..one(7, "WD Elements 25A3", 4_000_000_000_000, &["E: (Backups)"])
+        },
+    ]
+}
 pub fn usual_view() -> View {
     let whole = Backup {
         last_good: Some(at(0, 0, 4)),
@@ -308,6 +336,7 @@ pub fn many(n: u32) -> View {
         update: None,
         updates_itself: false,
         keeps: None,
+        sticks: Sticks { made: vec![Stick { made: at(40, 18, 30), reads: 6 }], ..Default::default() },
         may_change: true,
     }
 }

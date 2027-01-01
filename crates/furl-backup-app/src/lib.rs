@@ -2,13 +2,19 @@
 #[cfg(windows)]
 pub mod bitlocker;
 #[cfg(windows)]
+pub mod drivers;
+#[cfg(windows)]
 pub mod find;
 #[cfg(windows)]
 pub mod host;
+#[cfg(windows)]
+pub mod iso;
 pub mod job;
 pub mod keeper;
 #[cfg(windows)]
 pub mod locked;
+#[cfg(windows)]
+pub mod make;
 pub mod model;
 pub mod network;
 #[cfg(windows)]

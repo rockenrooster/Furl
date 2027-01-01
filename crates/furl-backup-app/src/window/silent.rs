@@ -49,7 +49,7 @@ impl Page for SilentPage {
         self.again.set_text(t!("Try again"));
     }
     fn has_back(&self) -> bool {
-        self.app.upgrade().is_some_and(|app| app.place() == Place::Others)
+        self.app.upgrade().is_some_and(|app| [Place::Others, Place::Stick].contains(&app.place()))
     }
 }
 impl Widget for SilentPage {

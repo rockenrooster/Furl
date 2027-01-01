@@ -457,7 +457,24 @@ If a backup goes to a shared folder of another PC that doesn't let the service i
 
 ### Backups of other PCs
 A switch, the code for another PC in large letters, the space with the rule for old versions, and the PCs. What is wrong comes first, always with what it means and what to do. "Unusual backup" is the most important: somebody may have encrypted the files on that PC.
-It offers `Look at it`, and `It's fine` asks once more, because old versions are deleted again after that. `OK, I've seen it` puts a damaged backup aside. If no PC can save anything at all, a red frame above everything else says why.
+It offers `Look at it`, and `It's fine` asks once more, because old versions are deleted again after that. `OK, I've seen it` puts a damaged backup aside. "Restore this PC" in the menu of a PC shows a code for the USB stick in place of the one for a new PC, and says whose backups it opens; "Stop restoring" ends that. If no PC can save anything at all, a red frame above everything else says why.
+
+### Making the USB stick
+"USB stick for emergencies" at the bottom of the first page leads there. The page says in two sentences what the stick is for, and shows the USB drives with what's on them now. None is chosen already if there are several, and the drive that the backups go to is never in the list. Before anything is deleted, a dialog shows what's on the
+drive, larger than its name. After that, one bar for three steps; the window can be closed meanwhile. When the stick is ready, the page says how to start a PC from it. `Save as an ISO file...` is for virtual PCs.
+
+Sticks that were made are in the same list, with their date. Furl Backup doesn't remember which drive it was. If one of them can't read today's backups, the page and the button on the first page say so, and Windows shows one message.
+
+### The USB stick
+Whoever sees this window has lost a PC. So there's one question on each page, and one button that goes on, always at the bottom right. Nothing else is on the screen, and nothing needs to be known beforehand.
+
+1. **Restore a PC**: the backups on all drives, the newest first and chosen, with its newest version. `In a shared folder...`, `On a backup server...` and `Look again` are below them, and the only buttons if there's no backup here. A version with far more new data than usual is marked in the list, and if it's chosen, a line says
+that files encrypted by ransomware look like that. Nearly every PC has one drive in the backup, and only if there are more does the page ask which. A drive that's locked with BitLocker says so, and a click asks for its password or recovery key.
+2. **Choose a drive**: its model, its size as it stands on the box (1 TB, not 931 GB), and what's on it now. Two of the same model also have the end of their serial number, and USB drives say so. A drive is only chosen already if there's no other. The stick isn't in the list, and the drive with the backup can't be chosen.
+3. **Everything on this drive will be deleted**: what's on it stands out more than its model, as it's the last time anybody sees it. Then what comes onto it, and which partitions get another size. The red button says what it does: `Delete everything and restore`. Enter alone doesn't press it.
+
+After that there are three steps with one bar: checking the backup, writing, comparing. During the first, "Nothing on the drive has changed yet." If it fails, the page says how the drive is now, and what can still be done: after a damaged backup that's `Choose another version`. `Stop` and closing the window ask first and say what it
+means at that moment. Closing always means that the PC restarts. Everything works without a mouse as well, as there may be no driver for a touchpad: Enter goes on, and Escape goes back.
 
 ### Without administrator rights
 The window normally has none. People can look and start backups then, and stop those that they have set up. Opening one is up to Windows: only administrators and whoever has set it up can do that, and the window says so to everyone else. What they can't do is off and says why, and `Continue as administrator` opens the same window with these rights, after Windows has asked. Names of skipped files and the code for other PCs

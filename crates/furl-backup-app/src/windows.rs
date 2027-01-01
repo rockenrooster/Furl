@@ -467,15 +467,16 @@ pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
         Ok((crate::service::Service::new(Store::new(&folder), &program, &pc, true, time())?, folder))
     });
     let office = match service {
-        Ok((service, folder)) => {
-            Office::new(Ok(service), Around::REAL).with_server(Store::new(&folder), Box::new(ServerHere))
-        }
+        Ok((service, folder)) => Office::new(Ok(service), Around::REAL)
+            .with_server(Store::new(&folder), Box::new(ServerHere))
+            .with_sticks(Store::new(&folder)),
         Err(why) => Office::new(Err(why), Around::REAL),
     };
     let office = Arc::new(office);
     answer_while(NAME, &office, stop, || {
         let its = office.clone();
         // a server that doesn't answer keeps nobody waiting but this thread, and that one ends with the process
+        std::thread::spawn(crate::make::clean_up);
         std::thread::spawn(move || {
             loop {
                 its.ask_servers();

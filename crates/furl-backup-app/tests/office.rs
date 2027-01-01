@@ -8,10 +8,14 @@ use std::time::{Duration, Instant};
 
 use furl_backup::{Identity, Server, listen};
 use furl_backup_app::keeper::Now;
-use furl_backup_app::model::{Answer, Backend, Command, Drive, Keeps, Pc, State, Update, View, Warning};
+use furl_backup_app::model::{
+    Answer, Backend, Command, Drive, Keeps, Pc, State, Stick, StickStep, StickTo, Sticks, Update, UsbDrive, View,
+    Warning,
+};
 use furl_backup_app::office::{Around, Neighbour, Office, time};
 use furl_backup_app::pipe::Desk;
 use furl_backup_app::profile::{Profile, Target, What};
+use furl_backup_app::rescue::READS;
 use furl_backup_app::service::Service;
 use furl_backup_app::store::Store;
 use furl_backup_app::when::DAY;
@@ -63,6 +67,27 @@ const AROUND: Around = Around {
             return Err("wrong".into());
         }
         fs::create_dir(std::env::temp_dir().join(signed_in())).map_err(|e| e.to_string())
+    },
+    // what must not go is in the name of the model
+    usb_drives: |needed| {
+        let model = needed.iter().map(|x| x.to_string_lossy()).collect::<Vec<_>>().join("|");
+        Ok(vec![UsbDrive {
+            number: 2,
+            model,
+            serial: "5".into(),
+            size: 1 << 34,
+            volumes: vec!["E: (Photos)".into()],
+            refused: None,
+        }])
+    },
+    // onto "good" works, onto "bad" doesn't, and with "slow" it waits until somebody stops it
+    make_stick: |to, _, report, stop| {
+        let StickTo::Iso(path) = to else { panic!("a mistake in there") };
+        report(StickStep::Writing, 0.25);
+        while path == "slow" && !stop.stopped() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if path == "good" { Ok(()) } else { Err("no room".into()) }
     },
 };
 fn signed_in() -> String {
@@ -406,4 +431,73 @@ fn backups_of_other_pcs() {
     assert!(one.watch_server(true).is_empty() && one.look(true).keeps.unwrap().pcs.len() == 1);
     assert_eq!(act(&one, Command::KeepForOthers { folder: None }), Answer::Done);
     assert!(office().look(true).keeps.is_none() && server.0.lock().unwrap().folder.is_none());
+}
+
+/// A USB stick is made beside everything else, one at a time. Furl Backup remembers it, and says when it is too old for the backups of today.
+#[test]
+fn usb_sticks() {
+    let room = Room::new("sticks");
+    let settings = room.0.join("settings");
+    let begin = || {
+        let service = Service::new(Store::new(&settings), Path::new("none"), "PC", false, 1);
+        Office::new(service, AROUND).with_sticks(Store::new(&settings))
+    };
+    let office = begin();
+    let to = room.0.join("Backups");
+    let set = Command::Set(Box::new(room.profile("Daily", Target::Folder(to.clone()))));
+    assert_eq!(office.act(set, ""), Answer::Done);
+    let Answer::Usb(drives) = office.act(Command::FindUsb, "") else { panic!() };
+    assert_eq!(drives[0].model, to.to_string_lossy(), "where the backups go is never offered");
+    assert_eq!(office.act(Command::Remove { id: 1 }, ""), Answer::Done); // the rest is not about that
+    let now = |time| Now { time, on_for: 1, on_battery: false, is_anybody_there: false };
+
+    let sticks = || office.look(true).sticks;
+    let make = |path: &str| office.act(Command::MakeStick { to: StickTo::Iso(path.into()) }, "");
+    let wait = || {
+        while sticks().making.is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    assert_eq!(make("slow"), Answer::Done);
+    while sticks().making != Some((StickStep::Writing, 0.25)) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(make("good"), Answer::No(_)), "one at a time");
+    assert!(!office.seen(1, true).is_nearly_idle, "no update in the middle of it");
+    assert_eq!(office.act(Command::StopStick, ""), Answer::Done);
+    wait();
+    assert_eq!(sticks(), Sticks::default(), "whoever stops it knows why there is none");
+    assert!(office.seen(1, true).is_nearly_idle);
+
+    assert_eq!(make("bad"), Answer::Done);
+    wait();
+    assert_eq!(sticks().last, Some(Err("no room".into())));
+    let broken = Command::MakeStick { to: StickTo::Usb(drives[0].clone()) };
+    assert_eq!(office.act(broken, ""), Answer::Done);
+    wait();
+    assert!(
+        matches!(sticks().last, Some(Err(_))) && sticks().made.is_empty(),
+        "nor does a mistake of ours last for ever"
+    );
+
+    assert_eq!(make("good"), Answer::Done);
+    wait();
+    let made = sticks();
+    assert!(made.last == Some(Ok(())) && made.made.len() == 1 && !made.is_too_old && made.made[0].reads == READS);
+    assert!(office.news(now(1)).is_empty());
+    assert_eq!(begin().look(true).sticks.made, made.made, "also after the next start of the PC");
+
+    // another one from long ago, and a newer Furl since then
+    let old = Stick { made: 5, reads: READS - 1 };
+    Store::new(&settings).save_sticks(&[old.clone(), made.made[0].clone()], READS - 1).unwrap();
+    let office = begin();
+    assert!(office.look(true).sticks.is_too_old && office.look(true).sticks.made[1] == old, "the newest first");
+    assert!(office.news(now(2)).is_empty(), "there is nobody who could hear it");
+    let there = Now { is_anybody_there: true, ..now(3) };
+    let news = office.news(there);
+    assert!(news.len() == 1 && news[0].contains("make a new one"), "{news:?}");
+    assert!(office.news(there).is_empty() && begin().news(there).is_empty(), "once is enough");
+    assert_eq!(office.act(Command::ForgetStick { made: 5 }, ""), Answer::Done);
+    let left = office.look(true).sticks;
+    assert!(!left.is_too_old && left.made == made.made && begin().look(true).sticks.made == made.made);
 }

@@ -35,6 +35,7 @@ use super::parts::{NewVersion, Problem};
 use super::say;
 use super::sign_in;
 use super::silent::SilentPage;
+use super::stick::StickPage;
 use crate::model::{Answer, Backend, Command, Update, View};
 use crate::profile::Profile;
 use crate::when::MINUTE;
@@ -47,6 +48,7 @@ const EVERY: f64 = 1.0;
 pub enum Place {
     Backups,
     Others,
+    Stick,
     Edit,
 }
 pub trait Page: Widget {
@@ -415,6 +417,8 @@ impl App {
             self.put(place, SilentPage::new(&self.me));
         } else if place == Place::Others {
             self.put(place, OthersPage::new(&self.me));
+        } else if place == Place::Stick {
+            self.put(place, StickPage::new(&self.me));
         } else {
             self.put(Place::Backups, BackupsPage::new(&self.me));
         }

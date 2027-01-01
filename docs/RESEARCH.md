@@ -1137,6 +1137,26 @@ With a BIOS, Windows had switched its recovery system off, as expected. The two 
 
 Windows 11 hasn't been through all of this yet. Its volume was only compared and checked as described above. Windows 11 on a PC with a BIOS hasn't been tried at all; Microsoft doesn't support that.
 
+### A USB stick that restores a PC (1 January)
+
+Furl Backup makes a stick that starts a PC which has lost its drive. It's made of the recovery environment of the PC on which somebody makes it, so nothing of Microsoft's has to be passed on. What we learned about that environment, in Windows 10 LTSC 2019 and Windows 11:
+
+| Question | Answer |
+|---|---|
+| Which boot files does the stick need? | The whole folder `EFI\Microsoft\Boot` of the PC's own EFI partition, without the BCD files. With `bootmgfw.efi` alone it ends with 0xc000000f. As these are the files that the PC starts with every day, Secure Boot accepts them |
+| What does Furl's window lack there? | `dcomp.dll`, which normally brings it onto the screen, and Segoe UI. So there's a second way without DirectComposition, and the fonts come from the PC |
+| Does networking work? | Shared folders with a name and a password, TLS and the key store all do. `wpeinit` starts the network and waits 90 seconds if nobody gives out addresses, so the window doesn't wait for it |
+| Can it unlock BitLocker? | Everything is there for it. `manage-bde` only takes a password from the keyboard, so Furl asks WMI, and the password is in no command line |
+| What time is it there? | That of Seattle, whatever the PC says. People choose a version by its date, so the stick takes the time zone of the PC along |
+| Which letter does the stick get? | Often `C:`, so nothing may take `C:` for the Windows of that PC |
+
+**What went wrong on the way:**
+
+- The ISO file didn't start with EFI, and the PC only said "The boot loader failed". Microsoft's small program at the beginning of a disc looks for `bootmgr.efi` in the top folder, which a stick doesn't need. With that file alone added, the PC starts from it.
+- On the way there we saw that Windows' own way to write a disc (IMAPI) marks this image as a floppy disk, because it has exactly that size. "No emulation" only counts if it's set after the image has been handed over.
+- Microsoft's image for discs comes in two kinds. The usual one waits five seconds for a key and then fails, so the ISO file uses `efisys_noprompt.bin`.
+- A USB drive in a storage pool has no volumes that Windows would show. For a list that only looks at volumes, it's empty. So making a stick asks the same function as a restore which drives have to stay as they are.
+
 ## Tables of numbers
 
 Measured numbers hardly ever repeat, so neither LZ nor sorting has anything to work with. A catalogue of stars (`sao` in Silesia, 259,000 records of 28 bytes) took 4.24 MB at `-3`. But it is not noise: all positions are multiples of a millisecond of time or a hundredth of an arc second, converted to radians. Coded as such multiples,

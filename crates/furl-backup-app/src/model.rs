@@ -22,8 +22,55 @@ pub struct View {
     pub updates_itself: bool,
     /// If this PC keeps the backups of others.
     pub keeps: Option<Keeps>,
+    /// USB sticks that start a PC which has lost its drive.
+    pub sticks: Sticks,
     /// Whether whoever has opened the window may change something, or only look and start backups.
     pub may_change: bool,
+}
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Sticks {
+    /// One is being made: what is going on, and how far that is, from 0 to 1.
+    pub making: Option<(StickStep, f64)>,
+    /// What has become of the last one since the service began. In words for people if it didn't work.
+    pub last: Option<Result<(), String>>,
+    /// The newest first.
+    pub made: Vec<Stick>,
+    /// This Furl writes backups that one of them can't read.
+    pub is_too_old: bool,
+}
+/// Nothing in here says what it is on: nobody has to know that, and it is somebody's drive.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Stick {
+    /// When, as FILETIME. No two are made at once, so they are told apart by that.
+    pub made: u64,
+    /// The newest version of the format that it can read.
+    pub reads: u32,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StickStep {
+    /// The recovery environment of this PC is copied and gets Furl Backup.
+    Preparing,
+    Writing,
+    Comparing,
+}
+/// A USB drive that can become a stick.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct UsbDrive {
+    /// Which one it is for Windows at the moment. Only together with the rest it is surely the same one.
+    pub number: u32,
+    pub model: String,
+    pub serial: String,
+    pub size: u64,
+    /// What people see of it now: "E: (Photos)", or nothing for one without a letter and a name. All of that goes.
+    pub volumes: Vec<String>,
+    /// Why it has to stay as it is, in words for people.
+    pub refused: Option<String>,
+}
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum StickTo {
+    Usb(UsbDrive),
+    /// An ISO file, for a virtual PC or to put it on a drive with another program.
+    Iso(String),
 }
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Update {
@@ -174,6 +221,17 @@ pub enum Command {
     UpdateItself {
         on: bool,
     },
+    /// Which USB drives there are for a stick. They come as `Answer::Usb`.
+    FindUsb,
+    /// Everything on it goes, and somebody has read and confirmed that.
+    MakeStick {
+        to: StickTo,
+    },
+    StopStick,
+    /// Nobody has it any more. By when it was made.
+    ForgetStick {
+        made: u64,
+    },
     /// Looks for servers on the network. They come as `Answer::Found`.
     FindServers,
     /// `code`: as somebody has typed it.
@@ -222,6 +280,7 @@ pub enum Answer {
     No(String),
     /// Names and addresses of servers.
     Found(Vec<(String, String)>),
+    Usb(Vec<UsbDrive>),
     /// Nothing was changed, because this PC doesn't let the service into its folder. It takes `Command::SignIn`, and then the same once more.
     SignIn {
         pc: String,

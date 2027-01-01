@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::job::Report;
 use crate::keeper::Keeper;
+use crate::model::Stick;
 use crate::network::Way;
 use crate::profile::{self, Profile, Unreadable};
 use crate::service::Last;
@@ -43,6 +44,22 @@ impl Store {
     }
     pub fn set_updates_itself(&self, on: bool) -> io::Result<()> {
         write(&self.updates(), &format!("{:#}\n", json!({ "automatic": on })))
+    }
+    fn sticks(&self) -> PathBuf {
+        self.folder.join("sticks.json")
+    }
+    /// The USB sticks that were made on this PC, and the version of the format about which people have heard that their stick is too old for it. Nothing if nobody can read that: then it is as if none had been made.
+    pub fn load_sticks(&self) -> (Vec<Stick>, u32) {
+        let text = read(&self.sticks()).ok().flatten().unwrap_or_default();
+        let v = serde_json::from_str::<Value>(&text).unwrap_or_default();
+        let number = |v: &Value| v.as_u64().and_then(|x| u32::try_from(x).ok());
+        let one = |v: &Value| Some(Stick { made: v["made"].as_u64()?, reads: number(&v["reads"])? });
+        let all = v["sticks"].as_array().into_iter().flatten().filter_map(one).collect();
+        (all, number(&v["told"]).unwrap_or(0))
+    }
+    pub fn save_sticks(&self, all: &[Stick], told: u32) -> io::Result<()> {
+        let all: Vec<Value> = all.iter().map(|x| json!({ "made": x.made, "reads": x.reads })).collect();
+        write(&self.sticks(), &format!("{:#}\n", json!({ "sticks": all, "told": told })))
     }
     fn kept(&self) -> PathBuf {
         self.folder.join("server.json")

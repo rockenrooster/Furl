@@ -17,6 +17,7 @@ mod rescue_dev;
 mod say;
 mod sheet;
 mod sign_in;
+mod stick;
 
 mod silent;
 

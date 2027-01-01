@@ -20,7 +20,7 @@ use furl_app::ui::widget::key;
 
 use super::app::{App, Place};
 use super::pretended::{self, Pretended};
-use crate::model::{Backend, Update, View};
+use crate::model::{Backend, Stick, StickStep, Sticks, Update, View};
 use crate::profile::{Target, What};
 
 pub type Stage = StageOf<App, Arc<Pretended>>;
@@ -374,8 +374,56 @@ const SCENES: &[(&str, fn(&Stage))] = &[
         s.click("switch");
         s.advance(0.5);
     }),
+    ("stick", |s| stick_page(s, |_| {})),
+    ("stick-chosen", |s| {
+        stick_page(s, |_| {});
+        s.click("usb");
+        s.advance(0.3);
+    }),
+    ("stick-ask", |s| {
+        stick_page(s, |_| {});
+        s.click("usb");
+        s.advance(0.3);
+        s.click("next");
+        s.advance(0.5);
+    }),
+    ("stick-too-old", |s| {
+        stick_page(s, |x| {
+            x.made.push(Stick { made: pretended::at(140, 20, 3), reads: 5 });
+            x.is_too_old = true;
+        })
+    }),
+    ("stick-making", |s| stick_page(s, |x| x.making = Some((StickStep::Writing, 0.4)))),
+    ("stick-ready", |s| {
+        stick_page(s, |x| x.making = Some((StickStep::Comparing, 0.9)));
+        sticks(s, |x| (x.making, x.last) = (None, Some(Ok(()))));
+    }),
+    ("stick-failed", |s| {
+        stick_page(s, |x| x.making = Some((StickStep::Preparing, 0.9)));
+        let why = "This PC has no recovery environment of Windows, and the stick is made from it. Make the stick on another PC with Furl Backup.";
+        sticks(s, |x| (x.making, x.last) = (None, Some(Err(why.into()))));
+    }),
+    ("stick-may-only-look", |s| {
+        show(s, readonly(pretended::usual_view()));
+        s.app.show(Place::Stick);
+        settle(s);
+        s.advance(0.5);
+    }),
+    ("backups-stick-too-old", |s| sticks(s, |x| x.is_too_old = true)),
     ("backups-others-need-a-look", |s| show(s, pretended::keeps_others_with_trouble())),
 ];
+fn sticks(s: &Stage, change: impl FnOnce(&mut Sticks)) {
+    s.more.change(|v| change(&mut v.sticks));
+    s.app.look();
+    settle(s);
+    s.advance(0.5);
+}
+fn stick_page(s: &Stage, change: impl FnOnce(&mut Sticks)) {
+    sticks(s, change);
+    s.app.show(Place::Stick);
+    settle(s);
+    s.advance(0.5);
+}
 fn sign_in(s: &Stage) {
     *s.more.closed.lock().unwrap() = Some("NAS".into());
     edit(s, 3);

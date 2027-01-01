@@ -488,6 +488,7 @@ pub struct BackupsPage {
     cards: RefCell<Vec<Rc<Card>>>,
     empty: Rc<Words>,
     others: Rc<Button>,
+    stick: Rc<Button>,
     foot: Rc<Words>,
     next: Rc<Words>,
     /// Name and time.
@@ -512,6 +513,7 @@ impl BackupsPage {
             cards: RefCell::default(),
             empty: Words::new(t!("Looking at your backups..."), Type::Body.centre().wrapped(), Tok::Text2),
             others: Button::new("", Icon::None, Look::Ghost),
+            stick: Button::new("", Icon::None, Look::Ghost),
             foot: Words::new("", Type::Caption, Tok::Text2),
             next: Words::new("", Type::Caption.end(), Tok::Text2),
             comes: RefCell::default(),
@@ -530,6 +532,10 @@ impl BackupsPage {
         page.others.set_quiet(true);
         page.others.show(false);
         page.others.on_click(when(app, |app: &App| app.show(Place::Others)));
+        page.add(page.stick.clone()).set_tag("stick");
+        page.stick.set_quiet(true);
+        page.stick.show(false);
+        page.stick.on_click(when(app, |app: &App| app.show(Place::Stick)));
         page.add(page.foot.clone());
         page.add(page.next.clone());
         page
@@ -586,6 +592,14 @@ impl Page for BackupsPage {
         self.others.set_text(text);
         self.others.set_icon(if warns { Icon::Warning } else { Icon::None });
         self.others.set_label(if warns { t!("{}, something needs a look", text) } else { String::new() });
+        let sticks = &view.sticks;
+        self.stick.show(true);
+        self.stick.set_text(match sticks.making {
+            Some(_) => t!("Making a USB stick..."),
+            None if sticks.is_too_old => t!("USB stick is too old"),
+            None => t!("USB stick for emergencies"),
+        });
+        self.stick.set_icon(if sticks.is_too_old { Icon::Warning } else { Icon::None });
         self.foot.set(
             if none { "" } else { t!("Backups run in the background, even when this window is closed.") },
             Tok::Text2,
@@ -637,6 +651,9 @@ impl Widget for BackupsPage {
         let wide = self.others.measure(0.0).w;
         let others = foot.cut_left(wide, 12.0).middle(wide, 30.0);
         self.others.place(others.moved(-10.0, 0.0)); // its words are in line with everything else
+        let wide = self.stick.measure(0.0).w;
+        let stick = foot.cut_left(wide, 12.0).middle(wide, 30.0);
+        self.stick.place(stick.moved(-10.0, 0.0));
         let line = ui.text().line_height(Type::Caption).ceil();
         let comes = self.comes.borrow().clone().filter(|_| !none);
         let next = comes.map_or(String::new(), |(name, at)| {

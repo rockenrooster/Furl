@@ -182,6 +182,7 @@ pub fn view_to_json(x: &View) -> Value {
         "problem": x.problem, "pc": x.pc, "backups": x.backups.iter().map(backup_to_json).collect::<Vec<_>>(), "servers": x.servers.iter().map(server_to_json).collect::<Vec<_>>(),
         "drives": x.drives.iter().map(drive_to_json).collect::<Vec<_>>(), "updatesItself": x.updates_itself,
         "update": x.update.as_ref().map(|x| json!({ "version": x.version, "isComing": x.is_coming, "why": x.why })), "keeps": x.keeps.as_ref().map(keeps_to_json), "mayChange": x.may_change,
+        "sticks": sticks_to_json(&x.sticks),
     })
 }
 fn update(v: &Value) -> Option<Update> {
@@ -198,6 +199,38 @@ pub fn view(v: &Value) -> Option<View> {
         updates_itself: v["updatesItself"].as_bool()?,
         keeps: maybe(v, "keeps", keeps)?,
         may_change: v["mayChange"].as_bool()?,
+        sticks: sticks(&v["sticks"])?,
+    })
+}
+const STEPS: [(StickStep, &str); 3] =
+    [(StickStep::Preparing, "preparing"), (StickStep::Writing, "writing"), (StickStep::Comparing, "comparing")];
+fn sticks_to_json(x: &Sticks) -> Value {
+    let step = |x: StickStep| STEPS.iter().find(|s| s.0 == x).map(|s| s.1);
+    json!({
+        "making": x.making.map(|(x, share)| (step(x), share)), "isTooOld": x.is_too_old, "last": x.last.as_ref().map(|x| json!({ "failed": x.as_ref().err() })),
+        "made": x.made.iter().map(|x| json!({ "made": x.made, "reads": x.reads })).collect::<Vec<_>>(),
+    })
+}
+fn sticks(v: &Value) -> Option<Sticks> {
+    let step = |v: &Value| STEPS.iter().find(|s| v == s.1).map(|s| s.0);
+    Some(Sticks {
+        making: maybe(v, "making", |v| Some((step(v.get(0)?)?, v.get(1)?.as_f64()?)))?,
+        last: maybe(v, "last", |v| Some(maybe(v, "failed", text)?.map_or(Ok(()), Err)))?,
+        made: list(&v["made"], |v| Some(Stick { made: v["made"].as_u64()?, reads: small(&v["reads"])? }))?,
+        is_too_old: v["isTooOld"].as_bool()?,
+    })
+}
+fn usb_to_json(x: &UsbDrive) -> Value {
+    json!({ "number": x.number, "model": x.model, "serial": x.serial, "size": x.size, "volumes": x.volumes, "refused": x.refused })
+}
+fn usb(v: &Value) -> Option<UsbDrive> {
+    Some(UsbDrive {
+        number: small(&v["number"])?,
+        model: text(&v["model"])?,
+        serial: text(&v["serial"])?,
+        size: v["size"].as_u64()?,
+        volumes: list(&v["volumes"], text)?,
+        refused: maybe(v, "refused", text)?,
     })
 }
 
@@ -212,6 +245,11 @@ pub fn command_to_json(x: &Command) -> Value {
         }
         Command::UpdateNow => json!({ "do": "update now" }),
         Command::UpdateItself { on } => json!({ "do": "update itself", "on": on }),
+        Command::FindUsb => json!({ "do": "find usb" }),
+        Command::MakeStick { to: StickTo::Usb(x) } => json!({ "do": "make stick", "usb": usb_to_json(x) }),
+        Command::MakeStick { to: StickTo::Iso(path) } => json!({ "do": "make stick", "iso": path }),
+        Command::StopStick => json!({ "do": "stop stick" }),
+        Command::ForgetStick { made } => json!({ "do": "forget stick", "made": made }),
         Command::FindServers => json!({ "do": "find servers" }),
         Command::Connect { address, code } => json!({ "do": "connect", "address": address, "code": code }),
         Command::Disconnect { fingerprint } => json!({ "do": "disconnect", "fingerprint": fingerprint }),
@@ -239,6 +277,15 @@ pub fn command(v: &Value) -> Option<Command> {
         }
         "update now" => Command::UpdateNow,
         "update itself" => Command::UpdateItself { on: v["on"].as_bool()? },
+        "find usb" => Command::FindUsb,
+        "make stick" => Command::MakeStick {
+            to: match v.get("usb") {
+                Some(x) => StickTo::Usb(usb(x)?),
+                None => StickTo::Iso(text(&v["iso"])?),
+            },
+        },
+        "stop stick" => Command::StopStick,
+        "forget stick" => Command::ForgetStick { made: v["made"].as_u64()? },
         "find servers" => Command::FindServers,
         "connect" => Command::Connect { address: text(&v["address"])?, code: text(&v["code"])? },
         "disconnect" => Command::Disconnect { fingerprint: fingerprint()? },
@@ -262,6 +309,7 @@ pub fn answer_to_json(x: &Answer) -> Value {
         Answer::Done => json!("done"),
         Answer::No(why) => json!({ "no": why }),
         Answer::Found(all) => json!({ "found": all }),
+        Answer::Usb(all) => json!({ "usb": all.iter().map(usb_to_json).collect::<Vec<_>>() }),
         Answer::SignIn { pc } => json!({ "signIn": pc }),
     }
 }
@@ -272,6 +320,8 @@ pub fn answer(v: &Value) -> Option<Answer> {
         Answer::No(text(&v["no"])?)
     } else if v.get("signIn").is_some() {
         Answer::SignIn { pc: text(&v["signIn"])? }
+    } else if v.get("usb").is_some() {
+        Answer::Usb(list(&v["usb"], usb)?)
     } else {
         Answer::Found(list(&v["found"], pair)?)
     })
@@ -363,7 +413,24 @@ pub(crate) mod tests {
                 newest: 7,
                 tested: Some((8, 0)),
             }),
+            sticks: Sticks {
+                making: Some((StickStep::Comparing, 0.5)),
+                last: Some(Err("no room".into())),
+                made: vec![Stick { made: 9, reads: 6 }],
+                is_too_old: true,
+            },
             may_change: true,
+        }
+    }
+    fn usb_drive() -> UsbDrive {
+        let volumes = vec!["E: (Fotos)".into(), String::new()];
+        UsbDrive {
+            number: 3,
+            model: "Stick \"3\"".into(),
+            serial: "x".into(),
+            size: 1 << 35,
+            volumes,
+            refused: Some("x".into()),
         }
     }
     pub fn commands() -> Vec<Command> {
@@ -372,6 +439,11 @@ pub(crate) mod tests {
             Command::BackUpNow { id: 1 },
             Command::Stop { id: 2 },
             Command::FindServers,
+            Command::FindUsb,
+            Command::MakeStick { to: StickTo::Usb(usb_drive()) },
+            Command::MakeStick { to: StickTo::Iso(r"D:\ä.iso".into()) },
+            Command::StopStick,
+            Command::ForgetStick { made: 1 << 60 },
             Command::UpdateNow,
             Command::UpdateItself { on: true },
             Command::SignIn { folder: r"\\NAS\x".into(), user: "u".into(), password: " \"p\" ".into() },

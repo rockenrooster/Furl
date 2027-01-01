@@ -62,8 +62,14 @@ impl Drop for Room {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
-const NOTHING: Around =
-    Around { drives: Vec::new, servers: |_| Vec::new(), is_closed: |_| None, sign_in: |_, _, _| Err("no".into()) };
+const NOTHING: Around = Around {
+    drives: Vec::new,
+    servers: |_| Vec::new(),
+    is_closed: |_| None,
+    sign_in: |_, _, _| Err("no".into()),
+    usb_drives: |_| Ok(Vec::new()),
+    make_stick: |_, _, _, _| Err("no".into()),
+};
 fn keeps(host: &Host) -> Keeps {
     host.look(true).keeps.unwrap()
 }
