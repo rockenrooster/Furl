@@ -1326,7 +1326,7 @@ fn a_server_that_lies() {
         is_lost(Link::new(here).err().unwrap(), what);
     }
     for (other, words) in [
-        (Hello { protocol: 9, oldest: 9, ..Hello::OWN }, "Update it on this PC."),
+        (Hello { protocol: 9, oldest: 9, ..Hello::OWN }, "Update Furl on this PC."),
         (Hello { format: 4, ..Hello::OWN }, "Update Furl on the server."),
         (Hello { protocol: 0, oldest: 0, ..Hello::OWN }, "Update Furl on the server."),
     ] {
