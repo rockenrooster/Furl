@@ -102,7 +102,7 @@ pub struct OnDrive {
     /// Windows names it like that.
     name: String,
     /// It also lies on other drives.
-    is_spread: bool,
+    pub is_spread: bool,
 }
 /// All volumes of which something lies on this drive.
 pub fn volumes_on(number: u32) -> Result<Vec<OnDrive>> {

@@ -15,6 +15,8 @@ use super::plan::{self, Elastic};
 use super::smaller::{Known, Resized};
 use super::table::{Book, Entry, Kind, Part};
 use super::vhdx::{BLOCK, Vhdx};
+#[cfg(windows)]
+use super::{Aligned, Device};
 use super::{Disk, Framed, Image, MB, Section, behind_the_end, lay_over, new_ids, table, unusable};
 use crate::archive::inside;
 #[cfg(windows)]
@@ -643,16 +645,49 @@ fn drives_with(image: &Path) -> Result<Vec<u32>> {
     let there = image.ancestors().find(|p| p.exists());
     there.map_or(Ok(Vec::new()), drives_under)
 }
+/// Why nobody can restore anything to a drive.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Default)]
+struct Stays {
+    runs_windows: bool,
+    has_image: bool,
+    /// A volume lies on this one and on others.
+    is_spread: bool,
+    is_in_pool: bool,
+}
+#[cfg(any(windows, test))]
+impl Stays {
+    fn why(self) -> Option<&'static str> {
+        match self {
+            Stays { runs_windows: true, .. } => Some("Windows is running from this drive."),
+            Stays { has_image: true, .. } => Some("The image is on this drive."),
+            Stays { is_in_pool: true, .. } => Some("This drive is part of a storage pool."),
+            Stays { is_spread: true, .. } => {
+                Some("This drive belongs together with others, for example as a dynamic disk.")
+            }
+            _ => None,
+        }
+    }
+}
+/// Whether a drive is one of several that Windows uses as one (Storage Spaces). Windows shows no volume on such a drive, and does not name it when somebody asks where a file lies: for both there is only the pool. So its table has to say it.
+#[cfg(any(windows, test))]
+fn is_in_pool(drive: &dyn Disk) -> Res<bool> {
+    Ok(Book::read(drive)?.is_some_and(|book| book.entries.iter().any(|e| e.kind.is_in_pool())))
+}
+#[cfg(windows)]
+fn table_says_pool(drive: &Drive) -> Res<bool> {
+    is_in_pool(&Aligned::new(Device::whole_disk(&drive.path)?))
+}
 #[cfg(windows)]
 fn about_drive(drive: &Drive, own: &[u32], its: &[u32]) -> Result<DriveInfo> {
-    let refused = if own.contains(&drive.number) {
-        Some("Windows is running from this drive.")
-    } else if its.contains(&drive.number) {
-        Some("The image is on this drive.")
-    } else {
-        None
-    };
     let volumes = volumes_on(drive.number)?;
+    let stays = Stays {
+        runs_windows: own.contains(&drive.number),
+        has_image: its.contains(&drive.number),
+        is_spread: volumes.iter().any(|v| v.is_spread),
+        // only administrators can read it, and nobody else can restore to it
+        is_in_pool: table_says_pool(drive).unwrap_or(false),
+    };
     let seen = volumes.into_iter().flat_map(|mut v| {
         // one that people don't see in Explorer is deleted like any other, so they have to hear of it
         if v.paths.is_empty() {
@@ -667,7 +702,7 @@ fn about_drive(drive: &Drive, own: &[u32], its: &[u32]) -> Result<DriveInfo> {
         size: drive.size,
         sector: drive.sector,
         volumes: seen.collect(),
-        refused: refused.map(String::from),
+        refused: stays.why().map(String::from),
     })
 }
 
@@ -755,6 +790,10 @@ fn restore_to_drive(
     }
     // before anybody is asked whether everything on it may go
     drive.may_be_written()?;
+    // now that it can be read, no answer is not a no
+    if table_says_pool(&drive)? {
+        return refuse("This drive is part of a storage pool. Furl can't restore to it.");
+    }
     let (disk, partitions) = arrange(old.clone(), drive.size, options.free)?;
     let spaces = spaces_of(&disk)?;
     let made = Image::made(disk, spaces, sector, new_ids()?)?;
@@ -1167,6 +1206,39 @@ mod tests {
             assert_eq!(left, if reads < 2 { Left::Untouched } else { Left::Unread }, "after {reads} reads");
             assert!(reads >= 2 || drive.data() == old);
             assert!(reads < 2 || layout(&drive.data()) == Layout::Unknown, "after {reads} reads");
+        }
+    }
+
+    /// Windows shows nothing on a drive that belongs to a storage pool, as if it was empty, and says of a file in the pool that it lies somewhere else. The image itself may be on it.
+    #[test]
+    fn a_drive_in_a_storage_pool() {
+        const POOL: [u8; 16] = *b"\x8f\xaf\x5c\xe7\x80\xf6\xee\x4c\xaf\xa3\xb0\x01\xe5\x6e\xfc\x2d";
+        let good = disk(12, 20);
+        let mut pool = good.clone();
+        // both tables: where the entries are, and where the head is
+        for (entries, head) in [(1024, 512), (good.len() - 33 * 512, good.len() - 512)] {
+            pool[entries..entries + 16].copy_from_slice(&POOL);
+            let sum = crate::archive::other::crc32(0, &pool[entries..entries + 128 * 128]);
+            pool[head + 88..head + 92].copy_from_slice(&sum.to_le_bytes());
+            pool[head + 16..head + 20].fill(0);
+            let sum = crate::archive::other::crc32(0, &pool[head..head + 92]);
+            pool[head + 16..head + 20].copy_from_slice(&sum.to_le_bytes());
+        }
+        let is_one = |data: &[u8]| is_in_pool(&Bytes(data.to_vec(), 512)).ok().unwrap();
+        assert!(is_one(&pool) && !is_one(&good) && !is_one(&vec![0; 12 << 20]));
+        // the table in front is damaged
+        pool[600] ^= 1;
+        assert!(is_one(&pool));
+
+        let why = |stays: Stays| stays.why().unwrap_or_default();
+        assert_eq!(why(Stays::default()), "");
+        for (stays, says) in [
+            (Stays { runs_windows: true, ..Default::default() }, "Windows is running from this drive"),
+            (Stays { has_image: true, ..Default::default() }, "The image is on this drive"),
+            (Stays { is_spread: true, ..Default::default() }, "belongs together with others"),
+            (Stays { is_in_pool: true, ..Default::default() }, "is part of a storage pool"),
+        ] {
+            assert!(why(stays).contains(says), "{says}");
         }
     }
 
