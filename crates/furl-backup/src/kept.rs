@@ -10,9 +10,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use furl_engine::archive::container::{Container, Header, corrupt};
+use furl_engine::archive::container::{Container, HEADER_SIZE, Header, corrupt};
 use furl_engine::archive::io::{File, NewFile, Original, There, now};
-use furl_engine::archive::ledger::{Ledger, PAGE, Undo, begin, mistake};
+use furl_engine::archive::ledger::{FIRST_DATA, Ledger, PAGE, Undo, begin, mistake};
 use furl_engine::base::{Fault, Res};
 use furl_engine::{Errc, Error};
 
@@ -148,12 +148,72 @@ fn is_there(archive: &Path) -> Res {
     let why = "The backup server doesn't have this backup, or not any more.";
     size_of(archive).map(|_| ()).ok_or_else(|| Error::new(Errc::NotFound, why, archive).into())
 }
-/// An archive that somebody only reads. As long as this is open, nobody takes versions out of it.
+/// An archive that is only read here. As long as this is open, nobody takes versions out of it.
 pub(crate) fn open(archive: &Path) -> Res<File> {
     is_there(archive)?;
     let file = File::open(archive)?;
     // on Linux nobody would know of it otherwise
     if file.held() { Ok(file) } else { Err(in_use(archive).into()) }
+}
+/// The same for a PC that reads it. Others may add some meanwhile, and he hears nothing of that: he gets the header and both pages as they were when he came. Otherwise the size
+/// could be from before and a page from after that, and he would take the newest version for damaged.
+pub(crate) struct Opened {
+    file: File,
+    /// Everything in front of `FIRST_DATA`.
+    start: Vec<u8>,
+    size: u64,
+}
+impl Opened {
+    pub fn new(archive: &Path) -> Res<Self> {
+        let file = open(archive)?;
+        let read = || -> Res<Vec<u8>> {
+            let mut start = vec![0; FIRST_DATA as usize];
+            let n = file.read_at(0, &mut start)?;
+            start.truncate(n);
+            Ok(start)
+        };
+        // somebody may be writing a page just now, which takes a moment
+        for _ in 0..10 {
+            let (start, there) = (read()?, file.size()?);
+            if start == read()? {
+                // what comes behind that doesn't count, or not yet
+                let size = end_of(&start, archive).map_or(there, |end| end.min(there));
+                return Ok(Self { file, start, size });
+            }
+        }
+        Err(in_use(archive).into())
+    }
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+    pub fn read_at(&self, place: u64, to: &mut [u8]) -> Res<usize> {
+        let n = self.file.read_at(place, to)?;
+        if let Some(was) = self.start.get(place as usize..).filter(|_| place < self.start.len() as u64) {
+            let both = n.min(was.len());
+            to[..both].copy_from_slice(&was[..both]);
+        }
+        Ok(n)
+    }
+}
+/// Where everything ends that counts, by how an archive begins. None if that isn't certain: a page can't be read or stands in the wrong place, or the archive isn't from a PC.
+fn end_of(start: &[u8], archive: &Path) -> Option<u64> {
+    let header = Header::unpack(start.get(..HEADER_SIZE)?, archive).ok()?;
+    let (pages, _) = start.get(PAGE..)?.as_chunks::<PAGE>();
+    let mut newest: Option<Ledger> = None;
+    for (i, page) in pages.iter().enumerate() {
+        // nobody has written that one yet
+        if page.iter().all(|x| *x == 0) {
+            continue;
+        }
+        let ledger = Ledger::of_page(page, &header, archive).ok()??;
+        if ledger.place() != ((i + 1) * PAGE) as u64 {
+            return None;
+        }
+        if newest.as_ref().is_none_or(|x| x.count < ledger.count) {
+            newest = Some(ledger);
+        }
+    }
+    newest.map(|x| x.end)
 }
 
 /// Beside every archive lies a file with all pages from PCs that have ever counted there. As long as nobody has taken versions out, each of them still leads to what the archive was then.

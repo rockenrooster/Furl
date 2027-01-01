@@ -110,11 +110,6 @@ pub fn status(b: &Backup) -> Status {
             Status { progress: Some(share as f32), facts, ..of(head, Tok::Accent, line) }
         }
         State::Waiting => of(t!("Waiting").into(), Tok::Text2, t!("Starts when the other backup is done").into()),
-        State::WaitsForReader { until } => {
-            let line =
-                t!("Starts when no more files are being restored from it, at {} at the latest", format::time(*until));
-            of(t!("Waiting").into(), Tok::Text2, line)
-        }
         State::Failed { why, trouble } => {
             let (head, tone) = match trouble {
                 None => (t!("The last backup failed").into(), Tok::Warn),

@@ -64,14 +64,6 @@ const MOST: u32 = 16;
 pub fn needs_rights(command: &Command) -> bool {
     !matches!(command, Command::BackUpNow { .. })
 }
-/// The backup that this is about, if whoever has set that up may do it as well.
-fn is_about_his(command: &Command) -> Option<u32> {
-    match command {
-        // the other one sends somebody away who gets files back
-        Command::Stop { id } | Command::BackUpAtOnce { id } => Some(*id),
-        _ => None,
-    }
-}
 
 // ---- in the service
 
@@ -172,25 +164,25 @@ fn welcome(there: OwnedHandle, desk: &impl Desk) -> io::Result<()> {
     let answer = match (asked.get("look"), said::command(&asked["act"])) {
         (Some(_), _) if is_administrator => said::view_to_json(&desk.look(true)),
         (Some(_), _) => said::view_to_json(&for_everybody(desk.look(false), &who)),
-        (None, Some(command)) if needs_rights(&command) && !is_administrator => match is_about_his(&command) {
-            Some(id) if desk.is_his(id, &who) => carry_out(desk, command, &who),
-            Some(_) => {
-                let why = "Only administrators and the person who set up this backup can stop it.";
-                said::answer_to_json(&Answer::No(why.into()))
-            }
-            None => said::answer_to_json(&Answer::No("Only administrators can change backups.".into())),
-        },
-        (None, Some(command)) => carry_out(desk, command, &who),
+        (None, Some(Command::Stop { id })) if !is_administrator && !desk.is_his(id, &who) => {
+            let why = "Only administrators and the person who set up this backup can stop it.";
+            said::answer_to_json(&Answer::No(why.into()))
+        }
+        (None, Some(command))
+            if needs_rights(&command) && !is_administrator && !matches!(command, Command::Stop { .. }) =>
+        {
+            said::answer_to_json(&Answer::No("Only administrators can change backups.".into()))
+        }
+        (None, Some(command)) => {
+            let word = said::word_for(&command);
+            let answer = desk.act(command, &who);
+            let no = if let Answer::No(why) = &answer { format!(", and can't, {why}") } else { String::new() };
+            log::note(&format!("is asked to {word}{no}"));
+            said::answer_to_json(&answer)
+        }
         (None, None) => return Err(ErrorKind::InvalidData.into()),
     };
     in_time(PATIENCE, || send(&mut there, &answer).and_then(|()| there.sync_all())) // until he has read it
-}
-fn carry_out(desk: &impl Desk, command: Command, who: &str) -> Value {
-    let word = said::word_for(&command);
-    let answer = desk.act(command, who);
-    let no = if let Answer::No(why) = &answer { format!(", and can't, {why}") } else { String::new() };
-    log::note(&format!("is asked to {word}{no}"));
-    said::answer_to_json(&answer)
 }
 /// Lets somebody read a backup on a server, until he hangs up, asks for nothing for a while, or has to go.
 fn let_read(
@@ -635,10 +627,7 @@ mod tests {
             assert_eq!(view, if may_change { all } else { for_everybody(all, "S-1-5-7") });
             let all = commands();
             // he has set up number 1, see `is_his`
-            let is_allowed = |x: &Command| {
-                let is_his = matches!(x, Command::Stop { id: 1 } | Command::BackUpAtOnce { id: 1 });
-                may_change || !needs_rights(x) || is_his
-            };
+            let is_allowed = |x: &Command| may_change || !needs_rights(x) || matches!(x, Command::Stop { id: 1 });
             for command in &all {
                 let is_allowed = is_allowed(command);
                 let answer = pipe.act(command.clone());
@@ -744,7 +733,7 @@ mod tests {
             is_gone();
             drop(there);
 
-            // a backup begins, and he hasn't even finished what he reads
+            // somebody takes the backup off the list, and he hasn't even finished what he reads
             let far = through(name).unwrap();
             std::thread::scope(|scope| {
                 let reads = scope.spawn(|| while far.read_at(0, &mut [0; 9]).is_ok() {});

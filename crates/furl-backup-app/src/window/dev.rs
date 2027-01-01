@@ -420,8 +420,6 @@ const SCENES: &[(&str, fn(&Stage))] = &[
         settle(s);
         s.advance(0.5);
     }),
-    ("backups-wait-for-reader", |s| show(s, pretended::somebody_reads())),
-    ("backups-wait-for-reader-others", |s| show(s, readonly(pretended::somebody_reads()))),
     ("backups-stick-too-old", |s| sticks(s, |x| x.is_too_old = true)),
     ("backups-others-need-a-look", |s| show(s, pretended::keeps_others_with_trouble())),
 ];

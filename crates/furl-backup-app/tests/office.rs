@@ -1,13 +1,14 @@
 //! What the window gets to see of the real service, and what it can do there. No shadow copies and no real drives.
 #![cfg(windows)]
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use furl_backup::{Identity, Lasting, Persistence, Server, listen};
+use furl_backup::{Identity, Kept, Lasting, Persistence, Server, Tidied, listen};
 use furl_backup_app::keeper::Now;
 use furl_backup_app::model::{
     Answer, Backend, Command, Drive, Keeps, Pc, Seen, State, Stick, StickStep, StickTo, Sticks, Update, UsbDrive, View,
@@ -19,8 +20,9 @@ use furl_backup_app::profile::{Profile, Target, What};
 use furl_backup_app::rescue::READS;
 use furl_backup_app::service::Service;
 use furl_backup_app::store::Store;
-use furl_backup_app::when::{DAY, HOUR};
-use furl_engine::{MadeUp, StopToken, mount, open, unmount};
+use furl_backup_app::when::DAY;
+use furl_engine::archive::ledger::PAGE;
+use furl_engine::{Archive, Keep, MadeUp, StopToken, mount, open, snapshot, unmount};
 
 /// Somebody who sits at this PC.
 const ME: &str = "S-1-5-21-1-2-3-1001";
@@ -405,7 +407,62 @@ fn own_account() -> String {
     assert!(who.starts_with("S-1-5-"), "{who}");
     who
 }
-/// Files come back out of a backup on a server: from the archive over there through the service, which has the key, to somebody without any rights. And what becomes of the next backup meanwhile.
+/// A backup on a server that stops after the first bytes as soon as somebody wants that, and goes on when he says so.
+struct Held {
+    far: Lasting,
+    /// How many requests there can still be. None: as many as anybody likes.
+    left: Mutex<Option<u32>>,
+    changed: Condvar,
+}
+impl Held {
+    fn new(far: Lasting) -> Arc<Self> {
+        Arc::new(Self { far, left: Mutex::new(None), changed: Condvar::new() })
+    }
+    fn set(&self, left: Option<u32>) {
+        *self.left.lock().unwrap() = left;
+        self.changed.notify_all();
+    }
+    fn until(&self, is_so: impl Fn(Option<u32>) -> bool) {
+        let left = self.left.lock().unwrap();
+        let wait = self.changed.wait_timeout_while(left, Duration::from_secs(50), |left| !is_so(*left));
+        assert!(!wait.unwrap().1.timed_out(), "nobody goes on");
+    }
+}
+impl MadeUp for Held {
+    fn size(&self) -> u64 {
+        self.far.size()
+    }
+    fn read_at(&self, offset: u64, to: &mut [u8]) -> furl_engine::Result<usize> {
+        self.until(|left| left != Some(0));
+        let n = self.far.read_at(offset, to);
+        let mut left = self.left.lock().unwrap();
+        *left = left.map(|n| n.saturating_sub(1));
+        self.changed.notify_all();
+        n
+    }
+    fn is_still(&self) -> bool {
+        true
+    }
+}
+type Opened = Box<dyn Archive>;
+type Files = BTreeMap<String, Vec<u8>>;
+/// What is in a folder that has no folders in it.
+fn files_in(folder: &Path) -> Files {
+    let all = fs::read_dir(folder).unwrap().map(|x| x.unwrap().path());
+    all.map(|x| (x.file_name().unwrap().to_string_lossy().into(), fs::read(&x).unwrap())).collect()
+}
+/// Nobody can make these smaller.
+fn noise(seed: u64, size: usize) -> Vec<u8> {
+    let mut x = seed;
+    let next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 32) as u8
+    };
+    std::iter::repeat_with(next).take(size).collect()
+}
+/// Files come back out of a backup on a server: from the archive over there through the service, which has the key, to somebody without any rights. Backups go on meanwhile, and neither is in the way of the other.
 #[test]
 fn files_back_from_a_server() {
     let room = Room::new("back");
@@ -430,6 +487,8 @@ fn files_back_from_a_server() {
     let fingerprint = office.look(true).servers.remove(0).fingerprint;
     let to = || Target::Server { fingerprint: fingerprint.clone(), name: "Attic".into() };
 
+    let work = room.0.join("Work");
+    fs::write(work.join("large.bin"), noise(1, 6_000_000)).unwrap();
     // whoever runs this test has set up the first one, and somebody else the other
     let who = own_account();
     assert_eq!(office.act(Command::Set(Box::new(room.profile("Daily", to()))), &who), Answer::Done);
@@ -457,44 +516,142 @@ fn files_back_from_a_server() {
     assert!(may_change || (100..130).all(|id| why(id).contains("Only administrators")));
 
     let place = room.0.join("Attic/PC/Daily.furl");
+    // the same archive, where the server has it
+    let pcs = fs::read_dir(room.0.join("backups")).unwrap().map(|x| x.unwrap().path().join("Daily.furl"));
+    let archive = pcs.into_iter().find(|x| x.is_file()).unwrap();
     let read = |patience: u64| {
         let name = name.clone();
         let dial = Box::new(move |patience| Pipe::of_anybody(&name).to_read(1, patience));
         let patience = Duration::from_secs(patience);
         Lasting::open(dial, None, "", Persistence { patience, ..Persistence::new(&StopToken::new()) })
     };
-    mount(&place, Arc::new(read(20).unwrap()));
-    let there = open(&place, "", &StopToken::new()).unwrap();
-    let to = room.0.join("out");
-    let all = there.extract(&[], &to, &Default::default(), None, &StopToken::new()).unwrap();
-    assert!(all.skipped.is_empty() && fs::read_to_string(to.join("Work/a.txt")).unwrap() == "text");
+    let log = || fs::read_to_string(room.0.join("log.txt")).unwrap();
+    let count = |what: &str| log().lines().filter(|x| x.contains("\"Daily\"") && x.contains(what)).count();
+    let look = || {
+        let far = Held::new(read(20).unwrap());
+        mount(&place, far.clone());
+        (far, open(&place, "", &StopToken::new()).unwrap())
+    };
+    let extract = |there: &Opened, name: &str| {
+        let to = room.0.join(name);
+        let all = there.extract(&[], &to, &Default::default(), None, &StopToken::new()).unwrap();
+        assert!(all.skipped.is_empty(), "{name}: {:?}", all.skipped);
+        let files = files_in(&to.join("Work"));
+        fs::remove_dir_all(&to).unwrap();
+        files
+    };
+    let back_up = |versions: u32| {
+        assert_eq!(act(&*office, Command::BackUpNow { id: 1 }), Answer::Done);
+        let one = finish(&office).backups.remove(0);
+        assert_eq!((&one.state, one.versions), (&State::Good, Some(versions)), "{one:?}");
+    };
+    // restores all files, and does something else in the middle of it
+    let meanwhile = |(far, there): &(Arc<Held>, Opened), was: &Files, what: &str, act: &mut dyn FnMut()| {
+        let ended = count("isn't read any more after");
+        far.set(Some(2));
+        std::thread::scope(|scope| {
+            let files = scope.spawn(|| extract(there, what));
+            far.until(|left| left == Some(0));
+            act();
+            assert!(!files.is_finished(), "{what}: that was before or after it");
+            far.set(None);
+            assert!(files.join().unwrap() == *was, "{what}: other files");
+        });
+        assert_eq!(count("isn't read any more after"), ended, "{what}: his connection was broken off");
+    };
+    let first = files_in(&work);
+    let one = look();
+    assert!(extract(&one.1, "out") == first);
 
-    // somebody gets files back just now, so the next one waits, and says until when
-    let now = || office.look(true).backups.remove(0).state;
-    let tick =
-        || office.tick(Now { time: time(), on_for: u64::MAX, on_battery: false, is_anybody_there: true }).unwrap();
-    assert_eq!(act(&*office, Command::BackUpNow { id: 1 }), Answer::Done);
-    tick();
-    assert!(matches!(now(), State::WaitsForReader { until } if until > time() + HOUR), "{:?}", now());
-    assert!(!office.seen(time(), true).is_idle, "nor does an update come in between");
-    fs::write(room.0.join("Work/b.txt"), "more").unwrap();
-    // unless somebody doesn't want that
-    assert_eq!(pipe.act(Command::BackUpAtOnce { id: 1 }), Answer::Done);
-    tick();
-    if let State::Running { .. } = now() {
-        let why = why(1);
-        assert!(why.contains("adding a new version") || now() == State::Good, "{why}");
+    // a whole backup comes and goes while somebody restores files, and then one while he does nothing else
+    fs::write(work.join("b.txt"), "more").unwrap();
+    fs::write(work.join("large.bin"), noise(2, 6_000_000)).unwrap();
+    meanwhile(&one, &first, "during a backup", &mut || {
+        back_up(2);
+        assert!(!office.seen(time(), true).is_idle, "no update comes in between");
+    });
+    let is_over = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let again = scope.spawn(|| {
+            while !is_over.load(Relaxed) {
+                assert!(extract(&one.1, "again and again") == first);
+            }
+        });
+        fs::write(work.join("large.bin"), noise(3, 6_000_000)).unwrap();
+        back_up(3);
+        is_over.store(true, Relaxed);
+        again.join().unwrap();
+    });
+    assert_eq!(one.1.info().versions.len(), 1, "nothing of the new ones");
+    drop(one);
+
+    // Somebody opens it while a version is being added. What Furl would send is made on a copy, so that this can stop in the middle.
+    let (third, copy) = (files_in(&work), room.0.join("copy.furl"));
+    let was = fs::read(&archive).unwrap();
+    fs::write(&copy, &was).unwrap();
+    fs::write(work.join("c.txt"), noise(4, 100_000)).unwrap();
+    snapshot(&copy, &[work.clone().into()], &Default::default(), None, &StopToken::new()).unwrap();
+    let new = fs::read(&copy).unwrap();
+    let page = (1..3).map(|i| i * PAGE..(i + 1) * PAGE).find(|x| new[x.clone()] != was[x.clone()]).unwrap();
+    let (page, data) = (<&[u8; PAGE]>::try_from(&new[page]).unwrap(), &new[was.len()..]);
+    let half = data.len() / 2;
+    let sees = |x: &(Arc<Held>, Opened), versions: usize| {
+        assert_eq!((x.1.info().versions.len(), &x.1.info().flaw[..]), (versions, ""));
+    };
+    let mut kept = Kept::begin(&archive).unwrap();
+    kept.add(was.len() as u64, &data[..half]).unwrap();
+    let two = look();
+    assert_eq!(two.0.size(), was.len() as u64, "or he would hear that it has changed if he comes back later");
+    sees(&two, 3);
+    meanwhile(&two, &third, "while a version is added", &mut || {
+        kept.add((was.len() + half) as u64, &data[half..]).unwrap();
+        kept.commit(page).unwrap();
+    });
+    drop(kept);
+    sees(&two, 3);
+    drop(two);
+    let three = look();
+    sees(&three, 4);
+    let fourth = files_in(&work);
+    assert!(extract(&three.1, "the new one") == fourth);
+    drop(three);
+
+    // the server has gone down in the middle of a version, and the next backup cuts off what is left of that
+    let whole = fs::read(&archive).unwrap();
+    fs::write(&archive, [&whole[..], &noise(5, 3_000_000)].concat()).unwrap();
+    let four = look();
+    assert_eq!(four.0.size(), whole.len() as u64);
+    fs::write(work.join("d.txt"), "and one more").unwrap();
+    meanwhile(&four, &fourth, "what nobody needs is cut off", &mut || {
+        back_up(5);
+        assert!(fs::metadata(&archive).unwrap().len() < whole.len() as u64 + 3_000_000, "nothing was cut off");
+    });
+
+    // the server would take old versions out now
+    let tidy = || {
+        let keep = Keep::parse("1").unwrap();
+        server.tidy(&archive, &keep, 5, Duration::ZERO, true, &StopToken::new()).unwrap()
+    };
+    meanwhile(&four, &fourth, "old versions", &mut || {
+        assert_eq!(tidy(), Tidied { put_off: true, ..Tidied::default() });
+    });
+    sees(&four, 4);
+    drop(four);
+    unmount(&place);
+    let began = Instant::now();
+    while tidy().put_off {
+        assert!(began.elapsed() < Duration::from_secs(20), "nobody has it open any more");
+        std::thread::sleep(Duration::from_millis(5));
     }
-    let one = finish(&office).backups.remove(0);
-    assert_eq!((&one.state, one.versions), (&State::Good, Some(2)), "the one who read wasn't in its way: {one:?}");
-    // what he sees isn't there any more, and nothing of the new one gets in between
-    let e = there.extract(&[], &room.0.join("late"), &Default::default(), None, &StopToken::new());
-    assert!(e.as_ref().is_err_and(|e| e.detail.contains("has changed")), "{e:?}");
-    drop(there);
-    mount(&place, Arc::new(read(20).unwrap()));
-    let there = open(&place, "", &StopToken::new()).unwrap();
-    assert_eq!((there.info().versions.len(), there.info().files), (2, 2));
-    drop(there);
+
+    // it is taken off the list, and then nobody reads it any more
+    let last = look();
+    sees(&last, 1);
+    assert!(extract(&last.1, "the last one") == files_in(&work));
+    assert_eq!(act(&*office, Command::Remove { id: 1 }), Answer::Done);
+    let e = last.1.extract(&[], &room.0.join("late"), &Default::default(), None, &StopToken::new());
+    assert!(e.is_err(), "{e:?}");
+    drop(last);
     unmount(&place);
 
     // the service ends, as for an update
@@ -503,13 +660,11 @@ fn files_back_from_a_server() {
     let e = read(1).err().unwrap();
     assert!(e.detail.contains("doesn't answer"), "{e}");
 
-    let log = fs::read_to_string(room.0.join("log.txt")).unwrap();
-    let count = |what: &str| log.lines().filter(|x| x.contains("\"Daily\"") && x.contains(what)).count();
-    assert!(count("is opened to be read") > 0 && count("isn't read any more after") > 1, "{log}");
-    assert!(count("waits, as somebody reads it, until") == 1 && log.contains("and had to go"), "{log}");
+    let (log, all) = (log(), count(""));
+    assert!(count("is opened to be read") > 0 && count("and had to go") == 1, "{log}");
     let refused = log.lines().filter(|x| x.contains("Only administrators")).count();
     assert!(may_change || refused == 1, "one line, however often and for whatever somebody asks: {log}");
-    assert!(count("") < 40, "not one for each request: {log}");
+    assert!(all < 60, "not one for each request: {log}");
 }
 
 /// How long it takes until somebody sees the files in the backup of a whole PC on a server, and how much is read for that. Only by hand: FURL_BACKUP_OF_A_PC is an archive with the image of a disk in it, on the drive of TEMP, and 7z.dll has to lie beside this test.

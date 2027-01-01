@@ -29,7 +29,7 @@ Click **Open** next to a backup. Furl shows your files as they were in the newes
 
 **If the backup is on a [backup server](#keep-backups-on-another-pc),** this works the same way, as long as that PC is on and connected to your network. If the connection breaks, Furl keeps trying and says so. On the PC that keeps the backups, you can also open them with Furl directly. Look in the folder that you chose there, or in **Furl Backups** inside it. Each PC has a folder with its name.
 
-While you get files back from a backup server, the next backup waits until you're done, for up to two hours. If you don't want to wait, click **Start now**. This stops getting files back. After a new backup, click **Open again** to see the newest files.
+Backups go on while you get files back. The window keeps showing the version that was the newest when you opened it. If Furl says that the backup has changed since then, click **Open again** to see the newest files.
 
 **If you need your files on another PC,** install Furl there and connect the drive with the backup. Your old PC has a folder with its name there, so open an archive such as `E:\Backups\Laptop\Documents.furl`. Windows may ask for administrator rights before it lets you in.
 

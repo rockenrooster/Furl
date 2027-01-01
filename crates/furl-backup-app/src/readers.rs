@@ -1,7 +1,7 @@
 //! Who reads a backup on a server through this service just now. No window gets the key of this PC, so each of them asks the service for what it needs (`pipe`, `furl_backup::pass`).
 //!
-//! On the server, whoever reads an archive and whoever adds to it are in each other's way. So nobody has it open longer than he needs it: a window that asks for nothing for a minute loses its connection, and gets another one as soon as it does. Somebody who
-//! gets files back goes first, but not for ever (`keeper`). Then he has to go.
+//! Nobody is in the way of a backup: that only adds behind what counts already, so both go on. But as long as somebody has an archive open, the server can't take old versions out of it and doesn't go to sleep. So nobody has one open longer than he needs it: a window that asks
+//! for nothing for a minute loses its connection, and gets another one as soon as it does.
 use std::io::{self, ErrorKind};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -16,7 +16,7 @@ pub const IDLE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 /// So many windows can read at a time, and so many of one person. There are only so many ends of the pipe, and the window of Furl Backup needs some of them.
 const MOST: usize = 4;
 const MOST_OF_ONE: usize = 2;
-/// A backup doesn't wait longer for somebody to go who has been sent away. He may be waiting for a server that doesn't answer.
+/// Nobody waits longer for somebody to go who has been sent away. He may be waiting for a server that doesn't answer.
 const LAST_WORDS: Duration = Duration::from_secs(5);
 
 struct Reader {
@@ -57,7 +57,7 @@ impl Readers {
         let (name, bytes) = (name.to_string(), AtomicU64::new(0));
         Some(Reading { readers: self.clone(), number, stop, name, began: asked, bytes })
     }
-    /// Backups out of which somebody gets files just now.
+    /// Backups out of which somebody has got something within the last minute.
     pub fn read_now(&self) -> Vec<u32> {
         self.lock().there.iter().filter(|x| x.asked.elapsed() < IDLE).map(|x| x.id).collect()
     }

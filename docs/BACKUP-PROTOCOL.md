@@ -61,7 +61,7 @@ After that, the PC asks and the server answers, one thing at a time. Every messa
 |---:|---|---|---|
 | 1 | connect with the code | the 16 bytes, then the name of the PC, up to 200 bytes | the other 16 bytes |
 | 2 | list | nothing | for every backup: its size (8 bytes), the length of its name (1 byte), its name |
-| 3 | open to read | the name of a backup, up to 200 bytes | its size |
+| 3 | open to read | the name of a backup, up to 200 bytes | its size, without what a PC is adding just now |
 | 4 | open to add a version | the name of a backup | the end: where the next data goes |
 | 5 | start a new backup | a name that isn't used yet | the end |
 | 6 | read | a position (8 bytes) and a size (4 bytes), up to 1 MB | the data |
@@ -116,7 +116,7 @@ To get single files back, people open the backup in Furl's window on their PC. T
 - **Only administrators and the person who set up the backup can read it.** Windows tells the service who is asking, and it checks this for each connection. An administrator who hasn't confirmed the question from Windows counts as everyone else.
 - **Limits:** 4 windows at a time and 2 for each person, 10 seconds to take an answer, and a minute without a request. Then the service closes the connection, and the window gets a new one when it needs it. So the server doesn't stay awake for a window that's only open.
 
-Nobody can add to a backup while somebody reads it. If files were read within the last minute, a backup that is due waits, for two hours at most. Then the service ends the reading and starts the backup.
+A PC can add a version while somebody reads, because new data goes behind everything that counts. Whoever reads keeps seeing the version that was the newest when the connection began, and nothing of the new one: the server reads the header and the pages when the backup is opened, and answers from that. If a new connection finds another state, the window has to open the backup again. Old versions stay while somebody reads, for up to a week, as described above.
 
 ## On the server's disk
 

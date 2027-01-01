@@ -68,7 +68,6 @@ fn state_to_json(x: &State) -> Value {
         State::New => json!("new"),
         State::Good => json!("good"),
         State::Waiting => json!("waiting"),
-        State::WaitsForReader { until } => json!({ "reader": until }),
         State::Paused => json!("paused"),
         State::Running(x) => how_far_to_json(x),
         State::Failed { why, trouble } => json!({ "why": why, "trouble": trouble.as_ref().map(trouble_to_json) }),
@@ -82,7 +81,6 @@ fn state(v: &Value) -> Option<State> {
         Some("paused") => State::Paused,
         Some(_) => return None,
         None if v.get("done").is_some() => State::Running(how_far(v)?),
-        None if v.get("reader").is_some() => State::WaitsForReader { until: v["reader"].as_u64()? },
         None => State::Failed { why: text(&v["why"])?, trouble: maybe(v, "trouble", trouble)? },
     })
 }
@@ -272,7 +270,6 @@ pub fn word_for(x: &Command) -> String {
 pub fn command_to_json(x: &Command) -> Value {
     match x {
         Command::BackUpNow { id } => json!({ "do": "back up", "id": id }),
-        Command::BackUpAtOnce { id } => json!({ "do": "back up at once", "id": id }),
         Command::Stop { id } => json!({ "do": "stop", "id": id }),
         Command::Set(profile) => json!({ "do": "set", "profile": profile.to_json() }),
         Command::Remove { id } => json!({ "do": "remove", "id": id }),
@@ -305,7 +302,6 @@ pub fn command(v: &Value) -> Option<Command> {
     let (id, fingerprint) = (|| small(&v["id"]), || text(&v["fingerprint"]));
     Some(match v["do"].as_str()? {
         "back up" => Command::BackUpNow { id: id()? },
-        "back up at once" => Command::BackUpAtOnce { id: id()? },
         "stop" => Command::Stop { id: id()? },
         "set" => Command::Set(Box::new(Profile::from_json(&v["profile"])?)),
         "remove" => Command::Remove { id: id()? },
@@ -381,7 +377,6 @@ pub(crate) mod tests {
             State::New,
             State::Good,
             State::Waiting,
-            State::WaitsForReader { until: 9 },
             State::Paused,
             State::Running(HowFar {
                 done: 1 << 50,
@@ -493,7 +488,6 @@ pub(crate) mod tests {
         let (fingerprint, keep) = ("ab".to_string(), Keep { last: 3, days: 1, ..Default::default() });
         vec![
             Command::BackUpNow { id: 1 },
-            Command::BackUpAtOnce { id: 1 },
             Command::Stop { id: 2 },
             Command::FindServers,
             Command::FindUsb,

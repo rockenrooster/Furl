@@ -436,7 +436,7 @@ are those that somebody has chosen in Furl. Its icon stands in the title bar, th
 The window only shows what the service says and sends what people want. It asks once a second while it can be seen, and not at all while it is minimized. It never waits: a button that was pressed is off until the service has answered, and everything else goes on.
 
 ### Backups
-One card for each backup: a sign for what it is, its name, what goes where ("Drive C: and everything Windows needs to start → server "Attic""), on the right how it is, and the buttons `Back up now`, `Open` and "...", with Edit, Pause and Remove. While a backup runs or waits the first one is `Stop`, and for a paused one `Resume`. If it waits for somebody who restores files, it is `Start now`, which ends that. Its tooltip says so, and only administrators and whoever has set up the backup can press it.
+One card for each backup: a sign for what it is, its name, what goes where ("Drive C: and everything Windows needs to start → server "Attic""), on the right how it is, and the buttons `Back up now`, `Open` and "...", with Edit, Pause and Remove. While a backup runs or waits the first one is `Stop`, and for a paused one `Resume`.
 
 | State | In bold | Below |
 |---|---|---|
@@ -444,7 +444,6 @@ One card for each backup: a sign for what it is, its name, what goes where ("Dri
 | running | Backing up, 41% (accent), and a bar | 1.2 GB of 2.9 GB |
 | deletes old versions | Finishing... (accent), and a full bar | |
 | waits for another one | Waiting | Starts when the other backup is done |
-| waits for somebody who restores files from it | Waiting | Starts when no more files are being restored from it, at 11:05 PM at the latest |
 | failed once | The last backup failed (yellow) | why |
 | failed several times | The last backups failed (red) | why |
 | none for days | No backup for 4 days (yellow), or "No backup yet" (red) if there never was one | why |
@@ -464,8 +463,8 @@ somebody is typing into a form stays meanwhile. If something is wrong with all o
 A red frame above the page says what is in the way, and only if it lasts for more than a second:
 
 - "The backup server isn't answering. Furl keeps trying." It goes as soon as there is an answer, and whatever was going on goes on. `Cancel` works meanwhile.
-- "There's a new version of this backup, so the files you see here can't be read any more.", with the button `Open again`. That shows the newest version, in the same folder if it's still there.
-- "Furl Backup is adding a new version to this backup. Open it again when that's done.", with the same button.
+- "This backup has changed since you opened it, so the files you see here can't be read any more.", with the button `Open again`. That shows the newest version, in the same folder if it's still there. Nobody hears that while the connection lasts: backups go on meanwhile, and the window keeps showing what was there when it was opened.
+- "This backup isn't there any more.", if somebody has taken it off the list. Somebody without rights hears who can open it.
 
 If the server doesn't answer when somebody opens the backup, Furl tries for a minute, as the server may have to wake up first. If the backup can't be opened at all, a message says why, and the window closes after it.
 

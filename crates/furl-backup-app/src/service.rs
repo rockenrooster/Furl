@@ -30,8 +30,6 @@ pub struct State<'a> {
     pub progress: Option<HowFar>,
     /// It waits for another one.
     pub is_waiting: bool,
-    /// It waits for somebody who gets files out of it, and until when at most.
-    pub waits_until: Option<u64>,
     /// What people have heard about it.
     pub trouble: Option<Trouble>,
 }
@@ -102,7 +100,6 @@ impl Service {
             self.ended(id, end, far, now.time);
             self.store.save_past(&self.keeper)?;
         }
-        self.keeper.note_readers(self.readers.read_now());
         if let Some(id) = self.keeper.next(&self.profiles, now, calendar) {
             self.goes_to = self.profiles.iter().find(|x| x.id == id).map_or(String::new(), |x| x.target.place());
             self.begun = now.time;
@@ -114,14 +111,6 @@ impl Service {
                 self.store.save_past(&self.keeper)?;
             }
         }
-        for x in &self.profiles {
-            if let Some(until) = self.keeper.waits_until(x.id, now.time) {
-                let [.., hour, minute] = calendar(until).unwrap_or_default();
-                let text =
-                    format!("\"{}\" waits, as somebody reads it, until {hour:02}:{minute:02} at the latest", x.name);
-                log::note_change(&format!("waits {}", x.id), &text);
-            }
-        }
         let news = self.keeper.news(&self.profiles, now, calendar);
         if !news.is_empty() {
             // if that can't be written people hear it once more after the next start, and that's better than not at all
@@ -131,8 +120,6 @@ impl Service {
     }
     fn begin(&mut self, id: u32) -> io::Result<()> {
         let profile = self.profiles.iter().find(|x| x.id == id).ok_or(io::ErrorKind::NotFound)?.clone();
-        // nobody gets in again before it has ended, see `to_read`
-        self.readers.send_away(id);
         let (folder, way) = match &profile.target {
             Target::Folder(folder) => (folder.clone(), None),
             // nothing is ever made there, it only is a name
@@ -237,7 +224,6 @@ impl Service {
                 last: self.last.get(&profile.id),
                 progress: job.map(|x| x.1.progress()),
                 is_waiting: self.keeper.is_waiting(profile.id),
-                waits_until: self.keeper.waits_until(profile.id, self.time),
                 trouble: self.keeper.trouble(profile.id),
             });
         }
@@ -251,23 +237,12 @@ impl Service {
         }
         is_there
     }
-    /// The same for somebody who doesn't want to wait for others who get files out of it.
-    pub fn back_up_at_once(&mut self, id: u32) -> bool {
-        let is_there = self.back_up_now(id);
-        if is_there {
-            self.keeper.insist(id);
-        }
-        is_there
-    }
     /// What it takes to read a backup on a server: the way there, and what it is called. Or why that can't be, in words for people, and whether that may be different in a moment.
     pub fn to_read(&self, id: u32, who: &str) -> Result<(Way, String, Reading), (&'static str, bool)> {
         let profile = self.profiles.iter().find(|x| x.id == id).ok_or(("This backup isn't there any more.", false))?;
         let Target::Server { fingerprint, .. } = &profile.target else {
             return Err(("This backup isn't on a backup server.", false));
         };
-        if self.job.as_ref().is_some_and(|x| x.0 == id) {
-            return Err(("Furl Backup is adding a new version to this backup. Open it again when that's done.", false));
-        }
         let way =
             self.ways.get(fingerprint).ok_or(("This PC isn't connected to the backup server any more.", false))?;
         // one that has just been closed may not be gone yet
@@ -340,6 +315,7 @@ impl Service {
         let all: Vec<Profile> = self.profiles.iter().filter(|x| x.id != id).cloned().collect();
         self.store.save_profiles(&all)?;
         self.profiles = all;
+        // who may read it stands in the profile, and that is gone
         self.readers.send_away(id);
         self.stop(id);
         self.last.remove(&id);

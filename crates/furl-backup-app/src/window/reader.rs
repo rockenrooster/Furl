@@ -1,6 +1,6 @@
 //! A backup on a server, in Furl's own window: this program has all of that inside. It runs in the name of whoever is signed in, without administrator rights and without any key, and the service reads for it (`pipe::Pipe::to_read`).
 //!
-//! If the connection breaks, `Lasting` gets a new one, and a line above the page says so. Some things end it for good: a backup has begun, or there has been one since. Then that line says why, and has a button that opens the backup once more, in the
+//! If the connection breaks, `Lasting` gets a new one, and a line above the page says so. Others may add versions meanwhile, and whoever is connected goes on with what counted when he came. But a new connection that finds another state there ends it, as the server may have moved everything by then. Then that line says why, and has a button that opens the backup once more, in the
 //! folder that somebody is in.
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -51,7 +51,7 @@ impl Course {
             _ if is_lost(&e) => "The backup server can't be reached any more.",
             // as `Lasting` has it, for somebody who can choose another one
             Errc::Unsupported if e.detail.contains("has changed in the meantime") => {
-                "There's a new version of this backup, so the files you see here can't be read any more."
+                "This backup has changed since you opened it, so the files you see here can't be read any more."
             }
             Errc::Unsupported | Errc::NotFound => &e.detail,
             _ => return e,

@@ -589,10 +589,7 @@ impl Desk for Office {
         };
         match command {
             Command::BackUpNow { id } if service.back_up_now(id) => Answer::Done,
-            Command::BackUpAtOnce { id } if service.back_up_at_once(id) => Answer::Done,
-            Command::BackUpNow { .. } | Command::BackUpAtOnce { .. } => {
-                Answer::No("This backup isn't there any more.".into())
-            }
+            Command::BackUpNow { .. } => Answer::No("This backup isn't there any more.".into()),
             Command::Stop { id } => {
                 service.stop(id);
                 Answer::Done
@@ -732,7 +729,6 @@ fn backup(x: &service::State, is_behind: bool, now: u64) -> Backup {
     };
     let state = match (x.progress, x.last) {
         (Some(far), _) => State::Running(far),
-        _ if x.waits_until.is_some() => State::WaitsForReader { until: x.waits_until.unwrap_or(now) },
         _ if x.is_waiting => State::Waiting,
         _ if *paused => State::Paused,
         (_, last) if past.failed != 0 || x.trouble.is_some() => {
@@ -849,7 +845,6 @@ mod tests {
             last: None,
             progress: None,
             is_waiting: false,
-            waits_until: None,
             trouble: Some(missing),
         };
         for (is_behind, says) in [(true, "waits for it"), (false, "battery")] {

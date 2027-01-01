@@ -2101,6 +2101,73 @@ fn old_versions_go_by_the_servers_rule() {
     assert!(reader.ask(Ask::List, b"").is_err(), "not for ever");
 }
 
+/// One connection reads while another one adds, which is broken off the first time. Whoever has the archive open goes on with what counted when he came, to the last byte, and so does whoever comes before the new version counts.
+#[test]
+fn one_reads_and_another_one_adds() {
+    let s = Scratch::new("reads and adds");
+    let (b, there) = (base(&s, "both", 2, &[]), s.join("pcs/PC"));
+    let (was, archive) = (load(&b.before), there.join("a.furl"));
+    save(&archive, &was);
+    let (server, parcel) = (Server::new(&s.join("pcs")), Forged::new(&b.before, &b.after).put_together());
+    let comes = || Rogue::at(&server, &there);
+    let size = |r: &mut Rogue| u64::from_le_bytes(r.try_to(Ask::Open, b"a").unwrap().try_into().unwrap());
+    let all = |r: &mut Rogue, size: u64| {
+        let mut all = Vec::new();
+        while (all.len() as u64) < size {
+            let most = (size - all.len() as u64).min(50_001) as u32;
+            let part = r.try_to(Ask::Read, &[&all.len().to_le_bytes()[..], &most.to_le_bytes()].concat()).unwrap();
+            assert!(!part.is_empty(), "it ends at {}", all.len());
+            all.extend(part);
+        }
+        all
+    };
+    let same = |r: &mut Rogue, when: &str| assert!(all(r, was.len() as u64) == was, "{when}");
+    let mut first = comes();
+    assert_eq!(size(&mut first), was.len() as u64);
+    let half = parcel.data.len() / 2;
+    let begins = |data: &[u8]| {
+        let mut adds = comes();
+        assert_eq!(adds.try_to(Ask::Begin, b"a").unwrap(), parcel.from.to_le_bytes());
+        adds.add(parcel.from, data).unwrap();
+        adds
+    };
+
+    let adds = begins(&parcel.data[..half]);
+    assert_eq!(load(&archive).len(), was.len() + half);
+    let mut second = comes();
+    assert_eq!(size(&mut second), was.len() as u64, "what is being added doesn't count yet");
+    same(&mut first, "while somebody adds");
+    same(&mut second, "opened while somebody adds");
+    _ = adds.hang_up();
+    assert_eq!(load(&archive).len(), was.len(), "that was cut off");
+    same(&mut first, "after that");
+
+    // the server goes down in the middle of it, and the next one who adds something cuts that off
+    save(&archive, [&was[..], &parcel.data[..half]].concat());
+    let mut third = comes();
+    assert_eq!(size(&mut third), was.len() as u64);
+    let mut adds = begins(&parcel.data);
+    same(&mut third, "what nobody needs was cut off");
+    adds.try_to(Ask::Commit, &parcel.page()).unwrap();
+    for r in [&mut first, &mut second, &mut third] {
+        same(r, "there is a new version now");
+    }
+    // the old ones stay as long as somebody reads
+    let keep = Keep::parse("1").unwrap();
+    let tidy = || good(server.tidy(&archive, &keep, 3, Duration::ZERO, true, &never()), "tidy");
+    assert_eq!(tidy(), Tidied { put_off: true, ..Tidied::default() });
+    same(&mut first, "the server wanted to tidy up");
+    let mut late = comes();
+    let now = size(&mut late);
+    assert_eq!((now, all(&mut late, now) == load(&archive)), (parcel.ledger.end, true), "whoever comes now sees it");
+    assert_eq!(numbers_in(&archive), [1, 2, 3]);
+
+    for r in [first, second, third, late, adds] {
+        _ = r.hang_up();
+    }
+    assert_eq!(tidy().gone, [1, 2]);
+}
+
 /// Each PC has a limit. Whoever is at it can't add anything, and everything that is there stays and can be read.
 #[test]
 fn a_pc_that_is_full() {

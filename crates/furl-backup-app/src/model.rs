@@ -142,10 +142,6 @@ pub enum State {
     Running(HowFar),
     /// It waits for another one.
     Waiting,
-    /// It waits for somebody who gets files out of this backup just now, but not longer than until then (FILETIME).
-    WaitsForReader {
-        until: u64,
-    },
     /// The last one failed, and why. It is tried again. `trouble`: several in a row failed, or there has been none for days.
     Failed {
         why: String,
@@ -230,10 +226,6 @@ pub enum Warning {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Command {
     BackUpNow {
-        id: u32,
-    },
-    /// The same, also if somebody gets files out of that backup just now. He has to go.
-    BackUpAtOnce {
         id: u32,
     },
     Stop {

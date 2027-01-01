@@ -4,13 +4,13 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use furl_engine::archive::index::path_is_plain;
-use furl_engine::archive::io::{File, disk_name, key_of};
+use furl_engine::archive::io::{disk_name, key_of};
 use furl_engine::archive::ledger::PAGE;
 use furl_engine::base::pool::attempt;
 use furl_engine::base::{Fault, Res};
 use furl_engine::{EXTENSION, Errc, Error, stay_awake};
 
-use crate::kept::{self, size_of};
+use crate::kept::{Opened, size_of};
 use crate::pairing::PROOF;
 use crate::wire::{Ask, HEAD, Hello, MOST_DATA, MOST_NAME, Message, Said};
 use crate::{Fingerprint, Kept, News, Pc, Visit, no};
@@ -52,7 +52,7 @@ fn name_of(archive: &Path) -> Option<&str> {
 enum Open {
     Nothing,
     /// Somebody only reads it.
-    Reading(File, Awake),
+    Reading(Opened, Awake),
     Adding(Kept, Awake),
 }
 /// This PC stays awake as long as this is there. Nobody sits in front of it, and a connection alone doesn't count as use for Windows: it would go to sleep in the middle of a restore that takes hours, after the other PC has lost everything on its drive.
@@ -119,8 +119,8 @@ impl Session<'_> {
                 }
             }
             Ask::Open => {
-                let file = kept::open(&self.go_to(body)?)?;
-                answer.add(&file.size()?.to_le_bytes());
+                let file = Opened::new(&self.go_to(body)?)?;
+                answer.add(&file.size().to_le_bytes());
                 self.open = Open::Reading(file, Awake::new());
                 self.visit.only_reads();
             }
@@ -140,13 +140,12 @@ impl Session<'_> {
                 self.open = Open::Adding(kept, Awake::new());
             }
             Ask::Read => {
-                let file = match &self.open {
-                    Open::Nothing => return Err(no("No backup is open on the backup server.")),
-                    Open::Reading(file, _) => file,
-                    Open::Adding(kept, _) => kept.file(),
-                };
                 let (place, size) = place_and_size(body)?;
-                let n = file.read_at(place, answer.stretch(size))?;
+                let n = match &self.open {
+                    Open::Nothing => return Err(no("No backup is open on the backup server.")),
+                    Open::Reading(file, _) => file.read_at(place, answer.stretch(size))?,
+                    Open::Adding(kept, _) => kept.file().read_at(place, answer.stretch(size))?,
+                };
                 answer.cut(n);
             }
             Ask::Add => {

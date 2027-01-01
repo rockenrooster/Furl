@@ -144,8 +144,7 @@ impl Backend for Pretended {
         }
         let mut view = self.view.lock().unwrap();
         let view = &mut *view;
-        let anybody =
-            matches!(command, Command::BackUpNow { .. } | Command::BackUpAtOnce { .. } | Command::Stop { .. });
+        let anybody = matches!(command, Command::BackUpNow { .. } | Command::Stop { .. });
         if !view.may_change && !anybody {
             return Answer::No("Only administrators can change backups.".into());
         }
@@ -164,9 +163,7 @@ impl Backend for Pretended {
                 view.sticks.made.retain(|x| x.made != made);
                 view.sticks.is_too_old = false;
             }
-            Command::BackUpNow { id } | Command::BackUpAtOnce { id } => {
-                change(view, id, &|b| b.state = State::Running(HowFar::default()));
-            }
+            Command::BackUpNow { id } => change(view, id, &|b| b.state = State::Running(HowFar::default())),
             Command::Stop { id } => {
                 change(view, id, &|b| b.state = if b.last_good.is_some() { State::Good } else { State::New });
             }
@@ -353,12 +350,6 @@ pub fn usual_view() -> View {
     View { backups: vec![whole, documents, projects, music], ..many(0) }
 }
 /// So many, in turn in every state there is, and some with long names.
-/// Somebody gets files out of the first one, which would be due.
-pub fn somebody_reads() -> View {
-    let mut view = usual_view();
-    view.backups[0].state = State::WaitsForReader { until: at(0, 23, 5) };
-    view
-}
 pub fn many(n: u32) -> View {
     let states = [
         State::New,

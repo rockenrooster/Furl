@@ -37,7 +37,7 @@ pub enum Says {
     Yes,
     /// The server can't be reached.
     NotNow,
-    /// A backup is going on.
+    /// Somebody has taken it off the list.
     No,
 }
 struct Room {
@@ -105,7 +105,7 @@ fn with(setup: Setup, room: Arc<Room>, patience: Duration) -> Option<Stage> {
         }
         Says::NotNow => Err(Error::new(Errc::NotFound, "This PC can't find the backup server on the network.", "")),
         Says::No => {
-            let why = "Furl Backup is adding a new version to this backup. Open it again when that's done.";
+            let why = "This backup isn't there any more.";
             Err(Error::new(Errc::Unsupported, why, ""))
         }
     };
@@ -206,7 +206,7 @@ pub const SCENES: &[(&str, fn(&Stage))] = &[
         s.until(|| !s.line().is_empty() && !s.app.working());
         s.advance(0.5);
     }),
-    ("reading-backup-runs", |s| {
+    ("reading-removed", |s| {
         s.read_on_a_broken_line(Says::No);
         s.until(|| !s.line().is_empty() && !s.app.working());
         s.advance(0.5);
@@ -284,8 +284,8 @@ pub fn broken_lines(r: &Report) {
     s.more.room.back_up();
     s.read_on_a_broken_line(Says::Yes);
     r.check(
-        s.until(|| s.line().contains("new version")),
-        format!("people hear that there is a new version: {}", s.line()),
+        s.until(|| s.line().contains("has changed since")),
+        format!("people hear that it has changed: {}", s.line()),
     );
     s.until(|| !s.app.working());
     s.app.show_archive();
@@ -302,8 +302,8 @@ pub fn broken_lines(r: &Report) {
 
     s.read_on_a_broken_line(Says::No);
     r.check(
-        s.until(|| s.line().contains("adding a new version")),
-        format!("or that a backup is going on: {}", s.line()),
+        s.until(|| s.line().contains("isn't there any more")),
+        format!("or that it isn't there any more: {}", s.line()),
     );
     s.until(|| !s.app.working());
 
