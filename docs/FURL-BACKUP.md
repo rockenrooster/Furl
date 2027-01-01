@@ -27,6 +27,20 @@ Click **Open** next to a backup. Furl shows all versions of it, and you drag out
 
 Backups of a whole drive work the same way: open the drive in the archive, then look for your files.
 
+## If your PC doesn't start any more
+
+Make a USB stick now, while everything works. With it, you can restore the whole PC later, also to a new drive.
+
+1. Plug in a USB drive with at least 2 GB. Everything on it will be deleted.
+2. Click **USB stick for emergencies** at the bottom of the window, choose the drive, and click **Make USB stick**. It takes a few minutes, and nothing is downloaded: Furl Backup uses the recovery environment that Windows already has on your PC.
+3. Keep the stick in a safe place. Make a new one if Furl Backup tells you that it's too old for your backups.
+
+To restore your PC, plug in the stick, turn on the PC, and press the key for the boot menu. It's often F12, F11, F8 or Esc. Furl Backup then looks for backups on all drives. If yours is in a shared folder or on a backup server, connect the PC with a network cable and click **In a shared folder...** or **On a backup server...**. For a backup server, you also need a code: open Furl Backup on the server, go to **Backups of other PCs**, and choose **Restore this PC** in the menu of your PC.
+
+Before anything is deleted, you see what's on the drive that you've chosen, and Furl checks the whole backup. The new drive can be smaller than the old one if all your files fit.
+
+The stick only restores backups of the kind **Whole PC**.
+
 ## Old versions
 
 **7 days, 4 weeks, 12 months** means: one version for each of the last 7 days, one for each of the last 4 weeks, and one for each of the last 12 months. However many backups run in one day, it only counts once, so they can't push out your older versions. Furl Backup deletes the others after the next successful backup. If a file couldn't be read this time, it deletes nothing, because an older version may have the last good copy.
@@ -84,7 +98,7 @@ Furl Backup stays quiet as long as everything works. If a backup fails, it tries
 ## Good to know
 
 - Backups of whole drives need a drive with NTFS. For other drives and for drive pools, choose **Files and folders**.
-- Backups aren't encrypted. To protect them from someone who takes the disk, encrypt the disk.
+- Backups aren't encrypted, and neither is a PC after you've restored it. Turn BitLocker on again if you used it. To protect your backups from someone who takes the disk, encrypt the disk.
 - Removing a backup from the window only ends the schedule. The archive stays where it is.
 - Furl Backup always lies in Program Files, also if you install Furl somewhere else, because it may read and write everything on your PC. If everyone can change the folder of Furl, Furl Backup doesn't install updates by itself. Update Furl as usual then.
 - Furl Backup runs on Windows 10 (version 1809 or later), Windows 11, and Windows Server 2019 or later.
