@@ -1,0 +1,364 @@
+//! `model` as text, for the pipe between the window and the service. Both are of the same version, so whatever one of them does not understand is an error, and nobody guesses.
+use furl_engine::Keep;
+use serde_json::{Value, json};
+
+use crate::model::*;
+use crate::profile::{Profile, keep_from_json, keep_to_json};
+use crate::when::Trouble;
+
+fn text(v: &Value) -> Option<String> {
+    v.as_str().map(Into::into)
+}
+fn small(v: &Value) -> Option<u32> {
+    v.as_u64()?.try_into().ok()
+}
+/// Null is an answer, and nothing at all is none.
+fn maybe<T>(v: &Value, name: &str, read: impl Fn(&Value) -> Option<T>) -> Option<Option<T>> {
+    let v = v.get(name)?;
+    if v.is_null() { Some(None) } else { read(v).map(Some) }
+}
+fn list<T>(v: &Value, read: impl Fn(&Value) -> Option<T>) -> Option<Vec<T>> {
+    v.as_array()?.iter().map(read).collect()
+}
+fn pair(v: &Value) -> Option<(String, String)> {
+    Some((text(v.get(0)?)?, text(v.get(1)?)?))
+}
+fn keep(v: &Value) -> Option<Keep> {
+    keep_from_json(v)
+}
+
+fn trouble_to_json(x: &Trouble) -> Value {
+    match x {
+        Trouble::Failed => json!("failed"),
+        Trouble::Missing { since } => json!({ "since": since }),
+    }
+}
+fn trouble(v: &Value) -> Option<Trouble> {
+    if v == "failed" {
+        Some(Trouble::Failed)
+    } else {
+        Some(Trouble::Missing { since: maybe(v, "since", Value::as_u64)? })
+    }
+}
+fn state_to_json(x: &State) -> Value {
+    match x {
+        State::New => json!("new"),
+        State::Good => json!("good"),
+        State::Waiting => json!("waiting"),
+        State::Paused => json!("paused"),
+        State::Running { done, total } => json!({ "done": done, "total": total }),
+        State::Failed { why, trouble } => json!({ "why": why, "trouble": trouble.as_ref().map(trouble_to_json) }),
+    }
+}
+fn state(v: &Value) -> Option<State> {
+    Some(match v.as_str() {
+        Some("new") => State::New,
+        Some("good") => State::Good,
+        Some("waiting") => State::Waiting,
+        Some("paused") => State::Paused,
+        Some(_) => return None,
+        None if v.get("done").is_some() => State::Running { done: v["done"].as_u64()?, total: v["total"].as_u64()? },
+        None => State::Failed { why: text(&v["why"])?, trouble: maybe(v, "trouble", trouble)? },
+    })
+}
+fn backup_to_json(x: &Backup) -> Value {
+    json!({
+        "profile": x.profile.to_json(), "state": state_to_json(&x.state), "lastGood": x.last_good, "versions": x.versions, "size": x.size, "next": x.next, "skipped": x.skipped,
+        "unread": x.unread, "archive": x.archive,
+    })
+}
+fn backup(v: &Value) -> Option<Backup> {
+    Some(Backup {
+        profile: Profile::from_json(&v["profile"])?,
+        state: state(&v["state"])?,
+        last_good: maybe(v, "lastGood", Value::as_u64)?,
+        versions: maybe(v, "versions", small)?,
+        size: maybe(v, "size", Value::as_u64)?,
+        next: maybe(v, "next", Value::as_u64)?,
+        skipped: list(&v["skipped"], pair)?,
+        unread: small(&v["unread"])?,
+        archive: maybe(v, "archive", text)?,
+    })
+}
+fn server_to_json(x: &Server) -> Value {
+    json!({ "name": x.name, "fingerprint": x.fingerprint, "free": x.free, "keep": x.keep.as_ref().map(keep_to_json) })
+}
+fn server(v: &Value) -> Option<Server> {
+    Some(Server {
+        name: text(&v["name"])?,
+        fingerprint: text(&v["fingerprint"])?,
+        free: maybe(v, "free", Value::as_u64)?,
+        keep: maybe(v, "keep", keep)?,
+    })
+}
+fn drive_to_json(x: &Drive) -> Value {
+    json!({ "root": x.root, "label": x.label, "used": x.used, "size": x.size, "isSystem": x.is_system, "asImage": x.as_image })
+}
+fn drive(v: &Value) -> Option<Drive> {
+    Some(Drive {
+        root: text(&v["root"])?,
+        label: text(&v["label"])?,
+        used: v["used"].as_u64()?,
+        size: v["size"].as_u64()?,
+        is_system: v["isSystem"].as_bool()?,
+        as_image: v["asImage"].as_bool()?,
+    })
+}
+fn warning_to_json(x: &Warning) -> Value {
+    match x {
+        Warning::Missing { days } => json!({ "missing": days }),
+        Warning::Unusual { backup, version } => json!({ "unusual": backup, "version": version }),
+        Warning::Full => json!("full"),
+        Warning::Damaged { backup, why } => json!({ "damaged": backup, "why": why }),
+    }
+}
+fn warning(v: &Value) -> Option<Warning> {
+    Some(if v == "full" {
+        Warning::Full
+    } else if v.get("missing").is_some() {
+        Warning::Missing { days: small(&v["missing"])? }
+    } else if v.get("unusual").is_some() {
+        Warning::Unusual { backup: text(&v["unusual"])?, version: small(&v["version"])? }
+    } else {
+        Warning::Damaged { backup: text(&v["damaged"])?, why: text(&v["why"])? }
+    })
+}
+fn pc_to_json(x: &Pc) -> Value {
+    let warning = x.warning.as_ref().map(warning_to_json);
+    json!({ "name": x.name, "fingerprint": x.fingerprint, "backups": x.backups, "size": x.size, "last": x.last, "warning": warning })
+}
+fn pc(v: &Value) -> Option<Pc> {
+    Some(Pc {
+        name: text(&v["name"])?,
+        fingerprint: text(&v["fingerprint"])?,
+        backups: small(&v["backups"])?,
+        size: v["size"].as_u64()?,
+        last: maybe(v, "last", Value::as_u64)?,
+        warning: maybe(v, "warning", warning)?,
+    })
+}
+fn keeps_to_json(x: &Keeps) -> Value {
+    json!({
+        "folder": x.folder, "used": x.used, "free": x.free, "keep": keep_to_json(&x.keep), "limit": x.limit, "pcs": x.pcs.iter().map(pc_to_json).collect::<Vec<_>>(),
+        "code": x.code, "tested": x.tested,
+    })
+}
+fn keeps(v: &Value) -> Option<Keeps> {
+    Some(Keeps {
+        folder: text(&v["folder"])?,
+        used: v["used"].as_u64()?,
+        free: v["free"].as_u64()?,
+        keep: keep(&v["keep"])?,
+        limit: v["limit"].as_u64()?,
+        pcs: list(&v["pcs"], pc)?,
+        code: maybe(v, "code", |v| Some((text(v.get(0)?)?, small(v.get(1)?)?)))?,
+        tested: maybe(v, "tested", |v| Some((v.get(0)?.as_u64()?, small(v.get(1)?)?)))?,
+    })
+}
+pub fn view_to_json(x: &View) -> Value {
+    json!({
+        "pc": x.pc, "backups": x.backups.iter().map(backup_to_json).collect::<Vec<_>>(), "servers": x.servers.iter().map(server_to_json).collect::<Vec<_>>(),
+        "drives": x.drives.iter().map(drive_to_json).collect::<Vec<_>>(), "keeps": x.keeps.as_ref().map(keeps_to_json), "mayChange": x.may_change,
+    })
+}
+pub fn view(v: &Value) -> Option<View> {
+    Some(View {
+        pc: text(&v["pc"])?,
+        backups: list(&v["backups"], backup)?,
+        servers: list(&v["servers"], server)?,
+        drives: list(&v["drives"], drive)?,
+        keeps: maybe(v, "keeps", keeps)?,
+        may_change: v["mayChange"].as_bool()?,
+    })
+}
+
+pub fn command_to_json(x: &Command) -> Value {
+    match x {
+        Command::BackUpNow { id } => json!({ "do": "back up", "id": id }),
+        Command::Stop { id } => json!({ "do": "stop", "id": id }),
+        Command::Set(profile) => json!({ "do": "set", "profile": profile.to_json() }),
+        Command::Remove { id } => json!({ "do": "remove", "id": id }),
+        Command::FindServers => json!({ "do": "find servers" }),
+        Command::Connect { address, code } => json!({ "do": "connect", "address": address, "code": code }),
+        Command::Disconnect { fingerprint } => json!({ "do": "disconnect", "fingerprint": fingerprint }),
+        Command::KeepForOthers { folder } => json!({ "do": "keep for others", "folder": folder }),
+        Command::SetRule { keep, limit } => json!({ "do": "set rule", "keep": keep_to_json(keep), "limit": limit }),
+        Command::Invite => json!({ "do": "invite" }),
+        Command::StopInviting => json!({ "do": "stop inviting" }),
+        Command::Forget { fingerprint } => json!({ "do": "forget", "fingerprint": fingerprint }),
+        Command::Confirm { fingerprint, backup, version } => {
+            json!({ "do": "confirm", "fingerprint": fingerprint, "backup": backup, "version": version })
+        }
+    }
+}
+pub fn command(v: &Value) -> Option<Command> {
+    let (id, fingerprint) = (|| small(&v["id"]), || text(&v["fingerprint"]));
+    Some(match v["do"].as_str()? {
+        "back up" => Command::BackUpNow { id: id()? },
+        "stop" => Command::Stop { id: id()? },
+        "set" => Command::Set(Box::new(Profile::from_json(&v["profile"])?)),
+        "remove" => Command::Remove { id: id()? },
+        "find servers" => Command::FindServers,
+        "connect" => Command::Connect { address: text(&v["address"])?, code: text(&v["code"])? },
+        "disconnect" => Command::Disconnect { fingerprint: fingerprint()? },
+        "keep for others" => Command::KeepForOthers { folder: maybe(v, "folder", text)? },
+        "set rule" => Command::SetRule { keep: keep(&v["keep"])?, limit: v["limit"].as_u64()? },
+        "invite" => Command::Invite,
+        "stop inviting" => Command::StopInviting,
+        "forget" => Command::Forget { fingerprint: fingerprint()? },
+        "confirm" => Command::Confirm {
+            fingerprint: fingerprint()?,
+            backup: text(&v["backup"])?,
+            version: small(&v["version"])?,
+        },
+        _ => return None,
+    })
+}
+pub fn answer_to_json(x: &Answer) -> Value {
+    match x {
+        Answer::Done => json!("done"),
+        Answer::No(why) => json!({ "no": why }),
+        Answer::Found(all) => json!({ "found": all }),
+    }
+}
+pub fn answer(v: &Value) -> Option<Answer> {
+    Some(if v == "done" {
+        Answer::Done
+    } else if v.get("no").is_some() {
+        Answer::No(text(&v["no"])?)
+    } else {
+        Answer::Found(list(&v["found"], pair)?)
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::profile::{Target, What};
+
+    pub fn profile(id: u32) -> Profile {
+        let target = Target::Server { fingerprint: "ab".into(), name: "Attic".into() };
+        Profile::new(id, 7, "Whole \"PC\"", What::Drives(vec!["C:\\".into()]), target)
+    }
+    /// One with something everywhere, and every kind of everything.
+    pub fn full() -> View {
+        let keep = Keep { days: 7, ..Default::default() };
+        let missing = Trouble::Missing { since: None };
+        let states = [
+            State::New,
+            State::Good,
+            State::Waiting,
+            State::Paused,
+            State::Running { done: 1 << 50, total: 1 << 51 },
+            State::Failed { why: "Zeile 1\n\"2\"".into(), trouble: None },
+            State::Failed { why: String::new(), trouble: Some(Trouble::Failed) },
+            State::Failed { why: "x".into(), trouble: Some(missing) },
+            State::Failed { why: "x".into(), trouble: Some(Trouble::Missing { since: Some(5) }) },
+        ];
+        let one = |state: State, some: Option<u64>| Backup {
+            profile: profile(1),
+            state,
+            last_good: some,
+            versions: some.map(|x| x as u32),
+            size: some,
+            next: some,
+            skipped: vec![("C:\\ä.txt".into(), "in use".into())],
+            unread: 5000,
+            archive: some.map(|_| "E:\\a.furl".into()),
+        };
+        let warnings = [
+            Warning::Full,
+            Warning::Missing { days: 6 },
+            Warning::Unusual { backup: "a".into(), version: 9 },
+            Warning::Damaged { backup: "b".into(), why: "c".into() },
+        ];
+        let pc = |warning: Option<Warning>| Pc {
+            name: "Büro".into(),
+            fingerprint: "cd".into(),
+            backups: 2,
+            size: 3,
+            last: warning.as_ref().map(|_| 4),
+            warning,
+        };
+        View {
+            pc: "Desktop".into(),
+            backups: states.into_iter().enumerate().map(|(i, x)| one(x, (i % 2 == 0).then_some(i as u64))).collect(),
+            servers: [None, Some(keep)]
+                .map(|keep| Server { name: "Attic".into(), fingerprint: "ab".into(), free: keep.map(|_| 1), keep })
+                .into(),
+            drives: vec![Drive {
+                root: "C:\\".into(),
+                label: "".into(),
+                used: 1,
+                size: 2,
+                is_system: true,
+                as_image: false,
+            }],
+            keeps: Some(Keeps {
+                folder: "F:\\".into(),
+                used: 1,
+                free: 2,
+                keep,
+                limit: 0,
+                pcs: warnings.into_iter().map(Some).chain([None]).map(pc).collect(),
+                code: Some(("K7QF-2MXR".into(), 581)),
+                tested: Some((8, 0)),
+            }),
+            may_change: true,
+        }
+    }
+    pub fn commands() -> Vec<Command> {
+        let (fingerprint, keep) = ("ab".to_string(), Keep { last: 3, ..Default::default() });
+        vec![
+            Command::BackUpNow { id: 1 },
+            Command::Stop { id: 2 },
+            Command::FindServers,
+            Command::Set(Box::new(profile(0))),
+            Command::Remove { id: 3 },
+            Command::Connect { address: "a:1".into(), code: "k7qf 2mxr".into() },
+            Command::Disconnect { fingerprint: fingerprint.clone() },
+            Command::KeepForOthers { folder: None },
+            Command::KeepForOthers { folder: Some("F:\\".into()) },
+            Command::SetRule { keep, limit: 1 << 40 },
+            Command::Invite,
+            Command::StopInviting,
+            Command::Forget { fingerprint: fingerprint.clone() },
+            Command::Confirm { fingerprint, backup: "a".into(), version: 4 },
+        ]
+    }
+    #[test]
+    fn what_is_said_is_understood() {
+        for x in [View::default(), full()] {
+            assert_eq!(view(&view_to_json(&x)), Some(x));
+        }
+        for x in commands() {
+            assert_eq!(command(&command_to_json(&x)), Some(x));
+        }
+        for x in [Answer::Done, Answer::No("why".into()), Answer::Found(vec![("a".into(), "b".into())])] {
+            assert_eq!(answer(&answer_to_json(&x)), Some(x));
+        }
+        // whatever is missing somewhere is missed
+        let good = view_to_json(&full());
+        fn each(v: &Value, at: String, all: &mut Vec<(String, String)>) {
+            match v {
+                Value::Object(x) => x.iter().for_each(|(name, v)| {
+                    all.push((at.clone(), name.clone()));
+                    each(v, format!("{at}/{name}"), all);
+                }),
+                Value::Array(x) => x.iter().enumerate().for_each(|(i, v)| each(v, format!("{at}/{i}"), all)),
+                _ => {}
+            }
+        }
+        let mut all = Vec::new();
+        each(&good, String::new(), &mut all);
+        assert!(all.len() > 200);
+        for (at, name) in all {
+            let mut v = good.clone();
+            v.pointer_mut(&at).unwrap().as_object_mut().unwrap().remove(&name);
+            assert_eq!(view(&v), None, "without {at}/{name}");
+        }
+        for v in [json!(null), json!({}), json!([]), json!({ "do": "delete everything" }), json!({ "do": "stop" })] {
+            assert!(command(&v).is_none() && view(&v).is_none() && answer(&v).is_none(), "{v}");
+        }
+    }
+}

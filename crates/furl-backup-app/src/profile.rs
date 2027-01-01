@@ -119,7 +119,7 @@ impl Profile {
             Often::Hours(n) => json!({ "hours": n }),
             Often::At { hour, minute, on } => json!({ "hour": hour, "minute": minute, "on": on }),
         };
-        let keep = self.keep.map(|k| json!([k.last, k.days, k.weeks, k.months, k.years]));
+        let keep = self.keep.as_ref().map(keep_to_json);
         let called = |x: Rank| RANKS.iter().find(|y| y.0 == x).map(|y| y.1);
         json!({
             "id": self.id, "owner": format!("{:032x}", self.owner), "name": self.name, "file": self.file, kind: sources, "to": target, "often": often, "keep": keep, "exclude": self.exclude, "cpu": called(self.cpu),
@@ -156,11 +156,7 @@ impl Profile {
         };
         let keep = match fields.get("keep")? {
             Value::Null => None,
-            v => {
-                let all: Option<Vec<u32>> = v.as_array()?.iter().map(number).collect();
-                let [last, days, weeks, months, years] = all?.try_into().ok()?;
-                Some(Keep { last, days, weeks, months, years }).filter(|k| *k != Keep::default()).map(Some)?
-            }
+            v => Some(keep_from_json(v)?),
         };
         let urgency = |name: &str| RANKS.iter().find(|x| v[name].as_str() == Some(x.1)).map(|x| x.0);
         Some(Self {
@@ -192,6 +188,16 @@ pub fn at_the_same_place<'a>(all: &'a [Profile], new: &Profile) -> Option<&'a Pr
         x.id != new.id && is_there && key_of(&x.file) == key_of(&new.file)
     };
     all.iter().find(is_same)
+}
+
+pub(crate) fn keep_to_json(k: &Keep) -> Value {
+    json!([k.last, k.days, k.weeks, k.months, k.years])
+}
+/// Never one that keeps nothing.
+pub(crate) fn keep_from_json(v: &Value) -> Option<Keep> {
+    let all: Option<Vec<u32>> = v.as_array()?.iter().map(number).collect();
+    let [last, days, weeks, months, years] = all?.try_into().ok()?;
+    Some(Keep { last, days, weeks, months, years }).filter(|k| *k != Keep::default())
 }
 
 /// Of the file. A newer Furl Backup that writes something others would misunderstand makes it larger.

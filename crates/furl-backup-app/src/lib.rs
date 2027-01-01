@@ -5,6 +5,7 @@ pub mod model;
 pub mod network;
 pub mod profile;
 pub mod run;
+pub mod said;
 pub mod service;
 pub mod store;
 pub mod when;
