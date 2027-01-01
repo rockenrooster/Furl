@@ -2,6 +2,7 @@
 use std::net::ToSocketAddrs;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use furl_backup::{Identity, connect, from_text};
 use furl_engine::{Errc, Error, Result, mount, unmount};
@@ -11,6 +12,9 @@ use crate::store::{bytes, digits};
 
 /// Where a Furl Backup Server listens, unless somebody says otherwise.
 pub const PORT: u16 = 47820;
+
+/// So long do servers have to answer if this one has to be looked for.
+const LISTEN: Duration = Duration::from_secs(3);
 
 /// What it takes to reach a server. Nothing in here is a secret: the key itself never leaves the key store of Windows.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -51,15 +55,25 @@ pub fn mount_to_add<'a>(
     let server = from_text(&way.fingerprint).ok_or_else(unknown)?;
     let me = Identity::open(&way.key, &way.certificate)?;
     let nowhere = || Error::new(Errc::NotFound, "This PC can't find the backup server on the network.", "");
-    let places = way.address.to_socket_addrs().map_err(|_| nowhere())?;
+    // the name may not be known any more either
+    let places = way.address.to_socket_addrs().map(Iterator::collect::<Vec<_>>).unwrap_or_default();
     // a name can stand for several numbers, and not all of them lead there
     let mut link = Err(nowhere());
+    let mut tried = Vec::new();
     for place in places {
+        tried.push(place);
         link = connect(place, &me, &server);
         // whoever answers there and is another one counts more than one who does not answer
         if link.as_ref().err().is_none_or(|e| e.code != Errc::NotFound) {
             break;
         }
+    }
+    // Perhaps the server has another address by now. Whoever answers has to have its certificate, so it doesn't matter who that is.
+    let is_here = tried.iter().any(|x| x.ip().is_loopback());
+    if !is_here && link.as_ref().is_err_and(|e| e.code == Errc::NotFound) {
+        let found = crate::find::servers(LISTEN);
+        let places = found.iter().filter_map(|x| x.1.parse().ok()).filter(|x| !tried.contains(x));
+        link = places.map(|x| connect(x, &me, &server)).find(Result::is_ok).unwrap_or(link);
     }
     let mut link = link?;
     link.limit(u64::from(most_mb) * 1_000_000);

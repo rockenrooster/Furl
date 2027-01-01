@@ -1,5 +1,7 @@
 //! Furl Backup: backs up drives and folders on a schedule, into archives that Furl opens like any other.
 #[cfg(windows)]
+pub mod find;
+#[cfg(windows)]
 pub mod host;
 pub mod job;
 pub mod keeper;
@@ -13,6 +15,8 @@ pub mod profile;
 pub mod run;
 pub mod said;
 pub mod service;
+#[cfg(windows)]
+pub mod shares;
 pub mod store;
 #[cfg(windows)]
 pub mod tell;

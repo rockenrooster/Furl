@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -25,11 +25,12 @@ use windows_sys::Win32::System::Services::*;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::core::PWSTR;
 
+use crate::find;
 use crate::host::Host;
 use crate::keeper::Now;
 use crate::model::{self, Answer, Backend, Keeps, View};
 use crate::network::PORT;
-use crate::office::{Neighbour, Office, drives, time};
+use crate::office::{Around, Neighbour, Office, time};
 use crate::pipe::{Desk, NAME, Pipe, SERVER as SERVER_NAME, listen, stop_listening};
 use crate::store::{self, Store};
 use crate::tell::tell;
@@ -288,20 +289,12 @@ fn let_others_in(on: bool) -> io::Result<()> {
     if on {
         let (port, service) = (format!("localport={PORT}"), format!("service={SERVER}"));
         let program = format!("program={}", std::env::current_exe()?.display());
-        let words = [
-            "add",
-            "rule",
-            "name=Furl Backup Server",
-            "dir=in",
-            "action=allow",
-            "protocol=TCP",
-            "profile=private,domain",
-            &port,
-            &service,
-            &program,
-        ];
-        if !netsh(&words)? {
-            return Err(io::Error::other("The firewall of Windows didn't let Furl Backup Server in."));
+        // one for backups, and one for whoever asks where the server is
+        for protocol in ["protocol=TCP", "protocol=UDP"] {
+            let words = ["add", "rule", "name=Furl Backup Server", "dir=in", "action=allow", "profile=private,domain"];
+            if !netsh(&[&words[..], &[protocol, &port, &service, &program]].concat())? {
+                return Err(io::Error::other("The firewall of Windows didn't let Furl Backup Server in."));
+            }
         }
     }
     Ok(())
@@ -522,9 +515,9 @@ pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
     });
     let office = match service {
         Ok((service, folder)) => {
-            Office::new(Ok(service), drives).with_server(Store::new(&folder), Box::new(ServerHere))
+            Office::new(Ok(service), Around::REAL).with_server(Store::new(&folder), Box::new(ServerHere))
         }
-        Err(why) => Office::new(Err(why), drives),
+        Err(why) => Office::new(Err(why), Around::REAL),
     };
     let office = Arc::new(office);
     answer_while(NAME, &office, stop, || {
@@ -550,10 +543,18 @@ pub fn keep_backups(words: &[OsString], stop: &Stop) {
     furl_engine::set_priority(Rank::Lowest, Rank::Low);
     let door = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT)).map_err(|e| format!("Other PCs can't connect: {e}"));
     match door.and_then(|door| Host::open(&folder, door)) {
-        Ok(host) => answer_while(SERVER_NAME, &host, stop, || {
-            while !stop.wait(Duration::from_secs(60)) {
-                host.look_after(time(), &stop.token);
-            }
+        Ok(host) => std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let name = std::env::var("COMPUTERNAME").unwrap_or_default();
+                // without it people have to type the address, and that works as well
+                UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT))
+                    .and_then(|door| find::answer(&door, &name, PORT, || stop.wait(Duration::ZERO)))
+            });
+            answer_while(SERVER_NAME, &host, stop, || {
+                while !stop.wait(Duration::from_secs(60)) {
+                    host.look_after(time(), &stop.token);
+                }
+            });
         }),
         Err(why) => {
             let desk = Arc::new(Closed { folder, why });

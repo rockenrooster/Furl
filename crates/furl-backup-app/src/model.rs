@@ -134,6 +134,12 @@ pub enum Command {
     Remove {
         id: u32,
     },
+    /// The service gets into a folder that another PC shares from now on, with this name and password. `folder`: as it is in the profile.
+    SignIn {
+        folder: String,
+        user: String,
+        password: String,
+    },
     /// Looks for servers on the network. They come as `Answer::Found`.
     FindServers,
     /// `code`: as somebody has typed it.
@@ -174,6 +180,10 @@ pub enum Answer {
     No(String),
     /// Names and addresses of servers.
     Found(Vec<(String, String)>),
+    /// Nothing was changed, because this PC doesn't let the service into its folder. It takes `Command::SignIn`, and then the same once more.
+    SignIn {
+        pc: String,
+    },
 }
 /// Whoever answers the window. It can take a moment, so the window asks in a thread of its own.
 pub trait Backend: Send + Sync {

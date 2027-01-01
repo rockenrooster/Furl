@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use furl_backup::{Identity, Server, listen};
 use furl_backup_app::keeper::Now;
 use furl_backup_app::model::{Answer, Backend, Command, Drive, Keeps, Pc, State, View, Warning};
-use furl_backup_app::office::{Neighbour, Office, time};
+use furl_backup_app::office::{Around, Neighbour, Office, time};
 use furl_backup_app::pipe::Desk;
 use furl_backup_app::profile::{Profile, Target, What};
 use furl_backup_app::service::Service;
@@ -29,7 +29,7 @@ impl Room {
     }
     fn office(&self) -> Office {
         let program = Path::new(env!("CARGO_BIN_EXE_FurlBackup"));
-        Office::new(Service::new(Store::new(&self.0.join("settings")), program, "PC", false, time()), pretended)
+        Office::new(Service::new(Store::new(&self.0.join("settings")), program, "PC", false, time()), AROUND)
     }
     fn profile(&self, name: &str, target: Target) -> Profile {
         Profile::new(0, 0, name, What::Files(vec![self.0.join("Work")]), target)
@@ -42,6 +42,24 @@ impl Drop for Room {
 }
 fn pretended() -> Vec<Drive> {
     vec![Drive { root: "Q:\\".into(), label: "Data".into(), used: 1, size: 2, is_system: false, as_image: true }]
+}
+const AROUND: Around = Around {
+    drives: pretended,
+    servers: |_| vec![("Attic".into(), "10.0.0.2:47820".into())],
+    // "NAS" wants a password, and has got the right one as soon as this folder is there
+    is_closed: |path| {
+        let is_it = path.to_string_lossy().starts_with(r"\\NAS\");
+        (is_it && !std::env::temp_dir().join(signed_in()).exists()).then(|| "NAS".into())
+    },
+    sign_in: |_, user, password| {
+        if (user, password) != ("Anna", "right") {
+            return Err("wrong".into());
+        }
+        fs::create_dir(std::env::temp_dir().join(signed_in())).map_err(|e| e.to_string())
+    },
+};
+fn signed_in() -> String {
+    format!("furl-backup-signed-in-{}", std::process::id())
 }
 /// Until nothing is going on any more.
 fn finish(office: &Office) -> View {
@@ -123,6 +141,30 @@ fn a_backup_from_the_window() {
     fs::rename(room.0.join("away.furl"), &archive).unwrap();
     assert_eq!(office.act(Command::Remove { id: 1 }), Answer::Done);
     assert!(finish(&office).backups.is_empty() && archive.exists(), "what there is stays");
+}
+
+#[test]
+fn a_folder_on_another_pc() {
+    let room = Room::new("share");
+    let office = room.office();
+    assert_eq!(office.act(Command::FindServers), Answer::Found(vec![("Attic".into(), "10.0.0.2:47820".into())]));
+    let there = r"\\NAS\Backups";
+    let set = || office.act(Command::Set(Box::new(room.profile("Daily", Target::Folder(there.into())))));
+    let sign_in = |password: &str| {
+        let (folder, user, password) = (there.into(), "Anna".into(), password.into());
+        office.act(Command::SignIn { folder, user, password })
+    };
+    assert_eq!(set(), Answer::SignIn { pc: "NAS".into() });
+    assert!(office.look(true).backups.is_empty(), "nothing is half done");
+    assert_eq!(no(sign_in("wrong")), "wrong");
+    assert_eq!(set(), Answer::SignIn { pc: "NAS".into() });
+    assert_eq!(sign_in("right"), Answer::Done);
+    assert_eq!(set(), Answer::Done);
+    fs::remove_dir(std::env::temp_dir().join(signed_in())).unwrap();
+    for file in fs::read_dir(room.0.join("settings")).unwrap() {
+        let text = fs::read_to_string(file.unwrap().path()).unwrap();
+        assert!(!text.contains("right") && !text.contains("Anna"), "{text}");
+    }
 }
 
 #[test]

@@ -180,6 +180,9 @@ pub fn command_to_json(x: &Command) -> Value {
         Command::Stop { id } => json!({ "do": "stop", "id": id }),
         Command::Set(profile) => json!({ "do": "set", "profile": profile.to_json() }),
         Command::Remove { id } => json!({ "do": "remove", "id": id }),
+        Command::SignIn { folder, user, password } => {
+            json!({ "do": "sign in", "folder": folder, "user": user, "password": password })
+        }
         Command::FindServers => json!({ "do": "find servers" }),
         Command::Connect { address, code } => json!({ "do": "connect", "address": address, "code": code }),
         Command::Disconnect { fingerprint } => json!({ "do": "disconnect", "fingerprint": fingerprint }),
@@ -200,6 +203,9 @@ pub fn command(v: &Value) -> Option<Command> {
         "stop" => Command::Stop { id: id()? },
         "set" => Command::Set(Box::new(Profile::from_json(&v["profile"])?)),
         "remove" => Command::Remove { id: id()? },
+        "sign in" => {
+            Command::SignIn { folder: text(&v["folder"])?, user: text(&v["user"])?, password: text(&v["password"])? }
+        }
         "find servers" => Command::FindServers,
         "connect" => Command::Connect { address: text(&v["address"])?, code: text(&v["code"])? },
         "disconnect" => Command::Disconnect { fingerprint: fingerprint()? },
@@ -221,6 +227,7 @@ pub fn answer_to_json(x: &Answer) -> Value {
         Answer::Done => json!("done"),
         Answer::No(why) => json!({ "no": why }),
         Answer::Found(all) => json!({ "found": all }),
+        Answer::SignIn { pc } => json!({ "signIn": pc }),
     }
 }
 pub fn answer(v: &Value) -> Option<Answer> {
@@ -228,6 +235,8 @@ pub fn answer(v: &Value) -> Option<Answer> {
         Answer::Done
     } else if v.get("no").is_some() {
         Answer::No(text(&v["no"])?)
+    } else if v.get("signIn").is_some() {
+        Answer::SignIn { pc: text(&v["signIn"])? }
     } else {
         Answer::Found(list(&v["found"], pair)?)
     })
@@ -317,6 +326,7 @@ pub(crate) mod tests {
             Command::BackUpNow { id: 1 },
             Command::Stop { id: 2 },
             Command::FindServers,
+            Command::SignIn { folder: r"\\NAS\x".into(), user: "u".into(), password: " \"p\" ".into() },
             Command::Set(Box::new(profile(0))),
             Command::Remove { id: 3 },
             Command::Connect { address: "a:1".into(), code: "k7qf 2mxr".into() },
@@ -338,7 +348,12 @@ pub(crate) mod tests {
         for x in commands() {
             assert_eq!(command(&command_to_json(&x)), Some(x));
         }
-        for x in [Answer::Done, Answer::No("why".into()), Answer::Found(vec![("a".into(), "b".into())])] {
+        for x in [
+            Answer::Done,
+            Answer::No("why".into()),
+            Answer::Found(vec![("a".into(), "b".into())]),
+            Answer::SignIn { pc: "c".into() },
+        ] {
             assert_eq!(answer(&answer_to_json(&x)), Some(x));
         }
         // whatever is missing somewhere is missed

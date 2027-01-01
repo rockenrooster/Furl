@@ -10,7 +10,7 @@ use furl_backup::Identity;
 use furl_backup_app::host::Host;
 use furl_backup_app::keeper::Now;
 use furl_backup_app::model::{Answer, Command, Keeps, State, Warning};
-use furl_backup_app::office::{Office, time};
+use furl_backup_app::office::{Around, Office, time};
 use furl_backup_app::pipe::Desk;
 use furl_backup_app::profile::{Profile, Target, What};
 use furl_backup_app::service::Service;
@@ -56,6 +56,8 @@ impl Drop for Room {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+const NOTHING: Around =
+    Around { drives: Vec::new, servers: |_| Vec::new(), is_closed: |_| None, sign_in: |_, _, _| Err("no".into()) };
 fn keeps(host: &Host) -> Keeps {
     host.look(true).keeps.unwrap()
 }
@@ -89,7 +91,7 @@ fn the_backups_of_another_pc() {
     assert!((595..=600).contains(&left), "{left}");
     let program = Path::new(env!("CARGO_BIN_EXE_FurlBackup"));
     let service = Service::new(Store::new(&room.0.join("settings")), program, "Laptop", false, time());
-    let office = Office::new(service, Vec::new);
+    let office = Office::new(service, NOTHING);
     assert_eq!(office.act(Command::Connect { address, code }), Answer::Done);
     assert!(keeps(&host).code.is_none());
     let fingerprint = office.look(true).servers.remove(0).fingerprint;

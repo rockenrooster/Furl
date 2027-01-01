@@ -15,7 +15,7 @@ use crate::keeper::Now;
 use crate::model::{Answer, Backend, Backup, Command, Drive, Keeps, Server, State, View, Warning};
 use crate::network::{PORT, Way};
 use crate::pipe::Desk;
-use crate::profile::{Profile, Target, Unreadable, is_whole};
+use crate::profile::{Profile, Target, Unreadable, What, is_whole};
 use crate::run::archive_in;
 use crate::service::{self, Last, Refusal, Service};
 use crate::store::{Store, Trouble as StoreTrouble};
@@ -24,6 +24,9 @@ use crate::when::{DAY, Past, Trouble};
 /// Nobody connects a drive more often than that, and to ask for them can take a while.
 const DRIVES_LAST: Duration = Duration::from_secs(10);
 
+/// So long do servers have to answer.
+const LISTEN: Duration = Duration::from_millis(1500);
+
 /// The time as the engine counts it: 100 ns each since 1601.
 pub fn time() -> u64 {
     const UNTIL_1970: u64 = 11_644_473_600;
@@ -31,6 +34,23 @@ pub fn time() -> u64 {
     UNTIL_1970 * 10_000_000 + (since.as_nanos() / 100) as u64
 }
 
+/// What the office asks Windows and the network for. Tests stay away from both.
+#[derive(Clone, Copy)]
+pub struct Around {
+    pub drives: fn() -> Vec<Drive>,
+    pub servers: fn(Duration) -> Vec<(String, String)>,
+    /// See `shares::is_closed` and `shares::sign_in`.
+    pub is_closed: fn(&Path) -> Option<String>,
+    pub sign_in: fn(&Path, &str, &str) -> Result<(), String>,
+}
+impl Around {
+    pub const REAL: Self = Self {
+        drives,
+        servers: crate::find::servers,
+        is_closed: crate::shares::is_closed,
+        sign_in: crate::shares::sign_in,
+    };
+}
 /// The service beside this one that keeps the backups of other PCs, see `host`.
 pub trait Neighbour: Backend {
     /// From now on it keeps them in this folder, whatever it has done before.
@@ -48,7 +68,7 @@ struct Kept {
 pub struct Office {
     /// Or why there is none, in words for people.
     service: Mutex<Result<Service, String>>,
-    find_drives: fn() -> Vec<Drive>,
+    around: Around,
     drives: Mutex<Option<(Instant, Vec<Drive>)>>,
     /// Only one key for this PC, also if somebody connects to two servers at once.
     connecting: Mutex<()>,
@@ -59,11 +79,10 @@ pub struct Office {
     told: Mutex<BTreeSet<String>>,
 }
 impl Office {
-    /// `find_drives`: `drives`. Tests stay away from real ones.
-    pub fn new(service: Result<Service, StoreTrouble>, find_drives: fn() -> Vec<Drive>) -> Self {
+    pub fn new(service: Result<Service, StoreTrouble>, around: Around) -> Self {
         let service = Mutex::new(service.map_err(|why| in_words(&why)));
         let (drives, connecting) = (Mutex::default(), Mutex::default());
-        Self { service, find_drives, drives, connecting, kept: None, problem: Mutex::default(), told: Mutex::default() }
+        Self { service, around, drives, connecting, kept: None, problem: Mutex::default(), told: Mutex::default() }
     }
     /// This PC can keep backups of others as well, and goes on with it if it did. `store`: of the same folder as that of the service.
     pub fn with_server(mut self, store: Store, neighbour: Box<dyn Neighbour>) -> Self {
@@ -146,7 +165,7 @@ impl Office {
         let mut known = lock(&self.drives);
         match &*known {
             Some((when, all)) if when.elapsed() < DRIVES_LAST => all.clone(),
-            _ => known.insert((Instant::now(), (self.find_drives)())).1.clone(),
+            _ => known.insert((Instant::now(), (self.around.drives)())).1.clone(),
         }
     }
     /// The code of a server that somebody has typed here. Nobody else has to wait meanwhile.
@@ -231,6 +250,11 @@ impl Desk for Office {
             Command::Connect { address, code } => return self.connect(&address, &code),
             Command::Disconnect { fingerprint } => return self.disconnect(&fingerprint),
             Command::KeepForOthers { folder } => return self.keep_for_others(folder),
+            Command::FindServers => return Answer::Found((self.around.servers)(LISTEN)),
+            Command::SignIn { folder, user, password } => {
+                let done = (self.around.sign_in)(Path::new(&folder), &user, &password);
+                return done.map_or_else(Answer::No, |()| Answer::Done);
+            }
             Command::SetRule { .. }
             | Command::Invite
             | Command::StopInviting
@@ -240,6 +264,14 @@ impl Desk for Office {
                 return kept.map_or_else(|| Answer::No(NO_SERVER.into()), |x| x.neighbour.act(command));
             }
             _ => {}
+        }
+        // that can take half a minute if the other PC is off, and nobody else has to wait for it
+        if let Command::Set(profile) = &command {
+            let (What::Drives(from) | What::Files(from)) = &profile.what;
+            let to = if let Target::Folder(to) = &profile.target { Some(to) } else { None };
+            if let Some(pc) = from.iter().chain(to).find_map(|x| (self.around.is_closed)(x)) {
+                return Answer::SignIn { pc };
+            }
         }
         let mut service = self.service();
         let service = match &mut *service {
