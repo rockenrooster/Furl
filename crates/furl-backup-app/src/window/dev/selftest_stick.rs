@@ -108,6 +108,10 @@ pub fn pages(r: &Report) {
     t.go("next", Step::Working);
     let writes = t.until(10.0, || t.says("Step 2 of 3: Writing to the drive"));
     r.check(t.agreed() == 1 && writes && t.says("Don't turn off the PC."), "a yes starts it");
+    t.pc.is_lost.store(true, Relaxed);
+    r.check(t.until(5.0, || t.says("Furl is trying to connect again.")), "a lost connection is said");
+    t.pc.is_lost.store(false, Relaxed);
+    r.check(t.until(5.0, || t.says("Don't turn off the PC.")), "until it is there again");
     t.click("next");
     t.pause(0.2);
     r.check(t.dialog().contains("The old contents of the drive are gone already"), "stopping says what that means");

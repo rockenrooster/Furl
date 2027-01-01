@@ -522,6 +522,9 @@ impl RescueApp {
         if let Some(backup) = found.backups.get(chosen) {
             self.show_versions(backup);
         }
+        for place in &found.not_all {
+            page.add_warning(&t!("There is so much on {} that Furl hasn't looked through all of it. If your backup isn't in the list, choose its folder with \"In a shared folder...\".", place));
+        }
         for drive in &found.locked {
             let about = t!("Locked with BitLocker. If your backups are on it, click here to unlock it.");
             let line = Tick::new(true, Icon::Lock, t!("Drive {}", drive), about.into());
@@ -661,6 +664,12 @@ impl RescueApp {
         let about = match far.phase {
             Phase::Extracting | Phase::Testing | Phase::Finishing => t!("Don't turn off the PC."),
             _ => t!("Nothing on the drive has changed yet."),
+        };
+        // the connection to a server, and as soon as it is there again, all goes on where it was
+        let about = if self.helper.is_trying_again() {
+            t!("The connection to the backup server is gone. Furl is trying to connect again.")
+        } else {
+            about
         };
         page.head(&t!("Step {} of 3: {}", number, text), about);
         page.bar.set(from + (to - from) * share.min(1.0));

@@ -1089,3 +1089,9 @@ If a restore was running before, the drive is incomplete, and the PC won't start
 
 On it now: {}. There are backups on it: {}
 现有内容：{}。其中有以下备份：{}
+
+The connection to the backup server is gone. Furl is trying to connect again.
+与备份服务器的连接已断开。Furl 正在尝试重新连接。
+
+There is so much on {} that Furl hasn't looked through all of it. If your backup isn't in the list, choose its folder with "In a shared folder...".
+{} 上的内容过多，Furl 未能全部查看。如果列表中没有您的备份，请使用“在共享文件夹中...”选择其所在的文件夹。

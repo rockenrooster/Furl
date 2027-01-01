@@ -107,6 +107,16 @@ fn called(root: &Path) -> String {
     let label = String::from_utf16_lossy(&label[..label.iter().position(|c| *c == 0).unwrap_or(0)]);
     if asked == 0 || label.is_empty() { letter } else { format!("{letter} ({label})") }
 }
+/// Without the port. An address of the newer kind has colons of its own: "fe80::1", or "[fe80::1]:47820" with a port.
+fn host_in(address: &str) -> &str {
+    if let Some((host, _)) = address.strip_prefix('[').and_then(|x| x.split_once(']')) {
+        return host;
+    }
+    match address.split_once(':') {
+        Some((host, port)) if !port.contains(':') => host,
+        _ => address,
+    }
+}
 fn put(found: &mut Found, place: &str) {
     found.backups.iter_mut().for_each(|x| x.place = place.into());
     found.not_all.iter_mut().for_each(|x| *x = place.into());
@@ -161,7 +171,7 @@ impl Helper for Stick {
     }
     fn on_server(&self, address: &str, code: &str) -> Result<Found, String> {
         let mut visit = Visit::new(address, code, &StopToken::new())?;
-        put(&mut visit.found, address.rsplit_once(':').map_or(address, |(host, _)| host));
+        put(&mut visit.found, host_in(address));
         let found = visit.found.clone();
         *lock(&self.visit) = Some(Arc::new(visit));
         Ok(found)
@@ -227,5 +237,16 @@ impl Helper for Stick {
     fn restart(&self) {
         // the process that looks after this one does it
         std::process::exit(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts() {
+        let all = ["attic", "attic:47820", "10.0.0.2:47820", "fe80::1", "[fe80::1]:47820", "[fe80::1]"].map(host_in);
+        assert_eq!(all, ["attic", "attic", "10.0.0.2", "fe80::1", "fe80::1", "fe80::1"]);
     }
 }

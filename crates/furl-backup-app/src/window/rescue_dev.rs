@@ -20,6 +20,8 @@ pub struct PretendedPc {
     pub found: Mutex<Found>,
     pub drives: Mutex<Vec<DriveInfo>>,
     pub disks: Mutex<Vec<Disk>>,
+    /// The connection to the server is gone.
+    pub is_lost: std::sync::atomic::AtomicBool,
     /// Of the window before this one.
     pub error: Mutex<Option<String>>,
     /// Why the restore doesn't work, before or after somebody has agreed.
@@ -84,6 +86,7 @@ impl PretendedPc {
                 drive(2, "Crucial CT500MX500SSD1", 500 * GB, &[("D:\\", "Photos"), ("F:\\", ""), ("", "")], None),
             ]),
             disks: Mutex::new(vec![Disk { file: "C.vhdx".into(), name: "C".into() }]),
+            is_lost: Default::default(),
             error: Mutex::default(),
             refuses: Mutex::default(),
             fails: Mutex::default(),
@@ -122,6 +125,9 @@ impl PretendedPc {
     }
 }
 impl Helper for PretendedPc {
+    fn is_trying_again(&self) -> bool {
+        self.is_lost.load(Relaxed)
+    }
     fn what_happened(&self) -> Option<String> {
         self.error.lock().unwrap().clone()
     }
@@ -279,6 +285,10 @@ pub const SCENES: &[(&str, fn(&Stage))] = &[
         }
         anew(s);
     }),
+    ("1-not-all", |s| {
+        s.more.found.lock().unwrap().not_all.push("G: (Photos of the whole family)".into());
+        anew(s);
+    }),
     ("1-locked", |s| {
         *s.more.found.lock().unwrap() = Found { locked: vec!["K:".into()], ..Default::default() };
         anew(s);
@@ -353,6 +363,10 @@ pub const SCENES: &[(&str, fn(&Stage))] = &[
     ("3-confirm", to_the_plan),
     ("4-checking", |s| to_the_work(s, 150)),
     ("4-writing", |s| to_the_work(s, 620)),
+    ("4-lost", |s| {
+        s.more.is_lost.store(true, Relaxed);
+        to_the_work(s, 620);
+    }),
     ("4-stop", |s| {
         to_the_work(s, 620);
         s.click("next");
