@@ -86,7 +86,7 @@ impl Kind {
             Self::Indirect { bits } => 64 * size(bits) + 1024,
             Self::Match { bits, buffer } => 4 * size(bits) + size(buffer),
             Self::Pair { bits, .. } => 2 * size(bits),
-            Self::Mix { bits, count, .. } => 4 * size(bits) * u64::from(count),
+            Self::Mix { bits, count, .. } => size_of::<Eight>() as u64 * size(bits) * u64::from(count).div_ceil(8),
             Self::Refined { bits, .. } => 64 * size(bits) + 2048,
             Self::Corrected { bits, .. } => 128 * size(bits),
         }
@@ -536,5 +536,38 @@ impl Model {
             says[i] = last;
         }
         self.next = squash(last) as u32 * 2 + 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a block says that it needs is what it gets. Somebody lets as many blocks be unpacked at the same time as fit into the memory.
+    #[test]
+    fn as_much_memory_as_it_says() {
+        let constant = Kind::Constant { says: 1 };
+        let kinds = [
+            Kind::Direct { bits: 9, limit: 1 },
+            Kind::Indirect { bits: 9 },
+            Kind::Match { bits: 9, buffer: 9 },
+            Kind::Pair { bits: 9, of: [0, 0], rate: 1, mask: 0 },
+            Kind::Mix { bits: 9, first: 0, count: 1, rate: 1, mask: 0 },
+            Kind::Refined { bits: 9, of: 0 },
+            Kind::Corrected { bits: 9, of: 0, start: 1, limit: 1 },
+        ];
+        for kind in kinds {
+            let plan = Plan { parts: vec![constant, kind], finder: vec![56, 0], ..Default::default() };
+            let rows = |x: &Histories| size_of_val(x.all.all());
+            let takes = match &Model::new(&plan).unwrap().parts[1] {
+                Part::Constant | Part::Average { .. } => 0,
+                Part::Direct { cells, .. } | Part::Corrected { cells, .. } => size_of_val(cells.all()),
+                Part::Indirect { seen, .. } | Part::Refined { seen, .. } => rows(seen),
+                Part::Match { last, buffer, .. } => size_of_val(last.all()) + buffer.all().len(),
+                Part::Pair { weights, .. } => size_of_val(weights.all()),
+                Part::Mix { weights, .. } => size_of_val(&weights[..]),
+            } as u64;
+            assert!((takes..takes + 4096).contains(&kind.memory()), "{kind:?}: {takes}, not {}", kind.memory());
+        }
     }
 }

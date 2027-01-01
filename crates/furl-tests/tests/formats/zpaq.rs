@@ -1299,6 +1299,15 @@ fn too_much_memory() {
     same_files(&files_in(&to), &files([("a", "good")]), "the other one");
     let why = &r.skipped[0].reason;
     assert!(why.code == Errc::Unsupported && why.detail.contains(" GB of memory"), "{why:?}");
+    // If a block does not say how much comes out, it has to be unpacked for the list. That must not keep anybody from the others.
+    let size = large.windows(4).position(|w| w == b"b\x001\0").unwrap() + 2;
+    large.remove(size);
+    save(&path, [&small[..], &large].concat());
+    let a = good(open_with(&path, ""), "open without a size");
+    let to = s.fresh();
+    let r = good(a.extract_all(&to), "extract without a size");
+    same_files(&files_in(&to), &files([("a", "good")]), "the other one, without a size");
+    assert!(r.skipped.len() == 1 && r.skipped[0].reason.detail.contains(" GB of memory"), "{r:?}");
 }
 
 /// ZPAQ archives without compression have files in them as they are, and these can be archives themselves.

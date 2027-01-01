@@ -1,10 +1,11 @@
 //! ZPAQ archives of the older kind. A file is a segment of a block, or several that follow each other, and nothing but these says what there is.
+use super::Budget;
 use super::journal::{attributes_from, time_from};
 use super::whole::Whole;
 use crate::StopToken;
-use crate::base::Res;
 use crate::base::heap::Roomy;
 use crate::base::pool::{Priority, for_tasks, works_for};
+use crate::base::{Fault, Res};
 use crate::codec::zpaq::Reader;
 
 pub struct Segment {
@@ -136,12 +137,21 @@ impl Streamed {
         if blocks.is_empty() {
             return Ok(());
         }
+        let pool = for_tasks(blocks.len());
+        // old ones can take hundreds of megabytes each
+        let budget = Budget::new(pool.as_ref().map_or(1, |pool| pool.size()));
         let find = |k: usize| -> Res<Vec<u64>> {
             works_for(stop);
             let range = self.blocks[blocks[k] as usize].clone();
             let mut r = Reader::new(whole.stretch(range.start, range.end, stop));
             let mut sizes = Vec::new();
+            let turn = budget.begin();
             r.block()?;
+            match turn.take(r.plan().memory().saturating_add(1 << 20), stop) {
+                // whoever wants to unpack it hears why that does not work, and the others are none the worse for it
+                Err(Fault::Error(_)) => return Ok(sizes),
+                done => done?,
+            }
             while r.segment()?.is_some() {
                 let mut size = 0;
                 let done = r.unpack(&mut |data| {
@@ -158,7 +168,7 @@ impl Streamed {
         };
         let mut all = Vec::new();
         all.resize_with(blocks.len(), Vec::new);
-        match for_tasks(blocks.len()) {
+        match pool {
             Some(pool) => pool.each_of(&mut all, Priority::Normal, |k, to| find(k).map(|x| *to = x))?,
             None => all.iter_mut().enumerate().try_for_each(|(k, to)| find(k).map(|x| *to = x))?,
         }
