@@ -34,9 +34,9 @@ pub use far::{Backup, Far, LOST, Link};
 #[cfg(windows)]
 pub use identity::Identity;
 pub use kept::{Kept, newest, pages_of};
-pub use lasting::{Dial, Lasting, PATIENCE, Persistence, is_lost};
+pub use lasting::{AT_FIRST, Dial, Lasting, PATIENCE, Persistence, is_lost};
 #[cfg(windows)]
-pub use net::{connect, connect_soon, listen, pair, visit};
+pub use net::{aside, connect, connect_soon, listen, pair, visit};
 pub use pairing::Code;
 pub use serve::{MOST_BACKUPS, is_a_name, meet, serve};
 pub use server::{About, Alone, FINGERPRINT, Held, News, Pc, Server, Visit};

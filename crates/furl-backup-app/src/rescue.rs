@@ -279,14 +279,13 @@ mod server {
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::time::Duration;
 
-    use furl_backup::{Code, Fingerprint, Identity, Lasting, Persistence, connect_soon, is_lost, visit};
+    use furl_backup::{
+        AT_FIRST, Code, Fingerprint, Identity, Lasting, Persistence, aside, connect_soon, is_lost, visit,
+    };
     use furl_engine::{mount, unmount};
 
     use super::*;
     use crate::network::PORT;
-
-    /// So long it tries to get a connection while somebody waits for the list of backups.
-    const FOR_THE_LIST: Duration = Duration::from_secs(20);
 
     /// The backups of one PC on a Furl Backup Server, which somebody may read who has typed the code. He never has to type it again as long as this is there, whatever happens to the network.
     pub struct Visit {
@@ -321,27 +320,35 @@ mod server {
             }
         }
     }
+    /// As `connect_soon` says it.
+    const UNREACHABLE: &str = "This PC can't reach the backup server.";
     impl Visit {
         /// `address`: a name or a number, with a port if it is another one. `code`: as somebody has typed it. An error is in words for people.
         pub fn new(address: &str, code: &str, stop: &StopToken) -> std::result::Result<Self, String> {
+            Self::within(AT_FIRST, address, code, stop)
+        }
+        /// `patience`: as long as nobody answers there.
+        pub fn within(
+            patience: Duration, address: &str, code: &str, stop: &StopToken,
+        ) -> std::result::Result<Self, String> {
             let code = Code::typed(code).ok_or("A code has 8 letters and digits, such as R4WN-8TCH.")?;
             let address = match address.parse::<IpAddr>() {
                 Ok(number) => SocketAddr::new(number, PORT).to_string(),
                 Err(_) if address.contains(':') => address.to_string(),
                 Err(_) => format!("{address}:{PORT}"),
             };
-            let places: Vec<_> = address.to_socket_addrs().map(Iterator::collect).unwrap_or_default();
             // a key for this visit alone: nobody has to know this stick again
             let mut random = [0; 8];
             furl_engine::base::system::crypto::random(&mut random).map_err(|_| "Windows has no random numbers.")?;
             let key = format!("Furl Backup Stick {:016x}", u64::from_le_bytes(random));
             let me = Arc::new(Identity::make(&key).map_err(|e| e.to_string())?);
-            let (at, server) = match say_the_code(&places, &me, &code) {
+            let how = Persistence { patience, ..Persistence::new(stop) };
+            let (at, server) = match say_the_code(&address, &me, &code, &how) {
                 Ok(there) => there,
                 Err(why) => {
                     drop(me);
                     _ = Identity::delete(&key);
-                    return Err(why);
+                    return Err(why.to_string());
                 }
             };
             let (is_trying, found) = (Arc::default(), Found::default());
@@ -355,16 +362,25 @@ mod server {
         /// What there is. Each backup is opened for a moment, one after the other, and one that can't be opened is in nobody's way.
         fn look(&mut self, stop: &StopToken) -> Result {
             let me = self.me.clone().expect("it is there");
-            let list = || match connect_soon(self.at, &me, &self.server).and_then(|mut link| link.list()) {
-                Err(e) if e.code == Errc::NotFound || is_lost(&e) => Ok(Err(e)),
-                all => all.map(Ok),
-            };
-            let all = self.how(FOR_THE_LIST, stop).try_to(list)?;
+            let all = self.how(AT_FIRST, stop).try_to(|patience| {
+                let link = connect_soon(self.at, &me, &self.server, patience, stop);
+                match link.and_then(|mut link| link.list()) {
+                    Err(e) if e.code == Errc::NotFound || is_lost(&e) => Ok(Err(e)),
+                    all => all.map(Ok),
+                }
+            })?;
+            let mut gone: Option<Error> = None;
             for backup in all {
                 // No folder has this name. It lies on this PC, or Windows would go and look for it on the network.
                 let path = std::env::temp_dir().join(&self.key).join(format!("{}.furl", backup.name));
-                let looked = self.open_for(&path, FOR_THE_LIST, stop).and_then(|there| look_at(&there.path, stop));
-                match looked {
+                // the server has gone away meanwhile, and nobody waits a minute for each of them
+                if let Some(why) = &gone {
+                    self.found.unreadable.push((path, why.to_string()));
+                    continue;
+                }
+                let there = self.open(&path, stop);
+                gone = there.as_ref().err().filter(|e| e.detail == UNREACHABLE).cloned();
+                match there.and_then(|there| look_at(&there.path, stop)) {
                     // the folder is no PC here
                     Ok(Some(backup)) => self.found.backups.push(Backup { archive: path, pc: String::new(), ..backup }),
                     Ok(None) => {}
@@ -380,13 +396,11 @@ mod server {
         }
         /// So that it can be read, for as long as the result is there. If the connection breaks it comes back by itself, or there is an error after ten minutes.
         pub fn open(&self, archive: &Path, stop: &StopToken) -> Result<Opened> {
-            self.open_for(archive, furl_backup::PATIENCE, stop)
-        }
-        fn open_for(&self, archive: &Path, patience: Duration, stop: &StopToken) -> Result<Opened> {
             let (at, server, me) = (self.at, self.server, self.me.clone().expect("it is there"));
             let name = archive.file_stem().unwrap_or_default().to_string_lossy();
-            let dial = Box::new(move || connect_soon(at, &me, &server));
-            let far = Lasting::open(dial, Some(at), &name, self.how(patience, stop));
+            let its = stop.clone();
+            let dial = Box::new(move |patience| connect_soon(at, &me, &server, patience, &its));
+            let far = Lasting::open(dial, Some(at), &name, self.how(furl_backup::PATIENCE, stop));
             let far =
                 far.map_err(|e| if e.path.as_os_str().is_empty() { Error { path: archive.into(), ..e } } else { e })?;
             // two can be at the same archive at once, and neither may end what the other one reads
@@ -402,18 +416,22 @@ mod server {
         }
     }
     /// A name can stand for several addresses of the same server, and the code has only so many tries. So whoever can be reached hears it, and nobody after him.
-    fn say_the_code(
-        places: &[SocketAddr], me: &Identity, code: &Code,
-    ) -> std::result::Result<(SocketAddr, Fingerprint), String> {
-        let mut why = "This PC can't find the backup server on the network.".to_string();
-        for place in places {
-            match visit(*place, me, code) {
-                Ok(server) => return Ok((*place, server)),
-                Err(e) if e.code == Errc::NotFound => why = e.to_string(),
-                Err(e) => return Err(e.to_string()),
+    fn say_the_code(address: &str, me: &Identity, code: &Code, how: &Persistence) -> Result<(SocketAddr, Fingerprint)> {
+        how.try_to(|patience| {
+            let name = address.to_string();
+            // also every time: a server that is asleep has no name on the network
+            let places = aside(&how.stop, move || name.to_socket_addrs().map(Iterator::collect::<Vec<_>>));
+            let places = places.and_then(|places| places).unwrap_or_default();
+            let mut why = Error::new(Errc::NotFound, "This PC can't find the backup server on the network.", "");
+            for place in places {
+                match visit(place, me, code, patience, &how.stop) {
+                    Ok(server) => return Ok(Ok((place, server))),
+                    Err(e) if e.code == Errc::NotFound => why = e,
+                    Err(e) => return Err(e),
+                }
             }
-        }
-        Err(why)
+            Ok(Err(why))
+        })
     }
 }
 
@@ -449,7 +467,7 @@ pub trait Helper: Send + Sync {
     fn servers(&self) -> Vec<(String, String)>;
     fn in_folder(&self, folder: &str, user: &str, password: &str) -> std::result::Result<Found, String>;
     /// They can be read until the next time.
-    fn on_server(&self, address: &str, code: &str) -> std::result::Result<Found, String>;
+    fn on_server(&self, address: &str, code: &str, stop: &StopToken) -> std::result::Result<Found, String>;
     /// The connection to the server is gone, in the middle of a restore or of anything else, and this tries to get a new one. As soon as it has one, all goes on where it was. After ten minutes that ends with an error, and somebody can try the same again
     /// without a new code.
     fn is_trying_again(&self) -> bool {
@@ -492,9 +510,24 @@ impl From<Error> for Failure {
         // with what it means for the drive, the engine only has words for it
         let is_damaged = e.code == Errc::Corrupt || e.detail.contains(" is damaged.");
         let is_untouched = e.drive_left() == Some(DriveLeft::Untouched);
+        let e = Error { detail: of_backups(&e.detail), ..e };
         let why = if e.code == Errc::Cancelled && !e.detail.is_empty() { e.detail } else { e.to_string() };
         Self { why, is_damaged, is_untouched }
     }
+}
+
+/// The engine speaks of images. Nobody has made one who wants to have his PC back: he knows backups.
+pub fn of_backups(why: &str) -> String {
+    // not every "image": files can be called like that
+    const SAID: [(&str, &str); 6] = [
+        ("This image ", "This backup "),
+        ("The image is on", "The backup is on"),
+        ("the image is on this drive", "the backup is on this drive"),
+        ("copy the image to", "copy the backup to"),
+        ("when the image was made", "when the backup was made"),
+        ("no image of a drive in this archive", "no backup of a whole PC in this archive"),
+    ];
+    SAID.iter().fold(why.to_string(), |why, (image, backup)| why.replace(image, backup))
 }
 
 /// Whether this drive, seen from here, is the stick itself.
@@ -527,6 +560,30 @@ mod tests {
     }
     fn options(comment: &str) -> CreateOptions {
         CreateOptions { level: Level::Fast, comment: comment.into(), ..Default::default() }
+    }
+
+    /// Nobody in front of the stick has ever made an image.
+    #[test]
+    fn nobody_hears_of_images() {
+        let engine = concat!(env!("CARGO_MANIFEST_DIR"), "/../furl-engine/src/image/");
+        let mut count = 0;
+        for file in ["restore.rs", "smaller.rs"] {
+            let source = fs::read_to_string(format!("{engine}{file}")).unwrap();
+            let source = source.split("mod tests {").next().unwrap();
+            let lines = source.lines().filter(|l| !l.trim_start().starts_with("//"));
+            for text in lines.flat_map(|l| l.split('"').skip(1).step_by(2)).filter(|x| x.contains(" image ")) {
+                // what people only hear who have typed a name by themselves
+                if text.starts_with("This is a folder") || text.starts_with("There are several") {
+                    continue;
+                }
+                count += 1;
+                let said = Failure::from(Error::new(Errc::Io, text, "")).why;
+                assert!(said.contains("backup") && !said.to_lowercase().contains("image"), "{said}");
+            }
+        }
+        assert!(count > 6, "{count}");
+        // but a file is called what it is called
+        assert!(of_backups("\"The image of Otto.furl\" is damaged.").contains("The image of Otto"));
     }
 
     /// After an attack the newest version has the encrypted files in it, and people have to see that. In the first one everything is new, as it should be.

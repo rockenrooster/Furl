@@ -980,14 +980,14 @@ The USB stick couldn't be made
 
 # What the stick and the service say when something doesn't work.
 
-This image needs a drive with at least {}.
-此映像需要容量至少为 {} 的驱动器。
+This backup needs a drive with at least {}.
+此备份需要容量至少为 {} 的驱动器。
 
-This image needs a drive with at least {}. Furl can't make partition {} smaller, because {}.
-此映像需要容量至少为 {} 的驱动器。Furl 无法缩小分区 {}，原因是：{}。
+This backup needs a drive with at least {}. Furl can't make partition {} smaller, because {}.
+此备份需要容量至少为 {} 的驱动器。Furl 无法缩小分区 {}，原因是：{}。
 
-This image needs a drive with at least {}. On a smaller one, partition {} would have to move, and {} wouldn't start any more.
-此映像需要容量至少为 {} 的驱动器。在更小的驱动器上，分区 {} 必须移动，{} 将无法启动。
+This backup needs a drive with at least {}. On a smaller one, partition {} would have to move, and {} wouldn't start any more.
+此备份需要容量至少为 {} 的驱动器。在更小的驱动器上，分区 {} 必须移动，{} 将无法启动。
 
 its file system has errors
 其文件系统存在错误
@@ -1019,8 +1019,8 @@ The restore didn't finish. The old partitions on this drive are gone, and the ne
 The drives of this PC aren't the same any more, so try again.
 这台电脑的驱动器已发生变化，请重试。
 
-This image is from a drive with sectors of {} bytes, and this one has {}. Windows couldn't start from it.
-此映像来自扇区大小为 {} 字节的驱动器，而此驱动器为 {} 字节。Windows 将无法从中启动。
+This backup is from a drive with sectors of {} bytes, and this one has {}. Windows couldn't start from it.
+此备份来自扇区大小为 {} 字节的驱动器，而此驱动器为 {} 字节。Windows 将无法从中启动。
 
 This backup was made by a newer version of Furl. Make a new stick on a PC with Furl Backup, and start from that one.
 此备份由较新版本的 Furl 创建。请在装有 Furl Backup 的电脑上制作新的 U 盘，并从该 U 盘启动。
@@ -1532,8 +1532,8 @@ it can't be read
 Windows couldn't make the ISO file: {}
 Windows 无法创建 ISO 文件：{}
 
-This Windows lacks the files that a disc starts with.
-此 Windows 缺少启动光盘所需的文件。
+This Windows doesn't have the files needed to start a PC from an ISO file.
+此 Windows 缺少从 ISO 文件启动电脑所需的文件。
 
 Windows ended the ISO file too early.
 Windows 过早结束了 ISO 文件的写入。
@@ -1550,8 +1550,14 @@ There's so much on it that Furl hasn't looked at all of it. There may be backups
 Windows can't read everything on it, so Furl can't tell whether there are backups on it.
 Windows 无法读取其中的全部内容，因此 Furl 无法确定其中是否有备份。
 
-Not only administrators can change {}, so Furl Backup makes no stick from it.
-{} 不仅管理员可以更改，因此 Furl Backup 不会用它制作 U 盘。
+People without administrator rights can change {}, so Furl Backup can't use it for the stick.
+没有管理员权限的用户可以更改 {}，因此 Furl Backup 无法用它制作 U 盘。
+
+Windows couldn't prepare the USB stick. {} ended with {}: {}
+Windows 无法准备 U 盘。{} 已结束，错误代码 {}：{}
+
+Still looking. A backup server that was asleep can take a minute to answer.
+仍在查找。处于睡眠状态的备份服务器可能需要一分钟才能响应。
 
 {} can't be changed.
 无法更改 {}。
@@ -1589,8 +1595,8 @@ Furl 不认识此磁盘上的分区，因此需要容量至少为 {} 的驱动�
 Furl can't move the partitions on this disk, so it needs a drive with at least {}.
 Furl 无法移动此磁盘上的分区，因此需要容量至少为 {} 的驱动器。
 
-This image {}, so it needs a drive with at least {}.
-此映像{}，因此需要容量至少为 {} 的驱动器。
+This backup {}, so it needs a drive with at least {}.
+此备份{}，因此需要容量至少为 {} 的驱动器。
 
 is from a dynamic disk
 来自动态磁盘
@@ -1607,8 +1613,8 @@ has two kinds of partition tables
 its file system comes from another version of Windows
 其文件系统来自其他版本的 Windows
 
-Windows still had changes to write when the image was made
-创建映像时 Windows 仍有更改尚未写入
+Windows still had changes to write when the backup was made
+创建备份时 Windows 仍有更改尚未写入
 
 it keeps room for the updates of Windows in a way that Furl doesn't know
 它以 Furl 不了解的方式为 Windows 更新预留了空间
@@ -1622,8 +1628,8 @@ the Windows on it
 a Windows that may be on it
 其中可能存在的 Windows
 
-There is no image of a drive in this archive.
-此压缩包中没有驱动器映像。
+There is no backup of a whole PC in this archive.
+此压缩包中没有整台电脑的备份。
 
 What was written is not what can be read there now. The drive or the memory of this PC may be faulty.
 写入的内容与现在读取到的内容不一致。驱动器或这台电脑的内存可能有故障。

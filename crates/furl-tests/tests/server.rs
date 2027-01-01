@@ -1712,7 +1712,7 @@ fn a_code_goes_with_its_pc() {
 fn lines_that_break(server: &Arc<Server>, folder: &Path, breaks: Vec<usize>) -> (Dial, Arc<AtomicUsize>) {
     let (server, tries) = (server.clone(), Arc::new(AtomicUsize::new(0)));
     let (pc, its) = (Pc { fingerprint: [5; 32], folder: folder.into(), only_reads: true }, tries.clone());
-    let dial = move || {
+    let dial = move |_: Duration| {
         let bytes = breaks.get(its.fetch_add(1, Relaxed)).copied().unwrap_or(usize::MAX);
         if bytes == 0 {
             return Err(Error::new(Errc::NotFound, "nobody is there", ""));

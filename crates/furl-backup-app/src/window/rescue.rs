@@ -592,7 +592,20 @@ impl RescueApp {
     fn show_drives(&self) {
         let (page, drives) = (&self.page, self.drives.borrow());
         let about = if self.is_planning() {
-            t!("Looking at the backup and the drive. Nothing on it changes before you have confirmed that.")
+            self.ui.after(
+                0.5,
+                self.timer,
+                when(&self.me, |app: &Self| {
+                    if app.is_planning() {
+                        app.show(Step::Drive);
+                    }
+                }),
+            );
+            if self.helper.is_trying_again() {
+                t!("The connection to the backup server is gone. Furl is trying to connect again.")
+            } else {
+                t!("Looking at the backup and the drive. Nothing on it changes before you have confirmed that.")
+            }
         } else {
             t!("Your PC goes onto this drive. It can be smaller than the old one if everything fits.")
         };
@@ -699,7 +712,7 @@ impl RescueApp {
         ];
         fields[2].field.set_password();
         let title = t!("Backups in a shared folder");
-        self.open_dialog(title, t!("Show backups"), fields, |helper, [folder, user, password]| {
+        self.open_dialog(title, t!("Show backups"), fields, |helper, [folder, user, password], _| {
             helper.in_folder(&folder, &user, &password).map(if_any)
         });
     }
@@ -711,10 +724,10 @@ impl RescueApp {
         fields[0].field.set_password();
         let title = t!("Unlock drive {}", drive);
         let drive = drive.to_string();
-        self.open_dialog(&title, t!("Unlock"), fields, move |helper, [secret]| {
+        self.open_dialog(&title, t!("Unlock"), fields, move |helper, [secret], stop| {
             helper.unlock(&drive, &secret)?;
             // whatever is on it
-            Ok(Some(helper.on_drives(&StopToken::new())))
+            Ok(Some(helper.on_drives(stop)))
         });
     }
     fn open_server(&self) {
@@ -727,8 +740,8 @@ impl RescueApp {
         ];
         let (address, found) = (Rc::downgrade(&fields[0].field), Rc::downgrade(&fields[0].found));
         let title = t!("Backups on a backup server");
-        self.open_dialog(title, t!("Show backups"), fields, |helper, [address, code]| {
-            helper.on_server(&address, &code).map(if_any)
+        self.open_dialog(title, t!("Show backups"), fields, |helper, [address, code], stop| {
+            helper.on_server(&address, &code, stop).map(if_any)
         });
         // what is found on the network meanwhile
         let helper = self.helper.clone();
@@ -750,7 +763,7 @@ impl RescueApp {
     /// Fields, and a button that looks there. It stays open until there is something, or somebody gives up.
     fn open_dialog<const N: usize>(
         &self, title: &str, button: &str, fields: [Field; N],
-        open: impl Fn(&dyn Helper, [String; N]) -> Result<Option<Found>, String> + Clone + Send + 'static,
+        open: impl Fn(&dyn Helper, [String; N], &StopToken) -> Result<Option<Found>, String> + Clone + Send + 'static,
     ) {
         let dialog = Dialog::new(title, "", 480.0);
         let (body, wrong) = (Stack::new(6.0), Words::new("", Type::Row.wrapped(), Tok::Bad));
@@ -775,6 +788,7 @@ impl RescueApp {
                 button.enable(false);
             }
             let (helper, open) = (app.helper.clone(), open.clone());
+            let wrong_too = wrong.clone();
             let (me, shown, wrong, its) = (me.clone(), shown.clone(), wrong.clone(), its.clone());
             let done = move |found: Result<Option<Found>, String>| {
                 let (Some(app), Some(dialog)) = (me.upgrade(), shown.upgrade()) else { return };
@@ -792,7 +806,17 @@ impl RescueApp {
                     button.enable(true);
                 }
             };
-            worker.run(&*app.host(), move |_| Some(open(&*helper, values)), done);
+            worker.run(&*app.host(), move |stop: &StopToken| Some(open(&*helper, values, stop)), done);
+            // nobody should think that it hangs
+            let (busy, wrong) = (Rc::downgrade(&worker), wrong_too.clone());
+            app.ui.after(6.0, next_id(), move || {
+                if busy.upgrade().is_some_and(|worker| worker.busy()) {
+                    wrong.set(
+                        t!("Still looking. A backup server that was asleep can take a minute to answer."),
+                        Tok::Text2,
+                    );
+                }
+            });
         };
         let ok = dialog.add_staying_button(button, Look::Accent, go);
         ok.set_tag("look");
@@ -906,15 +930,7 @@ fn drive_name(d: &DriveInfo, exactly: bool) -> String {
 }
 fn drive_about(d: &DriveInfo) -> String {
     if let Some(why) = &d.refused {
-        // the engine calls it what it is, and people call it a backup
-        let ours = match &why[..] {
-            "The image is on this drive." => t!("The backup is on this drive."),
-            _ if why.starts_with("Furl can't tell whether the image is on this drive.") => t!(
-                "Furl can't tell whether the backup is on this drive. Delete the partitions on the drive first, or copy the backup to an ordinary drive."
-            ),
-            _ => return words::of_any(why),
-        };
-        return ours.into();
+        return words::of_any(why);
     }
     let all = volumes(d);
     match &all[..] {

@@ -50,7 +50,7 @@ fn write_in_com(folder: &Path, to: &Path, windows: &Path, share: &dyn Fn(f64), s
             }
         }
         if all.is_empty() {
-            return Err("This Windows lacks the files that a disc starts with.".into());
+            return Err("This Windows doesn't have the files needed to start a PC from an ISO file.".into());
         }
         let array = SafeArrayCreateVector(VT_VARIANT, 0, all.len() as u32);
         let mut put = Ok(());

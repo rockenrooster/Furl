@@ -18,9 +18,15 @@ use crate::{Far, Link, MOST_DATA};
 pub const PATIENCE: Duration = Duration::from_secs(10 * 60);
 /// It waits for a moment before it tries again, twice as long every time, and never longer than that.
 const LONGEST_PAUSE: Duration = Duration::from_secs(2);
+/// So many seconds each try gets to reach the server, and all further ones as many as the last. At first a new one is better than to wait, as a packet may have got lost. But a server that wakes up, or a PC that has a lot to do, can need longer than that for every single answer.
+const TRIES: [u64; 4] = [5, 10, 20, 30];
+/// So long somebody waits who sits in front of it and has just asked for a backup. That is enough for a server to wake up.
+pub const AT_FIRST: Duration = Duration::from_secs(60);
 
 /// How to get to the server. `Errc::NotFound` if it can't be reached: that can change. Any other error but a lost connection is an answer, and stays.
-pub type Dial = Box<dyn Fn() -> Result<Link> + Send + Sync>;
+///
+/// It gets so much time for this try.
+pub type Dial = Box<dyn Fn(Duration) -> Result<Link> + Send + Sync>;
 
 /// How somebody reads who doesn't want to be sent away by a broken connection.
 #[derive(Clone)]
@@ -35,8 +41,8 @@ impl Persistence {
     pub fn new(stop: &StopToken) -> Self {
         Self { patience: PATIENCE, stop: stop.clone(), is_trying: Arc::default() }
     }
-    /// Does this until it works, or the patience is over: then the last error comes back. `act`: what there is to do. An error in `Err` says that there is no point in trying again.
-    pub fn try_to<T>(&self, mut act: impl FnMut() -> std::result::Result<Result<T>, Error>) -> Result<T> {
+    /// Does this until it works, or the patience is over: then the last error comes back. `act`: what there is to do, and how long it may take to reach the server for that. An error in `Err` says that there is no point in trying again.
+    pub fn try_to<T>(&self, mut act: impl FnMut(Duration) -> std::result::Result<Result<T>, Error>) -> Result<T> {
         struct Trying<'a>(&'a AtomicBool);
         impl Drop for Trying<'_> {
             fn drop(&mut self) {
@@ -44,13 +50,16 @@ impl Persistence {
             }
         }
         let trying = Trying(&self.is_trying);
-        let (mut since, mut pause) = (None::<Instant>, Duration::from_millis(50));
+        // from when something went wrong for the first time
+        let (mut until, mut pause) = (None::<Instant>, Duration::from_millis(50));
+        let mut tries = TRIES.map(Duration::from_secs).into_iter().chain(std::iter::repeat(Duration::from_secs(30)));
         loop {
-            let why = match act()? {
+            let left = until.map_or(self.patience, |until| until.saturating_duration_since(Instant::now()));
+            let why = match act(tries.next().unwrap_or_default().min(left.max(pause)))? {
                 Ok(done) => return Ok(done),
                 Err(why) => why,
             };
-            let until = *since.get_or_insert_with(Instant::now) + self.patience;
+            let until = *until.get_or_insert_with(|| Instant::now() + self.patience);
             trying.0.store(true, Relaxed);
             let next = Instant::now() + pause;
             if next >= until {
@@ -87,13 +96,23 @@ pub struct Lasting {
 impl Lasting {
     /// `at`: where the server is, if that is a place on the network.
     pub fn open(dial: Dial, at: Option<SocketAddr>, name: &str, how: Persistence) -> Result<Self> {
-        let far = dial()?.open(name)?;
-        let (size, start) = (far.size(), start_of(&far)?);
+        let at_first = Persistence { patience: how.patience.min(AT_FIRST), ..how.clone() };
+        let (far, start) = at_first.try_to(|patience| {
+            let link = match dial(patience) {
+                Err(e) if e.code == Errc::NotFound || is_lost(&e) => return Ok(Err(e)),
+                link => link?,
+            };
+            match link.open(name).and_then(|far| Ok((start_of(&far)?, far))) {
+                Err(e) if is_lost(&e) => Ok(Err(e)),
+                there => there.map(|(start, far)| Ok((far, start))),
+            }
+        })?;
+        let size = far.size();
         Ok(Self { dial, at, name: name.into(), how, size, start, line: Mutex::new(Line::There(far)) })
     }
     /// A new connection to the same archive. What is in `Err` stays so.
-    fn again(&self) -> std::result::Result<Result<Far>, Error> {
-        let link = match (self.dial)() {
+    fn again(&self, patience: Duration) -> std::result::Result<Result<Far>, Error> {
+        let link = match (self.dial)(patience) {
             Err(e) if e.code == Errc::NotFound || is_lost(&e) => return Ok(Err(lost())),
             link => link?,
         };
@@ -115,9 +134,9 @@ impl Lasting {
         if let Line::Gone(why) = &*line {
             return Err(why.clone());
         }
-        let done = self.how.try_to(|| {
+        let done = self.how.try_to(|patience| {
             if let Line::Broken = *line {
-                match self.again()? {
+                match self.again(patience)? {
                     Ok(far) => *line = Line::There(far),
                     Err(e) => return Ok(Err(e)),
                 }

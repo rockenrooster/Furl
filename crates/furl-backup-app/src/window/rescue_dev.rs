@@ -87,7 +87,7 @@ impl PretendedPc {
             }),
             drives: Mutex::new(vec![
                 drive(0, "Samsung SSD 990 PRO 1TB", 1000 * GB, &[], None),
-                drive(1, "WDC WD40EFRX", 4000 * GB, &[("E:\\", "Backups")], Some("The image is on this drive.")),
+                drive(1, "WDC WD40EFRX", 4000 * GB, &[("E:\\", "Backups")], Some("The backup is on this drive.")),
                 drive(2, "Crucial CT500MX500SSD1", 500 * GB, &[("D:\\", "Photos"), ("F:\\", ""), ("", "")], None),
             ]),
             disks: Mutex::new(vec![Disk { file: "C.vhdx".into(), name: "C".into() }]),
@@ -165,7 +165,7 @@ impl Helper for PretendedPc {
         }
         Ok(Found { backups: vec![backup("Desktop", "Whole PC", folder, &[at(1, 21, 0)])], ..Default::default() })
     }
-    fn on_server(&self, _: &str, code: &str) -> Result<Found, String> {
+    fn on_server(&self, _: &str, code: &str, _: &StopToken) -> Result<Found, String> {
         if code != "R4WN-8TCH" {
             return Err("This isn't the code that the backup server shows.".into());
         }

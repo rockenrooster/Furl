@@ -6,9 +6,10 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::windows::io::AsRawSocket;
 use std::ptr::null;
 use std::sync::Arc;
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
-use furl_engine::{Errc, Error, Result};
+use furl_engine::{Errc, Error, Result, StopToken};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::*;
 use windows_sys::Win32::System::IO::CancelIoEx;
@@ -29,10 +30,15 @@ const IS_ANYBODY_THERE: [(i32, i32, i32); 4] = [
     (IPPROTO_TCP, TCP_KEEPCNT, 5),
 ];
 
+/// So often somebody who waits looks whether anybody still wants that.
+const LOOKS: Duration = Duration::from_millis(100);
+
 /// A socket that gives up some time, as long as nobody knows who is at the other end.
 struct Socket {
     stream: TcpStream,
     until: Option<Instant>,
+    /// Whoever calls this ends the waiting for an answer.
+    stop: Option<StopToken>,
 }
 impl Socket {
     fn new(stream: TcpStream, patience: Duration) -> io::Result<Self> {
@@ -44,7 +50,24 @@ impl Socket {
                 return Err(io::Error::last_os_error());
             }
         }
-        Ok(Self { stream, until: Some(Instant::now() + patience) })
+        Ok(Self { stream, until: Some(Instant::now() + patience), stop: None })
+    }
+    /// Waits until there is something to read, or until nobody wants it any more. What Windows does with a socket whose time is over is written nowhere, so nothing is read from it before.
+    fn listen(&self, stop: &StopToken) -> io::Result<()> {
+        let until = self.until.unwrap_or_else(|| Instant::now() + LONGEST_ANSWER);
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if stop.cancelled() || left.is_zero() {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            let mut it = WSAPOLLFD { fd: self.stream.as_raw_socket() as SOCKET, events: POLLRDNORM, revents: 0 };
+            match unsafe { WSAPoll(&mut it, 1, left.min(LOOKS).as_millis().max(1) as i32) } {
+                0 => {}
+                // also if the connection is gone: whoever reads hears of it
+                1.. => return Ok(()),
+                _ => return Err(io::Error::last_os_error()),
+            }
+        }
     }
     /// It is clear now who is at the other end.
     fn trust(&mut self, longest: Option<Duration>) -> io::Result<()> {
@@ -65,6 +88,9 @@ impl Socket {
 impl Read for Socket {
     fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
         self.hurry()?;
+        if let Some(stop) = &self.stop {
+            self.listen(stop)?;
+        }
         self.stream.read(to)
     }
 }
@@ -114,21 +140,44 @@ fn welcome(stream: TcpStream, me: &Identity, visit: &Visit) -> io::Result<()> {
     }
 }
 
-fn dial(to: SocketAddr, me: &Identity, patience: Duration) -> Result<Tls<Socket>> {
-    let socket = TcpStream::connect_timeout(&to, patience).and_then(|stream| Socket::new(stream, patience));
+/// For what nobody can end from outside, such as asking for an address: another thread does it, and ends by itself some time. An error if nobody wants it any more.
+pub fn aside<T: Send + 'static>(stop: &StopToken, work: impl FnOnce() -> T + Send + 'static) -> io::Result<T> {
+    let (say, answer) = channel();
+    std::thread::Builder::new().name("furl dials".into()).spawn(move || _ = say.send(work()))?;
+    loop {
+        match answer.recv_timeout(LOOKS) {
+            Ok(done) => return Ok(done),
+            Err(RecvTimeoutError::Timeout) if !stop.cancelled() => {}
+            Err(_) => return Err(ErrorKind::TimedOut.into()),
+        }
+    }
+}
+/// `Errc::NotFound` if nobody answers, and then the server has heard nothing that counts. `stop`: for somebody who may not want to wait any longer.
+fn dial(to: SocketAddr, me: &Identity, patience: Duration, stop: Option<&StopToken>) -> Result<Tls<Socket>> {
+    let connect = move || TcpStream::connect_timeout(&to, patience);
+    let stream = stop.map_or_else(connect, |stop| aside(stop, connect)?);
+    let socket = stream.and_then(|stream| Socket::new(stream, patience));
+    let socket = socket.map(|socket| Socket { stop: stop.cloned(), ..socket });
     let done = socket.and_then(|socket| Tls::new(socket, me, Role::Pc));
-    done.map_err(|_| Error::new(Errc::NotFound, "This PC can't reach the backup server.", ""))
+    done.map_err(|_| match stop {
+        Some(stop) if stop.cancelled() => Errc::Cancelled.into(),
+        _ => Error::new(Errc::NotFound, "This PC can't reach the backup server.", ""),
+    })
 }
 /// A connection to the server that has this certificate. If there is another one at this address, nobody says anything to it.
 pub fn connect(to: SocketAddr, me: &Identity, server: &Fingerprint) -> Result<Link> {
-    connect_within(to, me, server, PATIENCE)
+    connect_within(to, me, server, PATIENCE, None)
 }
-/// The same for somebody who tries it again and again, and may want to stop in between.
-pub fn connect_soon(to: SocketAddr, me: &Identity, server: &Fingerprint) -> Result<Link> {
-    connect_within(to, me, server, PATIENCE.min(Duration::from_secs(5)))
+/// The same for somebody who tries it again and again, and may want to stop at any moment, also as long as the connection is there. `patience`: for this try.
+pub fn connect_soon(
+    to: SocketAddr, me: &Identity, server: &Fingerprint, patience: Duration, stop: &StopToken,
+) -> Result<Link> {
+    connect_within(to, me, server, patience, Some(stop))
 }
-fn connect_within(to: SocketAddr, me: &Identity, server: &Fingerprint, patience: Duration) -> Result<Link> {
-    let mut tls = dial(to, me, patience)?;
+fn connect_within(
+    to: SocketAddr, me: &Identity, server: &Fingerprint, patience: Duration, stop: Option<&StopToken>,
+) -> Result<Link> {
+    let mut tls = dial(to, me, patience, stop)?;
     if tls.peer() != server {
         let detail =
             "There's another backup server at this address, or somebody pretends to be yours. Nothing was sent to it.";
@@ -139,14 +188,16 @@ fn connect_within(to: SocketAddr, me: &Identity, server: &Fingerprint, patience:
 }
 /// Makes the server know this PC, with the code that it shows. `name`: what the PC is called there. Returns how this PC knows the server from now on.
 pub fn pair(to: SocketAddr, me: &Identity, code: &Code, name: &str) -> Result<Fingerprint> {
-    let tls = dial(to, me, PATIENCE)?;
+    let tls = dial(to, me, PATIENCE, None)?;
     let server = *tls.peer();
     Link::new(tls)?.pair(code, name, &me.fingerprint(), &server)?;
     Ok(server)
 }
-/// The same to read the backups of a PC that is gone, with the code that the server shows for that.
-pub fn visit(to: SocketAddr, me: &Identity, code: &Code) -> Result<Fingerprint> {
-    let tls = dial(to, me, PATIENCE)?;
+/// The same to read the backups of a PC that is gone, with the code that the server shows for that. After `Errc::NotFound` nobody has heard the code. `patience`: to reach the server.
+pub fn visit(to: SocketAddr, me: &Identity, code: &Code, patience: Duration, stop: &StopToken) -> Result<Fingerprint> {
+    let mut tls = dial(to, me, patience, Some(stop))?;
+    // the server is there, and however slow it is, a code is only said once
+    tls.socket().until = Some(Instant::now() + PATIENCE);
     let server = *tls.peer();
     Link::new(tls)?.visit(code, &me.fingerprint(), &server)?;
     Ok(server)

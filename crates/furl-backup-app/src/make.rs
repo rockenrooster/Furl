@@ -272,9 +272,10 @@ fn recovery(windows: &Path) -> Done<PathBuf> {
     }
     match is_safe_file(&own) {
         Ok(true) => Ok(own),
-        Ok(false) => {
-            Err(format!("Not only administrators can change {}, so Furl Backup makes no stick from it.", own.display()))
-        }
+        Ok(false) => Err(format!(
+            "People without administrator rights can change {}, so Furl Backup can't use it for the stick.",
+            own.display()
+        )),
         Err(e) => Err(at(own.display())(e)),
     }
 }
@@ -599,7 +600,10 @@ fn tell(program: &str, words: &[&str]) -> Done<String> {
         true => Ok(text),
         false => {
             let last = text.lines().map(str::trim).rfind(|x| !x.is_empty()).unwrap_or_default().to_string();
-            Err(format!("{program} didn't work ({}): {last}", said.status.code().unwrap_or(-1)))
+            Err(format!(
+                "Windows couldn't prepare the USB stick. {program} ended with {}: {last}",
+                said.status.code().unwrap_or(-1)
+            ))
         }
     }
 }

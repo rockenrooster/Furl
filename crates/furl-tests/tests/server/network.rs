@@ -82,7 +82,8 @@ fn two_pcs_and_a_server() {
     // The first PC is lost. Another one reads its backups, with a code for exactly that, and nothing of the second PC.
     let lost = server.who_is(&pc.identity.fingerprint()).unwrap().unwrap();
     let stick = Somebody::new("stick");
-    let its = good(visit(address, &stick.identity, &server.invite_reader(&lost).unwrap()), "the code for reading");
+    let (code, patience) = (server.invite_reader(&lost).unwrap(), Duration::from_secs(30));
+    let its = good(visit(address, &stick.identity, &code, patience, &never()), "the code for reading");
     assert_eq!(its, me.identity.fingerprint());
     assert_eq!(server.news(), [News::Reader { folder: root.join("one") }]);
     let connect_stick = || good(connect(address, &stick.identity, &its), "connect");

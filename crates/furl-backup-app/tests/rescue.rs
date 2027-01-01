@@ -4,9 +4,9 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use furl_backup::{FINGERPRINT, Identity, News, Server, listen, to_text};
 use furl_backup_app::rescue::{Visit, disks_in};
@@ -61,7 +61,8 @@ fn a_pc_without_a_drive() {
     assert!(no("R4WN").contains("8 letters and digits"));
     assert!(no("R4WN-8TCH").contains("doesn't work any more"), "the server shows no code");
     assert!(no(&server.invite().unwrap().to_string()).contains("connects a new PC"));
-    assert!(Visit::new("127.0.0.1:9", "R4WN-8TCH", &stop).err().unwrap().contains("can't reach the backup server"));
+    let nobody = Visit::within(Duration::from_millis(100), "127.0.0.1:9", "R4WN-8TCH", &stop);
+    assert!(nobody.err().unwrap().contains("can't reach the backup server"));
 
     let visit = Visit::new(&address, &server.invite_reader(&pc).unwrap().to_string().to_lowercase(), &stop).unwrap();
     assert_eq!(server.news(), [News::Reader { folder: laptop.clone() }]);
@@ -170,6 +171,8 @@ struct Network {
     came: AtomicUsize,
     breaks: Mutex<Vec<usize>>,
     is_down: AtomicBool,
+    /// So many milliseconds the server needs for its first answer on every new connection.
+    slow: AtomicU64,
 }
 impl Network {
     /// Returns where the server seems to be.
@@ -183,9 +186,13 @@ impl Network {
                 }
                 let there = TcpStream::connect(&server).unwrap();
                 its.lines.lock().unwrap().extend([here.try_clone().unwrap(), there.try_clone().unwrap()]);
+                let slow = Duration::from_millis(its.slow.load(Relaxed));
                 for (a, b) in [(here.try_clone().unwrap(), there.try_clone().unwrap()), (there, here)] {
                     let its = its.clone();
-                    std::thread::spawn(move || its.carry(a, b));
+                    std::thread::spawn(move || {
+                        std::thread::sleep(slow);
+                        its.carry(a, b);
+                    });
                 }
             }
         });
@@ -238,6 +245,55 @@ fn a_network_that_breaks() {
         assert!(!visit.is_trying_again() && fs::read(&to).unwrap() == t.disk, "round {round}");
     }
     assert!(soon(|| !t.server.is_busy()), "the connection is closed again");
+}
+
+/// It has just woken up, or has a lot to do, and needs 8 s for the first answer to everybody. The first try is over before that, and a later one has more patience. Whoever doesn't want to wait for it any more doesn't have to.
+#[test]
+fn a_slow_server() {
+    let (t, stop) = (there("slow", &["Daily".into()], 1 << 20), StopToken::new());
+    let network = Arc::new(Network::default());
+    let address = network.before(&t.address);
+    let visit = Visit::new(&address, &t.code(), &stop).unwrap();
+    let archive = visit.found.backups[0].archive.clone();
+    network.slow.store(8000, Relaxed);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let began = Instant::now();
+            let there = visit.open(&archive, &stop).unwrap();
+            assert!(began.elapsed() > Duration::from_secs(8) && disks_in(&there.path, 1, &stop).is_ok());
+        });
+        // at the same time somebody else, with a code for another visit
+        let (code, its) = (t.code(), StopToken::new());
+        let (address, stop) = (&address, its.clone());
+        let waits = scope.spawn(move || Visit::new(address, &code, &its).err());
+        std::thread::sleep(Duration::from_millis(1500));
+        let began = Instant::now();
+        stop.stop();
+        assert!(waits.join().unwrap().is_some());
+        assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+    });
+}
+/// Nothing comes from the server any more, and nobody says that the connection is gone: the cable is out. Whoever calls it off doesn't wait until Windows notices.
+#[test]
+fn nobody_waits_for_a_dead_line() {
+    let (t, stop) = (there("dead", &["Daily".into()], 24 << 20), StopToken::new());
+    let network = Arc::new(Network::default());
+    let visit = Visit::new(&network.before(&t.address), &t.code(), &stop).unwrap();
+    let there = visit.open(&visit.found.backups[0].archive, &stop).unwrap();
+    let options = RestoreOptions { version: Some(1), replace: true, ..Default::default() };
+    std::thread::scope(|scope| {
+        let _silence = network.breaks.lock().unwrap();
+        let (to, path) = (t.room.0.join("new.img"), there.path.join("C.vhdx"));
+        let options = &options;
+        let (stop, its) = (&stop, stop.clone());
+        let work = scope.spawn(move || restore(&path, &to, options, None, &its));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!work.is_finished());
+        let began = Instant::now();
+        stop.stop();
+        assert!(work.join().unwrap().is_err());
+        assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+    });
 }
 
 /// A name can lead to several addresses of the same server, as with a cable and Wi-Fi. One wrong code is one try.

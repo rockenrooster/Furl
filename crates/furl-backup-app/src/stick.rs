@@ -12,7 +12,7 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::make::look_through;
 use crate::rescue::{
-    Ask, Disk, Failure, Found, Helper, Opened, Own, Plan, Visit, Wish, disks_in, is_the_stick, look_in,
+    Ask, Disk, Failure, Found, Helper, Opened, Own, Plan, Visit, Wish, disks_in, is_the_stick, look_in, of_backups,
 };
 use crate::{bitlocker, find, shares, window};
 
@@ -172,8 +172,8 @@ impl Helper for Stick {
         put(&mut found, folder);
         Ok(found)
     }
-    fn on_server(&self, address: &str, code: &str) -> Result<Found, String> {
-        let mut visit = Visit::new(address, code, &StopToken::new())?;
+    fn on_server(&self, address: &str, code: &str, stop: &StopToken) -> Result<Found, String> {
+        let mut visit = Visit::new(address, code, stop)?;
         put(&mut visit.found, host_in(address));
         let found = visit.found.clone();
         *lock(&self.visit) = Some(Arc::new(visit));
@@ -181,12 +181,13 @@ impl Helper for Stick {
     }
     fn disks(&self, archive: &Path, version: u32) -> Result<Vec<Disk>, String> {
         let stop = StopToken::new();
-        let there = self.open(archive, &stop).map_err(|e| e.to_string())?;
-        disks_in(&there.path, version, &stop).map_err(|e| e.to_string())
+        let there = self.open(archive, &stop).map_err(|e| Failure::from(e).why)?;
+        disks_in(&there.path, version, &stop).map_err(|e| Failure::from(e).why)
     }
     fn drives(&self, archive: &Path) -> Result<Vec<DriveInfo>, String> {
-        let there = self.open(archive, &StopToken::new()).map_err(|e| e.to_string())?;
-        let mut all = drives(&there.path).map_err(|e| e.to_string())?;
+        let there = self.open(archive, &StopToken::new()).map_err(|e| Failure::from(e).why)?;
+        let mut all = drives(&there.path).map_err(|e| Failure::from(e).why)?;
+        all.iter_mut().filter_map(|d| d.refused.as_mut()).for_each(|why| *why = of_backups(why));
         for (path, label) in all.iter_mut().flat_map(|d| &mut d.volumes) {
             if !path.is_empty() && bitlocker::is_locked(Path::new(path)) {
                 *label = LOCKED.into();
