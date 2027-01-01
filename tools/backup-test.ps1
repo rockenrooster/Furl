@@ -38,7 +38,7 @@ $tools = {
         if (Wait-For $Seconds { $x = Get-Backup $Id; $x.state -eq 'good' -and $x.lastGood -ne $before }) { 'good' } else { Get-Backup $Id | ConvertTo-Json -Depth 9 -Compress }
     }
     function New-Profile([string]$Name, $To, [string[]]$Files, [string[]]$Drives) {
-        $p = @{ id = 0; owner = '0' * 32; name = $Name; file = $Name; to = $To; often = @{ hours = 1000 }; keep = $null; exclude = @(); cpu = 'normal'; disk = 'normal'; mostMB = 0; paused = $false }
+        $p = @{ id = 0; owner = '0' * 32; name = $Name; file = $Name; to = $To; often = @{ hours = 1000 }; keep = $null; exclude = @(); cpu = 'normal'; disk = 'normal'; mostMB = 0; paused = $false; reader = '' }
         if ($Drives) { $p.drives = $Drives } else { $p.files = $Files }
         @{ do = 'set'; profile = $p }
     }
@@ -105,7 +105,7 @@ $services = {
     $c, $e = $view.drives | Where-Object root -in 'C:\', 'E:\'
     Say ($c.isSystem -and $c.asImage -and $e.label -eq 'Backups' -and !$e.isSystem) 'the drives are right'
     $files = New-Profile 'Work' @{ folder = 'E:\Backups' } 'C:\Work'
-    Say ((Act $files) -eq 'done') 'an administrator can'
+    $x = Act $files; Say ($x -eq 'done') "an administrator can make a backup $($x.no)$(if ($x -is [string]) { $x })"
 
     'files, one of them in use'
     $open = [IO.File]::Open('C:\Work\open.txt', 'Create', 'ReadWrite', 'None'); $open.Write([byte[]](1..200), 0, 200); $open.Flush($true)
@@ -151,6 +151,8 @@ $more = {
     $there = "E:\Furl Backups\$env:COMPUTERNAME\There.furl"
     & 'C:\Program Files\Furl Backup\furl.exe' t $there -q
     Say ($LASTEXITCODE -eq 0) 'and what is there is good'
+    $found = (Act @{ do = 'find servers' }).found
+    Say (@($found | Where-Object { $_[0] -eq $env:COMPUTERNAME }).Count -ge 1) "it is found in the network: $($found | ForEach-Object { $_ -join ' at ' })"
     Say (Wait-For 90 { (Look).keeps.tested }) "the server has tested it: $((Look).keeps.tested -join ', ')"
     Say (Wait-For 30 { (Look).servers[0].free }) "this PC knows how much room there is: $((Look).servers[0].free)"
 
@@ -223,7 +225,7 @@ $after = {
 
 # ---- out here
 
-$wrong, $clock = 0, [Diagnostics.Stopwatch]::StartNew()
+$net, $wrong, $clock = $null, 0, [Diagnostics.Stopwatch]::StartNew()
 function Invoke-There([scriptblock]$What, $Session = $script:there) {
     Invoke-Command -Session $Session { Set-ExecutionPolicy -Scope Process Bypass -Force }
     $last = ''
@@ -239,6 +241,9 @@ try {
     New-VHD -Path $second -SizeBytes 64GB -Dynamic | Out-Null # an empty file
     New-Pc "furl-backup-$PID" $disk $Work
     Add-VMHardDiskDrive -VM $script:pc -Path $second
+    # without any network Windows doesn't even reach a folder that it shares itself. Nobody else is in this one, not even the PC out here.
+    $net = New-VMSwitch -Name "furl-backup-$PID" -SwitchType Private
+    Add-VMNetworkAdapter -VM $script:pc -SwitchName $net.Name
     Start-VM -VM $script:pc
     Wait-There
     Invoke-Command -Session $script:there { New-Item -ItemType Directory C:\furl | Out-Null }
@@ -259,6 +264,7 @@ try {
     Write-Host "  WRONG   $_"; $wrong++
 } finally {
     Remove-Pc
+    if ($net) { Remove-VMSwitch -VMSwitch $net -Force }
     Remove-Item -LiteralPath $disk, $second -Force -ErrorAction SilentlyContinue
 }
 "$(if ($wrong) { "WRONG, $wrong" } else { 'Good' }), after $([math]::Round($clock.Elapsed.TotalMinutes, 1)) minutes."
