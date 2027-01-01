@@ -5,6 +5,8 @@
 //!
 //! Only then is it written, and read back.
 use core::sync::atomic::Ordering::Relaxed;
+#[cfg(any(windows, test))]
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
@@ -20,7 +22,9 @@ use super::{Aligned, Device};
 use super::{Disk, Framed, Image, MB, Section, behind_the_end, lay_over, new_ids, table, unusable};
 use crate::archive::inside;
 #[cfg(windows)]
-use crate::archive::io::drives::{Drive, Taken, Whereabouts, drives_of_windows, volumes_on, whereabouts};
+use crate::archive::io::drives::{Drive, Taken, Whereabouts, drives_of_windows, is_own, volumes_on, whereabouts};
+#[cfg(any(windows, test))]
+use crate::archive::io::server_of;
 use crate::archive::io::{DAMAGED, File, MadeUp, NewFile, There};
 use crate::archive::progress::{Status, reporting};
 use crate::base::hash::hash_bytes;
@@ -630,7 +634,7 @@ fn onto_drive(
     done
 }
 
-/// The drives of this PC, to restore an image to one of them. `image`: where the image is. Nothing is restored over that, nor over the Windows that is running.
+/// The drives of this PC, to restore an image to one of them. `image`: where the image is, `Errc::NotFound` if it isn't there. Nothing is restored over that, nor over the Windows that is running.
 #[cfg(windows)]
 pub fn drives(image: &Path) -> Result<Vec<DriveInfo>> {
     let places = Places::of(image)?;
@@ -655,9 +659,35 @@ impl Places {
     fn of(image: &Path) -> Result<Self> {
         let windows = drives_of_windows()?;
         let windows_is_made_up = windows.iter().any(|n| Drive::with_number(*n).is_ok_and(|d| d.is_made_up()));
-        let there = image.ancestors().find(|p| p.exists());
-        Ok(Self { windows, windows_is_made_up, image: there.map_or(Ok(Whereabouts::default()), whereabouts)? })
+        let image = match lies(image) {
+            Some(Lies::Here(file)) => whereabouts(file)?,
+            Some(Lies::There(server)) => Whereabouts { drives: Vec::new(), is_certain: !is_own(&server) },
+            None => return Err(Error::new(Errc::NotFound, "", image)),
+        };
+        Ok(Self { windows, windows_is_made_up, image })
     }
+}
+/// Where an image is, as far as its path says.
+#[cfg(any(windows, test))]
+#[derive(PartialEq, Eq, Debug)]
+enum Lies<'a> {
+    /// The image itself, or the archive that it is in.
+    Here(&'a Path),
+    /// On this PC, as somebody says who has mounted it.
+    There(SocketAddr),
+}
+/// None if there is no such thing. The folder in which it would be says nothing then: if somebody has changed drives, "E:\" is there, and what was on it is somewhere else.
+#[cfg(any(windows, test))]
+fn lies(image: &Path) -> Option<Lies<'_>> {
+    for path in image.ancestors() {
+        if let Some(server) = server_of(path) {
+            return Some(Lies::There(server));
+        }
+        if path.exists() {
+            return (path == image || path.is_file()).then_some(Lies::Here(path));
+        }
+    }
+    None
 }
 /// Why nobody can restore anything to a drive.
 #[cfg(any(windows, test))]
@@ -854,7 +884,7 @@ fn restore_to_drive(
     let info = RestoreInfo { size: drive.size, partitions, drive: Some(there.clone()), ..about };
     onto_drive_if_allowed(&info, &made, options, status, stop, || {
         // while somebody was reading that, somebody else may have plugged in another one
-        if Drive::with_number(number)? != drive || look()? != there {
+        if Drive::with_number(number).ok().as_ref() != Some(&drive) || look().ok().as_ref() != Some(&there) {
             let why = "The drives of this PC have changed in the meantime. Nothing was deleted. Try again.";
             return Err(unusable(why, &drive.path));
         }
@@ -1302,6 +1332,44 @@ mod tests {
         ] {
             assert!(why(stays).contains(says), "{says}");
         }
+    }
+
+    /// Nobody asks the folder above where an image lies that isn't there: after somebody has changed drives, that can be another drive.
+    #[test]
+    fn where_an_image_lies() {
+        struct Far(SocketAddr);
+        impl MadeUp for Far {
+            fn size(&self) -> u64 {
+                0
+            }
+            fn read_at(&self, _: u64, _: &mut [u8]) -> Result<usize> {
+                Ok(0)
+            }
+            fn is_still(&self) -> bool {
+                true
+            }
+            fn server(&self) -> Option<SocketAddr> {
+                Some(self.0)
+            }
+        }
+        let room = std::env::temp_dir().join(format!("furl-lies-{}", std::process::id()));
+        let (folder, archive) = (room.join("Backups"), room.join("Backups").join("Daily.furl"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&archive, "an archive").unwrap();
+        assert_eq!(lies(&folder), Some(Lies::Here(&folder)));
+        assert_eq!(lies(&archive.join("C.vhdx")), Some(Lies::Here(&archive)));
+        for gone in
+            [room.join("Other"), folder.join("Weekly.furl"), room.join("Other").join("Daily.furl").join("C.vhdx")]
+        {
+            assert_eq!(lies(&gone), None, "{}", gone.display());
+        }
+        // one on a server has a path here as well, in a folder that is on this PC
+        let (far, server) = (folder.join("far").join("Daily.furl"), "192.0.2.7:47820".parse().unwrap());
+        crate::mount(&far, Arc::new(Far(server)));
+        assert_eq!(lies(&far.join("C.vhdx")), Some(Lies::There(server)));
+        crate::unmount(&far);
+        assert_eq!(lies(&far.join("C.vhdx")), None);
+        std::fs::remove_dir_all(room).unwrap();
     }
 
     /// If nobody knows on which drives the image really lies, only one with nothing on it can be erased.

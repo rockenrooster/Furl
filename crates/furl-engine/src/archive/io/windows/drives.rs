@@ -227,8 +227,8 @@ fn may_be_this_pc(server: &str) -> bool {
     let asked = TcpStream::connect_timeout(&here, Duration::from_secs(4));
     !asked.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
 }
-/// Whoever wants to send something to himself does it from the same address. Nothing is sent.
-fn is_own(address: &SocketAddr) -> bool {
+/// Whether this is an address of this PC. Whoever wants to send something to himself does it from the same address. Nothing is sent.
+pub fn is_own(address: &SocketAddr) -> bool {
     if address.ip().to_canonical().is_loopback() {
         return true;
     }
