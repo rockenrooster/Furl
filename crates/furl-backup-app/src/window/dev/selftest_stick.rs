@@ -146,6 +146,31 @@ pub fn keyboard(r: &Report) {
     r.check(t.pc.restarts.load(Relaxed) == 1, "and in the end Enter restarts");
 }
 
+/// The usual case: the drive has something on it, so somebody has to choose it, also if it is the only one. `tools/stick-test.ps1` presses these keys as well.
+pub fn keyboard_used_drive(r: &Report) {
+    let t = Test::new(r, "A used drive, without a mouse", |pc| {
+        pc.drives.lock().unwrap().remove(1);
+        pc.drives.lock().unwrap().remove(0);
+    });
+    t.key(key::ENTER);
+    t.until(10.0, || t.app().step() == Step::Drive);
+    t.pause(0.3);
+    t.key(key::ENTER);
+    t.pause(0.3);
+    r.check(t.app().step() == Step::Drive && !t.find("next").enabled(), "it isn't chosen by itself");
+    t.key(key::TAB);
+    t.key(key::ENTER);
+    t.pause(0.3);
+    t.key(key::ENTER);
+    t.until(10.0, || t.app().step() == Step::Confirm);
+    t.pause(0.3);
+    r.check(t.app().step() == Step::Confirm && t.says("D: (Photos)"), "Tab and Enter choose it");
+    t.key(key::TAB);
+    t.key(key::TAB);
+    t.key(key::ENTER);
+    r.check(t.until(10.0, || t.agreed() == 1), "and then the button that deletes");
+}
+
 /// The same with a backup that lies somewhere else. `tools/stick-test.ps1` presses exactly these keys.
 pub fn keyboard_elsewhere(r: &Report) {
     let t = Test::new(r, "A backup somewhere else, without a mouse", |pc| {
@@ -475,6 +500,36 @@ pub fn close_after_failure(r: &Report) {
     t.click("close");
     t.pause(0.3);
     r.check(page && t.dialog().contains("is incomplete"), format!("after the second attempt it says {:?}", t.dialog()));
+}
+
+/// The PC's own drive can't be seen, because the stick has no driver for it. The backups come from a server, and the USB drive with other backups is still connected.
+pub fn only_the_backup_drive(r: &Report) {
+    let t = Test::new(r, "Only the drive with the backups is there", |pc| {
+        let mut all = pc.drives.lock().unwrap();
+        all.remove(2);
+        all.remove(0);
+        (all[0].refused, all[0].is_usb) = (None, true);
+    });
+    t.click("on-server");
+    t.until(5.0, || t.says("Attic"));
+    t.pause(0.3);
+    t.fill("code", "R4WN-8TCH");
+    t.click("look");
+    t.until(5.0, || !t.modal() && t.app().is_idle());
+    t.pause(0.3);
+    t.go("next", Step::Drive);
+    r.check(!t.find("next").enabled(), "a USB drive with something on it isn't chosen already");
+    if !t.find("next").enabled() {
+        t.app().choose_drive(0);
+        t.pause(0.1);
+    }
+    t.go("next", Step::Confirm);
+    let all: Vec<String> = t.everything().iter().map(|x| x.name.clone()).collect();
+    let warns = all.iter().any(|x| x.contains("2 backups") || x.contains("backups of Desktop"));
+    r.check(
+        warns,
+        format!("says that the backups of Desktop and Laptop, which it has found there, go as well: {all:?}"),
+    );
 }
 
 /// Somebody is asked whether to stop, and while he thinks about it, Furl begins to write.

@@ -101,6 +101,8 @@ pub struct RescueApp {
     disk: Cell<usize>,
     drives: RefCell<Vec<DriveInfo>>,
     drive: Cell<Option<usize>>,
+    /// What was found on the drives of this PC, also while the list shows something else.
+    here: RefCell<Vec<Backup>>,
     job: RefCell<Option<Job>>,
     /// Whoever has a yes needs this, and there is only one.
     turn: Arc<AtomicBool>,
@@ -145,6 +147,7 @@ impl RescueApp {
             disk: Cell::default(),
             drives: RefCell::default(),
             drive: Cell::default(),
+            here: RefCell::default(),
             job: RefCell::default(),
             turn: Arc::default(),
             far: Arc::default(),
@@ -216,6 +219,7 @@ impl RescueApp {
     fn hear(&self, news: News) {
         match news {
             News::Found(found) => {
+                self.here.borrow_mut().clone_from(&found.backups);
                 self.take_found(found);
             }
             News::Disks(Ok(disks)) => {
@@ -235,8 +239,9 @@ impl RescueApp {
                 }
                 let drives = self.drives.borrow();
                 let mut usable = drives.iter().enumerate().filter(|x| x.1.refused.is_none());
-                // the only one is meant, and it still has to be confirmed
-                self.drive.set(usable.next().map(|x| x.0).filter(|_| usable.next().is_none()));
+                // The only one is meant if it is empty, and it still has to be confirmed. One with something on it may be there because Windows has no driver for the one that is meant.
+                let only = usable.next().filter(|x| x.1.volumes.is_empty() && usable.next().is_none());
+                self.drive.set(only.map(|x| x.0));
                 drop(drives);
                 self.show(Step::Drive);
             }
@@ -624,6 +629,10 @@ impl RescueApp {
         page.head(t!("Everything on this drive will be deleted"), "");
         if let Some(drive) = &plan.drive {
             page.list.add(Goes::new(&what_goes(drive), &drive_name(drive, true)));
+            let on_it: Vec<String> = self.here.borrow().iter().filter(|x| lies_on(x, drive)).map(name_of).collect();
+            if !on_it.is_empty() {
+                page.add_problem(&t!("The backups of {} on this drive will be deleted as well.", on_it.join(", ")));
+            }
         }
         page.add_text(&t!("After that, Furl restores {} from {} to it.", job.backup, say::from(job.created)));
         for p in plan.partitions.iter().filter(|p| p.size != p.size_before) {
@@ -851,6 +860,11 @@ fn lock<T>(x: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 // ---- what is said about all that
 
+/// Whether this backup is on that drive, as it was found. Its place begins with the letter: "E: (Backups)".
+fn lies_on(backup: &Backup, drive: &DriveInfo) -> bool {
+    let letters = drive.volumes.iter().map(|(path, _)| path.trim_end_matches('\\')).filter(|x| !x.is_empty());
+    letters.into_iter().any(|letter| backup.place.split(' ').next().is_some_and(|x| x.eq_ignore_ascii_case(letter)))
+}
 fn icon_of(backup: &Backup) -> Icon {
     if backup.place.starts_with(r"\\") || backup.place.len() > 1 && !backup.place[1..].starts_with(':') {
         Icon::Server
