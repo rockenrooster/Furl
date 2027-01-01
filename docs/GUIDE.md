@@ -8,7 +8,7 @@
 
 **Open an archive.** Drag one archive onto the home screen or click **Open archive**. Browse the folders, search by name or double-click a file to open it. The colored bar at the top shows the mix of file types.
 
-**Unfurl files to a folder.** Select the files you want to extract, click **Unfurl** and choose a destination folder. To extract the entire archive, leave the selection empty. You can also drag files out of the archive.
+**Unfurl files to a folder.** Click **Unfurl all** and choose a destination folder. If you only want some of the files, select them first. The button then says how many, such as **Unfurl 3**. You can also drag files out of the archive.
 
 **Edit an archive.** Drag files into the open archive to add them. To remove an item from the archive, select it and click **Delete**. The original files on your computer stay where they are. Some formats are [read-only](#supported-formats).
 

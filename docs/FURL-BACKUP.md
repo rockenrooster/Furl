@@ -33,7 +33,7 @@ Click **Open** next to a backup. Furl shows your files as they were in the newes
 
 **If you need single files from a backup of the whole PC:** this archive only has one large file for each drive, such as `Disk with C.vhdx`. There are two ways to get at your files:
 
-- **In the app,** select that file and click **Unfurl to...**. You need about as much free space as everything on the drive takes up. Then click **Open archive**, choose **Disk images** as the file type, and open the file that came out. Each partition is a folder. Your files are in the one with Windows, below `Users`.
+- **In the app,** select that file, click **Unfurl 1** and choose a folder. You need about as much free space as everything on the drive takes up. Then click **Open archive**, choose **Disk images** as the file type, and open the file that came out. Each partition is a folder. Your files are in the one with Windows, below `Users`.
 - **With the command line tool,** you don't have to extract the whole drive. Look for the file first, then get it:
 
   ```
