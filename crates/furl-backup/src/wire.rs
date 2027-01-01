@@ -98,10 +98,12 @@ pub enum Ask {
     Add,
     /// The page that makes it count.
     Commit,
+    /// How much room there is for this PC, and which old versions the server keeps.
+    About,
 }
 impl Ask {
-    pub const ALL: [Self; 8] =
-        [Self::Pair, Self::List, Self::Open, Self::Begin, Self::New, Self::Read, Self::Add, Self::Commit];
+    pub const ALL: [Self; 9] =
+        [Self::Pair, Self::List, Self::Open, Self::Begin, Self::New, Self::Read, Self::Add, Self::Commit, Self::About];
     pub fn of(kind: u8) -> Option<Self> {
         Self::ALL.into_iter().find(|x| *x as u8 == kind)
     }
@@ -109,7 +111,7 @@ impl Ask {
     pub fn most(self) -> usize {
         match self {
             Self::Pair => PROOF + MOST_NAME,
-            Self::List => 0,
+            Self::List | Self::About => 0,
             Self::Open | Self::Begin | Self::New => MOST_NAME,
             Self::Read => 8 + 4,
             Self::Add => 8 + MOST_DATA,

@@ -94,7 +94,12 @@ fn the_backups_of_another_pc() {
     let office = Office::new(service, NOTHING);
     assert_eq!(office.act(Command::Connect { address, code }), Answer::Done);
     assert!(keeps(&host).code.is_none());
-    let fingerprint = office.look(true).servers.remove(0).fingerprint;
+    assert_eq!(office.look(true).servers[0].free, None, "nobody has asked so far");
+    office.ask_servers();
+    let there = office.look(true).servers.remove(0);
+    assert_eq!(there.keep, Some(keeps(&host).keep));
+    assert!(there.free.unwrap().abs_diff(keeps(&host).free) < 1 << 30, "{there:?}");
+    let fingerprint = there.fingerprint;
 
     // the first backup
     (0..8).for_each(|i| room.noise(&format!("{i}"), i, 100_000));

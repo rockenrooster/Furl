@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use furl_backup::{Held, Identity, News, Pc as KnownPc, Server, from_text, listen, to_text};
+use furl_backup::{About, Held, Identity, News, Pc as KnownPc, Server, from_text, listen, to_text};
 use furl_engine::archive::io::IN_USE;
 use furl_engine::{Errc, Error, Keep, StopToken, open};
 use serde_json::{Value, json};
@@ -110,8 +110,9 @@ impl Host {
         })?;
         let server = Server::new(folder);
         server.set_limits(limit_of(&settings), Default::default());
-        let host =
-            Arc::new(Self { folder: folder.into(), server, settings: Mutex::new(settings), seen: Mutex::default() });
+        let (settings, seen) = (Mutex::new(settings), Mutex::default());
+        let host = Arc::new(Self { folder: folder.into(), server, settings, seen });
+        host.say();
         let its = host.clone();
         let listens = move || {
             let why = listen(&door, &Arc::new(me), &its.server);
@@ -119,6 +120,10 @@ impl Host {
         };
         std::thread::Builder::new().name("furl server".into()).spawn(listens).map_err(|e| e.to_string())?;
         Ok(host)
+    }
+    /// Tells other PCs how much room there is, and how long versions stay.
+    fn say(&self) {
+        self.server.say(About { free: free_in(&self.folder), keep: lock(&self.settings).keep });
     }
     /// What a backup is called in the settings.
     fn name_of(&self, archive: &Path) -> String {
@@ -158,6 +163,7 @@ impl Host {
 
     /// Does what there is to do now and then. Once a minute is often enough, and it can take hours.
     pub fn look_after(&self, time: u64, stop: &StopToken) {
+        self.say();
         let pcs = self.look_into_folders();
         self.hear(&pcs, time);
         let all: Vec<&Held> = pcs.iter().flat_map(|x| &x.1).collect();
@@ -340,6 +346,7 @@ impl Host {
         self.change(|x| (x.keep, x.limit) = (keep, limit))?;
         self.server.set_limits(limit_of(&lock(&self.settings)), Default::default());
         lock(&self.seen).full.clear();
+        self.say();
         Ok(())
     }
 }

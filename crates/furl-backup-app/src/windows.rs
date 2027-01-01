@@ -455,15 +455,26 @@ impl Service {
         check(unsafe { ChangeServiceConfig2W(self.0, what, std::ptr::from_ref(to).cast()) })
     }
 }
+/// Before an update replaces the program. `install` starts the first service again, and that one the other if it was there.
+pub fn stop() -> io::Result<()> {
+    // the first one would start the other again
+    for name in [SERVICE, SERVER] {
+        match Service::open(name, SERVICE_STOP | SERVICE_QUERY_STATUS) {
+            Err(e) if e.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => {}
+            service => service?.stop()?,
+        }
+    }
+    Ok(())
+}
 /// Takes both out of Windows. Settings and backups stay.
 pub fn remove() -> io::Result<()> {
+    stop()?;
     let_others_in(false)?;
     for name in [SERVICE, SERVER] {
         let service = match Service::open(name, SERVICE_ALL_ACCESS) {
             Err(e) if e.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => continue,
             service => service?,
         };
-        service.stop()?;
         check(unsafe { DeleteService(service.0) })?;
     }
     Ok(())
@@ -521,6 +532,14 @@ pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
     };
     let office = Arc::new(office);
     answer_while(NAME, &office, stop, || {
+        let its = office.clone();
+        // a server that doesn't answer keeps nobody waiting but this thread, and that one ends with the process
+        std::thread::spawn(move || {
+            loop {
+                its.ask_servers();
+                std::thread::sleep(Duration::from_secs(10));
+            }
+        });
         let mut round = 0u32;
         loop {
             let mut news = office.tick(now()).unwrap_or_default();

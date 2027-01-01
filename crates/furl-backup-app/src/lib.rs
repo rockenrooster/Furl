@@ -36,7 +36,9 @@ pub fn main() {
             windows::AS_SERVICE => windows::run(windows::SERVICE, windows::back_up_this_pc),
             windows::AS_SERVER => windows::run(windows::SERVER, windows::keep_backups),
             tell::TELL => tell::show(&tell::text_of(std::env::args_os().skip(2))),
+            "--ask" => pipe::ask_for_others(std::io::stdin(), std::io::stdout()),
             "--install" => windows::install(),
+            "--stop" => windows::stop(),
             "--remove" => windows::remove(),
             _ => Ok(()),
         };

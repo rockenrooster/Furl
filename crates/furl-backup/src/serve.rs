@@ -142,6 +142,12 @@ impl Session<'_> {
                 }
                 self.kept()?.add(u64::from_le_bytes(*place), data)?;
             }
+            Ask::About => {
+                let about = self.visit.server().about().ok_or_else(|| no("The backup server can't say that now."))?;
+                let k = about.keep;
+                answer.add(&about.free.min(self.room()?).to_le_bytes());
+                [k.last, k.days, k.weeks, k.months, k.years].iter().for_each(|x| answer.add(&x.to_le_bytes()));
+            }
             Ask::Commit => {
                 let page: &[u8; PAGE] = body.try_into().map_err(|_| makes_no_sense())?;
                 let kept = self.kept()?;

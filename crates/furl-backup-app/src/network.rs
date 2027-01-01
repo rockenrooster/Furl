@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use furl_backup::{Identity, connect, from_text};
+use furl_backup::{About, Identity, Link, connect, from_text};
 use furl_engine::{Errc, Error, Result, mount, unmount};
 use serde_json::{Value, json};
 
@@ -38,17 +38,12 @@ impl Way {
     }
 }
 
-/// An archive on the server under this path, for as long as this is there. Nobody else can add to it meanwhile.
-pub struct Mounted<'a>(&'a Path);
-impl Drop for Mounted<'_> {
-    fn drop(&mut self) {
-        unmount(self.0);
-    }
+/// What the server says about itself: see `About`.
+pub fn about(way: &Way) -> Result<About> {
+    enter(way, false)?.about()
 }
-/// `most_mb`: MB a second, or 0. `had_one`: there has been a good backup before. Then the server has to have it, or that is an error: nobody begins anew without knowing. The result also says whether the archive is new.
-pub fn mount_to_add<'a>(
-    way: &Way, name: &str, most_mb: u32, had_one: bool, path: &'a Path,
-) -> Result<(Mounted<'a>, bool)> {
+/// `look_for_it`: asks the whole network if it isn't where it was.
+fn enter(way: &Way, look_for_it: bool) -> Result<Link> {
     let unknown = || {
         Error::new(Errc::InvalidArgument, "The settings for the backup server are damaged. Connect to it again.", "")
     };
@@ -70,12 +65,25 @@ pub fn mount_to_add<'a>(
     }
     // Perhaps the server has another address by now. Whoever answers has to have its certificate, so it doesn't matter who that is.
     let is_here = tried.iter().any(|x| x.ip().is_loopback());
-    if !is_here && link.as_ref().is_err_and(|e| e.code == Errc::NotFound) {
+    if look_for_it && !is_here && link.as_ref().is_err_and(|e| e.code == Errc::NotFound) {
         let found = crate::find::servers(LISTEN);
         let places = found.iter().filter_map(|x| x.1.parse().ok()).filter(|x| !tried.contains(x));
         link = places.map(|x| connect(x, &me, &server)).find(Result::is_ok).unwrap_or(link);
     }
-    let mut link = link?;
+    link
+}
+/// An archive on the server under this path, for as long as this is there. Nobody else can add to it meanwhile.
+pub struct Mounted<'a>(&'a Path);
+impl Drop for Mounted<'_> {
+    fn drop(&mut self) {
+        unmount(self.0);
+    }
+}
+/// `most_mb`: MB a second, or 0. `had_one`: there has been a good backup before. Then the server has to have it, or that is an error: nobody begins anew without knowing. The result also says whether the archive is new.
+pub fn mount_to_add<'a>(
+    way: &Way, name: &str, most_mb: u32, had_one: bool, path: &'a Path,
+) -> Result<(Mounted<'a>, bool)> {
+    let mut link = enter(way, true)?;
     link.limit(u64::from(most_mb) * 1_000_000);
     // The first one can have come through although this PC has never heard so, or went off right after it.
     let is_there = had_one || link.list()?.iter().any(|x| x.name == name);

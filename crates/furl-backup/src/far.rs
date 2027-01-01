@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 
 use furl_engine::archive::ledger::{FIRST_DATA, PAGE};
 use furl_engine::base::pool::lock;
-use furl_engine::{Errc, Error, MadeUp, Result};
+use furl_engine::{Errc, Error, Keep, MadeUp, Result};
 
 use crate::pairing::{PROOF, is_same, proofs};
 use crate::wire::{Ask, Hello, MOST_DATA, MOST_NAME, Message, Said};
-use crate::{Code, Fingerprint};
+use crate::{About, Code, Fingerprint};
 
 /// What people hear if the connection breaks.
 pub const LOST: &str = "The connection to the backup server was lost.";
@@ -131,6 +131,17 @@ impl Link {
             rest = more;
         }
         if rest.is_empty() { Ok(all) } else { Err(self.give_up()) }
+    }
+    /// How much room there is for this PC, and which old versions the server keeps.
+    pub fn about(&mut self) -> Result<About> {
+        let said = self.ask(Ask::About, &[], 28)?.try_into().ok().map(|said: &[u8; 28]| {
+            let (free, keep) = said.split_first_chunk().expect("there are more");
+            let [last, days, weeks, months, years] = core::array::from_fn(|i| {
+                u32::from_le_bytes([keep[4 * i], keep[4 * i + 1], keep[4 * i + 2], keep[4 * i + 3]])
+            });
+            About { free: u64::from_le_bytes(*free), keep: Keep { last, days, weeks, months, years } }
+        });
+        said.ok_or_else(|| self.give_up())
     }
     /// An archive to be read.
     pub fn open(self, name: &str) -> Result<Far> {

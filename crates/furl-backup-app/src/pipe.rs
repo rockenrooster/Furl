@@ -282,6 +282,11 @@ fn is_of(there: &File, who: &Owner) -> io::Result<bool> {
         Ok(is)
     }
 }
+/// For `tools/backup-test.ps1`: says what comes in to the service, and passes on what that answers. Whoever uses it can't do more than in the window.
+pub fn ask_for_others(from: impl Read, mut to: impl Write) -> io::Result<()> {
+    let what = serde_json::from_reader(from)?;
+    writeln!(to, "{}", Pipe::to_service().ask(&what)?)
+}
 impl Backend for Pipe {
     fn look(&self) -> Option<View> {
         said::view(&self.ask(&json!({ "look": true })).ok()?)

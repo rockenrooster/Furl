@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use furl_engine::archive::io::{IN_USE, error_of, key_of_path, numbered};
 use furl_engine::base::Res;
 use furl_engine::base::pool::{attempt, lock};
-use furl_engine::{Error, Result};
+use furl_engine::{Error, Keep, Result};
 
 use crate::pairing::Invitation;
 use crate::serve::archives_in;
@@ -81,6 +81,15 @@ pub struct Server {
     news: Mutex<Vec<News>>,
     /// How many bytes each PC may have here, see `set_limits`.
     limits: Mutex<Limits>,
+    about: Mutex<Option<About>>,
+}
+/// What a server says about itself to the PCs that it knows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct About {
+    /// So many bytes are free.
+    pub free: u64,
+    /// Which old versions stay.
+    pub keep: Keep,
 }
 #[derive(Default)]
 struct Limits {
@@ -96,6 +105,7 @@ impl Server {
             somebody_has_left: Condvar::new(),
             news: Mutex::default(),
             limits: Mutex::default(),
+            about: Mutex::default(),
         })
     }
     /// All PCs that the server knows.
@@ -167,6 +177,13 @@ impl Server {
     /// deleted because of that: whoever has more already can't add anything.
     pub fn set_limits(&self, usual: Option<u64>, own: HashMap<Fingerprint, u64>) {
         *lock(&self.limits) = Limits { usual, own };
+    }
+    /// PCs hear this from now on. It is only for their windows.
+    pub fn say(&self, about: About) {
+        *lock(&self.about) = Some(about);
+    }
+    pub(crate) fn about(&self) -> Option<About> {
+        *lock(&self.about)
     }
     pub(crate) fn limit_of(&self, pc: &Fingerprint) -> u64 {
         let limits = lock(&self.limits);

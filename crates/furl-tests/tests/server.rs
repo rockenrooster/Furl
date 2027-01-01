@@ -1843,6 +1843,19 @@ fn a_pc_that_is_full() {
     assert!(load(one.join("a.furl")) == before, "nothing was changed");
     assert_eq!(server.news(), [News::Full { folder: one.clone() }], "people hear of it once");
     good(add(&two, "a", Wants::ToAdd), "the other one has more room");
+    // what is left there, for the window on that PC
+    let room = |folder: &Path| {
+        let (at, there) = line();
+        serve_for(&server, there, folder);
+        Link::new(at).unwrap().about()
+    };
+    assert!(room(&one).is_err(), "nobody has said anything about the server");
+    let keep = Keep { days: 7, years: u32::MAX, ..Default::default() };
+    server.say(About { free: 1 << 40, keep });
+    let size = |name: &str| fs::metadata(one.join(name)).unwrap().len();
+    assert_eq!(room(&one).unwrap(), About { free: 500_000 - size("a.furl") - size("b.furl"), keep });
+    server.say(About { free: 7, keep });
+    assert_eq!(room(&one).unwrap().free, 7, "no more than the disk has");
     // somebody raises the limit, and it goes on
     server.set_limits(None, HashMap::new());
     good(add(&one, "a", Wants::ToAdd), "without a limit");

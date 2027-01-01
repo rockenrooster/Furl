@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use furl_backup::{Code, Identity, pair, to_text};
+use furl_backup::{About, Code, Identity, pair, to_text};
 use furl_engine::{Errc, disk_of, local_date};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
@@ -26,6 +26,8 @@ const DRIVES_LAST: Duration = Duration::from_secs(10);
 
 /// So long do servers have to answer.
 const LISTEN: Duration = Duration::from_millis(1500);
+/// Nobody needs to know more exactly how much room there is on a server.
+const ASK_AGAIN: Duration = Duration::from_secs(10 * 60);
 
 /// The time as the engine counts it: 100 ns each since 1601.
 pub fn time() -> u64 {
@@ -72,6 +74,8 @@ pub struct Office {
     drives: Mutex<Option<(Instant, Vec<Drive>)>>,
     /// Only one key for this PC, also if somebody connects to two servers at once.
     connecting: Mutex<()>,
+    /// What the servers of this PC have said last, by their fingerprints, and when somebody asked. None if they don't answer.
+    abouts: Mutex<BTreeMap<String, (Instant, Option<About>)>>,
     kept: Option<Mutex<Kept>>,
     /// Why no backups can be made at the moment, such as a disk that is full.
     problem: Mutex<Option<String>>,
@@ -82,7 +86,16 @@ impl Office {
     pub fn new(service: Result<Service, StoreTrouble>, around: Around) -> Self {
         let service = Mutex::new(service.map_err(|why| in_words(&why)));
         let (drives, connecting) = (Mutex::default(), Mutex::default());
-        Self { service, around, drives, connecting, kept: None, problem: Mutex::default(), told: Mutex::default() }
+        Self {
+            service,
+            around,
+            drives,
+            connecting,
+            abouts: Mutex::default(),
+            kept: None,
+            problem: Mutex::default(),
+            told: Mutex::default(),
+        }
     }
     /// This PC can keep backups of others as well, and goes on with it if it did. `store`: of the same folder as that of the service.
     pub fn with_server(mut self, store: Store, neighbour: Box<dyn Neighbour>) -> Self {
@@ -109,6 +122,21 @@ impl Office {
         let news = now.difference(&told).cloned().collect();
         *told = now;
         news
+    }
+    /// Asks the servers that this PC is connected to how they are. Nobody has to wait for that.
+    pub fn ask_servers(&self) {
+        let ways: Vec<Way> = match &*self.service() {
+            Ok(service) => service.ways().values().cloned().collect(),
+            Err(_) => return,
+        };
+        for way in &ways {
+            let last = lock(&self.abouts).get(&way.fingerprint).map(|x| x.0);
+            if last.is_none_or(|last| last.elapsed() >= ASK_AGAIN) {
+                let about = crate::network::about(way).ok();
+                lock(&self.abouts).insert(way.fingerprint.clone(), (Instant::now(), about));
+            }
+        }
+        lock(&self.abouts).retain(|x, _| ways.iter().any(|way| way.fingerprint == *x));
     }
     fn keeps(&self) -> Option<Keeps> {
         let kept = lock(self.kept.as_ref()?);
@@ -238,7 +266,7 @@ impl Desk for Office {
                 problem: lock(&self.problem).clone(),
                 pc: service.pc().into(),
                 backups: service.states().iter().map(|x| backup(x, service.pc(), now)).collect(),
-                servers: servers(service),
+                servers: servers(service, &lock(&self.abouts)),
                 drives,
                 keeps,
                 may_change,
@@ -413,7 +441,7 @@ fn backup(x: &service::State, pc: &str, now: u64) -> Backup {
     }
 }
 /// As people call them: that is in the backups that go there, and otherwise there is only the address.
-fn servers(service: &Service) -> Vec<Server> {
+fn servers(service: &Service, abouts: &BTreeMap<String, (Instant, Option<About>)>) -> Vec<Server> {
     let names: BTreeMap<String, String> = service
         .states()
         .iter()
@@ -428,8 +456,8 @@ fn servers(service: &Service) -> Vec<Server> {
             .cloned()
             .unwrap_or_else(|| x.address.rsplit_once(':').map_or(&x.address[..], |(host, _)| host).into()),
         fingerprint: x.fingerprint.clone(),
-        free: None,
-        keep: None,
+        free: abouts.get(&x.fingerprint).and_then(|x| Some(x.1?.free)),
+        keep: abouts.get(&x.fingerprint).and_then(|x| Some(x.1?.keep)),
     });
     all.collect()
 }

@@ -9,7 +9,8 @@ One program, `FurlBackup.exe`. What it does depends on its first word:
 | `--back-up` | the system, one process for each backup | one backup; the service tells it which one through a pipe |
 | `--server` | an account of its own with few rights | keeps the backups of other PCs ([furl-backup](../furl-backup/CLAUDE.md)) |
 | `--tell TEXT` | whoever is signed in | shows one message from the service |
-| `--install`, `--remove` | an administrator | for the installer |
+| `--ask` | anybody | one message to the service from stdin, for `tools/backup-test.ps1` |
+| `--install`, `--stop`, `--remove` | an administrator | for the installer |
 
 From the schedule to the disk:
 
@@ -28,4 +29,4 @@ From the schedule to the disk:
 - What can't be read isn't written over, and what isn't understood isn't guessed: profiles, settings of the server, and every message between window and service.
 - A backup that is gone is never begun anew without a word. That would look as if all was well.
 - Nothing disturbs: lowest priority by default, no message as long as all is well, and each problem is told once.
-- Tests stay away from real drives, services, the firewall, saved passwords and the network. `office::Around` is there for that. Services and the firewall are only tried in a virtual PC.
+- Tests stay away from real drives, services, the firewall, saved passwords and the network. `office::Around` is there for that. Services and the firewall are only tried in a virtual PC: `tools/backup-test.ps1`.

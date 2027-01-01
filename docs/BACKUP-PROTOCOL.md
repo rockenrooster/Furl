@@ -57,6 +57,7 @@ After that, the PC asks and the server answers, one thing at a time. Every messa
 | 6 | read | a position (8 bytes) and a size (4 bytes), up to 1 MB | the data |
 | 7 | add | the end so far (8 bytes) and up to 1 MB of data | nothing |
 | 8 | let it count | a page of 4096 bytes, as [the format](FORMAT.md#versioned-archives) describes it | the new end |
+| 9 | about the server | nothing | how much this PC can still save there (8 bytes), and how many versions the server keeps: the last ones, then one each for so many days, weeks, months and years (4 bytes each) |
 
 An answer has kind 0 if all went well. Any other kind is a no, followed by a sentence for people: 2 not there, 3 already there, 4 in use, 5 disk full, 6 bad sector, 7 damaged, and 1 for everything else, such as a version that's against the rules.
 
