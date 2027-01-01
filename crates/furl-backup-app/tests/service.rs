@@ -344,7 +344,9 @@ fn grow(room: &Room, service: &mut Service, versions: u64) {
     for n in 0..versions {
         let mut x = n * 7919 + 1;
         let noise = std::iter::repeat_with(|| {
-            (x ^= x << 13, x ^= x >> 7, x ^= x << 17);
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
             (x >> 32) as u8
         });
         fs::write(room.0.join("Work").join(format!("{n}.bin")), noise.take(200_000).collect::<Vec<u8>>()).unwrap();
