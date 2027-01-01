@@ -15,17 +15,17 @@ use super::volumes::Known;
 use crate::archive::attributes::is_link;
 use crate::archive::contents::{Contents, Kind, Listing, Request};
 use crate::archive::group::Job;
-use crate::archive::index::Item;
+use crate::archive::index::{Item, MOST_RAW};
 use crate::archive::io::{HAS_LINKS, text_from_outside};
 use crate::archive::same::Content;
 use crate::base::heap::{self, Roomy};
 use crate::base::memory::{available, left_to_ask_for};
-use crate::base::pool::{Priority, lock, works_for};
+use crate::base::pool::{Priority, cancel_point, lock, works_for};
 use crate::base::sha1::{Stream, sha1};
 use crate::base::{Buffer, Fault, Res, trace};
 use crate::codec::zpaq::Reader;
 use crate::{ArchiveInfo, Errc, Error, Format, MethodShare, Same, StopToken, Version};
-use journal::{Journal, Record, What};
+use journal::{AT_A_TIME, Journal, Record, What};
 use parts::Read;
 use stream::Streamed;
 use whole::Whole;
@@ -196,17 +196,18 @@ fn list_journal(journal: &Journal, version: Option<u32>, info: &mut ArchiveInfo,
         }
         for (x, by) in [(Some(r).filter(|r| r.what != What::Deleted), 1), (before, -1)] {
             let Some(x) = x else { continue };
-            let size = journal.size(x);
+            // what nobody can have is refused below, and these numbers only have to stay within bounds until then
+            let size = journal.size(x).min(MOST_RAW);
             changes[v][usize::from(x.what == What::Folder)] += by;
-            changes[v][2] += by * size as i64;
+            changes[v][2] = changes[v][2].saturating_add(by * size as i64);
             if by == 1 {
-                versions[v].read += size;
+                versions[v].read = versions[v].read.saturating_add(size);
             }
         }
     });
     let mut sums = [0i64; 3];
     for (v, change) in versions.iter_mut().zip(&changes) {
-        sums.iter_mut().zip(change).for_each(|(sum, x)| *sum += x);
+        sums.iter_mut().zip(change).for_each(|(sum, x)| *sum = sum.saturating_add(*x));
         (v.files, v.folders, v.bytes) = (sums[0] as u32, sums[1] as u32, sums[2] as u64);
     }
     info.created = versions.first().map_or(0, |v| v.created);
@@ -218,7 +219,10 @@ fn list_journal(journal: &Journal, version: Option<u32>, info: &mut ArchiveInfo,
         let r = &journal.records[i as usize];
         let Some(name) = shown_name(journal.name(r)) else { continue };
         let (mut size, mut packed) = (0u64, 0.0);
-        for &n in journal.numbers(r) {
+        for (i, &n) in journal.numbers(r).iter().enumerate() {
+            if i % AT_A_TIME == 0 {
+                cancel_point();
+            }
             let Some((block, k)) = journal.find(n) else { continue };
             let k = journal.blocks[block].pieces.start + k;
             let piece = &journal.pieces[k];

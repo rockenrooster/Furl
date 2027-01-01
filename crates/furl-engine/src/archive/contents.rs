@@ -232,27 +232,29 @@ impl<K: Kind> Archive for Contents<K> {
     ) -> Result<Stats> {
         let status = Status::new(Phase::Extracting, stop);
         let work =
-            || attempt(|| self.is_open().and_then(|()| self.extract_files(which, destination, options, &status, stop)));
+            || attempt(|| self.begin().and_then(|()| self.extract_files(which, destination, options, &status, stop)));
         reporting(&status, progress, work).map_err(|e| e.into_error(&self.list.path))
     }
     fn test_with_threads(&self, threads: u32, progress: Option<ProgressFn<'_>>, stop: &StopToken) -> Result<Stats> {
         let status = Status::new(Phase::Testing, stop);
-        let work = || attempt(|| self.is_open().and_then(|()| self.test_files(threads, &status, stop)));
+        let work = || attempt(|| self.begin().and_then(|()| self.test_files(threads, &status, stop)));
         reporting(&status, progress, work).map_err(|e| e.into_error(&self.list.path))
     }
     fn read(&self, entry: u32, limit: u64) -> Result<Vec<u8>> {
-        let work = || self.is_open().and_then(|()| self.read_file(entry, limit));
+        let work = || self.begin().and_then(|()| self.read_file(entry, limit));
         attempt(work).map_err(|e| e.into_error(&self.list.path))
     }
     fn same(&self, files: &[&Entry], stop: &StopToken) -> Result<Same> {
         let files = files.iter().map(|x| Content { size: x.size, checksum: x.checksum, start: x.start });
-        attempt(|| self.kind.same(heap::gather(files), stop)).map_err(|e| e.into_error(&self.list.path))
+        let work = || heap::lay_in().and_then(|()| self.kind.same(heap::gather(files), stop));
+        attempt(work).map_err(|e| e.into_error(&self.list.path))
     }
 }
 
 impl<K: Kind> Contents<K> {
-    /// Nobody can read anything before somebody gives the password.
-    fn is_open(&self) -> Res {
+    /// At the beginning of every job. If memory ran out in the one before, that is over now, and whoever asks whether the job goes on must not hear of it any more. And nobody can read anything before somebody gives the password.
+    fn begin(&self) -> Res {
+        heap::lay_in()?;
         let missing = || Error::new(Errc::PasswordRequired, "", &self.list.path);
         if self.list.info.locked { Err(missing().into()) } else { Ok(()) }
     }

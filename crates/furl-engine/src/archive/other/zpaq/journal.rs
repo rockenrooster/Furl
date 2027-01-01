@@ -14,6 +14,7 @@ use crate::archive::attributes::{A_FILE, KIND_MASK, from_mode, is_link};
 use crate::archive::io::HAS_LINKS;
 use crate::archive::other::zip::time_of;
 use crate::base::heap::{self, Roomy, RoomyTable};
+use crate::base::pool::cancel_point;
 use crate::base::sha1::{Digest, Stream, sha1};
 use crate::base::{Fault, Res};
 use crate::codec::zpaq::{Head, Reader, TAG, digits};
@@ -190,7 +191,11 @@ impl Journal {
     }
     /// The bytes of a file, as far as anybody knows of its pieces.
     pub fn size(&self, record: &Record) -> u64 {
-        self.numbers(record).iter().filter_map(|&n| self.piece(n)).map(|p| u64::from(p.size)).sum()
+        let of = |some: &[u32]| -> u64 {
+            cancel_point();
+            some.iter().filter_map(|&n| self.piece(n)).map(|p| u64::from(p.size)).sum()
+        };
+        self.numbers(record).chunks(AT_A_TIME).map(of).fold(0, u64::saturating_add)
     }
     /// Which records make up the state of a version, by its place in the list. `seen` hears of all of them, in their order, with the one that it replaces.
     pub fn state_of(&self, version: usize, mut seen: impl FnMut(&Record, Option<&Record>)) -> Vec<u32> {
@@ -229,6 +234,9 @@ impl Journal {
         self.blocks.last().map_or(1, |b| u64::from(b.first) + b.pieces.len() as u64)
     }
 }
+
+/// A list can have a billion numbers. So many are gone through before somebody asks whether the job goes on.
+pub const AT_A_TIME: usize = 1 << 16;
 
 /// The name of a block: "jDC20261230120000d0000000001".
 struct Name {
@@ -672,5 +680,31 @@ impl Reading<'_> {
             all.is_damaged = true;
         }
         self.all
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::pool::{attempt, works_for};
+
+    /// A file can have a billion pieces in a list, and its size is made of all of them. Whoever cancels does not wait for that.
+    #[test]
+    fn cancelling_a_long_list() {
+        let (mut all, stop) = (Journal::default(), StopToken::new());
+        all.pieces.push(Piece { sum: Digest::default(), size: 5 });
+        all.add_block(Block { at: 0, packed: 5, first: 1, pieces: 0..1 });
+        all.numbers = vec![1; 3 * AT_A_TIME + 7];
+        let numbers = 0..all.numbers.len();
+        let record = Record { name: 0, version: 0, what: What::File, attributes: 0, modified: 0, numbers };
+        let size = || {
+            attempt(|| {
+                works_for(&stop);
+                Ok(all.size(&record))
+            })
+        };
+        assert_eq!(size().unwrap(), 5 * (3 * AT_A_TIME as u64 + 7));
+        stop.stop();
+        assert!(matches!(size(), Err(Fault::Cancelled)));
     }
 }
