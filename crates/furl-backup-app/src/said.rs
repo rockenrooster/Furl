@@ -26,6 +26,10 @@ fn pair(v: &Value) -> Option<(String, String)> {
 fn keep(v: &Value) -> Option<Keep> {
     keep_from_json(v)
 }
+/// Of a server that can't say it, because something is wrong with it.
+fn keep_or_none(v: &Value) -> Option<Keep> {
+    if *v == keep_to_json(&Keep::default()) { Some(Keep::default()) } else { keep(v) }
+}
 
 fn trouble_to_json(x: &Trouble) -> Value {
     match x {
@@ -149,7 +153,7 @@ fn keeps(v: &Value) -> Option<Keeps> {
         problem: maybe(v, "problem", text)?,
         used: v["used"].as_u64()?,
         free: v["free"].as_u64()?,
-        keep: keep(&v["keep"])?,
+        keep: keep_or_none(&v["keep"])?,
         limit: v["limit"].as_u64()?,
         pcs: list(&v["pcs"], pc)?,
         code: maybe(v, "code", |v| Some((text(v.get(0)?)?, small(v.get(1)?)?)))?,
@@ -342,7 +346,8 @@ pub(crate) mod tests {
     }
     #[test]
     fn what_is_said_is_understood() {
-        for x in [View::default(), full()] {
+        let broken = Keeps { folder: "F:\\".into(), problem: Some("why".into()), ..Default::default() };
+        for x in [View::default(), full(), View { keeps: Some(broken), ..Default::default() }] {
             assert_eq!(view(&view_to_json(&x)), Some(x));
         }
         for x in commands() {

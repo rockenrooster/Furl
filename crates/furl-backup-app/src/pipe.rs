@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::Storage::FileSystem::*;
@@ -57,10 +58,10 @@ fn for_everybody(mut view: View) -> View {
     view.keeps.iter_mut().for_each(|x| x.code = None);
     view
 }
-/// Does what it is asked to. `may_change`: for the view. What is not allowed doesn't get here.
+/// Does what it is asked to. `may_change`: for the view. `who`: whoever asks (SID). What is not allowed doesn't get here.
 pub trait Desk: Send + Sync + 'static {
     fn look(&self, may_change: bool) -> View;
-    fn act(&self, command: Command) -> Answer;
+    fn act(&self, command: Command, who: &str) -> Answer;
 }
 
 /// An end of the pipe that nobody has opened so far. `is_first`: an error if there is one of this name already, which is none of ours then.
@@ -117,14 +118,14 @@ pub fn stop_listening(name: &str, stop: &AtomicBool) {
 fn welcome(there: OwnedHandle, desk: &impl Desk) -> io::Result<()> {
     let mut there = File::from(there);
     let asked = in_time(|| receive(&mut there, MOST_ASKED))?;
-    let is_administrator = is_from_administrator(&there)?;
+    let (is_administrator, who) = who_is_there(&there)?;
     let answer = match (asked.get("look"), said::command(&asked["act"])) {
         (Some(_), _) if is_administrator => said::view_to_json(&desk.look(true)),
         (Some(_), _) => said::view_to_json(&for_everybody(desk.look(false))),
         (None, Some(command)) if needs_rights(&command) && !is_administrator => {
             said::answer_to_json(&Answer::No("Only administrators can change backups.".into()))
         }
-        (None, Some(command)) => said::answer_to_json(&desk.act(command)),
+        (None, Some(command)) => said::answer_to_json(&desk.act(command, &who)),
         (None, None) => return Err(ErrorKind::InvalidData.into()),
     };
     in_time(|| send(&mut there, &answer).and_then(|()| there.sync_all())) // until he has read it
@@ -156,8 +157,8 @@ fn in_time<T>(act: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         result
     })
 }
-/// Whether the program at the other end has the rights of an administrator now. Those of somebody who could have them if he was asked don't count.
-fn is_from_administrator(there: &File) -> io::Result<bool> {
+/// Whether the program at the other end has the rights of an administrator now, and in whose name it runs (SID). The rights of somebody who could have them if he was asked don't count.
+fn who_is_there(there: &File) -> io::Result<(bool, String)> {
     let failed = || Err(io::Error::last_os_error());
     unsafe {
         if ImpersonateNamedPipeClient(there.as_raw_handle()) == 0 {
@@ -183,7 +184,20 @@ fn is_from_administrator(there: &File) -> io::Result<bool> {
         if CheckTokenMembership(token.as_raw_handle(), administrators.as_mut_ptr().cast(), &mut is_one) == 0 {
             return failed();
         }
-        Ok(is_one != 0)
+        // room for the longest SID behind it
+        let (mut user, mut size) = ([0u64; 16], 0);
+        let room = size_of_val(&user) as u32;
+        if GetTokenInformation(token.as_raw_handle(), TokenUser, user.as_mut_ptr().cast(), room, &mut size) == 0 {
+            return failed();
+        }
+        let (sid, mut text) = ((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid, null_mut());
+        if ConvertSidToStringSidW(sid, &mut text) == 0 {
+            return failed();
+        }
+        let length = (0..).take_while(|i| *text.add(*i) != 0).count();
+        let who = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+        LocalFree(text.cast());
+        Ok((is_one != 0, who))
     }
 }
 
@@ -313,7 +327,8 @@ mod tests {
         fn look(&self, may_change: bool) -> View {
             View { may_change, ..full() }
         }
-        fn act(&self, command: Command) -> Answer {
+        fn act(&self, command: Command, who: &str) -> Answer {
+            assert!(who.starts_with("S-1-5-"), "{who}");
             self.0.lock().unwrap().push(command);
             Answer::Done
         }

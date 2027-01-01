@@ -17,7 +17,7 @@ Files that are open in other programs are saved too. If a file can't be read any
 
 Backups have the lowest priority for the CPU and the disk, so you shouldn't notice them. To change that, open **Speed and priority**. For a backup server, you can also limit how much of your network a backup uses.
 
-Setting up or changing backups takes administrator rights. Everyone who uses the PC can see them and click **Back up now**.
+Setting up or changing backups takes administrator rights. Everyone who uses the PC can see them and click **Back up now**. The files in a backup are protected too: only administrators can change or delete it, and besides them, only the person who set it up can open it. That doesn't work on drives with FAT or exFAT, such as many USB sticks, because these don't know who may do what.
 
 ## Getting files back
 

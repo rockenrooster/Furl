@@ -5,6 +5,8 @@ pub mod find;
 pub mod host;
 pub mod job;
 pub mod keeper;
+#[cfg(windows)]
+pub mod locked;
 pub mod model;
 pub mod network;
 #[cfg(windows)]

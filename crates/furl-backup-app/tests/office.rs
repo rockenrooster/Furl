@@ -16,6 +16,12 @@ use furl_backup_app::service::Service;
 use furl_backup_app::store::Store;
 use furl_engine::{StopToken, open};
 
+/// Somebody who sits at this PC.
+const ME: &str = "S-1-5-21-1-2-3-1001";
+fn act(desk: &impl Desk, command: Command) -> Answer {
+    desk.act(command, ME)
+}
+
 /// A folder that goes with this.
 struct Room(PathBuf);
 impl Room {
@@ -89,14 +95,18 @@ fn a_backup_from_the_window() {
     let to = room.0.join("backups");
     // or the second one of the same day would take the place of the first
     let daily = Profile { keep: None, ..room.profile("Daily", Target::Folder(to.clone())) };
-    assert_eq!(office.act(Command::Set(Box::new(daily.clone()))), Answer::Done);
+    assert_eq!(act(&office, Command::Set(Box::new(daily.clone()))), Answer::Done);
     let view = office.look(true);
     let one = &view.backups[0];
     assert_eq!((&one.state, one.last_good, &one.archive), (&State::New, None, &None));
-    assert!(one.profile.id == 1 && one.profile.owner != 0, "the service says whose it is");
+    assert!(one.profile.id == 1 && one.profile.owner != 0 && one.profile.reader == ME, "the service says whose it is");
     // the same once more would be in the same place
-    assert!(no(office.act(Command::Set(Box::new(daily.clone())))).contains("another name") || view.backups.len() == 1);
-    assert!(no(office.act(Command::Set(Box::new(Profile { what: What::Files(vec![]), ..daily })))).contains("Choose"));
+    assert!(
+        no(act(&office, Command::Set(Box::new(daily.clone())))).contains("another name") || view.backups.len() == 1
+    );
+    assert!(
+        no(act(&office, Command::Set(Box::new(Profile { what: What::Files(vec![]), ..daily })))).contains("Choose")
+    );
 
     // in use, so it can't be read
     let locked = {
@@ -116,30 +126,30 @@ fn a_backup_from_the_window() {
     drop(office);
     let office = room.office();
     assert_eq!(office.look(true).backups[0], one);
-    assert_eq!(office.act(Command::BackUpNow { id: 1 }), Answer::Done);
+    assert_eq!(act(&office, Command::BackUpNow { id: 1 }), Answer::Done);
     assert_eq!(office.look(true).backups[0].state, State::Waiting);
     let mut one = finish(&office).backups.remove(0);
     assert_eq!((&one.state, one.versions, one.unread), (&State::Good, Some(2), 0));
-    assert!(no(office.act(Command::BackUpNow { id: 2 })).contains("isn't there"));
-    assert_eq!(office.act(Command::Stop { id: 1 }), Answer::Done, "nothing is going on, and that's fine");
+    assert!(no(act(&office, Command::BackUpNow { id: 2 })).contains("isn't there"));
+    assert_eq!(act(&office, Command::Stop { id: 1 }), Answer::Done, "nothing is going on, and that's fine");
 
     // another name, and nothing by itself; the archive stays the same
     (one.profile.name, one.profile.paused) = ("Every day".into(), true);
-    assert_eq!(office.act(Command::Set(Box::new(one.profile.clone()))), Answer::Done);
+    assert_eq!(act(&office, Command::Set(Box::new(one.profile.clone()))), Answer::Done);
     let now = office.look(true).backups.remove(0);
     assert_eq!((now.state, now.next, now.archive), (State::Paused, None, one.archive.clone()));
     // it is gone, and nobody begins a new one without a word
     fs::rename(&archive, room.0.join("away.furl")).unwrap();
-    office.act(Command::BackUpNow { id: 1 });
+    act(&office, Command::BackUpNow { id: 1 });
     assert_eq!(finish(&office).backups[0].state, State::Paused);
     assert!(!archive.exists());
     one.profile.paused = false;
-    office.act(Command::Set(Box::new(one.profile)));
+    act(&office, Command::Set(Box::new(one.profile)));
     let state = office.look(true).backups.remove(0).state;
     assert!(matches!(&state, State::Failed { why, .. } if why.contains("isn't there any more")), "{state:?}");
 
     fs::rename(room.0.join("away.furl"), &archive).unwrap();
-    assert_eq!(office.act(Command::Remove { id: 1 }), Answer::Done);
+    assert_eq!(act(&office, Command::Remove { id: 1 }), Answer::Done);
     assert!(finish(&office).backups.is_empty() && archive.exists(), "what there is stays");
 }
 
@@ -147,12 +157,12 @@ fn a_backup_from_the_window() {
 fn a_folder_on_another_pc() {
     let room = Room::new("share");
     let office = room.office();
-    assert_eq!(office.act(Command::FindServers), Answer::Found(vec![("Attic".into(), "10.0.0.2:47820".into())]));
+    assert_eq!(act(&office, Command::FindServers), Answer::Found(vec![("Attic".into(), "10.0.0.2:47820".into())]));
     let there = r"\\NAS\Backups";
-    let set = || office.act(Command::Set(Box::new(room.profile("Daily", Target::Folder(there.into())))));
+    let set = || act(&office, Command::Set(Box::new(room.profile("Daily", Target::Folder(there.into())))));
     let sign_in = |password: &str| {
         let (folder, user, password) = (there.into(), "Anna".into(), password.into());
-        office.act(Command::SignIn { folder, user, password })
+        act(&office, Command::SignIn { folder, user, password })
     };
     assert_eq!(set(), Answer::SignIn { pc: "NAS".into() });
     assert!(office.look(true).backups.is_empty(), "nothing is half done");
@@ -176,7 +186,7 @@ fn settings_that_nobody_can_read() {
     assert!(view.problem.unwrap().contains("damaged") && view.may_change);
     assert!(office.tick(Now { time: time(), on_for: u64::MAX, on_battery: false }).is_err());
     for command in [Command::BackUpNow { id: 1 }, Command::Connect { address: "a".into(), code: "K7QF-2MXR".into() }] {
-        assert!(no(office.act(command)).contains("damaged"));
+        assert!(no(act(&office, command)).contains("damaged"));
     }
     assert_eq!(fs::read(room.0.join("settings/profiles.json")).unwrap(), b"{");
 }
@@ -199,14 +209,14 @@ fn connected_from_the_window() {
     std::thread::spawn(move || listen(&door, &Arc::new(me), &its));
 
     let office = room.office();
-    let connect = |code: &str| office.act(Command::Connect { address: address.clone(), code: code.into() });
+    let connect = |code: &str| act(&office, Command::Connect { address: address.clone(), code: code.into() });
     assert!(no(connect("K7QF")).contains("can't be the code"));
     let code = server.invite().unwrap().to_string();
     let wrong = if code.starts_with('A') { "BBBB-BBBB" } else { "AAAA-AAAA" };
     no(connect(wrong));
     assert!(office.look(true).servers.is_empty());
     let nowhere = Command::Connect { address: "127.0.0.1:9".into(), code: code.clone() };
-    assert!(no(office.act(nowhere)).contains("can't reach"));
+    assert!(no(act(&office, nowhere)).contains("can't reach"));
     assert_eq!(connect(&code.to_lowercase()), Answer::Done);
     let there = office.look(true).servers.remove(0);
     assert_eq!(there.name, "127.0.0.1", "nobody has given it a name so far");
@@ -223,7 +233,7 @@ fn connected_from_the_window() {
     fs::write(room.0.join("Work/noise"), noise.take(3_000_000).collect::<Vec<u8>>()).unwrap();
     let to = Target::Server { fingerprint: there.fingerprint.clone(), name: "Attic".into() };
     let slow = Profile { most_mb: 1, ..room.profile("Daily", to) };
-    assert_eq!(office.act(Command::Set(Box::new(slow))), Answer::Done);
+    assert_eq!(act(&office, Command::Set(Box::new(slow))), Answer::Done);
     let began = Instant::now();
     let view = finish(&office);
     assert_eq!((&view.backups[0].state, view.backups[0].versions), (&State::Good, Some(1)), "{view:?}");
@@ -233,9 +243,9 @@ fn connected_from_the_window() {
     assert_eq!(open(&archive, "", &StopToken::new()).unwrap().info().versions.len(), 1);
 
     // not as long as a backup needs it, and afterwards this PC is somebody else
-    let disconnect = || office.act(Command::Disconnect { fingerprint: there.fingerprint.clone() });
+    let disconnect = || act(&office, Command::Disconnect { fingerprint: there.fingerprint.clone() });
     assert!(no(disconnect()).contains("still backups"));
-    office.act(Command::Remove { id: 1 });
+    act(&office, Command::Remove { id: 1 });
     assert_eq!(disconnect(), Answer::Done);
     assert!(office.look(true).servers.is_empty());
     assert_eq!(connect(&server.invite().unwrap().to_string()), Answer::Done);
@@ -267,7 +277,8 @@ impl Backend for Server2 {
     }
 }
 impl Neighbour for Server2 {
-    fn start(&self, folder: &Path) -> Result<(), String> {
+    fn start(&self, folder: &Path, reader: &str) -> Result<(), String> {
+        assert_eq!(reader, ME);
         let mut there = self.0.lock().unwrap();
         if there.refuses {
             return Err("no".into());
@@ -287,9 +298,9 @@ fn backups_of_other_pcs() {
     let server = Server2::default();
     let office = || room.office().with_server(Store::new(&room.0.join("settings")), Box::new(server.clone()));
     let one = office();
-    let keep = |folder: Option<&str>| one.act(Command::KeepForOthers { folder: folder.map(Into::into) });
+    let keep = |folder: Option<&str>| act(&one, Command::KeepForOthers { folder: folder.map(Into::into) });
     assert!(one.look(true).keeps.is_none() && one.watch_server().is_empty());
-    assert!(no(one.act(Command::Invite)).contains("doesn't keep"));
+    assert!(no(act(&one, Command::Invite)).contains("doesn't keep"));
     assert!(no(keep(Some("backups"))).contains("Choose a folder"));
     server.0.lock().unwrap().refuses = true;
     assert_eq!(no(keep(Some("Q:\\Backups"))), "no");
@@ -298,7 +309,7 @@ fn backups_of_other_pcs() {
     // the server never gets a whole drive
     assert_eq!(keep(Some("Q:\\")), Answer::Done);
     assert_eq!(one.look(true).keeps.unwrap().folder, "Q:\\Furl Backups");
-    assert_eq!(one.act(Command::Invite), Answer::Done);
+    assert_eq!(act(&one, Command::Invite), Answer::Done);
     assert_eq!(server.0.lock().unwrap().asked, [Command::Invite]);
 
     // each thing is said once, until it is over
@@ -326,6 +337,6 @@ fn backups_of_other_pcs() {
     server.0.lock().unwrap().refuses = false;
     one.watch_server();
     assert!(one.look(true).keeps.unwrap().problem.is_none());
-    assert_eq!(one.act(Command::KeepForOthers { folder: None }), Answer::Done);
+    assert_eq!(act(&one, Command::KeepForOthers { folder: None }), Answer::Done);
     assert!(office().look(true).keeps.is_none() && server.0.lock().unwrap().folder.is_none());
 }

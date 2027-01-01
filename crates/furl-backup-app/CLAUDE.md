@@ -25,6 +25,7 @@ From the schedule to the disk:
 
 - **The service can read and write everything, so it believes nobody.** Who may change something, Windows says (`pipe::is_from_administrator`), never the window. Whatever a new command does: what could somebody without rights get out of it?
 - Links that lead out of the folders of a backup aren't followed. Whoever can write to such a folder could otherwise get a copy of files that they must not see.
+- **Folders with backups are locked** (`locked.rs`): only the system and administrators change them, and whoever has set the backup up may read them. On a second drive, Windows would let everybody do everything. A link in the place of such a folder is refused, or the rights of something else would change.
 - No password and no key ever goes into a file, a command line or a message. Windows keeps them.
 - What can't be read isn't written over, and what isn't understood isn't guessed: profiles, settings of the server, and every message between window and service.
 - A backup that is gone is never begun anew without a word. That would look as if all was well.

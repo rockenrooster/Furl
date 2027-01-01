@@ -51,7 +51,9 @@ fn mark(profile: &Profile) -> String {
 }
 /// Nobody makes a new archive in place of one that has gone: that would look as if all was well, without any of the old versions. And if a drive is missing, its folder may still be there and
 /// belong to another one.
-fn prepare(archive: &Path, profile: &Profile, had_one: bool, is_elsewhere: bool, stop: &StopToken) -> Result {
+fn prepare(
+    archive: &Path, profile: &Profile, had_one: bool, is_elsewhere: bool, readers: Option<&[String]>, stop: &StopToken,
+) -> Result {
     let failed = |e: std::io::Error, path: &Path| {
         let code = if e.kind() == ErrorKind::NotFound { Errc::NotFound } else { Errc::Io };
         Error { code, os_code: e.raw_os_error().unwrap_or(0) as u32, path: path.into(), ..Default::default() }
@@ -71,14 +73,23 @@ fn prepare(archive: &Path, profile: &Profile, had_one: bool, is_elsewhere: bool,
         }
         Err(_) => {
             let folder = archive.parent().unwrap_or(archive);
+            #[cfg(windows)]
+            if let Some(readers) = readers {
+                let readers: Vec<&str> = readers.iter().map(String::as_str).collect();
+                return crate::locked::lock_up(folder, &readers, &[]).map_err(|e| Error {
+                    detail: if e.raw_os_error().is_none() { e.to_string() } else { String::new() },
+                    ..failed(e, folder)
+                });
+            }
+            let _ = readers;
             fs::create_dir_all(folder).map_err(|e| failed(e, folder))
         }
     }
 }
 
-/// `way`: to the server, if that has the archive. Then `archive` only is a name for it here. `had_one`: there has been a good backup before. `shadow_copy`: the service always wants them; tests never, as they are about real drives.
+/// `way`: to the server, if that has the archive. Then `archive` only is a name for it here. `had_one`: there has been a good backup before. `shadow_copy`: the service always wants them; tests never, as they are about real drives. `readers`: accounts that may read a new archive, besides the system and administrators, who alone may change it. None in tests: whoever runs them could not clean up.
 pub fn back_up(
-    profile: &Profile, archive: &Path, way: Option<&Way>, had_one: bool, shadow_copy: bool,
+    profile: &Profile, archive: &Path, way: Option<&Way>, had_one: bool, shadow_copy: bool, readers: Option<&[String]>,
     progress: Option<ProgressFn<'_>>, stop: &StopToken,
 ) -> Result<Done> {
     let there = match (&profile.target, way) {
@@ -94,7 +105,7 @@ pub fn back_up(
     };
     // one that the server has just made has nothing in it that could belong to anybody
     if !matches!(there, Some((_, true))) {
-        prepare(archive, profile, had_one, there.is_some(), stop)?;
+        prepare(archive, profile, had_one, there.is_some(), readers, stop)?;
     }
     let options = CreateOptions {
         // at the next one it takes ten times as long to get a single file out of an image
@@ -205,7 +216,7 @@ mod tests {
             archive_in(&self.0.join("to"), "PC", &self.profile(1))
         }
         fn run(&self, profile: &Profile, had_one: bool) -> Result<Done> {
-            back_up(profile, &self.archive(), None, had_one, false, None, &StopToken::new())
+            back_up(profile, &self.archive(), None, had_one, false, None, None, &StopToken::new())
         }
         fn versions(&self) -> Vec<u32> {
             let there = open(&self.archive(), "", &StopToken::new()).unwrap();
@@ -341,7 +352,7 @@ mod tests {
         room.write("a.txt", "text");
         let stop = StopToken::new();
         stop.stop();
-        let e = back_up(&room.profile(1), &room.archive(), None, false, false, None, &stop).unwrap_err();
+        let e = back_up(&room.profile(1), &room.archive(), None, false, false, None, None, &stop).unwrap_err();
         assert_eq!(e.code, Errc::Cancelled);
         assert!(!room.archive().exists());
         // a file is where the folder should be

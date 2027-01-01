@@ -28,6 +28,7 @@ use windows_sys::core::PWSTR;
 use crate::find;
 use crate::host::Host;
 use crate::keeper::Now;
+use crate::locked::{Rights, lock_up};
 use crate::model::{self, Answer, Backend, Keeps, View};
 use crate::network::PORT;
 use crate::office::{Around, Neighbour, Office, time};
@@ -150,7 +151,7 @@ pub fn settings_folder() -> io::Result<PathBuf> {
     let rights = Rights::new("O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
     let who = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: rights.0,
+        lpSecurityDescriptor: rights.as_ptr(),
         bInheritHandle: 0,
     };
     if unsafe { CreateDirectoryW(wide(&path).as_ptr(), &who) } != 0 {
@@ -169,22 +170,6 @@ pub fn settings_folder() -> io::Result<PathBuf> {
         path.display()
     );
     Err(io::Error::new(io::ErrorKind::PermissionDenied, why))
-}
-struct Rights(PSECURITY_DESCRIPTOR);
-impl Rights {
-    fn new(text: &str) -> io::Result<Self> {
-        let (text, mut made) = (wide(text), null_mut());
-        let (revision, none) = (SDDL_REVISION_1, null_mut());
-        check(unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), revision, &mut made, none)
-        })?;
-        Ok(Self(made))
-    }
-}
-impl Drop for Rights {
-    fn drop(&mut self) {
-        unsafe { LocalFree(self.0) };
-    }
 }
 fn is_of_administrators(path: &Path) -> io::Result<bool> {
     let (mut owner, mut all, none) = (null_mut(), null_mut(), null_mut());
@@ -222,51 +207,24 @@ pub fn account_of_server() -> io::Result<Vec<u8>> {
         Ok(sid)
     }
 }
-/// Lets the server write to this folder and all that is in it. Everybody else can do what he could before.
-fn open_to_server(folder: &Path) -> io::Result<()> {
-    let mut sid = account_of_server()?;
-    let (path, what) = (wide(folder), DACL_SECURITY_INFORMATION);
-    let (mut old, mut all, mut new, none) = (null_mut(), null_mut(), null_mut(), null_mut());
-    let as_result = |error: u32| if error == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(error as i32)) };
+/// The same as text.
+fn text_of(account: &[u8]) -> io::Result<String> {
+    let mut text = null_mut();
     unsafe {
-        as_result(GetNamedSecurityInfoW(
-            path.as_ptr(),
-            SE_FILE_OBJECT,
-            what,
-            null_mut(),
-            null_mut(),
-            &mut old,
-            none,
-            &mut all,
-        ))?;
-        let one = EXPLICIT_ACCESS_W {
-            grfAccessPermissions: FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE,
-            grfAccessMode: SET_ACCESS,
-            grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-            Trustee: TRUSTEE_W {
-                TrusteeForm: TRUSTEE_IS_SID,
-                ptstrName: sid.as_mut_ptr().cast(),
-                ..Default::default()
-            },
-        };
-        let made = as_result(SetEntriesInAclW(1, &one, old, &mut new));
-        let done = made.and_then(|()| {
-            as_result(SetNamedSecurityInfoW(path.as_ptr(), SE_FILE_OBJECT, what, null_mut(), null_mut(), new, null()))
-        });
-        LocalFree(new.cast());
-        LocalFree(all);
-        done
+        check(ConvertSidToStringSidW(account.as_ptr().cast_mut().cast(), &mut text))?;
+        let name = text_at(text).to_string_lossy().into_owned();
+        LocalFree(text.cast());
+        Ok(name)
     }
 }
-/// Starts the server, which keeps the backups of other PCs in this folder from now on.
-pub fn start_server(folder: &Path) -> io::Result<()> {
-    fs::create_dir_all(folder)?;
-    open_to_server(folder)?;
+/// Starts the server, which keeps the backups of other PCs in this folder from now on. `reader`: who may read them besides administrators.
+pub fn start_server(folder: &Path, reader: &str) -> io::Result<()> {
+    lock_up(folder, &[reader], &[&text_of(&account_of_server()?)?])?;
     stop_server()?;
     let service = Service::open(SERVER, SERVICE_START | SERVICE_QUERY_STATUS)?;
-    let (name, folder) = (wide(SERVER), wide(folder));
-    let words = [name.as_ptr(), folder.as_ptr()];
-    check(unsafe { StartServiceW(service.0, words.len() as u32, words.as_ptr()) })?;
+    // Windows puts the name of the service in front of it
+    let word = wide(folder);
+    check(unsafe { StartServiceW(service.0, 1, &word.as_ptr()) })?;
     service.wait_for(SERVICE_RUNNING)?;
     let_others_in(true)
 }
@@ -498,8 +456,8 @@ impl Backend for ServerHere {
     }
 }
 impl Neighbour for ServerHere {
-    fn start(&self, folder: &Path) -> Result<(), String> {
-        start_server(folder).map_err(|e| format!("The backup server doesn't start: {e}"))
+    fn start(&self, folder: &Path, reader: &str) -> Result<(), String> {
+        start_server(folder, reader).map_err(|e| format!("The backup server doesn't start: {e}"))
     }
     fn stop(&self) -> Result<(), String> {
         stop_server().map_err(|e| format!("The backup server doesn't stop: {e}"))
@@ -558,7 +516,7 @@ pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
 /// Keeps the backups of other PCs in the folder that the other service has said.
 pub fn keep_backups(words: &[OsString], stop: &Stop) {
     // Without one it was somebody else who has started this.
-    let Some(folder) = words.first().map(PathBuf::from) else { return };
+    let Some(folder) = words.first().map(PathBuf::from).filter(|x| x.is_absolute()) else { return };
     furl_engine::set_priority(Rank::Lowest, Rank::Low);
     let door = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT)).map_err(|e| format!("Other PCs can't connect: {e}"));
     match door.and_then(|door| Host::open(&folder, door)) {
@@ -591,7 +549,7 @@ impl Desk for Closed {
         let (folder, problem) = (self.folder.to_string_lossy().into_owned(), Some(self.why.clone()));
         View { keeps: Some(Keeps { folder, problem, ..Default::default() }), may_change, ..Default::default() }
     }
-    fn act(&self, _: model::Command) -> Answer {
+    fn act(&self, _: model::Command, _: &str) -> Answer {
         Answer::No(self.why.clone())
     }
 }

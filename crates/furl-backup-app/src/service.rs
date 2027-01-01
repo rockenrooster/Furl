@@ -99,6 +99,11 @@ impl Service {
             way,
             had_one: self.keeper.past(id).is_some_and(|x| x.good.is_some()),
             shadow_copy: self.shadow_copies,
+            // all archives of this PC lie in the same folder there
+            readers: self.shadow_copies.then(|| {
+                let same = self.profiles.iter().filter(|x| x.target == profile.target).map(|x| x.reader.clone());
+                same.filter(|x| !x.is_empty()).collect()
+            }),
             profile,
         };
         self.job = Some((id, Job::start(&self.program, &order)?));
@@ -149,7 +154,7 @@ impl Service {
         self.job.iter_mut().filter(|x| x.0 == id).for_each(|x| x.1.stop());
     }
     /// A new one, or other settings for one that is there, by its number.
-    pub fn set(&mut self, profile: Profile) -> Result<(), Refusal> {
+    pub fn set(&mut self, mut profile: Profile) -> Result<(), Refusal> {
         if let Some(why) = profile.problem() {
             return Err(Refusal::No(why));
         }
@@ -162,7 +167,10 @@ impl Service {
             Some(old) if (old.owner, &old.file) != (profile.owner, &profile.file) => {
                 return Err(Refusal::No("This backup was changed in the meantime. Please try again."));
             }
-            Some(old) => *old = profile,
+            Some(old) => {
+                profile.reader.clone_from(&old.reader);
+                *old = profile;
+            }
             None => all.push(profile),
         }
         self.store.save_profiles(&all)?;

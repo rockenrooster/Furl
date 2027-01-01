@@ -18,6 +18,12 @@ use furl_backup_app::store::Store;
 use furl_backup_app::when::{DAY, MINUTE};
 use furl_engine::{Keep, StopToken, open};
 
+/// Somebody who sits at this PC.
+const ME: &str = "S-1-5-21-1-2-3-1001";
+fn act(desk: &impl Desk, command: Command) -> Answer {
+    desk.act(command, ME)
+}
+
 /// A folder that goes with this, and with it the keys that stand in there.
 struct Room(PathBuf);
 impl Room {
@@ -62,7 +68,7 @@ fn keeps(host: &Host) -> Keeps {
     host.look(true).keeps.unwrap()
 }
 fn back_up(office: &Office) -> State {
-    office.act(Command::BackUpNow { id: 1 });
+    act(office, Command::BackUpNow { id: 1 });
     let began = Instant::now();
     loop {
         office.tick(Now { time: time(), on_for: 0, on_battery: false }).unwrap();
@@ -86,13 +92,13 @@ fn the_backups_of_another_pc() {
     assert!(now.pcs.is_empty() && now.code.is_none() && now.tested.is_none() && now.free > 0 && now.problem.is_none());
 
     // the code works once
-    assert_eq!(host.act(Command::Invite), Answer::Done);
+    assert_eq!(act(&*host, Command::Invite), Answer::Done);
     let (code, left) = keeps(&host).code.unwrap();
     assert!((595..=600).contains(&left), "{left}");
     let program = Path::new(env!("CARGO_BIN_EXE_FurlBackup"));
     let service = Service::new(Store::new(&room.0.join("settings")), program, "Laptop", false, time());
     let office = Office::new(service, NOTHING);
-    assert_eq!(office.act(Command::Connect { address, code }), Answer::Done);
+    assert_eq!(act(&office, Command::Connect { address, code }), Answer::Done);
     assert!(keeps(&host).code.is_none());
     assert_eq!(office.look(true).servers[0].free, None, "nobody has asked so far");
     office.ask_servers();
@@ -105,10 +111,10 @@ fn the_backups_of_another_pc() {
     (0..8).for_each(|i| room.noise(&format!("{i}"), i, 100_000));
     let what = What::Files(vec![room.0.join("Work")]);
     let profile = Profile::new(0, 0, "Daily", what, Target::Server { fingerprint, name: "Attic".into() });
-    assert_eq!(office.act(Command::Set(Box::new(profile))), Answer::Done);
+    assert_eq!(act(&office, Command::Set(Box::new(profile))), Answer::Done);
     assert_eq!(back_up(&office), State::Good);
     let archive = room.0.join("backups/Laptop/Daily.furl");
-    host.act(Command::StopInviting); // looks anew
+    act(&*host, Command::StopInviting); // looks anew
     let now = keeps(&host);
     let pc = now.pcs[0].clone();
     assert_eq!((pc.name.as_str(), pc.backups, pc.size), ("Laptop", 1, fs::metadata(&archive).unwrap().len()));
@@ -126,16 +132,17 @@ fn the_backups_of_another_pc() {
 
     // Somebody encrypts all files on that PC. Nothing is deleted until the owner has looked at it, whatever the rule says.
     let only_last = Keep { last: 1, ..Default::default() };
-    assert!(matches!(host.act(Command::SetRule { keep: Keep::default(), limit: 0 }), Answer::No(_)));
-    assert_eq!(host.act(Command::SetRule { keep: only_last, limit: 0 }), Answer::Done);
+    assert!(matches!(act(&*host, Command::SetRule { keep: Keep::default(), limit: 0 }), Answer::No(_)));
+    assert_eq!(act(&*host, Command::SetRule { keep: only_last, limit: 0 }), Answer::Done);
     (0..8).for_each(|i| room.noise(&format!("{i}"), 100 + i, 100_000));
     assert_eq!(back_up(&office), State::Good);
     host.look_after(start + 32 * DAY, &stop);
     let held = Warning::Unusual { backup: "Daily".into(), version: 2 };
     assert_eq!(keeps(&host).pcs[0].warning, Some(held.clone()));
     assert_eq!(versions(&archive), [1, 2]);
-    let confirm =
-        |version| host.act(Command::Confirm { fingerprint: pc.fingerprint.clone(), backup: "Daily".into(), version });
+    let confirm = |version| {
+        act(&*host, Command::Confirm { fingerprint: pc.fingerprint.clone(), backup: "Daily".into(), version })
+    };
     assert!(matches!(confirm(1), Answer::No(_)), "that is not the one");
     assert_eq!(keeps(&host).pcs[0].warning, Some(held));
     assert_eq!(confirm(2), Answer::Done);
@@ -143,12 +150,12 @@ fn the_backups_of_another_pc() {
     assert_eq!((versions(&archive), keeps(&host).pcs[0].warning.clone()), (vec![2], None));
 
     // no more room for this PC, until its owner gives it more
-    assert_eq!(host.act(Command::SetRule { keep: only_last, limit: 1 }), Answer::Done);
+    assert_eq!(act(&*host, Command::SetRule { keep: only_last, limit: 1 }), Answer::Done);
     room.noise("new", 7, 50_000);
     assert!(matches!(back_up(&office), State::Failed { .. }));
     host.look_after(start + 32 * DAY, &stop);
     assert_eq!(keeps(&host).pcs[0].warning, Some(Warning::Full));
-    assert_eq!(host.act(Command::SetRule { keep: only_last, limit: 1 << 30 }), Answer::Done);
+    assert_eq!(act(&*host, Command::SetRule { keep: only_last, limit: 1 << 30 }), Answer::Done);
     assert_eq!(keeps(&host).pcs[0].warning, None);
     assert_eq!(back_up(&office), State::Good);
 
@@ -173,7 +180,7 @@ fn the_backups_of_another_pc() {
     let record = all.len() - (8 + furl_engine::archive::ledger::PAGE);
     all[record..][..8].copy_from_slice(&(time() - 10 * DAY).to_le_bytes());
     fs::write(&pages, all).unwrap();
-    host.act(Command::StopInviting);
+    act(&*host, Command::StopInviting);
     assert_eq!(keeps(&host).pcs[0].warning, Some(Warning::Missing { days: 10 }));
 
     // all of that is known after the next start as well, also by PCs: the key is the same
@@ -182,7 +189,7 @@ fn the_backups_of_another_pc() {
     assert_eq!((now.keep, now.limit, now.tested), (only_last, 1 << 30, Some((start + 70 * DAY, 1))));
 
     // off the list, and its backups stay
-    assert_eq!(host.act(Command::Forget { fingerprint: pc.fingerprint.clone() }), Answer::Done);
+    assert_eq!(act(&*host, Command::Forget { fingerprint: pc.fingerprint.clone() }), Answer::Done);
     assert!(keeps(&host).pcs.is_empty() && archive.exists());
     assert!(matches!(back_up(&office), State::Failed { .. }));
     assert!(matches!(confirm(0), Answer::No(_)));

@@ -36,16 +36,19 @@ impl Store {
     fn kept(&self) -> PathBuf {
         self.folder.join("server.json")
     }
-    /// The folder in which this PC keeps the backups of others, if it does.
-    pub fn load_kept(&self) -> Result<Option<PathBuf>, Trouble> {
+    /// The folder in which this PC keeps the backups of others, if it does, and who has set that up (SID).
+    pub fn load_kept(&self) -> Result<Option<(PathBuf, String)>, Trouble> {
         let Some(text) = read(&self.kept())? else { return Ok(None) };
         let v = serde_json::from_str::<Value>(&text).ok();
-        let folder = v.and_then(|v| v.get("folder").map(|x| x.as_str().map(PathBuf::from)));
-        folder.ok_or(Trouble::Profiles(Unreadable::Damaged))
+        let kept = v.and_then(|v| match v.get("folder")? {
+            Value::Null => Some(None),
+            folder => Some(Some((folder.as_str()?.into(), v["reader"].as_str()?.into()))),
+        });
+        kept.ok_or(Trouble::Profiles(Unreadable::Damaged))
     }
-    pub fn save_kept(&self, folder: Option<&Path>) -> io::Result<()> {
-        let folder = folder.map(|x| x.to_string_lossy());
-        write(&self.kept(), &format!("{:#}\n", json!({ "folder": folder })))
+    pub fn save_kept(&self, kept: Option<&(PathBuf, String)>) -> io::Result<()> {
+        let (folder, reader) = (kept.map(|x| x.0.to_string_lossy()), kept.map(|x| &x.1));
+        write(&self.kept(), &format!("{:#}\n", json!({ "folder": folder, "reader": reader })))
     }
     fn past(&self) -> PathBuf {
         self.folder.join("history.json")

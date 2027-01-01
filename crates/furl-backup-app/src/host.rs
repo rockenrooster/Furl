@@ -21,7 +21,7 @@ use crate::store;
 use crate::when::DAY;
 
 /// In the folder with the backups.
-const SETTINGS: &str = "Furl Backup Server.json";
+pub(crate) const SETTINGS: &str = "Furl Backup Server.json";
 /// The code of `Server::invite` works for so long.
 const CODE_LASTS: Duration = Duration::from_secs(10 * 60);
 /// So long does a PC get to finish what it adds, before old versions go.
@@ -354,7 +354,7 @@ impl Desk for Host {
     fn look(&self, may_change: bool) -> View {
         View { keeps: Some(self.keeps()), may_change, ..Default::default() }
     }
-    fn act(&self, command: Command) -> Answer {
+    fn act(&self, command: Command, _: &str) -> Answer {
         let done = match command {
             Command::SetRule { keep, limit } => self.set_rule(keep, limit),
             Command::Invite => self.invite(),

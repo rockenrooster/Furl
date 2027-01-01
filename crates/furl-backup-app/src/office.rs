@@ -55,15 +55,15 @@ impl Around {
 }
 /// The service beside this one that keeps the backups of other PCs, see `host`.
 pub trait Neighbour: Backend {
-    /// From now on it keeps them in this folder, whatever it has done before.
-    fn start(&self, folder: &Path) -> Result<(), String>;
+    /// From now on it keeps them in this folder, whatever it has done before. `reader`: who may read them besides administrators (SID).
+    fn start(&self, folder: &Path, reader: &str) -> Result<(), String>;
     fn stop(&self) -> Result<(), String>;
 }
 struct Kept {
     store: Store,
     neighbour: Box<dyn Neighbour>,
-    /// Where, if this PC keeps any.
-    folder: Option<PathBuf>,
+    /// Where, if this PC keeps any, and who has set that up.
+    folder: Option<(PathBuf, String)>,
     /// Why that doesn't work.
     problem: Option<String>,
 }
@@ -110,9 +110,9 @@ impl Office {
     pub fn watch_server(&self) -> Vec<String> {
         let Some(kept) = &self.kept else { return Vec::new() };
         let mut kept = lock(kept);
-        let Some(folder) = kept.folder.clone() else { return Vec::new() };
+        let Some((folder, reader)) = kept.folder.clone() else { return Vec::new() };
         let Some(keeps) = kept.neighbour.look().and_then(|x| x.keeps) else {
-            kept.problem = kept.neighbour.start(&folder).err();
+            kept.problem = kept.neighbour.start(&folder, &reader).err();
             return Vec::new();
         };
         kept.problem = None;
@@ -140,7 +140,7 @@ impl Office {
     }
     fn keeps(&self) -> Option<Keeps> {
         let kept = lock(self.kept.as_ref()?);
-        let folder = kept.folder.as_ref()?;
+        let (folder, _) = kept.folder.as_ref()?;
         let there = kept.neighbour.look().and_then(|x| x.keeps);
         Some(there.unwrap_or_else(|| Keeps {
             folder: folder.to_string_lossy().into_owned(),
@@ -148,23 +148,24 @@ impl Office {
             ..Default::default()
         }))
     }
-    fn keep_for_others(&self, folder: Option<String>) -> Answer {
+    fn keep_for_others(&self, folder: Option<String>, who: &str) -> Answer {
         let Some(kept) = &self.kept else { return Answer::No(NO_SERVER.into()) };
         let mut kept = lock(kept);
         let folder = match folder.map(PathBuf::from) {
             Some(folder) if !is_whole(&folder) => {
                 return Answer::No("Choose a folder for the backups of your other PCs.".into());
             }
-            // the server may write to all of its folder, and that should not be a whole drive
-            Some(folder) if folder.parent().is_none() => Some(folder.join("Furl Backups")),
+            // Nobody else may change anything in the folder of the server. So that is never a whole drive, or a folder that has other things in it.
+            Some(folder) if folder.parent().is_none() || has_other_things(&folder) => Some(folder.join("Furl Backups")),
             folder => folder,
         };
+        let folder = folder.map(|x| (x, who.to_string()));
         let done = match &folder {
-            Some(folder) => kept.neighbour.start(folder),
+            Some((folder, reader)) => kept.neighbour.start(folder, reader),
             None => kept.neighbour.stop(),
         };
         let done =
-            done.and_then(|()| kept.store.save_kept(folder.as_deref()).map_err(|e| in_words(&StoreTrouble::Disk(e))));
+            done.and_then(|()| kept.store.save_kept(folder.as_ref()).map_err(|e| in_words(&StoreTrouble::Disk(e))));
         if done.is_ok() {
             (kept.folder, kept.problem) = (folder, None);
         }
@@ -273,11 +274,11 @@ impl Desk for Office {
             },
         }
     }
-    fn act(&self, command: Command) -> Answer {
+    fn act(&self, command: Command, who: &str) -> Answer {
         match command {
             Command::Connect { address, code } => return self.connect(&address, &code),
             Command::Disconnect { fingerprint } => return self.disconnect(&fingerprint),
-            Command::KeepForOthers { folder } => return self.keep_for_others(folder),
+            Command::KeepForOthers { folder } => return self.keep_for_others(folder, who),
             Command::FindServers => return Answer::Found((self.around.servers)(LISTEN)),
             Command::SignIn { folder, user, password } => {
                 let done = (self.around.sign_in)(Path::new(&folder), &user, &password);
@@ -318,6 +319,7 @@ impl Desk for Office {
                     // whoever asks doesn't get to say whose archive that is
                     (profile.id, profile.owner) = (service.free_id(), some_number());
                     profile.file = profile.name.clone();
+                    profile.reader = who.into();
                 }
                 answer(service.set(*profile))
             }
@@ -325,6 +327,11 @@ impl Desk for Office {
             _ => Answer::No("Furl Backup can't do that yet.".into()),
         }
     }
+}
+/// Whether there is something in this folder, and it isn't that of a server.
+fn has_other_things(folder: &Path) -> bool {
+    let is_empty = std::fs::read_dir(folder).map_or(true, |mut x| x.next().is_none());
+    !is_empty && !folder.join(crate::host::SETTINGS).exists()
 }
 fn lock<T>(x: &Mutex<T>) -> MutexGuard<'_, T> {
     x.lock().unwrap_or_else(PoisonError::into_inner)

@@ -34,11 +34,13 @@ pub struct Order {
     /// See `run::back_up`.
     pub had_one: bool,
     pub shadow_copy: bool,
+    /// See `run::back_up`.
+    pub readers: Option<Vec<String>>,
 }
 impl Order {
     fn write(&self) -> String {
         let archive = self.archive.to_string_lossy();
-        json!({ "profile": self.profile.to_json(), "archive": archive, "way": self.way.as_ref().map(Way::to_json), "hadOne": self.had_one, "shadowCopy": self.shadow_copy })
+        json!({ "profile": self.profile.to_json(), "archive": archive, "way": self.way.as_ref().map(Way::to_json), "hadOne": self.had_one, "shadowCopy": self.shadow_copy, "readers": self.readers })
             .to_string()
     }
     fn read(line: &str) -> Option<Self> {
@@ -49,6 +51,10 @@ impl Order {
             way: if v.get("way")?.is_null() { None } else { Some(Way::from_json(&v["way"])?) },
             had_one: v["hadOne"].as_bool()?,
             shadow_copy: v["shadowCopy"].as_bool()?,
+            readers: match v.get("readers")? {
+                Value::Null => None,
+                v => Some(v.as_array()?.iter().map(|x| x.as_str().map(String::from)).collect::<Option<_>>()?),
+            },
         })
     }
 }
@@ -171,6 +177,7 @@ pub fn work(input: impl BufRead + Send + 'static, mut output: impl Write + Send)
         order.way.as_ref(),
         order.had_one,
         order.shadow_copy,
+        order.readers.as_deref(),
         Some(&tell),
         &stop,
     );
@@ -279,9 +286,9 @@ mod tests {
         let profile = Profile::new(3, 4, "Täglich", what, Target::Folder("x".into()));
         let way =
             Way { address: "a:1".into(), fingerprint: "ab".into(), key: "k".into(), certificate: vec![0, 1, 255] };
-        for way in [None, Some(way)] {
-            let order =
-                Order { profile: profile.clone(), archive: "x/y.furl".into(), way, had_one: true, shadow_copy: false };
+        for (way, readers) in [(None, None), (Some(way), Some(vec!["S-1-5-7".to_string()]))] {
+            let (profile, archive) = (profile.clone(), "x/y.furl".into());
+            let order = Order { profile, archive, way, had_one: true, shadow_copy: false, readers };
             let line = order.write();
             assert!(!line.contains('\n') && Order::read(&line) == Some(order), "{line}");
         }

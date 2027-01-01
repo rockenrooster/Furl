@@ -15,24 +15,23 @@ $tools = {
     $script:wrong = 0
     function Say([bool]$Good, [string]$What) { if ($Good) { "  ok      $What" } else { $script:wrong++; "  WRONG   $What" } }
     $app = 'C:\Program Files\Furl Backup\FurlBackup.exe'
-    # Sends one message to the service, in the name of whoever is here or of somebody else.
-    function Ask($What, [pscredential]$As) {
+    # Sends one message to the service, in the name of whoever this runs as.
+    function Ask($What) {
         $id = [guid]::NewGuid().ToString('N'); $in, $out = "C:\Users\Public\$id.in", "C:\Users\Public\$id.out"
         [IO.File]::WriteAllText($in, ($What | ConvertTo-Json -Depth 9 -Compress))
-        $how = @{ FilePath = $app; ArgumentList = '--ask'; RedirectStandardInput = $in; RedirectStandardOutput = $out; Wait = $true; PassThru = $true; WorkingDirectory = 'C:\Users\Public' }
-        if ($As) { $how.Credential = $As }
-        $p = Start-Process @how
+        $p = Start-Process $app '--ask' -RedirectStandardInput $in -RedirectStandardOutput $out -Wait -PassThru -WorkingDirectory C:\Users\Public
         $text = [IO.File]::ReadAllText($out); Remove-Item $in, $out -ErrorAction SilentlyContinue
-        if ($text) { $text | ConvertFrom-Json } else { "no answer, $($p.ExitCode)" }
+        if ($text) { $text | ConvertFrom-Json } else { "no answer, $('{0:X}' -f $p.ExitCode)" }
     }
-    function Act($What, [pscredential]$As) { Ask @{ act = $What } $As }
-    function Look([pscredential]$As) { Ask @{ look = $true } $As }
+    function Act($What) { Ask @{ act = $What } }
+    function Look { Ask @{ look = $true } }
     function Wait-For([int]$Seconds, [scriptblock]$What) {
         for ($w = [Diagnostics.Stopwatch]::StartNew(); $w.Elapsed.TotalSeconds -lt $Seconds; Start-Sleep -Milliseconds 500) { if (& $What) { return $true } }
         $false
     }
     function Get-Backup([int]$Id) { (Look).backups | Where-Object { $_.profile.id -eq $Id } }
-    # Until it has gone well that many times; says what is wrong otherwise.
+    function Get-Number([string]$Name) { ((Look).backups | Where-Object { $_.profile.name -eq $Name }).profile.id }
+    # Until it has gone well once more; says what is wrong otherwise.
     function Save-Now([int]$Id, [int]$Seconds = 120) {
         $before = (Get-Backup $Id).lastGood
         Act @{ do = 'back up'; id = $Id } | Out-Null
@@ -43,18 +42,52 @@ $tools = {
         if ($Drives) { $p.drives = $Drives } else { $p.files = $Files }
         @{ do = 'set'; profile = $p }
     }
-    $anna = [pscredential]::new("$env:COMPUTERNAME\Anna", (ConvertTo-SecureString 'Anna-test-1' -AsPlainText -Force))
 }
-$install = {
+$setUp = {
     Initialize-Disk -Number 1 -PartitionStyle GPT -PassThru | New-Partition -UseMaximumSize -DriveLetter E | Format-Volume -FileSystem NTFS -NewFileSystemLabel Backups | Out-Null
-    New-LocalUser Anna -Password $anna.Password | Out-Null; Add-LocalGroupMember Users Anna
+    New-LocalUser Anna -Password (ConvertTo-SecureString 'Anna-test-1' -AsPlainText -Force) | Out-Null; Add-LocalGroupMember Users Anna
     New-Item -ItemType Directory 'C:\Work\deep' | Out-Null
     1..50 | ForEach-Object { [IO.File]::WriteAllText("C:\Work\deep\$_.txt", "file $_ " * 500) }
-
+    New-Item -ItemType Directory 'C:\Program Files\Furl Backup' | Out-Null; Copy-Item C:\furl\* 'C:\Program Files\Furl Backup'
+    "$script:wrong"
+}
+# These run as Anna, who has no rights but those of everybody.
+$annaIsFirst = {
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent()
+    Say ($me.Name -like '*\Anna' -and !([Security.Principal.WindowsPrincipal]$me).IsInRole('Administrators') -and $me.Groups.Value -contains 'S-1-5-4') "this is $($me.Name), who sits at this PC"
+    New-Item -ItemType Directory 'C:\ProgramData\Furl Backup' | Out-Null
+    "$script:wrong"
+}
+$asAnna = {
+    'what Anna may do, who is no administrator'
+    $view = Look
+    Say ($view.pc -eq $env:COMPUTERNAME -and $view.mayChange -eq $false) "she may look, and no more: $(if ($view -is [string]) { $view } else { $view.mayChange })"
+    Say (@($view.backups).Count -eq 1) 'she sees the backup'
+    Say ("$((Act (New-Profile 'Hers' @{ folder = 'E:\Backups' } 'C:\Users')).no)" -like '*administrators*') 'she cannot make one of whatever she wants'
+    foreach ($x in @{ do = 'invite' }, @{ do = 'remove'; id = 1 }, @{ do = 'keep for others'; folder = 'E:\x' }, @{ do = 'find servers' }, @{ do = 'sign in'; folder = '\\x\y'; user = 'a'; password = 'b' }) { Say ("$((Act $x).no)" -like '*administrators*') "nor: $($x.do)" }
+    Say ((Act @{ do = 'back up'; id = 1 }) -eq 'done') 'but she can start one that is there'
+    Say ($view.keeps -and !$view.keeps.code) "there is a code for another PC, and she doesn't see it"
+    $read = try { Get-Content 'C:\ProgramData\Furl Backup\profiles.json' -ErrorAction Stop; 'she can' } catch { 'no' }
+    Say ($read -eq 'no') "nor can she read the settings: $read"
+    $write = try { [IO.File]::WriteAllText('C:\Program Files\Furl Backup\FurlBackup.exe', 'x'); 'she can' } catch { 'no' }
+    Say ($write -eq 'no') "or write over the program: $write"
+    # on a drive like this, Windows lets everybody change everything otherwise
+    [IO.File]::WriteAllText('E:\hers.txt', 'x')
+    foreach ($folder in "E:\Backups\$env:COMPUTERNAME", 'E:\Furl Backups') {
+        $could = foreach ($try in { Get-ChildItem $folder }, { [IO.File]::ReadAllBytes("$folder\Work.furl") }, { [IO.File]::WriteAllText("$folder\x", 'x') }, { Remove-Item "$folder\Work.furl" }, { Rename-Item $folder gone }, { icacls.exe $folder /grant 'Anna:F' | Out-Null; if ($LASTEXITCODE) { throw } }) {
+            try { & $try | Out-Null; "$try".Trim() } catch { }
+        }
+        Say (!$could) "she can't read or change anything in ${folder}: $($could -join '; ')"
+    }
+    # the pipe of the other service has the same rules
+    $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', 'FurlBackupServer', 'InOut'); $pipe.Connect(5000)
+    $text = [Text.Encoding]::UTF8.GetBytes('{"act":{"do":"invite"}}'); $pipe.Write([BitConverter]::GetBytes($text.Length), 0, 4); $pipe.Write($text, 0, $text.Length)
+    $answer = [IO.StreamReader]::new($pipe).ReadToEnd(); $pipe.Dispose()
+    Say ($answer -like '*administrators*') "nor ask the other service directly: $($answer.Trim([char[]](0..31)))"
+    "$script:wrong"
+}
+$services = {
     'both services'
-    New-Item -ItemType Directory 'C:\Program Files\Furl Backup' | Out-Null; Move-Item C:\furl\* 'C:\Program Files\Furl Backup'
-    # somebody was there first
-    Start-Process cmd.exe '/c md "C:\ProgramData\Furl Backup"' -Credential $anna -Wait -WorkingDirectory C:\Users\Public
     $p = Start-Process $app '--install' -Wait -PassThru
     Say ($p.ExitCode -ne 0) 'a folder for the settings that Anna has made is not used'
     Remove-Item 'C:\ProgramData\Furl Backup'
@@ -71,13 +104,8 @@ $install = {
     Say ($view.mayChange -and $view.pc -eq $env:COMPUTERNAME -and !$view.problem) "an administrator may change something $($view.problem)"
     $c, $e = $view.drives | Where-Object root -in 'C:\', 'E:\'
     Say ($c.isSystem -and $c.asImage -and $e.label -eq 'Backups' -and !$e.isSystem) 'the drives are right'
-    $view = Look $anna
-    Say ($view.pc -eq $env:COMPUTERNAME -and !$view.mayChange) "Anna may look, and no more: $($view.mayChange)"
     $files = New-Profile 'Work' @{ folder = 'E:\Backups' } 'C:\Work'
-    Say ("$((Act $files $anna).no)" -like '*administrators*') 'she cannot make a backup of whatever she wants'
-    foreach ($x in @{ do = 'invite' }, @{ do = 'remove'; id = 1 }, @{ do = 'keep for others'; folder = 'E:\x' }, @{ do = 'find servers' }) { Say ("$((Act $x $anna).no)" -like '*administrators*') "nor: $($x.do)" }
     Say ((Act $files) -eq 'done') 'an administrator can'
-    Say (@(Look $anna).backups.Count -eq 1) 'and she sees it'
 
     'files, one of them in use'
     $open = [IO.File]::Open('C:\Work\open.txt', 'Create', 'ReadWrite', 'None'); $open.Write([byte[]](1..200), 0, 200); $open.Flush($true)
@@ -88,21 +116,34 @@ $install = {
     & 'C:\Program Files\Furl Backup\furl.exe' x $x.archive -o C:\out -q
     $same = @(Get-ChildItem C:\Work -Recurse -File | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash ($_.FullName -replace '^C:\\', 'C:\out\')).Hash }).Count
     Say ($LASTEXITCODE -eq 0 -and $same -eq 0) "all of it comes out again, $same files are different"
-    Say ((Act @{ do = 'back up'; id = 1 } $anna) -eq 'done') 'Anna can start a backup that is there'
+
+    $folder = "E:\Backups\$env:COMPUTERNAME"; $acl = Get-Acl $folder
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $rules = @($acl.Access | ForEach-Object { "$($_.IdentityReference) $($_.FileSystemRights)" } | Sort-Object)
+    Say ($acl.Owner -eq 'BUILTIN\Administrators' -and $rules.Count -eq 3 -and $rules -contains "$me ReadAndExecute, Synchronize") "who gets at the backups: $($rules -join '; ')"
 
     'the other service keeps backups'
     Say ((Act @{ do = 'keep for others'; folder = 'E:\' }) -eq 'done') 'it starts'
+    Wait-For 30 { $x = (Look).keeps; $x -and !$x.problem } | Out-Null
     $keeps = (Look).keeps
     Say ($keeps.folder -eq 'E:\Furl Backups' -and !$keeps.problem -and $keeps.free -gt 0) "in $($keeps.folder) $($keeps.problem)"
+    $rules = @((Get-Acl 'E:\Furl Backups').Access | ForEach-Object { "$($_.IdentityReference) $($_.FileSystemRights)" } | Sort-Object)
+    Say ($rules.Count -eq 4 -and ($rules -like 'NT SERVICE\FurlBackupServer *').Count -eq 1) "who gets at the backups there: $($rules -join '; ')"
     $two = Get-CimInstance Win32_Service -Filter "Name='FurlBackupServer'"
     $owner = Invoke-CimMethod (Get-CimInstance Win32_Process -Filter "ProcessId=$($two.ProcessId)") -MethodName GetOwner
     Say ($owner.User -eq 'FurlBackupServer') "as $($owner.Domain)\$($owner.User)"
     $rules = @(Get-NetFirewallRule -DisplayName 'Furl Backup Server')
     Say ($rules.Count -eq 2 -and !($rules | Where-Object { "$($_.Profile)" -match 'Public|Any' })) "the firewall lets it in: $($rules.Count) rules, $($rules.Profile -join '; ')"
     Say (@(Get-NetTCPConnection -State Listen -LocalPort 47820 -ErrorAction SilentlyContinue).OwningProcess -eq $two.ProcessId) 'it listens'
-    Act @{ do = 'invite' } | Out-Null
-    $code = (Look).keeps.code[0]
-    Say ($code.Length -eq 9 -and !(Look $anna).keeps.code) 'there is a code, and Anna does not see it'
+    $x = Act @{ do = 'invite' }
+    Say ($x -eq 'done') "somebody wants a code $($x.no)"
+    $code = "$(@((Look).keeps.code)[0])"
+    Say ($code.Length -eq 9) "there is one: $code"
+    "$script:wrong"
+}
+$more = {
+    'backups to the server'
+    $code = "$(@((Look).keeps.code)[0])"
     Say ((Act @{ do = 'connect'; address = '127.0.0.1'; code = $code }) -eq 'done') 'this PC is connected to itself'
     $print = (Look).servers[0].fingerprint
     Say ((Act (New-Profile 'There' @{ server = $print; name = 'Attic' } 'C:\Work')) -eq 'done') 'a backup to the server'
@@ -115,7 +156,7 @@ $install = {
 
     'a folder that another PC shares'
     New-Item -ItemType Directory E:\Shared | Out-Null
-    $rights = Get-Acl E:\Shared; $rights.SetAccessRuleProtection($true, $false); $rights.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new('Anna', 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')); Set-Acl E:\Shared $rights
+    icacls.exe E:\Shared /grant 'Anna:(OI)(CI)M' | Out-Null # only she gets in from outside, see the next line
     New-SmbShare Shared E:\Shared -ChangeAccess Anna | Out-Null
     $to, $x = '\\127.0.0.1\Shared', (New-Profile 'Share' @{ folder = '\\127.0.0.1\Shared' } 'C:\Work')
     Say ((Act $x).signIn -eq '127.0.0.1') 'it asks for a password'
@@ -126,9 +167,19 @@ $install = {
     Say (($x = Save-Now 3) -eq 'good') "which goes well: $x"
     Say (!(Select-String -Path 'C:\ProgramData\Furl Backup\*' -Pattern 'Anna-test-1' -Quiet)) 'and the password is in no file'
 
+    'a link in the place of a folder'
+    New-Item -ItemType Directory C:\Elsewhere, E:\Linked | Out-Null; New-Item -ItemType Junction "E:\Linked\$env:COMPUTERNAME" -Target C:\Elsewhere | Out-Null
+    $before = (Get-Acl C:\Elsewhere).Sddl
+    Act (New-Profile 'Link' @{ folder = 'E:\Linked' } 'C:\Work') | Out-Null; $id = Get-Number 'Link'
+    Act @{ do = 'back up'; id = $id } | Out-Null
+    Say (Wait-For 60 { "$((Get-Backup $id).state.why)" -like '*is a link*' }) "is not followed: $((Get-Backup $id).state.why)"
+    Say ((Get-Acl C:\Elsewhere).Sddl -eq $before -and !(Get-ChildItem C:\Elsewhere)) 'and what it leads to stays as it is'
+    Act @{ do = 'remove'; id = $id } | Out-Null
+
     'the whole drive'
     Say ((Act (New-Profile 'Drive' @{ folder = 'E:\Backups' } $null 'C:\')) -eq 'done') 'a backup of C:'
-    Say (($x = Save-Now 4 1500) -eq 'good') "goes well, $([math]::Round((Get-Backup 4).size / 1GB, 1)) GB: $x"
+    $id = Get-Number 'Drive'
+    Say (($x = Save-Now $id 1500) -eq 'good') "goes well, $([math]::Round((Get-Backup $id).size / 1GB, 1)) GB: $x"
 
     'a message'
     Act @{ do = 'set rule'; keep = @(0, 7, 4, 12, 0); limit = 1 } | Out-Null
@@ -173,10 +224,10 @@ $after = {
 # ---- out here
 
 $wrong, $clock = 0, [Diagnostics.Stopwatch]::StartNew()
-function Invoke-There([scriptblock]$What) {
-    Invoke-Command -Session $script:there { Set-ExecutionPolicy -Scope Process Bypass -Force }
+function Invoke-There([scriptblock]$What, $Session = $script:there) {
+    Invoke-Command -Session $Session { Set-ExecutionPolicy -Scope Process Bypass -Force }
     $last = ''
-    Invoke-Command -Session $script:there ([scriptblock]::Create("$tools`n$What")) | ForEach-Object { if ($last) { Write-Host $last }; $last = "$_" }
+    Invoke-Command -Session $Session ([scriptblock]::Create("$tools`n$What")) | ForEach-Object { if ($last) { Write-Host $last }; $last = "$_" }
     if ($last -notmatch '^\d+$') { throw "It broke off: $last" }
     $script:wrong += [int]$last
 }
@@ -192,7 +243,13 @@ try {
     Wait-There
     Invoke-Command -Session $script:there { New-Item -ItemType Directory C:\furl | Out-Null }
     foreach ($name in 'FurlBackup.exe', 'furl.exe') { Copy-Item "$Programs\$name" C:\furl -ToSession $script:there }
-    Invoke-There $install
+    Invoke-There $setUp
+    $script:anna = New-PSSession -VMId $script:pc.Id -Credential ([pscredential]::new('FURLTEST\Anna', (ConvertTo-SecureString 'Anna-test-1' -AsPlainText -Force)))
+    Invoke-There $annaIsFirst $script:anna
+    Invoke-There $services
+    Invoke-There $asAnna $script:anna
+    Remove-PSSession $script:anna
+    Invoke-There $more
     Save-Screen "$Log\message.png"
     Invoke-There $crash
     Restart-There
