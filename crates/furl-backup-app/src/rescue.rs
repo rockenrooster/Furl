@@ -428,6 +428,8 @@ pub struct Wish {
 pub type Ask<'a> = &'a (dyn Fn(&RestoreInfo) -> bool + Sync);
 /// Whoever does the work for the window. Everything here can take long, so the window asks in other threads. Errors are in words for people.
 pub trait Helper: Send + Sync {
+    /// If the window had to be opened a second time: why, and what that means.
+    fn what_happened(&self) -> Option<String>;
     /// The backups on the drives of this PC.
     fn on_drives(&self, stop: &StopToken) -> Found;
     /// With a password or a recovery key.

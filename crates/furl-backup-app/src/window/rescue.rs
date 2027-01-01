@@ -410,6 +410,9 @@ impl RescueApp {
             _ => t!("Choose the backup that you want to restore."),
         };
         page.head(t!("Restore a PC"), about);
+        if let Some(what) = self.helper.what_happened() {
+            page.add_problem(&words::of_any(&what));
+        }
         let chosen = self.backup.get();
         for (i, backup) in found.backups.iter().enumerate() {
             let tick = page.add_line(Tick::new(true, icon_of(backup), name_of(backup), about_of(backup)), "backup");

@@ -301,8 +301,10 @@ const FONTS: [(&str, &str); 6] = [
     ("SegoeIcons.ttf", "Segoe Fluent Icons (TrueType)"),
     ("segmdl2.ttf", "Segoe MDL2 Assets (TrueType)"),
 ];
-/// What starts instead of Microsoft's own menu, and when it ends the PC restarts.
-const STARTS: &str = "[LaunchApps]\r\n%SYSTEMDRIVE%\\Furl\\FurlBackup.exe, --stick\r\n";
+/// What starts instead of Microsoft's own menu, one after the other. Furl Backup restarts the PC itself, so the second one only gets its turn if that couldn't start, or couldn't show its window. After that the PC restarts.
+const STARTS: &str = "[LaunchApps]\r\n%SYSTEMDRIVE%\\Furl\\FurlBackup.exe, --stick\r\n%SYSTEMDRIVE%\\Windows\\System32\\cmd.exe, /c %SYSTEMDRIVE%\\Furl\\sorry.cmd\r\n";
+/// Only letters that every code page has.
+const SORRY: &str = "@echo off\r\ncls\r\necho.\r\necho   Furl Backup couldn't show its window on this PC.\r\necho.\r\necho   If a restore was running, the drive that you restored to is incomplete, and the\r\necho   PC won't start from it. Your backup is unharmed, and you can start again.\r\necho.\r\necho   Restart the PC from this stick, or make a new one with Furl Backup on another PC.\r\necho.\r\npause\r\n";
 fn fill(open: &Path, windows: &Path, program: &Path, report: Report, stop: &StopToken) -> Done {
     let ours = open.join("Furl");
     fs::create_dir_all(&ours).map_err(at("Furl"))?;
@@ -345,6 +347,7 @@ fn fill(open: &Path, windows: &Path, program: &Path, report: Report, stop: &Stop
         report(Step::Preparing, 0.5 + 0.2 * (i + 1) as f64 / all.len() as f64);
     }
     report(Step::Preparing, 0.7);
+    fs::write(ours.join("sorry.cmd"), SORRY).map_err(at("sorry.cmd"))?;
     fs::write(open.join(r"Windows\System32\winpeshl.ini"), STARTS).map_err(at("winpeshl.ini"))
 }
 const HIVE: &str = r"HKLM\FurlBackupStick";

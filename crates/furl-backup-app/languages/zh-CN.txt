@@ -1063,6 +1063,9 @@ This is a dynamic disk, which can belong together with other drives.
 Windows is running from a virtual disk, and Furl can't tell whether that is on this drive. Delete the partitions on the drive first.
 Windows 正在从虚拟磁盘运行，Furl 无法确定该虚拟磁盘是否在此驱动器上。请先删除此驱动器上的分区。
 
+Furl Backup ended unexpectedly (error {}). If a restore was running, the drive that you restored to is incomplete, and the PC won't start from it. Your backup is unharmed. You can start again below.
+Furl Backup 意外退出（错误 {}）。如果当时正在恢复，则目标驱动器上的内容不完整，电脑无法从该驱动器启动。您的备份完好无损。可以在下方重新开始。
+
 The backups of {} on this drive will be deleted as well.
 此驱动器上 {} 的备份也将被删除。
 

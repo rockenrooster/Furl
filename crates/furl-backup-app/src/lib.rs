@@ -58,6 +58,7 @@ pub fn main() {
             "--stop" => windows::stop(),
             "--remove" => windows::remove(),
             stick::STICK => stick::run(),
+            stick::WINDOW => stick::show(std::env::args().nth(2)),
             "" | window::SETTINGS => window::open(std::sync::Arc::new(pipe::Pipe::to_service())),
             #[cfg(feature = "dev")]
             _ if window::is_known(&word) => window::open(std::sync::Arc::new(pipe::Pipe::to_service())),

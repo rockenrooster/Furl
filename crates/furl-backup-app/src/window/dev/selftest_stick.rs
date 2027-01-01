@@ -199,6 +199,12 @@ pub fn elsewhere(r: &Report) {
         *pc.found.lock().unwrap() = Found::default();
         pc.drives.lock().unwrap().truncate(1);
     });
+    *t.pc.error.lock().unwrap() = Some("It ended unexpectedly.".into());
+    t.click("again");
+    t.until(5.0, || t.app().is_idle());
+    t.pause(0.3);
+    r.check(t.says("It ended unexpectedly."), "after a crash, people hear of it");
+    *t.pc.error.lock().unwrap() = None;
     r.check(t.says("There are no backups of a whole PC") && !t.find("next").enabled(), "says so, and goes no further");
     t.pc.found.lock().unwrap().locked.push("K:".into());
     t.click("again");

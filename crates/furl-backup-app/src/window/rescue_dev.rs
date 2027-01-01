@@ -20,6 +20,8 @@ pub struct PretendedPc {
     pub found: Mutex<Found>,
     pub drives: Mutex<Vec<DriveInfo>>,
     pub disks: Mutex<Vec<Disk>>,
+    /// Of the window before this one.
+    pub error: Mutex<Option<String>>,
     /// Why the restore doesn't work, before or after somebody has agreed.
     pub refuses: Mutex<Option<String>>,
     pub fails: Mutex<Option<Failure>>,
@@ -71,6 +73,7 @@ impl PretendedPc {
                 drive(2, "Crucial CT500MX500SSD1", 500 * GB, &[("D:\\", "Photos"), ("F:\\", ""), ("", "")], None),
             ]),
             disks: Mutex::new(vec![Disk { file: "C.vhdx".into(), name: "C".into() }]),
+            error: Mutex::default(),
             refuses: Mutex::default(),
             fails: Mutex::default(),
             stops_at: AtomicU64::new(1000),
@@ -102,6 +105,9 @@ impl PretendedPc {
     }
 }
 impl Helper for PretendedPc {
+    fn what_happened(&self) -> Option<String> {
+        self.error.lock().unwrap().clone()
+    }
     fn on_drives(&self, _: &StopToken) -> Found {
         self.found.lock().unwrap().clone()
     }
@@ -216,6 +222,11 @@ fn to_the_work(s: &Stage, stops_at: u64) {
 }
 pub const SCENES: &[(&str, fn(&Stage))] = &[
     ("1-backup", |s| s.advance(0.5)),
+    ("1-again", |s| {
+        let what = "Furl Backup ended unexpectedly (error C0000005). If a restore was running, the drive that you restored to is incomplete, and the PC won't start from it. Your backup is unharmed. You can start again below.";
+        *s.more.error.lock().unwrap() = Some(what.into());
+        anew(s);
+    }),
     ("1-none", |s| {
         *s.more.found.lock().unwrap() = Found::default();
         anew(s);

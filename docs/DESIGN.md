@@ -482,6 +482,8 @@ that files encrypted by ransomware look like that. Nearly every PC has one drive
 After that there are three steps with one bar: checking the backup, writing, comparing. During the first, "Nothing on the drive has changed yet." If it fails, the page says how the drive is now, and what can still be done: after a damaged backup that's `Choose another version`. `Stop` and closing the window ask first and say what it
 means at that moment. Closing always means that the PC restarts. Everything works without a mouse as well, as there may be no driver for a touchpad: Enter goes on, and Escape goes back.
 
+If the window ever ends by itself, it comes back, and its first page says that it ended unexpectedly and what that means for the drive. If it can't be shown at all, there's a text that says what people can do next. Nobody should sit in front of an empty screen.
+
 ### Without administrator rights
 The window normally has none. People can look and start backups then, and stop those that they have set up. Opening one is up to Windows: only administrators and whoever has set it up can do that, and the window says so to everyone else. What they can't do is off and says why, and `Continue as administrator` opens the same window with these rights, after Windows has asked. Names of skipped files and the code for other PCs
 are not there without them, and the window says so instead of showing nothing.

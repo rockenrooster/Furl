@@ -1,9 +1,10 @@
 //! The program on the USB stick, in Windows' recovery environment: it runs as the system, nobody is signed in, and nothing outlives a restart.
+use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use furl_engine::{DriveInfo, Errc, ProgressFn, RestoreInfo, RestoreOptions, StopToken, drives, restore};
 use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, GetVolumeInformationW};
@@ -19,10 +20,53 @@ const LOCKED: &str = "locked with BitLocker";
 /// So long do servers have to answer.
 const LISTEN: Duration = Duration::from_secs(3);
 
+/// The window itself, and after it the error with which the one before has ended.
+pub const WINDOW: &str = "--stick-window";
+/// What goes wrong is written down on the stick, if it can be written to, for whoever looks for the reason. It has no names in it.
+const LOG: &str = "Furl Backup stick.log";
+
+/// When this process ends, the recovery environment restarts the PC without a word, also in the middle of a restore. So it only looks after the window, which is a process of its own, and nothing that goes wrong in there ends this one.
 pub fn run() -> ! {
     // Starts the network, as the recovery environment does for its own programs. That takes some seconds, and nobody has to wait for it who has a drive with backups.
     _ = std::thread::Builder::new().name("furl network".into()).spawn(|| tell("wpeinit.exe", &[]));
-    window::open_rescue(Arc::new(Stick::default()))
+    let (mut error, mut in_vain) = (None, 0);
+    while in_vain < 3 {
+        let begun = Instant::now();
+        let ended = window_after(error.as_deref()).and_then(|mut window| window.wait());
+        error = Some(match ended {
+            // somebody has closed it, and has read before that the PC restarts then
+            Ok(status) if status.success() => restart(),
+            Ok(status) => format!("{:X}", status.code().unwrap_or(-1)),
+            Err(e) => e.raw_os_error().unwrap_or(-1).to_string(),
+        });
+        note(&format!("the window has ended with error {}", error.as_deref().unwrap_or_default()));
+        // one that can't even be shown is not tried for ever
+        in_vain = if begun.elapsed() < Duration::from_secs(20) { in_vain + 1 } else { 0 };
+    }
+    // what stands behind this program in winpeshl.ini says that it didn't work, see `make`
+    std::process::exit(1)
+}
+fn window_after(error: Option<&str>) -> std::io::Result<Child> {
+    Command::new(std::env::current_exe()?).arg(WINDOW).args(error).spawn()
+}
+pub fn show(error: Option<String>) -> ! {
+    std::panic::set_hook(Box::new(|info| note(&info.to_string())));
+    window::open_rescue(Arc::new(Stick { error, ..Default::default() }))
+}
+fn restart() -> ! {
+    tell("wpeutil.exe", &["reboot"]);
+    // it takes a moment, and if it doesn't work, the recovery environment does it as soon as nothing runs any more
+    std::thread::sleep(Duration::from_secs(30));
+    std::process::exit(0)
+}
+/// It is on the stick when this comes back: whatever comes next may be the last thing that happens.
+pub fn note(what: &str) {
+    let Some(root) = roots().into_iter().find(|root| is_the_stick(root)) else { return };
+    let log = std::fs::File::options().create(true).append(true).open(root.join(LOG));
+    _ = log.and_then(|mut log| {
+        writeln!(log, "{} {} {what}", crate::office::time(), furl_engine::VERSION)?;
+        log.sync_all()
+    });
 }
 /// Starts a program of Windows that nobody sees, and waits for it.
 fn tell(program: &str, words: &[&str]) -> bool {
@@ -34,6 +78,8 @@ fn lock<T>(x: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[derive(Default)]
 struct Stick {
+    /// With which the window before this one has ended.
+    error: Option<String>,
     /// The server that somebody has typed a code for. It stays until there is another one, so that nobody needs a new code after something has gone wrong.
     visit: Mutex<Option<Arc<Visit>>>,
 }
@@ -66,6 +112,11 @@ fn put(found: &mut Found, place: &str) {
     found.not_all.iter_mut().for_each(|x| *x = place.into());
 }
 impl Helper for Stick {
+    fn what_happened(&self) -> Option<String> {
+        self.error.as_ref().map(|error| {
+            format!("Furl Backup ended unexpectedly (error {error}). If a restore was running, the drive that you restored to is incomplete, and the PC won't start from it. Your backup is unharmed. You can start again below.")
+        })
+    }
     fn on_drives(&self, stop: &StopToken) -> Found {
         let mut all = Found::default();
         for root in roots().into_iter().filter(|root| !is_the_stick(root)) {
@@ -174,9 +225,7 @@ impl Helper for Stick {
         lock(&self.visit).as_ref().is_some_and(|x| x.is_trying_again())
     }
     fn restart(&self) {
-        // the recovery environment restarts the PC when its program ends, if this does not work
-        if !tell("wpeutil.exe", &["reboot"]) {
-            std::process::exit(0);
-        }
+        // the process that looks after this one does it
+        std::process::exit(0);
     }
 }
