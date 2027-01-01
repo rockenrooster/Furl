@@ -160,7 +160,7 @@ pub fn settings_folder() -> io::Result<PathBuf> {
         Ok(true) => Ok(path),
         Ok(false) => {
             let why = format!(
-                "Somebody without administrator rights has put files into {}. Delete this folder, restart this PC and set up your backups again. The backups you have stay where they are.",
+                "Somebody without administrator rights has put files into {}. Rename this folder, restart this PC and set up your backups again. Give them new names, as the old ones are taken. The backups you have stay where they are.",
                 path.display()
             );
             Err(io::Error::new(io::ErrorKind::PermissionDenied, why))
@@ -461,16 +461,16 @@ fn answer_while(name: &str, desk: &Arc<impl Desk>, stop: &Stop, act: impl FnOnce
 }
 /// Makes the backups of this PC.
 pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
-    let folder = settings_folder().map_err(store::Trouble::Disk);
-    let service = folder.and_then(|folder| {
+    let begin = |folder: &Path| -> Result<_, store::Trouble> {
         let (program, pc) = (std::env::current_exe()?, std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()));
-        Ok((crate::service::Service::new(Store::new(&folder), &program, &pc, true, time())?, folder))
-    });
-    let office = match service {
-        Ok((service, folder)) => Office::new(Ok(service), Around::REAL)
+        crate::service::Service::new(Store::new(folder), &program, &pc, true, time())
+    };
+    let office = match settings_folder() {
+        // whatever is wrong with the backups of this PC, those of the others go on
+        Ok(folder) => Office::new(begin(&folder), Around::REAL)
             .with_server(Store::new(&folder), Box::new(ServerHere))
             .with_sticks(Store::new(&folder)),
-        Err(why) => Office::new(Err(why), Around::REAL),
+        Err(why) => Office::new(Err(store::Trouble::Disk(why)), Around::REAL),
     };
     let office = Arc::new(office);
     answer_while(NAME, &office, stop, || {

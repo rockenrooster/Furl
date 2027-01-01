@@ -263,6 +263,64 @@ fn settings_that_nobody_can_read() {
     assert_eq!(fs::read(room.0.join("settings/profiles.json")).unwrap(), b"{");
 }
 
+/// What people are told to do then works: another folder for the settings, and other names for the backups. And what this PC keeps for others goes on all the time.
+#[test]
+fn begun_anew_after_damage() {
+    let room = Room::new("anew");
+    let (settings, server) = (room.0.join("settings"), Server2::default());
+    let office = || room.office().with_server(Store::new(&settings), Box::new(server.clone()));
+    let keeps = room.0.join("others");
+    fs::create_dir(&keeps).unwrap();
+    fs::write(keeps.join("Furl Backup Server.json"), "").unwrap();
+    let keep = Command::KeepForOthers { folder: keeps.to_str().map(Into::into) };
+    let profile = |name: &str| room.profile(name, Target::Folder(room.0.join("backups")));
+    let set = |office: &Office, name: &str| act(office, Command::Set(Box::new(profile(name))));
+    let one = office();
+    assert_eq!((act(&one, keep.clone()), set(&one, "Daily")), (Answer::Done, Answer::Done));
+    let archive = PathBuf::from(finish(&one).backups.remove(0).archive.unwrap());
+    drop(one);
+
+    let good = fs::read(settings.join("profiles.json")).unwrap();
+    fs::write(settings.join("profiles.json"), &good[..good.len() / 2]).unwrap();
+    *server.0.lock().unwrap() = There::default();
+    let one = office();
+    assert!(one.look(true).problem.unwrap().contains("rename the folder"));
+    one.watch_server(true);
+    assert!(server.0.lock().unwrap().folder.as_deref() == Some(&keeps), "the other PCs can still be backed up");
+    drop(one);
+
+    fs::rename(&settings, room.0.join("settings, damaged")).unwrap();
+    fs::create_dir(&settings).unwrap();
+    let one = office();
+    assert!(one.look(true).problem.is_none());
+    // that is why they need new names
+    assert_eq!(set(&one, "Daily"), Answer::Done);
+    let state = finish(&one).backups.remove(0).state;
+    assert!(matches!(&state, State::Failed { why, .. } if why.contains("belongs to another backup")), "{state:?}");
+    assert_eq!((act(&one, Command::Remove { id: 1 }), set(&one, "Daily 2")), (Answer::Done, Answer::Done));
+    let view = finish(&one);
+    assert!(view.backups.len() == 1 && view.backups[0].state == State::Good, "{view:?}");
+    assert!(archive.exists(), "what there was before is still there");
+    // the same folder, and not one within it
+    assert_eq!(act(&one, keep), Answer::Done);
+    assert!(Path::new(&one.look(true).keeps.unwrap().folder) == keeps);
+}
+/// Only where the backups of the others are is forgotten: this PC goes on with its own, and people hear what to do.
+#[test]
+fn a_forgotten_folder() {
+    let room = Room::new("forgotten");
+    let server = Server2::default();
+    fs::write(room.0.join("settings/server.json"), "{").unwrap();
+    let office = room.office().with_server(Store::new(&room.0.join("settings")), Box::new(server));
+    assert!(office.look(true).problem.is_none() && office.watch_server(false).is_empty());
+    let news = office.watch_server(true);
+    assert!(news.len() == 1 && news[0].contains("choose the same folder"), "{news:?}");
+    assert!(office.watch_server(true).is_empty(), "once");
+    let folder = room.0.join("others");
+    assert_eq!(act(&office, Command::KeepForOthers { folder: folder.to_str().map(Into::into) }), Answer::Done);
+    assert!(office.look(true).keeps.is_some() && office.watch_server(true).is_empty());
+}
+
 /// The window doesn't say that all is well, and says what to do.
 #[test]
 fn days_on_battery() {

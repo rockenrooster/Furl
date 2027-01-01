@@ -335,7 +335,7 @@ begin
     case Code of
       0: Why := '';
       ProgramNotSafe: Why := 'People without administrator rights can change the folder ' + BackupFolder('') + ', so they could put another program in the place of Furl Backup. Ask whoever looks after this PC to correct the permissions of this folder, then run Setup again.';
-      SettingsNotSafe: Why := 'Somebody without administrator rights has made the folder ' + ExpandConstant('{commonappdata}\Furl Backup') + ' or put files into it. Delete this folder, then run Setup again.';
+      SettingsNotSafe: Why := 'Somebody without administrator rights has made the folder ' + ExpandConstant('{commonappdata}\Furl Backup') + ' or put files into it. Rename this folder, then run Setup again. If Furl Backup has worked here before, set up your backups again with new names.';
     else
       Why := 'Restart your PC and run Setup again to fix that.';
     end;

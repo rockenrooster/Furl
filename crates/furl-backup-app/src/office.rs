@@ -153,6 +153,8 @@ impl Office {
     pub fn with_server(mut self, store: Store, neighbour: Box<dyn Neighbour>) -> Self {
         let (folder, problem) = match store.load_kept() {
             Ok(folder) => (folder, None),
+            // the backups of this PC go on
+            Err(StoreTrouble::Profiles(Unreadable::Damaged)) => (None, Some(FOLDER_FORGOTTEN.into())),
             Err(why) => (None, Some(in_words(&why))),
         };
         self.kept = Some(Mutex::new(Kept { store, neighbour, folder, problem }));
@@ -260,7 +262,11 @@ impl Office {
     pub fn watch_server(&self, is_anybody_there: bool) -> Vec<String> {
         let Some(kept) = &self.kept else { return Vec::new() };
         let mut kept = lock(kept);
-        let Some((folder, reader)) = kept.folder.clone() else { return Vec::new() };
+        let Some((folder, reader)) = kept.folder.clone() else {
+            // nobody would see it in the window either: there it looks as if this PC had never kept any
+            let why = kept.problem.clone().filter(|_| is_anybody_there);
+            return why.into_iter().filter(|why| lock(&self.told).insert(why.clone())).collect();
+        };
         let keeps = kept.neighbour.look().and_then(|x| x.keeps);
         let problem = match &keeps {
             Some(keeps) => keeps.problem.clone(),
@@ -593,6 +599,8 @@ pub(crate) fn some_number() -> u128 {
 const NO_SERVER: &str = "This PC doesn't keep backups for other PCs.";
 const NO_FOLDER: &str = "The folder with their backups isn't there any more. If it's on another drive, connect that drive. Otherwise, turn \"Keep backups for other PCs\" off and on again.";
 
+const FOLDER_FORGOTTEN: &str = "Your other PCs can't be backed up to this PC, because Furl Backup can't read which folder their backups are in. Turn on \"Keep backups for other PCs\" again and choose the same folder.";
+
 /// `since`: when this one began, if it is going on.
 fn news_of(name: &str, trouble: Trouble, since: Option<u64>, now: u64) -> String {
     let what = match trouble {
@@ -644,7 +652,7 @@ fn in_words(why: &StoreTrouble) -> String {
             "The settings are from a newer version of Furl Backup, so nothing is backed up. Please install the newest version.".into()
         }
         StoreTrouble::Profiles(Unreadable::Damaged) => {
-            "The settings of Furl Backup are damaged, so nothing is backed up. The backups you have are still there. To start again, delete the folder %ProgramData%\\Furl Backup, restart this PC and set up your backups again.".into()
+            "The settings of Furl Backup are damaged, so nothing is backed up. The backups you have are still there. To start again, rename the folder %ProgramData%\\Furl Backup, restart this PC and set up your backups again. Give them new names, as the old ones are taken. If this PC keeps backups for other PCs, turn that on again and choose the same folder.".into()
         }
         StoreTrouble::Disk(e) => format!("Furl Backup can't read or write its settings, so nothing is backed up: {e}"),
     }

@@ -1165,8 +1165,8 @@ Furl Backup 与其服务的版本不同。请重新启动电脑。
 {} Then restart this PC.
 {}然后重新启动这台电脑。
 
-Somebody without administrator rights has put files into {}. Delete this folder, restart this PC and set up your backups again. The backups you have stay where they are.
-有人在没有管理员权限的情况下将文件放入了 {}。请删除此文件夹，重新启动这台电脑，然后重新设置备份。已有的备份会保留在原处。
+Somebody without administrator rights has put files into {}. Rename this folder, restart this PC and set up your backups again. Give them new names, as the old ones are taken. The backups you have stay where they are.
+有人在没有管理员权限的情况下将文件放入了 {}。请重命名此文件夹，重新启动这台电脑，然后重新设置备份。原来的名称已被占用，请使用新名称。已有的备份会保留在原处。
 
 The settings for the backup server are damaged. Connect to it again.
 备份服务器的连接设置已损坏。请重新连接。
@@ -1243,8 +1243,8 @@ Old versions of the backup "{}" of {} can't be deleted. Open Furl Backup to see 
 The settings are from a newer version of Furl Backup, so nothing is backed up. Please install the newest version.
 这些设置来自较新版本的 Furl Backup，因此目前不会进行备份。请安装最新版本。
 
-The settings of Furl Backup are damaged, so nothing is backed up. The backups you have are still there. To start again, delete the folder %ProgramData%\\Furl Backup, restart this PC and set up your backups again.
-Furl Backup 的设置已损坏，因此目前不会进行备份。已有的备份仍然存在。要重新开始，请删除文件夹 %ProgramData%\\Furl Backup，重新启动这台电脑，然后重新设置备份。
+The settings of Furl Backup are damaged, so nothing is backed up. The backups you have are still there. To start again, rename the folder %ProgramData%\\Furl Backup, restart this PC and set up your backups again. Give them new names, as the old ones are taken. If this PC keeps backups for other PCs, turn that on again and choose the same folder.
+Furl Backup 的设置已损坏，因此目前不会进行备份。已有的备份仍然存在。要重新开始，请重命名文件夹 %ProgramData%\\Furl Backup，重新启动这台电脑，然后重新设置备份。原来的名称已被占用，请使用新名称。如果这台电脑为其他电脑保存备份，请重新开启该功能，并选择同一个文件夹。
 
 Furl Backup can't read or write its settings, so nothing is backed up: {}
 Furl Backup 无法读取或写入其设置，因此目前不会进行备份：{}
@@ -1648,3 +1648,6 @@ This drive belongs together with others, for example as a dynamic disk. Furl can
 
 Another program is using {}. Close everything that uses this drive, and try again.
 其他程序正在使用 {}。请关闭所有正在使用此驱动器的程序，然后重试。
+
+Your other PCs can't be backed up to this PC, because Furl Backup can't read which folder their backups are in. Turn on "Keep backups for other PCs" again and choose the same folder.
+其他电脑无法备份到这台电脑，因为 Furl Backup 无法读取存放其备份的文件夹。请重新开启“为其他电脑保存备份”，并选择同一个文件夹。
