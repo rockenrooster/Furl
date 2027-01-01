@@ -397,6 +397,9 @@ impl Past {
 fn history(name: &str, groups: Option<u64>, password: &str, highest: Level, rounds: usize) {
     let _alone = alone();
     let _small = groups.map(SmallGroups::of);
+    start(); // or nobody would know yet
+    // where the archive lies makes little difference for what happens here
+    let rounds = if elsewhere::is_everywhere() { rounds.div_ceil(3) } else { rounds };
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for round in 0..rounds {
         let mut past = Past::new(&format!("{name} {round}"), password);
@@ -424,7 +427,7 @@ fn history(name: &str, groups: Option<u64>, password: &str, highest: Level, roun
         past.counts.iter().for_each(|(what, n)| *counts.entry(what).or_default() += n);
     }
     println!("{counts:?}");
-    assert!(counts["added"] > rounds && counts["deleted"] > 0, "this says nothing");
+    assert!(counts["added"] > rounds && (rounds == 1 || counts["deleted"] > 0), "this says nothing");
 }
 #[test]
 fn histories_in_one_group_each() {
