@@ -1481,6 +1481,7 @@ impl Work<'_> {
             stats.stale.get_or_insert_with(|| target.into());
         }
         let checked = older.checked();
+        stats.check_seconds = older.check_time().as_secs_f64();
         let written = w.stop_here();
         if known != stats.skipped.len()
             && !matches!(self.what, What::Changes(_))

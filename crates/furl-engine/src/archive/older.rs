@@ -7,6 +7,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use super::container::Container;
 use super::contents::{Request, Target};
@@ -288,8 +289,9 @@ struct Checks {
     known: HashMap<(usize, usize), bool>,
     /// Groups of which some are not.
     bad: HashSet<usize>,
-    /// Bytes that were read only for that.
+    /// Bytes that were read only for that, and how long it took.
     read: u64,
+    time: Duration,
     is_full: bool,
 }
 
@@ -333,6 +335,10 @@ impl<'a> Older<'a> {
     /// How much was read only to find that out.
     pub fn checked(&self) -> u64 {
         lock(&self.checks).read
+    }
+    /// How long that took.
+    pub fn check_time(&self) -> Duration {
+        lock(&self.checks).time
     }
     /// Whether the new version takes more from older ones than somebody has looked at.
     pub fn is_unchecked(&self) -> bool {
@@ -694,6 +700,7 @@ impl<'a> Older<'a> {
         if checks.is_full {
             return Ok(());
         }
+        let begin = Instant::now();
         let (c, group) = (self.c.unwrap(), &self.groups()[g]);
         let mut open: Vec<(usize, bool)> = Vec::new();
         for b in blocks_for(group, which).into_iter().filter(|&b| !checks.known.contains_key(&(g, b))) {
@@ -724,6 +731,7 @@ impl<'a> Older<'a> {
             };
             Ok(())
         })?;
+        checks.time += begin.elapsed();
         for (b, is_good) in open {
             checks.known.make_room();
             checks.known.insert((g, b), is_good);

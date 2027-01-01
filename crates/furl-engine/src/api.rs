@@ -687,6 +687,8 @@ pub struct Stats {
     pub kept: Vec<PathBuf>,
     /// Drives whose files were read as they are, although somebody wanted them from a shadow copy, see `CreateOptions::shadow_copy`.
     pub without_copy: Vec<PathBuf>,
+    /// For a new version: so much of `seconds` went into reading what it takes from older ones, to see whether that is still good.
+    pub check_seconds: f64,
 }
 
 /// Adds, replaces and removes entries. What is not touched is not compressed again, except in 7z and TAR archives.

@@ -345,6 +345,12 @@ impl Service {
                     }
                     None => {}
                 }
+                if x.checked != 0 {
+                    how += &format!(", compared {} MB with the last version", mb(x.checked));
+                }
+                if x.check_time >= 1000 {
+                    how += &format!(", {} s of it to look at older blocks in the archive", x.check_time / 1000);
+                }
                 if x.missed != 0 {
                     how += &format!(". {MISSED} That was {} bytes, and from now on everything is read", x.missed);
                 }

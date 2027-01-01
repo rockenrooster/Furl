@@ -38,6 +38,10 @@ pub struct Done {
     pub unread: u64,
     /// So much had changed although nothing said so.
     pub missed: u64,
+    /// So much was read and compared with what would have been taken over.
+    pub checked: u64,
+    /// How long it took to look at what the new version takes from older ones in the archive, in milliseconds.
+    pub check_time: u64,
     /// Why everything was read, for the log.
     pub read_all: Option<String>,
 }
@@ -180,7 +184,7 @@ pub fn back_up(
             // the new version is there, so what was known before is about another one
             if let Some(x) = changes {
                 let header = x.next.clone().unwrap_or_default();
-                let was_checked = x.is_fast_startup && bytes.is_some() && now.missed == 0;
+                let was_checked = x.is_fast_startup && now.missed == 0 && now.checked != 0;
                 let header = Header {
                     is_distrusted: header.is_distrusted || now.missed != 0,
                     trusts_fast_startup: header.trusts_fast_startup || was_checked,
@@ -196,14 +200,14 @@ pub fn back_up(
             } else {
                 changes.and_then(|x| x.read_all.clone())
             };
-            known = Some((now.unread, now.missed, why));
+            known = Some((now.unread, now.missed, now.checked, why));
             (stats, images)
         }
     };
     let on_drives = stats.bytes_in;
     let mut done = tell(stats, &images);
-    if let Some((unread, missed, why)) = known {
-        (done.on_drives, done.unread, done.missed) = (on_drives, unread, missed);
+    if let Some((unread, missed, checked, why)) = known {
+        (done.on_drives, done.unread, done.missed, done.checked) = (on_drives, unread, missed, checked);
         // the engine has reasons of its own, such as a drive that was formatted
         let nothing = || "as the engine couldn't tell for certain what has changed".to_string();
         done.read_all = (unread == 0).then(|| why.unwrap_or_else(nothing));
@@ -236,6 +240,7 @@ fn tell(stats: Stats, images: &[ImageInfo]) -> Done {
         links: stats.links_outside,
         forgotten: 0,
         kept_all: stats.stale.map(KeptAll::Unread),
+        check_time: (stats.check_seconds * 1000.0) as u64,
         ..Done::default()
     }
 }
