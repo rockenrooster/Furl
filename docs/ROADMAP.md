@@ -34,6 +34,8 @@ Still to come, these first:
   4. Furl Backup stays quiet unless a backup fails or hasn't run for days.
   5. Backups stay out of your way. Each backup profile has its own CPU and disk priority, both at the lowest setting by default, and a speed limit for the network if you want one. Restoring runs at normal priority.
 
+  6. It comes with Furl's installer, as a checkbox that's off by default, and Furl's updates bring it up to date as well (the owner on 1 January). It looks for updates once a day and shows a banner. If you turn on automatic updates, it installs them by itself when nothing is running, and a PC and its backup server keep each other up to date.
+
   Built so far: the backups themselves, the server, and the service that runs them in the background. The window is nearly finished, and so is restoring a whole PC. Still missing are the USB stick, the installer, the guide, and trying all of it on whole PCs.
 
   Every backup is a normal `.furl` archive that Furl opens.
