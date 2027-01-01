@@ -1,5 +1,5 @@
-# Furl on another Windows, for real. Starts a virtual PC with a Windows from Microsoft (see virtual-pc.ps1), installs Furl there over an earlier one, works with it as people do, updates it while it is open, and
-# removes it. Nothing else shows what an old Windows does not know: up to 1.6.1 no Furl started on Windows 10 1809, and nobody had noticed. Nobody has to sit in front of it.
+# Furl on another Windows, for real. Starts a virtual PC with a Windows from Microsoft (see virtual-pc.ps1), installs Furl there over an earlier one, and Furl Backup, works with them as people do, updates them while
+# they run, and removes them. Nothing else shows what an old Windows does not know: up to 1.6.1 no Furl started on Windows 10 1809, and nobody had noticed. Nobody has to sit in front of it.
 # Needs an elevated PowerShell 7, Hyper-V, what build.ps1 has made, 4 GB of memory and ten minutes. The first time with an ISO takes five more and keeps 8 to 17 GB on the disk.
 #
 #   .\tools\windows-test.ps1 -Iso FILE [-WithoutAvx] [-Before FILE] [-App target\quick\FurlApp.exe] [-Index 1] [-Base FOLDER] [-Work FOLDER] [-Log FOLDER]
@@ -79,6 +79,7 @@ $program, $withoutAvx = Get-Content C:\furl\what.txt
 $withoutAvx = $withoutAvx -eq 'True'
 $app, $furl, $data = "$env:ProgramFiles\Furl", "$env:ProgramFiles\Furl\furl.exe", 'C:\furl\data'
 $entry = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{E6A8C772-4A80-4EC4-AA5F-BCE8049E0667}_is1'
+$programsMenu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs"
 Add-Type -AssemblyName System.Drawing, UIAutomationClient, UIAutomationTypes
 Add-Type @"
 using System; using System.Runtime.InteropServices;
@@ -132,6 +133,11 @@ function Install([string]$File, [string]$Words) {
     if (!$p.HasExited) { $p | Stop-Process -Force; return -1 }
     $p.ExitCode
 }
+# What there is of Furl Backup, which only those get who tick its box.
+function Parts-OfBackup {
+    @(Get-Item "$app\FurlBackup.exe", "$programsMenu\Furl Backup.lnk", "$env:PUBLIC\Desktop\Furl Backup.lnk" -ErrorAction SilentlyContinue | ForEach-Object FullName) + @(Get-Service 'FurlBackup*' | ForEach-Object { "service $($_.Name)" })
+}
+function Backup-Runs { (Get-Service FurlBackup -ErrorAction SilentlyContinue).Status -eq 'Running' }
 $quietly = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
 
 trap { "  WRONG   it has ended early: $_ $($_.InvocationInfo.PositionMessage)"; exit 1 }
@@ -153,14 +159,101 @@ switch ($Part) {
         $code = Install 'C:\furl\Furl-Setup.exe' $quietly
         Check 'the installer is content' ($code -eq 0) $code
         Check 'and nobody shows a message meanwhile' (!$messages) ($messages -join '; ')
-        $missing = Get-Content C:\furl\files.txt -Encoding UTF8 | Where-Object { $_ -notmatch '^(Read me\.txt|Furl\.msix|FurlMenu\.dll)$' -and !(Test-Path "$app\$_") }
+        $missing = Get-Content C:\furl\files.txt -Encoding UTF8 | Where-Object { $_ -notmatch '^(Read me\.txt|Furl\.msix|FurlMenu\.dll|FurlBackup\.exe)$' -and !(Test-Path "$app\$_") }
         Check 'everything is there' (!$missing) ($missing -join ', ')
+        $unasked = Parts-OfBackup
+        Check 'but not Furl Backup, as nobody has asked for it' (!$unasked) ($unasked -join ', ')
         Check 'Windows lists it' ((Get-ItemProperty $entry).DisplayVersion -eq $program) (Get-ItemProperty $entry).DisplayVersion
         Check 'the start menu has it' (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Furl.lnk")
         $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
         Check 'and PATH' (($path -split ';') -contains $app) $path
         $state = (Start-Process "$app\FurlApp.exe" '--state' -PassThru -Wait).ExitCode
         Check 'Explorer has the menu, its own files and other archives' ($state -eq 14) $state
+    }
+    'the boxes of the installer' { # as somebody sees them who has Furl already, but not Furl Backup. Nothing is installed.
+        Add-Type -ReferencedAssemblies Accessibility @"
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text; using Accessibility;
+public static class Boxes {
+    delegate bool Each(IntPtr window, IntPtr more);
+    [DllImport("user32")] static extern bool EnumWindows(Each each, IntPtr more);
+    [DllImport("user32")] static extern bool EnumChildWindows(IntPtr window, Each each, IntPtr more);
+    [DllImport("user32")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32")] static extern IntPtr SendMessageW(IntPtr window, uint what, IntPtr a, IntPtr b);
+    [DllImport("user32")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32")] static extern void mouse_event(uint what, uint x, uint y, uint data, IntPtr more);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, StringBuilder name, int size);
+    [DllImport("oleacc")] static extern int AccessibleObjectFromWindow(IntPtr window, uint part, ref Guid kind, [MarshalAs(UnmanagedType.Interface)] out IAccessible found);
+    static string Class(IntPtr window) { var name = new StringBuilder(200); GetClassNameW(window, name, 200); return name.ToString(); }
+    static IntPtr list;
+    static IAccessible all;
+    // The list with the boxes, as soon as it can be seen.
+    public static bool Find() {
+        list = IntPtr.Zero;
+        EnumWindows((top, _) => { if (IsWindowVisible(top) && Class(top) == "TWizardForm") EnumChildWindows(top, (w, __) => { if (IsWindowVisible(w) && Class(w) == "TNewCheckListBox") list = w; return true; }, IntPtr.Zero); return true; }, IntPtr.Zero);
+        var kind = new Guid("618736e0-3c3d-11cf-810c-00aa00389b71"); // IAccessible
+        return list != IntPtr.Zero && AccessibleObjectFromWindow(list, 0xFFFFFFFC, ref kind, out all) == 0 && all.accChildCount > 0;
+    }
+    // what a screen reader says about each line: its words, and whether it has a tick
+    public static string[] Look() {
+        var said = new List<string>();
+        for (int i = 1; i <= all.accChildCount; i++) said.Add((((int)all.get_accState(i) & 0x10) != 0 ? "[x] " : "[ ] ") + all.get_accName(i));
+        return said.ToArray();
+    }
+    public static void Click(string words) {
+        for (int i = 1; i <= all.accChildCount; i++) if ((all.get_accName(i) ?? "").StartsWith(words)) {
+            SendMessageW(list, 0x197, (IntPtr)(i - 2), IntPtr.Zero); // LB_SETTOPINDEX, in case it is further down
+            int left, top, wide, high; all.accLocation(out left, out top, out wide, out high, i);
+            SetCursorPos(left + 60, top + high / 2); mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero);
+            return;
+        }
+        throw new Exception("There is no box " + words);
+    }
+}
+"@
+        $p = Start-Process C:\furl\Furl-Setup.exe -PassThru
+        for ($i = 0; $i -lt 300 -and !([Boxes]::Find()); $i++) { Start-Sleep -Milliseconds 100 }
+        $backup, $icon = 'Install Furl Backup', 'Create a desktop shortcut for Furl Backup'
+        $ticked = { param($words) [bool]([Boxes]::Look() | Where-Object { $_.StartsWith("[x] $words") }) }
+        $first = [Boxes]::Look()
+        Check 'both boxes of Furl Backup are there, without a tick' (@($first | Where-Object { $_.StartsWith("[ ] $backup") -or $_.StartsWith("[ ] $icon") }).Count -eq 2) ($first -join ' / ')
+        Check 'the others show what this PC has' ((& $ticked 'Add Furl to the right-click menu') -and (& $ticked 'Open .furl files') -and (& $ticked 'Offer Furl for') -and (& $ticked 'Add the furl command') -and !(& $ticked "Create a desktop shortcut")) ($first -join ' / ')
+        Picture 'the boxes of the installer'
+        [Boxes]::Click($backup); Start-Sleep -Milliseconds 500
+        Check 'a click on Furl Backup ticks its shortcut as well' ((& $ticked $backup) -and (& $ticked $icon)) ([Boxes]::Look() -join ' / ')
+        Picture 'the boxes after a click'
+        [Boxes]::Click($icon); Start-Sleep -Milliseconds 500
+        Check 'and it can do without the shortcut' ((& $ticked $backup) -and !(& $ticked $icon)) ([Boxes]::Look() -join ' / ')
+        Get-Process Furl-Setup* -ErrorAction SilentlyContinue | Stop-Process -Force # nothing has begun yet
+        Start-Sleep 1
+        $parts = Parts-OfBackup
+        Check 'nothing was installed' (!$parts) ($parts -join ', ')
+    }
+    'installing Furl Backup' {
+        $code = Install 'C:\furl\Furl-Setup.exe' "$quietly /TASKS=`"menu,open,others,path,*backup`""
+        Check 'the installer is content' ($code -eq 0 -and !$messages) "$code $messages"
+        $parts = Parts-OfBackup
+        Check 'its program, both shortcuts and both services are there' ($parts.Count -eq 5) ($parts -join ', ')
+        Check 'and it runs' (Backup-Runs)
+    }
+    'Furl Backup' { # needs the rights of an administrator to look into a service
+        for ($i = 0; $i -lt 300 -and !(Backup-Runs); $i++) { Start-Sleep -Milliseconds 100 }
+        Check 'its service runs' (Backup-Runs)
+        $service = Get-Process -Id (Get-CimInstance Win32_Service -Filter "Name='FurlBackup'").ProcessId
+        Check "$(if ($withoutAvx) { 'FurlNoAVX2.dll' } else { 'FurlBackup.exe' }) does the work" ($service.Modules.ModuleName -contains 'kernel32.dll' -and (Is-RightBuild $service)) ($service.Modules.ModuleName -join ', ')
+    }
+    'the window of Furl Backup' {
+        $p = Start-Process "$app\FurlBackup.exe" -PassThru
+        for ($i = 0; $i -lt 300 -and !$p.HasExited -and $p.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
+        Start-Sleep 3; $p.Refresh()
+        Check 'it opens' (!$p.HasExited -and $p.MainWindowHandle -ne 0) $p.ExitCode
+        Check 'in the right build' (Is-RightBuild $p)
+        $names = @(Names-In $p)
+        "    it shows: $($names -join ' / ')"
+        Check 'and says something' ($names.Count -gt 2)
+        Picture 'Furl Backup'
+        $p | Stop-Process -Force -ErrorAction SilentlyContinue
+        $crash = "$env:LOCALAPPDATA\Furl\crash.log"
+        Check 'nothing has gone wrong inside' (!(Test-Path $crash)) (Get-Content $crash -Tail 3 -ErrorAction SilentlyContinue)
     }
     'the command line' {
         Set-Location C:\furl
@@ -269,6 +362,8 @@ switch ($Part) {
         Stop-App
         $state = (Start-Process "$app\FurlApp.exe" '--state' -PassThru -Wait).ExitCode
         Check 'Explorer still has everything' ($state -eq 14) $state
+        $parts = Parts-OfBackup
+        Check 'and Furl Backup is there and runs again' ($parts.Count -eq 5 -and (Backup-Runs)) ($parts -join ', ')
     }
     'the self-test of the app' {
         Set-Location C:\furl\mock
@@ -289,6 +384,7 @@ switch ($Part) {
             'HKLM:\Software\Microsoft\Windows\CurrentVersion\App Paths\FurlApp.exe', 'Registry::HKEY_LOCAL_MACHINE\Software\Classes\Directory\shell\Furl' | ForEach-Object { "$_" })
         $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
         if (($path -split ';') -contains $app) { $left += 'PATH' }
+        $left += @(Parts-OfBackup)
         Check 'nothing stays behind' (!$left) ($left -join ', ')
     }
 }
@@ -338,6 +434,8 @@ try {
 
     if ($Before) { Do-There 'the earlier version' -AsAdministrator }
     Do-There 'installing' -AsAdministrator
+    Do-There 'the boxes of the installer' -AsAdministrator
+    Do-There 'installing Furl Backup' -AsAdministrator
     if ($WithoutAvx) { Set-Avx $false }
     Do-There 'this PC'
     Do-There 'the command line' -Minutes 15
@@ -349,6 +447,8 @@ try {
         Write-Host "  $($same ? 'ok   ' : 'WRONG')   -${level}: both PCs make the same archive, byte for byte"
     }
     Do-There 'the app'
+    Do-There 'Furl Backup' -AsAdministrator
+    Do-There 'the window of Furl Backup'
     Do-There 'the right-click menu'
     Do-There 'the menus of the real Explorer' -Minutes 10
     if ($App) { Do-There 'the self-test of the app' -Minutes 30 }
