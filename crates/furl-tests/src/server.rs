@@ -175,7 +175,8 @@ pub fn served_as(folder: &Path) -> Fingerprint {
 pub fn serve_for(server: &Arc<Server>, end: End, folder: &Path) -> JoinHandle<io::Result<()>> {
     serve_this(server, end, Pc { fingerprint: served_as(folder), folder: folder.to_path_buf(), only_reads: false })
 }
-fn serve_this(server: &Arc<Server>, mut end: End, pc: Pc) -> JoinHandle<io::Result<()>> {
+/// For somebody whom the server knows, as what it knows him.
+pub fn serve_this(server: &Arc<Server>, mut end: End, pc: Pc) -> JoinHandle<io::Result<()>> {
     let visit = server.enter(end.hang_up()).expect("there is room for one more");
     assert!(visit.is_from(&pc.fingerprint));
     spawn(move || as_the_server(|| serve(&mut end, &visit, &pc, &[8; 32])))

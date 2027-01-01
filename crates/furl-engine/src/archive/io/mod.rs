@@ -11,6 +11,7 @@ mod windows;
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -19,7 +20,7 @@ use linux as system;
 #[cfg(windows)]
 use windows as system;
 
-pub use elsewhere::{Around, How, is_elsewhere, mount, pretend_elsewhere, unmount};
+pub use elsewhere::{Around, How, is_elsewhere, mount, pretend_elsewhere, server_of, unmount};
 pub use names::{lower, lower_wide, numbered, wildcard_match};
 pub use refused::{
     BadDisk, NOTHING, Refused, cannot_be_changed, is_about_refused, nothing_was_changed, pretend_bad, repair,
@@ -122,6 +123,10 @@ pub trait MadeUp: Send + Sync {
     }
     fn set_size(&self, _size: u64) -> Result {
         Err(only_to_be_read())
+    }
+    /// The PC on which it lies, if that is known: then it lies on no drive of this one, unless this is that PC.
+    fn server(&self) -> Option<SocketAddr> {
+        None
     }
     /// What marks it as coming from the internet, like that of a file on the disk.
     fn web_mark(&self) -> Vec<u8> {

@@ -16,7 +16,7 @@ use crate::{About, Code, Fingerprint};
 /// What people hear if the connection breaks.
 pub const LOST: &str = "The connection to the backup server was lost.";
 /// `Errc::Io` with the `os_code` 0, and nothing else is: after that the engine asks for nothing any more. The code that the system has for it stays out of here, because some of these would pass for a bad place on a disk.
-fn lost() -> Error {
+pub(crate) fn lost() -> Error {
     Error::new(Errc::Io, LOST, "")
 }
 

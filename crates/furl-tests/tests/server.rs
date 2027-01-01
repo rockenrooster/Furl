@@ -27,6 +27,18 @@ mod large;
 #[path = "server/network.rs"]
 mod network;
 
+/// As soon as the other thread has got that far.
+fn soon(mut is_so: impl FnMut() -> bool) -> bool {
+    let began = Instant::now();
+    while !is_so() {
+        if began.elapsed() > Duration::from_secs(20) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+
 /// Of a page in the file with all pages, with the time in front.
 const RECORD: usize = 8 + PAGE;
 
@@ -1694,6 +1706,138 @@ fn a_code_goes_with_its_pc() {
     let code = server.invite().unwrap();
     server.end_reading(&laptop.folder);
     pair_with(&server, [3; 32], OWN, &code, "New laptop").unwrap();
+}
+
+/// A line to a server for somebody who may only read there. `breaks`: after how many bytes from the server it is gone, for one connection after the other. 0: nobody gets through at all. Afterwards it lasts.
+fn lines_that_break(server: &Arc<Server>, folder: &Path, breaks: Vec<usize>) -> (Dial, Arc<AtomicUsize>) {
+    let (server, tries) = (server.clone(), Arc::new(AtomicUsize::new(0)));
+    let (pc, its) = (Pc { fingerprint: [5; 32], folder: folder.into(), only_reads: true }, tries.clone());
+    let dial = move || {
+        let bytes = breaks.get(its.fetch_add(1, Relaxed)).copied().unwrap_or(usize::MAX);
+        if bytes == 0 {
+            return Err(Error::new(Errc::NotFound, "nobody is there", ""));
+        }
+        let (here, there) = line();
+        drop(serve_this(&server, there.breaks_after(bytes), pc.clone()));
+        Link::new(here)
+    };
+    (Box::new(dial), tries)
+}
+/// A PC is restored over a network that breaks again and again. Every byte comes, each from its place, and nobody who reads hears of it.
+#[test]
+fn a_restore_over_lines_that_break() {
+    let s = Scratch::new("lasting");
+    let folder = s.join("root").join("Laptop");
+    fs::create_dir_all(&folder).unwrap();
+    let (disk, archive) = (s.join("C.img"), folder.join("Daily.furl"));
+    let mut c = Content::new("lasting");
+    let mut contents = c.make(Kind::Random, 9 << 20);
+    for n in 1..=2 {
+        contents[n << 20..][..1 << 20].copy_from_slice(&c.make(Kind::Random, 1 << 20));
+        save(&disk, &contents);
+        good(image(&archive, std::slice::from_ref(&disk), &at_level(Level::Fast), NO_PROGRESS, &never()), "an image");
+    }
+    let (server, bytes) = (Server::new(&s.join("root")), load(&archive));
+    let how = || Persistence { patience: Duration::from_secs(60), ..Persistence::new(&never()) };
+    let mut rng = Rng::from(7);
+    let breaks: Vec<usize> = (0..30).map(|i| if i % 5 == 4 { 0 } else { 20_000 + rng.below(3 << 20) }).collect();
+
+    // as a file, from several threads at once
+    let (dial, tries) = lines_that_break(&server, &folder, breaks.clone());
+    let far = Lasting::open(dial, None, "Daily", how()).unwrap();
+    assert_eq!(far.size(), bytes.len() as u64);
+    std::thread::scope(|scope| {
+        for t in 0..4 {
+            let (far, bytes) = (&far, &bytes);
+            scope.spawn(move || {
+                let mut rng = Rng::from(t);
+                for _ in 0..12 {
+                    let at = rng.below(bytes.len());
+                    let mut to = vec![1; rng.below(3 << 20)];
+                    let n = far.read_at(at as u64, &mut to).unwrap();
+                    assert!(n == to.len().min(bytes.len() - at) && to[..n] == bytes[at..at + n]);
+                }
+            });
+        }
+    });
+    assert!(tries.load(Relaxed) > 10, "the lines have hardly ever broken");
+    drop(far);
+
+    // and as the archive that the engine restores a disk from
+    let (dial, tries) = lines_that_break(&server, &folder, breaks);
+    let (path, to) = (s.join("far.furl"), s.join("new.img"));
+    let how = how();
+    mount(&path, Arc::new(Lasting::open(dial, None, "Daily", how.clone()).unwrap()));
+    let options = RestoreOptions { version: Some(2), ..Default::default() };
+    let done = restore(&path.join("C.vhdx"), &to, &options, None, &never());
+    unmount(&path);
+    good(done, "restore");
+    assert!(load(&to) == contents, "the disk isn't what was saved");
+    assert!(tries.load(Relaxed) > 2 && !how.is_trying.load(Relaxed), "{tries:?}");
+}
+/// How long it goes on trying, and what ends that earlier.
+#[test]
+fn a_line_that_stays_broken() {
+    let s = Scratch::new("stays-broken");
+    let root = s.join("root");
+    let folder = root.join("Laptop");
+    let mut c = Content::new("stays broken");
+    some_files(&s.join("files"), &mut c, 3, 400_000);
+    fs::create_dir_all(&folder).unwrap();
+    good(keep_there(&folder, "Files", &s.join("files")), "a version");
+    let (server, bytes) = (Server::new(&root), load(folder.join("Files.furl")));
+    let lasting = |breaks: Vec<usize>, patience: u64, stop: &StopToken| {
+        let how = Persistence { patience: Duration::from_millis(patience), ..Persistence::new(stop) };
+        let (dial, tries) = lines_that_break(&server, &folder, breaks);
+        (Lasting::open(dial, None, "Files", how.clone()).unwrap(), how.is_trying, tries)
+    };
+    let mut to = vec![0; bytes.len()];
+    // the first connection is good for the start of the archive and no more
+    const FIRST: usize = 13_000;
+
+    let gone = || [vec![FIRST], vec![0; 1000]].concat();
+    let (far, is_trying, tries) = lasting(gone(), 1000, &never());
+    let began = Instant::now();
+    let e = far.read_at(0, &mut to).unwrap_err();
+    assert!(e.detail == LOST && e.code == Errc::Io && e.os_code == 0, "{e:?}");
+    assert!((300..20_000).contains(&began.elapsed().as_millis()) && !is_trying.load(Relaxed), "{:?}", began.elapsed());
+    // nobody has to wait for that twice
+    let n = tries.load(Relaxed);
+    assert!(n > 3 && far.read_at(0, &mut to).is_err() && tries.load(Relaxed) == n);
+    // but whoever opens it anew needs no code for it
+    let (far, ..) = lasting(Vec::new(), 1000, &never());
+    assert!(far.read_at(0, &mut to).unwrap() == bytes.len() && to == bytes);
+
+    // somebody doesn't want to wait any longer
+    let stop = StopToken::new();
+    let (far, is_trying, _) = lasting(gone(), 600_000, &stop);
+    std::thread::scope(|scope| {
+        let reads = scope.spawn(|| far.read_at(0, &mut vec![0; bytes.len()]).unwrap_err().code);
+        assert!(soon(|| is_trying.load(Relaxed)), "people can see that it tries again");
+        stop.stop();
+        assert_eq!(reads.join().unwrap(), Errc::Cancelled);
+    });
+    assert!(!is_trying.load(Relaxed));
+
+    // the server cleans up in there just then, and waits for nobody who isn't there
+    let (far, is_trying, _) = lasting(vec![FIRST], 60_000, &never());
+    let alone = server.alone_with(&folder.join("Files.furl"), Duration::ZERO).unwrap();
+    std::thread::scope(|scope| {
+        let reads = scope.spawn(|| far.read_at(0, &mut vec![0; bytes.len()]));
+        assert!(soon(|| is_trying.load(Relaxed)));
+        drop(alone);
+        assert_eq!(reads.join().unwrap().unwrap(), bytes.len());
+    });
+    // and if it's another archive afterwards, nothing of that one gets in between
+    let (far, ..) = lasting(vec![FIRST], 60_000, &never());
+    save(s.join("files").join("new.txt"), "one more");
+    good(keep_there(&folder, "Files", &s.join("files")), "another version");
+    let e = far.read_at(0, &mut to).unwrap_err();
+    assert!(e.detail.contains("has changed on the backup server"), "{e:?}");
+    // the same if it isn't there any more
+    let (far, ..) = lasting(vec![FIRST], 60_000, &never());
+    fs::remove_file(folder.join("Files.furl")).unwrap();
+    assert_eq!(far.read_at(0, &mut to).unwrap_err().code, Errc::NotFound);
 }
 
 /// What the PCs are called on the server.

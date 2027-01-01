@@ -13,6 +13,7 @@ Both sides of Furl Backup, as a library: no window, no service and no schedule. 
 | `wire.rs` | the messages and their limits |
 | `pairing.rs`, `identity.rs`, `tls.rs`, `net.rs` | the code, the key of a PC, TLS, sockets. The last three only on Windows |
 | `far.rs` | the PC's side: an archive on the server as a file for the engine (`MadeUp`) |
+| `lasting.rs` | the same for somebody who only reads, such as the USB stick: if the connection breaks it gets a new one |
 
 ## Rules that are easy to break
 
@@ -23,6 +24,7 @@ Both sides of Furl Backup, as a library: no window, no service and no schedule. 
 - **No memory before the size has been compared with the limit**, and for a stranger never more than 32 KB. To check a version of 4 TB with a million files and 1,000 earlier versions takes 1.4 seconds and 1.2 GB (`tests/server/large.rs`), so `check` first looks whether there is room for everything that it has to open. If not, that's `Errc::OutOfMemory` and not a rule that somebody has broken: the owner would hear that the PC may be hacked.
 - **Whoever only reads an archive opens it with `kept::open`.** On Linux nobody else would know of it otherwise (`File::held`), and `forget` would move everything while somebody reads.
 - **A lost connection is `Errc::Io` with the `os_code` 0, and nothing else is.** The engine takes some codes that Windows has for a timeout for bad sectors, so no code of a socket may get into an error (`far::lost`). And what the server says is never taken for a lost connection (`Said::error`).
+- **Only whoever reads goes on after a lost connection** (`Lasting`), on a new one and with the same request. Before that it compares the start of the archive, as the server may have moved everything meanwhile. Whoever adds begins anew.
 - **The PC with the backups stays awake as long as an archive is open** (`serve::Awake`), and a connection alone doesn't count. So whoever reads closes what he doesn't need: nobody can take old versions out of it either.
 - **`forget` and `end_reading` also take back a code for that folder**, and `let_read` looks for the PC once more after it has let somebody in: the two can happen at the same moment.
 - **After anything has gone wrong, the PC says nothing else on this connection** (`Link::line`), and after a failed `Add` or `Commit` the server closes the archive. Nobody goes on in the middle.

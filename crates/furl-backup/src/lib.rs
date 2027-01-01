@@ -12,12 +12,13 @@
 //! - `tidy`: takes old versions out, by the rule of the server's owner;
 //! - `check`: whether what somebody has added may count. Old backups are safe as long as this and `kept` are right.
 //!
-//! On the PC, `far` makes a file of an archive on the server, and Furl's engine does with it what it does with any other (`furl_engine::mount`).
+//! On the PC, `far` makes a file of an archive on the server, and Furl's engine does with it what it does with any other (`furl_engine::mount`). `lasting` is the same for somebody who only reads, and gets a new connection if one breaks.
 mod check;
 mod far;
 #[cfg(windows)]
 mod identity;
 mod kept;
+mod lasting;
 #[cfg(windows)]
 mod net;
 mod pairing;
@@ -33,8 +34,9 @@ pub use far::{Backup, Far, LOST, Link};
 #[cfg(windows)]
 pub use identity::Identity;
 pub use kept::{Kept, newest, pages_of};
+pub use lasting::{Dial, Lasting, PATIENCE, Persistence, is_lost};
 #[cfg(windows)]
-pub use net::{connect, listen, pair, visit};
+pub use net::{connect, connect_soon, listen, pair, visit};
 pub use pairing::Code;
 pub use serve::{MOST_BACKUPS, is_a_name, meet, serve};
 pub use server::{About, Alone, FINGERPRINT, Held, News, Pc, Server, Visit};

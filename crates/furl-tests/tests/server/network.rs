@@ -19,18 +19,6 @@ fn known(root: &Path, name: &str) -> (Somebody, PathBuf) {
     save(folder.join(FINGERPRINT), to_text(&pc.identity.fingerprint()));
     (pc, folder)
 }
-/// As soon as the other thread has got that far.
-fn soon(mut is_so: impl FnMut() -> bool) -> bool {
-    let began = Instant::now();
-    while !is_so() {
-        if began.elapsed() > Duration::from_secs(20) {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    true
-}
-
 /// All of it as people have it: two PCs come to know a server, save their files, and get them back.
 #[test]
 fn two_pcs_and_a_server() {

@@ -114,14 +114,21 @@ fn welcome(stream: TcpStream, me: &Identity, visit: &Visit) -> io::Result<()> {
     }
 }
 
-fn dial(to: SocketAddr, me: &Identity) -> Result<Tls<Socket>> {
-    let socket = TcpStream::connect_timeout(&to, PATIENCE).and_then(|stream| Socket::new(stream, PATIENCE));
+fn dial(to: SocketAddr, me: &Identity, patience: Duration) -> Result<Tls<Socket>> {
+    let socket = TcpStream::connect_timeout(&to, patience).and_then(|stream| Socket::new(stream, patience));
     let done = socket.and_then(|socket| Tls::new(socket, me, Role::Pc));
     done.map_err(|_| Error::new(Errc::NotFound, "This PC can't reach the backup server.", ""))
 }
 /// A connection to the server that has this certificate. If there is another one at this address, nobody says anything to it.
 pub fn connect(to: SocketAddr, me: &Identity, server: &Fingerprint) -> Result<Link> {
-    let mut tls = dial(to, me)?;
+    connect_within(to, me, server, PATIENCE)
+}
+/// The same for somebody who tries it again and again, and may want to stop in between.
+pub fn connect_soon(to: SocketAddr, me: &Identity, server: &Fingerprint) -> Result<Link> {
+    connect_within(to, me, server, PATIENCE.min(Duration::from_secs(5)))
+}
+fn connect_within(to: SocketAddr, me: &Identity, server: &Fingerprint, patience: Duration) -> Result<Link> {
+    let mut tls = dial(to, me, patience)?;
     if tls.peer() != server {
         let detail =
             "There's another backup server at this address, or somebody pretends to be yours. Nothing was sent to it.";
@@ -132,14 +139,14 @@ pub fn connect(to: SocketAddr, me: &Identity, server: &Fingerprint) -> Result<Li
 }
 /// Makes the server know this PC, with the code that it shows. `name`: what the PC is called there. Returns how this PC knows the server from now on.
 pub fn pair(to: SocketAddr, me: &Identity, code: &Code, name: &str) -> Result<Fingerprint> {
-    let tls = dial(to, me)?;
+    let tls = dial(to, me, PATIENCE)?;
     let server = *tls.peer();
     Link::new(tls)?.pair(code, name, &me.fingerprint(), &server)?;
     Ok(server)
 }
 /// The same to read the backups of a PC that is gone, with the code that the server shows for that.
 pub fn visit(to: SocketAddr, me: &Identity, code: &Code) -> Result<Fingerprint> {
-    let tls = dial(to, me)?;
+    let tls = dial(to, me, PATIENCE)?;
     let server = *tls.peer();
     Link::new(tls)?.visit(code, &me.fingerprint(), &server)?;
     Ok(server)

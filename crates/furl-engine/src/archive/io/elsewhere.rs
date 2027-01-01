@@ -6,6 +6,7 @@
 //! This PC cannot keep anybody over there from changing the file. That is up to whoever mounts it, see `MadeUp`.
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -104,6 +105,10 @@ fn find(path: &Path) -> Option<(Arc<dyn MadeUp>, Arc<Mutex<Users>>)> {
 /// Whether this path leads to a file that lies elsewhere. Then whatever the disk has there is something else.
 pub fn is_elsewhere(path: &Path) -> bool {
     find(path).is_some()
+}
+/// The PC on which a mounted file lies, if it says so.
+pub fn server_of(path: &Path) -> Option<SocketAddr> {
+    find(path).and_then(|(made, _)| made.server())
 }
 /// What the file says about where it comes from. None if it does not lie elsewhere: then the disk knows.
 pub(super) fn web_mark(path: &Path) -> Option<Vec<u8>> {
