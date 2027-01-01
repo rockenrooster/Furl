@@ -277,11 +277,11 @@ switch -Regex ($Part) {
     }
     'onto the smaller drive' {
         # Whatever asks people something opens on their screen, and this here has none. So somebody over there watches it.
-        Register-ScheduledTask watch -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File E:\there.ps1 watch') -Principal (New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive) | Out-Null
+        Register-ScheduledTask watch -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File E:\there.ps1 watch') -Principal (New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive) -Settings (New-ScheduledTaskSettingsSet -Priority 4 -AllowStartIfOnBatteries) | Out-Null # a task normally waits with its files until nobody else needs the disk
         Start-ScheduledTask watch
         # a Windows 11 that has just been started for the first time needs more than a minute for that on a slow disk
         for ($i = 0; $i -lt 300 -and !(Test-Path E:\windows.txt); $i++) { Start-Sleep 1 }
-        Check 'somebody watches the screen' (Test-Path E:\windows.txt) "$(Get-ScheduledTask watch | Get-ScheduledTaskInfo | Out-String)"
+        Check 'somebody watches the screen' (Test-Path E:\windows.txt) "$(Get-ScheduledTask watch | Get-ScheduledTaskInfo | Out-String)$(Get-Process powershell, csc, explorer -ErrorAction SilentlyContinue | Select-Object Id, Name, SessionId, CPU, StartTime | Out-String)"
         # where the time goes: what it has read and written so far, every two seconds
         $watch = Start-Job {
             while ($true) {
@@ -373,6 +373,9 @@ function Do-There([string]$Part) {
 function Start-Pc([string]$Name, [string[]]$Disks) {
     New-Pc "$Name-$PID" $Disks[0] $Work
     foreach ($disk in $Disks | Select-Object -Skip 1) { Add-VMHardDiskDrive -VM $script:pc -ControllerType SCSI -Path $disk }
+    # Without any network card, Windows doesn't even reach the folders that it shares itself. Nobody else is in this network, not even the PC out here.
+    if (!$script:net) { $script:net = New-VMSwitch -Name "furl-restore-$PID" -SwitchType Private }
+    Add-VMNetworkAdapter -VM $script:pc -SwitchName $script:net.Name
     Start-VM -VM $script:pc
     Write-Host (Wait-There)
 }
@@ -452,6 +455,7 @@ try {
     "  WRONG   the test has ended early: $_"; $_.ScriptStackTrace
 } finally {
     Remove-Pc
+    if ($script:net) { Remove-VMSwitch -VMSwitch $script:net -Force }
     Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
     "$(if ($finished -and !$script:bad) { 'Good' } else { "WRONG, $script:bad" }), after $([math]::Round($clock.Elapsed.TotalMinutes, 1)) minutes. $Log"
     Stop-Transcript | Out-Null
