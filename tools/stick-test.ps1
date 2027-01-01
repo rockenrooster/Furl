@@ -5,7 +5,7 @@
 #
 # -Programs: a folder with furl.exe and a FurlBackup.exe that was built with `--features furl-backup-app/dev`: Hyper-V has no USB drives, and only that one takes another drive for the stick, if it is told to.
 # -Bios: PCs of the older kind. -FromIso: starts from the ISO file instead of the stick. -From: where the backup lies: on a second drive, in a folder that another PC shares, or on a backup server. That other PC is a third virtual one, which needs 4 GB of memory more. -Locked: the second drive is locked with BitLocker.
-# -Used: the new drive has something on it already. -Cut: the network is gone for a minute in the middle of the restore (with -From Folder or Server). -More: also drives that must not become a stick, or only after people have read why, and a PC whose recovery
+# -Used: the new drive has something on it already. -Cut: the network is gone for a minute in the middle of the restore, or with -From Drive the drive with the backup. -More: also drives that must not become a stick, or only after people have read why, and a PC whose recovery
 # environment is switched off.
 # -Size: of the new drive; the old one has 64 GB. -Iso and -Base: see windows-test.ps1.
 #
@@ -106,6 +106,14 @@ $others = {
     $x.unsure = $null; Act @{ do = 'make stick'; usb = $x } | Out-Null
     [void](Wait-For 900 { $y = (Look).sticks; $y -and !$y.making }); $y = (Look).sticks.last.failed
     Say ($y -like '*Nothing was deleted*') "whoever hasn't read that doesn't get it erased: $y"
+    "$script:wrong"
+}
+$withWindows = {
+    $w = [Diagnostics.Stopwatch]::StartNew(); $all = @((Act @{ do = 'find usb' }).usb); $took = [int]$w.Elapsed.TotalSeconds
+    $x = $all | Where-Object { $_.drive.size -eq 64GB -and $_.drive.refused -notlike '*running*' -and $_.drive.refused -notlike 'Your backups*' }
+    $volume = Get-Disk | Where-Object { $_.Size -eq 64GB -and $_.Number -ne 0 } | Get-Partition | Where-Object { $_.DriveLetter -and (Test-Path "$($_.DriveLetter):\Windows") } | Select-Object -First 1
+    $count = if ($volume) { @(cmd.exe /c "dir /s /b /a $($volume.DriveLetter):\ 2>nul").Count } else { 0 }
+    Say ($x -and !$x.drive.refused -and !$x.backups) "a drive with another Windows, $count files and folders, all drives looked at after $took s: $($x | ConvertTo-Json -Depth 5 -Compress)"
     "$script:wrong"
 }
 $make = {
@@ -236,6 +244,13 @@ try {
     if ($More) {
         foreach ($gb in 3, 4, 5) { New-VHD -Path "$Work\more-$gb-$PID.vhdx" -SizeBytes ($gb * 1GB) -Dynamic | Out-Null; Add-VMHardDiskDrive -VM $script:pc -ControllerType SCSI -Path "$Work\more-$gb-$PID.vhdx" }
         Start-Sleep 10; Invoke-There ([scriptblock]::Create("$disksOn`n$others"))
+        # the old drive of a PC with another Windows, if there is one from an earlier test: how long does it take to look at all of it?
+        $other = Get-ChildItem (Split-Path $base) -Filter *.vhdx | Where-Object { $_.FullName -ne $base -and $_.Name -notlike 'furl-base-*' } | Select-Object -First 1
+        if ($other) {
+            New-Disk "$Work\more-other-$PID.vhdx" $other.FullName; Add-VMHardDiskDrive -VM $script:pc -ControllerType SCSI -Path "$Work\more-other-$PID.vhdx"
+            Start-Sleep 10; Invoke-There ([scriptblock]::Create("$disksOn`n$withWindows"))
+            Get-VMHardDiskDrive -VM $script:pc | Where-Object Path -eq "$Work\more-other-$PID.vhdx" | Remove-VMHardDiskDrive
+        }
     }
     Invoke-There ([scriptblock]::Create("$make".Replace('MORE', "$More")))
     if ($Used) {
@@ -287,9 +302,13 @@ try {
         if ($began.Elapsed.TotalMinutes -gt 12 -and (Get-VHD $new).FileSize -lt 500MB) { throw 'Nothing has come onto the new drive.' }
         if ($Cut -and !$wasCut -and (Get-VHD $new).FileSize -gt 2GB) {
             $script:wasCut = $true; Get-Awake 'during the restore' $true
-            Get-VMNetworkAdapter -VM $script:pc | Disconnect-VMNetworkAdapter; Write-Host "    the network is gone at $([math]::Round((Get-VHD $new).FileSize / 1GB, 1)) GB"
-            [void](Watch 'without a network' 60 { $false })
-            Get-VMNetworkAdapter -VM $script:pc | Connect-VMNetworkAdapter -SwitchName $net.Name; Write-Host '    and there again after a minute'
+            # or the cable of the drive has come loose
+            $cable = if ($net) { 'the network' } else { 'the drive with the backup' }
+            if ($net) { Get-VMNetworkAdapter -VM $script:pc | Disconnect-VMNetworkAdapter } else { Get-VMHardDiskDrive -VM $script:pc | Where-Object Path -eq $backups | Remove-VMHardDiskDrive }
+            Write-Host "    $cable is gone at $([math]::Round((Get-VHD $new).FileSize / 1GB, 1)) GB"
+            [void](Watch 'without the backup' 60 { $false })
+            if ($net) { Get-VMNetworkAdapter -VM $script:pc | Connect-VMNetworkAdapter -SwitchName $net.Name } else { Add-VMHardDiskDrive -VM $script:pc -ControllerType SCSI -ControllerLocation 20 -Path $backups }
+            Write-Host '    and there again after a minute'
         }
         if ($Bios) {
             # one with a BIOS always starts from its first drive, which is the stick. So it is over when nothing has come onto the new drive for a while.
@@ -323,7 +342,7 @@ try {
     if ($ofNas) { Remove-PSSession $ofNas }
     if ($nas) { $script:pc = $nas; Remove-Pc }
     if ($net) { Remove-VMSwitch -VMSwitch $net -Force }
-    Remove-Item -LiteralPath $disk, $backups, $stick, $new, $third, "$Work\stick-$PID.iso", "$Work\more-3-$PID.vhdx", "$Work\more-4-$PID.vhdx", "$Work\more-5-$PID.vhdx" -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $disk, $backups, $stick, $new, $third, "$Work\stick-$PID.iso", "$Work\more-3-$PID.vhdx", "$Work\more-4-$PID.vhdx", "$Work\more-5-$PID.vhdx", "$Work\more-other-$PID.vhdx" -Force -ErrorAction SilentlyContinue
 }
 "$(if ($wrong) { "WRONG, $wrong" } else { 'Good' }), after $([math]::Round($clock.Elapsed.TotalMinutes, 1)) minutes."
 exit [int]($wrong -ne 0)
