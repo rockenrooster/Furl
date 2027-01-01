@@ -1,0 +1,126 @@
+//! Takes old versions out of the archives on the server. Only the server does that, by a rule that nobody can change from another PC, and by its own clock: what a version says about its time comes from the
+//! other PC, and whoever has taken that over could make good versions look old.
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File as Plain};
+use std::io::Write;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use furl_engine::archive::container::Header;
+use furl_engine::archive::io::File;
+use furl_engine::archive::ledger::{Ledger, PAGE};
+use furl_engine::base::Res;
+use furl_engine::base::pool::attempt;
+use furl_engine::{CreateOptions, Errc, Error, Keep, NO_PROGRESS, Result, StopToken, Version, forget};
+
+use crate::check::book_of;
+use crate::kept::{self, RECORD, pages_of};
+use crate::{Server, newest};
+
+/// What has become of an archive.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Tidied {
+    /// The versions that went.
+    pub gone: Vec<u32>,
+    /// Nothing went, because this version brought unusually much that is new. Perhaps somebody has encrypted all files on that PC, and then the older versions are the good ones. They stay until the owner of the
+    /// server says that all is well, see `confirmed`. If there are several it is the first one: all before it are good for certain, and nobody agrees to one that he has not seen.
+    pub held: Option<u32>,
+}
+/// Of all that is in a version so much can be new, and nobody wonders: a quarter. What somebody has encrypted is new as a whole, and can't be made smaller.
+const USUAL: u64 = 4;
+
+impl Server {
+    /// `confirmed`: the last version that the owner has looked at, or 0. `patience`: so long does a PC that has the archive open get to finish. Nobody is disturbed if there is nothing to do.
+    pub fn tidy(
+        &self, archive: &Path, keep: &Keep, confirmed: u32, patience: Duration, stop: &StopToken,
+    ) -> Result<Tidied> {
+        let look = || attempt(|| plan(archive, keep, confirmed)).map_err(|e| e.into_error(archive));
+        let first = look()?;
+        if first.gone.is_empty() {
+            return Ok(first);
+        }
+        let _alone = self.alone_with(archive, patience)?;
+        // somebody may have added one meanwhile
+        let now = look()?;
+        if !now.gone.is_empty() {
+            forget(archive, &now.gone, &CreateOptions::default(), NO_PROGRESS, stop)?;
+            // If that fails there is more than anybody needs, and the next time does it.
+            let _ = thin_out(archive, &now.gone.iter().copied().collect());
+        }
+        Ok(now)
+    }
+}
+fn plan(archive: &Path, keep: &Keep, confirmed: u32) -> Res<Tidied> {
+    let file = Arc::new(kept::open(archive)?);
+    let (now, page) = newest(&file, file.size()?)?;
+    if page.is_some() {
+        // the power has failed in the middle of something, and the next PC that adds a version puts that right
+        return Ok(Tidied::default());
+    }
+    let times = times_of(archive, &now.header)?;
+    let mut versions: Vec<Version> = book_of(&now).versions.iter().map(|x| x.about.clone()).collect();
+    let is_unusual = |(i, x): &(usize, &Version)| *i != 0 && x.number > confirmed && x.added > x.bytes / USUAL;
+    if let Some((_, x)) = versions.iter().enumerate().find(is_unusual) {
+        return Ok(Tidied { held: Some(x.number), ..Default::default() });
+    }
+    // one that the owner has put there himself has no other time
+    versions.iter_mut().for_each(|x| x.created = times.get(&x.number).copied().unwrap_or(x.created));
+    Ok(Tidied { gone: keep.gone(&versions), held: None })
+}
+
+/// When which version came, by the clock of this PC.
+fn times_of(archive: &Path, header: &Header) -> Res<BTreeMap<u32, u64>> {
+    let mut all = BTreeMap::new();
+    each_page(archive, |record| {
+        let (time, page) = record.split_first_chunk().expect("it is longer");
+        let page: &[u8; PAGE] = page.try_into().expect("that is the rest");
+        // of two for the same version the first one never counted
+        if let Ok(Some(ledger)) = Ledger::of_page(page, header, archive) {
+            all.insert(made_by(&ledger), u64::from_le_bytes(*time));
+        }
+    })?;
+    Ok(all)
+}
+/// The version that this page has added.
+fn made_by(page: &Ledger) -> u32 {
+    u32::try_from(page.next_version.saturating_sub(1)).unwrap_or(0)
+}
+fn each_page(archive: &Path, mut act: impl FnMut(&[u8])) -> Res {
+    let file = match File::open(&pages_of(archive)) {
+        Err(e) if e.code == Errc::NotFound => return Ok(()),
+        file => file?,
+    };
+    let mut record = [0; RECORD as usize];
+    for i in 0..file.size()? / RECORD {
+        if file.read_at(i * RECORD, &mut record)? == record.len() {
+            act(&record);
+        }
+    }
+    Ok(())
+}
+/// Pages of versions that are gone lead nowhere any more. The last one always stays: it tells what was written last if the power fails.
+fn thin_out(archive: &Path, gone: &HashSet<u32>) -> Result {
+    let failed = |e: std::io::Error| Error::new(Errc::Io, e.to_string(), archive);
+    let read = || -> Res<Header> {
+        let file = Arc::new(kept::open(archive)?);
+        Ok(newest(&file, file.size()?)?.0.header)
+    };
+    let header = read().map_err(|e| e.into_error(archive))?;
+    let (path, mut stay) = (pages_of(archive), Vec::new());
+    let all = each_page(archive, |record| {
+        let page = record[8..].try_into().ok().and_then(|page| Ledger::of_page(page, &header, archive).ok()?);
+        if page.is_some_and(|x| !gone.contains(&made_by(&x))) {
+            stay.extend_from_slice(record);
+        }
+    });
+    all.map_err(|e| e.into_error(&path))?;
+    if stay.is_empty() {
+        return Ok(());
+    }
+    let new = path.with_extension("pages-new");
+    let mut file = Plain::create(&new).map_err(failed)?;
+    file.write_all(&stay).and_then(|()| file.sync_all()).map_err(failed)?;
+    drop(file);
+    fs::rename(&new, &path).map_err(failed)
+}

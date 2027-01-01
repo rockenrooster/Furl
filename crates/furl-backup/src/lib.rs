@@ -9,6 +9,7 @@
 //! - `server`: the PCs that it knows, and who is connected; `pairing`: how it comes to know another one;
 //! - `serve`: what a PC may ask for;
 //! - `kept`: an archive that somebody adds to. Nothing else writes to one;
+//! - `tidy`: takes old versions out, by the rule of the server's owner;
 //! - `check`: whether what somebody has added may count. Old backups are safe as long as this and `kept` are right.
 //!
 //! On the PC, `far` makes a file of an archive on the server, and Furl's engine does with it what it does with any other (`furl_engine::mount`).
@@ -22,6 +23,7 @@ mod net;
 mod pairing;
 mod serve;
 mod server;
+mod tidy;
 #[cfg(windows)]
 mod tls;
 mod wire;
@@ -36,6 +38,7 @@ pub use net::{connect, listen, pair};
 pub use pairing::Code;
 pub use serve::{MOST_BACKUPS, is_a_name, meet, serve};
 pub use server::{Alone, FINGERPRINT, News, Pc, Server, Visit};
+pub use tidy::Tidied;
 #[cfg(windows)]
 pub use tls::{Role, Tls};
 pub use wire::{Ask, HEAD, Hello, MOST_DATA, MOST_NAME, Message, PROTOCOL, Said};

@@ -1745,3 +1745,71 @@ fn what_a_stranger_can_say() {
     let nowhere = Server::new(&s.join("nowhere"));
     assert!(nowhere.pcs().is_err() && nowhere.who_is(&[1; 32]).is_err() && nowhere.stuck().is_err());
 }
+
+/// Old versions go by the clock of the server, whatever the PC says about its own, and only if nothing looks as if somebody had encrypted all files over there.
+#[test]
+fn old_versions_go_by_the_servers_rule() {
+    const DAY: u64 = 24 * 3600 * 10_000_000;
+    let (s, mut c) = (Scratch::new("tidy"), Content::new("tidy"));
+    let (there, desk) = (s.join("there"), s.join("in"));
+    fs::create_dir_all(&there).unwrap();
+    save(desk.join("large.bin"), c.make(Kind::Random, 400_000));
+    let (archive, server) = (there.join("a.furl"), Server::new(&s.join("")));
+    let mut all = Vec::new();
+    let add = |all: &mut Vec<Versions>, text: &str| {
+        save(desk.join("a.txt"), text);
+        good(keep_there(&there, "a", &desk), text);
+        all.push(versions_of(&s, &archive));
+    };
+    (1..=5).for_each(|n| add(&mut all, &format!("text {n}")));
+    // one came every day, by the clock of the server; by that of the PC all came today
+    let set_times = |from: u64| {
+        let mut pages = load(pages_of(&archive));
+        for (i, record) in pages.chunks_mut(RECORD).enumerate() {
+            record[..8].copy_from_slice(&(from + i as u64 * DAY).to_le_bytes());
+        }
+        save(pages_of(&archive), &pages);
+    };
+    let start = io::now() / DAY * DAY - 30 * DAY + DAY / 2;
+    set_times(start);
+    let tidy = |keep: &str, confirmed| {
+        good(server.tidy(&archive, &Keep::parse(keep).unwrap(), confirmed, Duration::ZERO, &never()), keep)
+    };
+    let before = load(&archive);
+    for keep in ["9", "5d", "1,7d"] {
+        assert_eq!(tidy(keep, 0), Tidied::default(), "{keep}");
+    }
+    assert!(load(&archive) == before, "nothing was touched");
+    assert_eq!(tidy("2d", 0), Tidied { gone: vec![1, 2, 3], held: None });
+    let same = |old: &Versions, numbers: &[u32]| {
+        let now = versions_of(&s, &archive);
+        assert_eq!(numbers_in(&archive), numbers);
+        for n in numbers.iter().filter(|n| old.contains_key(n)) {
+            assert!(now[n] == old[n], "version {n}");
+        }
+    };
+    same(&all[4], &[4, 5]);
+    let pages = load(pages_of(&archive));
+    let times: Vec<u64> = pages.chunks(RECORD).map(|x| u64::from_le_bytes(x[..8].try_into().unwrap())).collect();
+    assert_eq!(times, [start + 3 * DAY, start + 4 * DAY], "the others lead nowhere any more");
+
+    // and it goes on: with a version in which everything is new, and nobody can make it smaller
+    save(desk.join("large.bin"), c.make(Kind::Random, 400_000));
+    add(&mut all, "encrypted?");
+    save(desk.join("large.bin"), c.make(Kind::Random, 400_000));
+    add(&mut all, "and once more");
+    let before = load(&archive);
+    assert_eq!(tidy("1", 0), Tidied { gone: vec![], held: Some(6) });
+    assert_eq!(tidy("1", 5), Tidied { gone: vec![], held: Some(6) });
+    assert_eq!(tidy("1", 6), Tidied { gone: vec![], held: Some(7) });
+    assert!(load(&archive) == before, "nothing was touched");
+    assert_eq!(tidy("2", 7), Tidied { gone: vec![4, 5], held: None });
+    same(&all[6], &[6, 7]);
+
+    // the owner has put an archive there himself, so there is no other time than that of its versions
+    fs::remove_file(pages_of(&archive)).unwrap();
+    assert_eq!(tidy("1d", 7), Tidied { gone: vec![6], held: None });
+    same(&all[6], &[7]);
+    add(&mut all, "the end");
+    same(&all[7], &[7, 8]);
+}

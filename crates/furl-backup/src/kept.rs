@@ -175,7 +175,7 @@ fn remember(archive: &Path, page: &[u8; PAGE]) -> Res {
     file.write_at(whole * RECORD, &record)?;
     Ok(file.flush()?)
 }
-const RECORD: u64 = (8 + PAGE) as u64;
+pub(crate) const RECORD: u64 = (8 + PAGE) as u64;
 /// The last one, whether it is right or not. None if there is nothing.
 fn last_page(archive: &Path) -> Res<Option<[u8; PAGE]>> {
     let file = match File::open(&pages_of(archive)) {
