@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::changes::{self, Evidence, Header, Since, Starts, Why};
 use crate::job::{End, Job, Order, Report};
 use crate::keeper::{Keeper, Now};
 use crate::log;
@@ -11,12 +12,15 @@ use crate::model::HowFar;
 use crate::network::Way;
 use crate::profile::{Profile, Target, What, at_the_same_place};
 use crate::readers::{Readers, Reading};
-use crate::run::archive_in;
+use crate::run::{Changes, archive_in};
 use crate::store::{Store, Trouble as StoreTrouble};
 use crate::tested::{self, Test};
 use crate::tester::{How, Next, Outcome, Tested, Tester};
 use crate::when::{Calendar, MINUTE, Past, Trouble};
 
+/// What people hear if that happens. It is no reason to do anything, as the newest backup has everything.
+pub const MISSED: &str =
+    "Changes on this PC were missed in earlier backups. This backup has read everything, so it's complete.";
 /// How the last backup of a profile ended, in words for people.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Last {
@@ -45,6 +49,15 @@ pub enum News {
     Trouble(Trouble),
     /// A test has found damage.
     Damaged,
+    /// Earlier backups have missed something that had changed, and the newest one has found that.
+    Missed,
+}
+/// Whether everything that changes on the drives of this PC leaves its traces. Without this nobody vouches for that, as in tests.
+pub struct Traces {
+    pub starts: Starts,
+    /// The newest entry in the system log.
+    pub newest: fn() -> Option<changes::Event>,
+    pub since: fn(&changes::Event) -> Since,
 }
 /// Why a change was not made.
 #[derive(Debug)]
@@ -74,6 +87,7 @@ pub struct Service {
     job: Option<(u32, Job)>,
     tester: Tester,
     test: Option<Test>,
+    traces: Option<Traces>,
     /// When that was written down the last time.
     tests_saved: u64,
     /// Who reads the backups of this PC on a server just now.
@@ -103,6 +117,7 @@ impl Service {
             job: None,
             tester,
             test: None,
+            traces: None,
             tests_saved: 0,
             readers: Arc::default(),
             goes_to: String::new(),
@@ -114,6 +129,39 @@ impl Service {
         Ok(service)
     }
 
+    /// The real ones of this PC.
+    pub fn with(mut self, traces: Traces) -> Self {
+        self.traces = Some(traces);
+        self
+    }
+    /// How much of the drives the next backup has to read.
+    fn changes_for(&self, profile: &Profile, time: u64) -> Changes {
+        let file = changes::file_of(self.store.folder(), profile.id);
+        let known = changes::load(&file).map(|x| x.0);
+        let (place, traces) = (profile.target.place(), self.traces.as_ref());
+        let since = || Some((traces?.since)(known.as_ref()?.event.as_ref()?));
+        let epoch = traces.and_then(|x| x.starts.epoch());
+        let decided = changes::decide(&Evidence {
+            is_wanted: profile.only_changed,
+            place: &place,
+            known: known.as_ref(),
+            epoch,
+            since: since().unwrap_or(Since::Unknown),
+            time,
+        });
+        let is_distrusted = known.as_ref().is_some_and(|x| x.is_distrusted);
+        let next = || {
+            let (epoch, event) = (epoch?.to_string(), Some((traces?.newest)()?));
+            // it was read as a whole then, or is now
+            let full = if decided.is_ok() { known.as_ref()?.full } else { time };
+            Some(Header { place, epoch, event, full, is_distrusted })
+        };
+        let next = match is_distrusted {
+            true => Some(Header { is_distrusted, ..Header::default() }),
+            false => next().filter(|_| profile.only_changed),
+        };
+        Changes { file, is_check: decided == Err(Why::Check), read_all: decided.err().map(|x| x.text().into()), next }
+    }
     /// Returns what people should hear now. An error if the history can't be written. Then no backup begins, as nobody would know of it after the next start of the PC.
     pub fn tick(&mut self, now: Now, calendar: Calendar) -> io::Result<Vec<(u32, News)>> {
         self.time = now.time;
@@ -148,7 +196,20 @@ impl Service {
             self.save_tests();
         }
         let news = news.into_iter().map(|(id, x)| (id, News::Trouble(x)));
-        Ok(news.chain(damaged.into_iter().map(|id| (id, News::Damaged))).collect())
+        let mut news: Vec<_> = news.chain(damaged.into_iter().map(|id| (id, News::Damaged))).collect();
+        for (id, last) in self.last.iter_mut().filter(|_| now.is_anybody_there) {
+            if let Last::Good(x) = last
+                && x.missed != 0
+                && !x.is_told
+            {
+                x.is_told = true;
+                news.push((*id, News::Missed));
+            }
+        }
+        if news.iter().any(|x| x.1 == News::Missed) {
+            _ = self.store.save_last(&self.last);
+        }
+        Ok(news)
     }
     /// What is written down about tests can be made anew, so nobody hears of it if that doesn't work.
     fn save_tests(&mut self) {
@@ -246,6 +307,7 @@ impl Service {
                 let same = self.profiles.iter().filter(|x| x.target == profile.target).map(|x| x.reader.clone());
                 same.filter(|x| !x.is_empty()).collect()
             }),
+            changes: matches!(profile.what, What::Drives(_)).then(|| self.changes_for(&profile, self.time)),
             profile,
         };
         self.job = Some((id, Job::start(&self.program, &order)?));
@@ -270,6 +332,18 @@ impl Service {
                 }
                 if !x.without_copy.is_empty() {
                     how += &format!(", no shadow copy of {}", x.without_copy.join(" "));
+                }
+                let mb = |n: u64| n / 1_000_000;
+                match &x.read_all {
+                    Some(why) => how += &format!(", read all {} MB, {why}", mb(x.on_drives)),
+                    None if x.unread != 0 => {
+                        let read = mb(x.on_drives.saturating_sub(x.unread));
+                        how += &format!(", read {read} MB and took over {} MB from the last version", mb(x.unread));
+                    }
+                    None => {}
+                }
+                if x.missed != 0 {
+                    how += &format!(". {MISSED} That was {} bytes, and from now on everything is read", x.missed);
                 }
                 how + &x.kept_all.as_ref().map_or(String::new(), |why| format!(", all old versions stay, {why}"))
             }
@@ -400,6 +474,7 @@ impl Service {
         for (old, new) in self.profiles.iter().zip(&all) {
             if old.target.place() != new.target.place() {
                 self.keeper.move_from(new.id, old.target.place());
+                changes::forget(&changes::file_of(self.store.folder(), new.id), false);
             }
         }
         self.store.save_past(&self.keeper).map_err(StoreTrouble::Disk)?;
@@ -413,6 +488,10 @@ impl Service {
             ));
         }
         Ok(())
+    }
+    /// Windows is shutting down and not only the service, and nothing is going on any more (`end`). `number`: of this start.
+    pub fn note_shutdown(&self, number: Option<u32>) {
+        self.traces.iter().for_each(|x| x.starts.end(number));
     }
     /// The PC is shutting down. What is going on breaks off, and is tried again after the next start.
     pub fn end(&mut self) {
@@ -438,6 +517,7 @@ impl Service {
         self.readers.send_away(id);
         self.stop(id);
         self.last.remove(&id);
+        changes::forget(&changes::file_of(self.store.folder(), id), true);
         Ok(())
     }
     /// This PC is connected to that server now, or the server has another address.

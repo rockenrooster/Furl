@@ -384,6 +384,12 @@ impl Office {
         }
         done.map_or_else(Answer::No, |()| Answer::Done)
     }
+    /// Windows is, and not only the service. After `end`.
+    pub fn note_shutdown(&self, number: Option<u32>) {
+        if let Ok(service) = &*self.service() {
+            service.note_shutdown(number);
+        }
+    }
     /// The PC is shutting down.
     pub fn end(&self) {
         if let Ok(service) = &mut *self.service() {
@@ -417,6 +423,11 @@ impl Office {
             let name = &x.profile.name;
             let trouble = match news {
                 News::Trouble(trouble) => trouble,
+                News::Missed => {
+                    return Some(format!(
+                        "Changes on this PC were missed in earlier backups of \"{name}\". The newest one has read everything, so it's complete."
+                    ));
+                }
                 // no names of files: they may belong to somebody else
                 News::Damaged => {
                     return Some(format!(
@@ -776,6 +787,8 @@ fn backup(x: &service::State, is_behind: bool, now: u64) -> Backup {
         is_on_server: is_there && matches!(target, Target::Server { .. }),
         may_stop: true,
         test: x.tested.map(|tested| test(tested, x.testing)),
+        read: report.filter(|x| x.unread != 0).map(|x| x.on_drives.saturating_sub(x.unread)),
+        missed_some: report.is_some_and(|x| x.missed != 0),
     }
 }
 fn test(x: &Tested, now: Option<(How, HowFar)>) -> Test {

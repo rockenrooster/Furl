@@ -1819,3 +1819,18 @@ Damaged files
 
 Part of the backup "{}" is damaged. Open Furl Backup to see which files that is about and what you can do.
 备份“{}”的一部分已损坏。请打开 Furl Backup，查看涉及哪些文件以及您可以怎么做。
+
+Only read what has changed
+仅读取已更改的内容
+
+Makes later backups of a whole PC much quicker. Once a month, Furl Backup reads everything as a check.
+大幅加快整台电脑的后续备份。Furl Backup 每月会读取全部内容一次作为检查。
+
+only {} read
+仅读取 {}
+
+Changes on this PC were missed in earlier backups. This backup has read everything, so it's complete.
+之前的备份遗漏了这台电脑上的一些更改。此备份已读取全部内容，因此是完整的。
+
+Changes on this PC were missed in earlier backups of "{}". The newest one has read everything, so it's complete.
+“{}”之前的备份遗漏了这台电脑上的一些更改。最新的备份已读取全部内容，因此是完整的。

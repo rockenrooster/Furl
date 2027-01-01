@@ -117,6 +117,10 @@ pub struct Backup {
     pub may_stop: bool,
     /// None if it's on a server, which does that itself, or if there is no backup yet.
     pub test: Option<Test>,
+    /// Of a whole PC: so many bytes were read for the last backup, if that wasn't all of it.
+    pub read: Option<u64>,
+    /// See `service::MISSED`.
+    pub missed_some: bool,
 }
 /// What is known about whether a backup is still good, see `tester`.
 #[derive(Clone, Default, PartialEq, Debug)]

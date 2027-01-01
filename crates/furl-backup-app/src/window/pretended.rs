@@ -254,6 +254,8 @@ fn one(profile: Profile, state: State) -> Backup {
         is_on_server: false,
         may_stop: true,
         test: None,
+        read: None,
+        missed_some: false,
     }
 }
 fn on_attic() -> Target {
@@ -295,6 +297,7 @@ pub fn usual_view() -> View {
         last_good: Some(at(0, 0, 4)),
         versions: Some(23),
         size: Some(214 * GB),
+        read: Some(3 * GB),
         is_on_server: true,
         ..one(Profile::new(1, 1, "Whole PC", What::Drives(vec![r"C:\".into()]), on_attic()), State::Good)
     };

@@ -1,8 +1,11 @@
 //! Furl Backup: backs up drives and folders on a schedule, into archives that Furl opens like any other.
 #[cfg(windows)]
 pub mod bitlocker;
+pub mod changes;
 #[cfg(windows)]
 pub mod drivers;
+#[cfg(windows)]
+mod events;
 #[cfg(windows)]
 pub mod find;
 #[cfg(windows)]

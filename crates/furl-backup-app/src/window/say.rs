@@ -9,6 +9,7 @@ use furl_engine::{Keep, Rank};
 
 use crate::model::{Backup, Drive, Flaw, HowFar, Pc, State, Test, View, Warning};
 use crate::profile::{Target, What};
+use crate::service::MISSED;
 use crate::when::Trouble;
 
 pub const NAME: &str = "Furl Backup";
@@ -92,11 +93,15 @@ pub fn status(b: &Backup) -> Status {
         State::New => of(none(), Tok::Text2, String::new()),
         State::Good => {
             let versions = b.versions.filter(|&n| n > 0).map(|n| format::plural(n.into(), "version", "versions"));
-            let facts: Vec<String> = versions.into_iter().chain(size).collect();
+            let read = b.read.map(|n| t!("only {} read", format::size_round(n)));
+            let facts: Vec<String> = versions.into_iter().chain(size).chain(read).collect();
             let when = b.last_good.map_or_else(none, backed_up);
             // somebody who only reads the green line would believe that all is well
             if b.test.as_ref().is_some_and(|x| x.flaw.is_some()) {
                 return of(t!("Part of this backup is damaged").into(), Tok::Bad, when);
+            }
+            if b.missed_some {
+                return of(when, Tok::Good, words::of(MISSED).into());
             }
             of(when, Tok::Good, facts.join(", "))
         }

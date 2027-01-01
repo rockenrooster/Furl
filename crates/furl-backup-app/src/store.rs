@@ -32,6 +32,9 @@ impl Store {
     pub fn new(folder: &Path) -> Self {
         Self { folder: folder.into() }
     }
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
     fn profiles(&self) -> PathBuf {
         self.folder.join("profiles.json")
     }

@@ -87,7 +87,7 @@ fn state(v: &Value) -> Option<State> {
 fn backup_to_json(x: &Backup) -> Value {
     json!({
         "profile": x.profile.to_json(), "state": state_to_json(&x.state), "lastGood": x.last_good, "versions": x.versions, "size": x.size, "next": x.next, "skipped": x.skipped,
-        "mayStop": x.may_stop, "unread": x.unread, "links": x.links, "unfollowed": x.unfollowed, "archive": x.archive, "isOnServer": x.is_on_server, "test": x.test.as_ref().map(test_to_json),
+        "mayStop": x.may_stop, "unread": x.unread, "links": x.links, "unfollowed": x.unfollowed, "archive": x.archive, "isOnServer": x.is_on_server, "test": x.test.as_ref().map(test_to_json), "read": x.read, "missedSome": x.missed_some,
     })
 }
 fn backup(v: &Value) -> Option<Backup> {
@@ -106,6 +106,8 @@ fn backup(v: &Value) -> Option<Backup> {
         is_on_server: v["isOnServer"].as_bool()?,
         may_stop: v["mayStop"].as_bool()?,
         test: maybe(v, "test", test)?,
+        read: maybe(v, "read", Value::as_u64)?,
+        missed_some: v["missedSome"].as_bool()?,
     })
 }
 fn test_to_json(x: &Test) -> Value {
@@ -438,6 +440,8 @@ pub(crate) mod tests {
                     count: 5000,
                 }),
             }),
+            read: some,
+            missed_some: some.is_some(),
         };
         let warnings = [
             Warning::Full,
@@ -582,8 +586,9 @@ pub(crate) mod tests {
         for (at, name) in all {
             let mut v = good.clone();
             v.pointer_mut(&at).unwrap().as_object_mut().unwrap().remove(&name);
-            // profiles from before don't have that one, see `Profile::from_json`
-            assert_eq!(view(&v).is_some(), name == "threads", "without {at}/{name}");
+            // profiles from before don't have these, see `Profile::from_json`
+            let is_new = ["threads", "onlyChanged"].contains(&&name[..]);
+            assert_eq!(view(&v).is_some(), is_new, "without {at}/{name}");
         }
         for v in [json!(null), json!({}), json!([]), json!({ "do": "delete everything" }), json!({ "do": "stop" })] {
             assert!(command(&v).is_none() && view(&v).is_none() && answer(&v).is_none(), "{v}");

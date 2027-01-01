@@ -442,6 +442,8 @@ One card for each backup: a sign for what it is, its name, what goes where ("Dri
 |---|---|---|
 | good | Backed up today at 9:04 PM (green) | 23 versions, 214 GB |
 | a test has found damage | Part of this backup is damaged (red) | Backed up today at 9:04 PM |
+| a whole PC of which only a part had to be read | Backed up today at 9:04 PM (green) | 23 versions, 214 GB, only 3.0 GB read |
+| the monthly check has found that changes were missed | Backed up today at 9:04 PM (green) | Changes on this PC were missed in earlier backups. This backup has read everything, so it's complete. |
 | running | Backing up, 41% (accent), and a bar | 1.2 GB of 2.9 GB |
 | deletes old versions | Finishing... (accent), and a full bar | |
 | waits for another one | Waiting | Starts when the other backup is done |
@@ -484,7 +486,7 @@ If the server doesn't answer when somebody opens the backup, Furl tries for a mi
 
 ### New backup, Edit
 One page, with good answers filled in: the whole PC, the first server, every day at 9:00 PM. On the left what to back up: `Whole PC` with the drives, or `Files and folders` with a list. On the right the name, where to, when, old versions, and "Speed and priority". The name follows what was chosen until
-somebody types one. A time can be typed ("21:30", "9 pm") or chosen. Drives that Windows can't back up as a whole are off and say what to do instead. The name begins with that of the PC ("Laptop - Whole PC"), as backups of several PCs can lie side by side. "CPU threads" offers `All` and lower numbers. A speed limit is only there for a server, and there the server decides about old versions. `Custom...` at the end of the rules for old versions asks for days, weeks, months, years and newest versions, and says how many versions that keeps at most. The server has the same. A number of newest versions alone isn't a rule, because anyone who can start backups could push out the good ones.
+somebody types one. A time can be typed ("21:30", "9 pm") or chosen. Drives that Windows can't back up as a whole are off and say what to do instead. The name begins with that of the PC ("Laptop - Whole PC"), as backups of several PCs can lie side by side. "CPU threads" offers `All` and lower numbers. For a whole PC there is also the switch "Only read what has changed", which is on by default and says under it that everything is read once a month as a check. A speed limit is only there for a server, and there the server decides about old versions. `Custom...` at the end of the rules for old versions asks for days, weeks, months, years and newest versions, and says how many versions that keeps at most. The server has the same. A number of newest versions alone isn't a rule, because anyone who can start backups could push out the good ones.
 
 A mistake is said in red where it is, but only after somebody has been there. What is still missing stands above the button, and in its tooltip. If a backup gets another place, a line says that it saves everything again there.
 

@@ -21,6 +21,7 @@ From the schedule to the disk:
 - `profile`: what is backed up, where to, and how; `store`: the files of the service.
 - `service`: the loop; `job`: the process for a backup; `run`: the backup itself; `network`: the way to a server.
 - `tester`: which backup in a folder is tested next, and what is known about it, also a plain function of a pretended clock; `tested`: the process for that, and the test itself, which the server uses as well.
+- `changes`: whether the next backup of a whole PC may read only what has changed, and the file with what the engine knows about the last one; `events`: what Windows says about its starts.
 - `host`: looks after the backups of other PCs: old versions, a monthly test, warnings.
 - `model`: what window and service tell each other, and the only thing that the window knows; `said`: the same as text; `pipe`: how it gets there; `office`: answers the window.
 - `readers`: who reads a backup on a server through the service just now.
@@ -51,5 +52,6 @@ From the schedule to the disk:
 - **"Tested" is only said of a backup of which every file was unpacked and compared.** After that it's read once a month and compared with its checksums, and that is called "unchanged". If the PC is never on for long enough for the first one, it's only read, and the window says that not every file was tested.
 - **A test is never in the way.** It ends before a backup begins, as `forget` needs the archive alone, and one that doesn't end within a minute is ended. What it has read stays in `tests.json`, and whatever makes no sense in there means that it begins anew. A drive that isn't there, or that is in use, says nothing about the backup.
 - **A test reads from the drive, and not from the memory of Windows** (`furl_engine::past_the_cache`): right after a backup that would only say that the memory is good.
+- **In doubt everything is read.** `changes::decide` is the only place that allows less, and it takes proof: every shutdown since the last backup was a proper one. A new reason for doubt goes in there, with a line in its test. If the monthly check ever finds a change that was missed, that backup always reads everything from then on.
 - Nothing disturbs: lowest priority by default, no message as long as all is well, and each problem is told once. Only a backup that has been stopped ends at normal priority, as somebody waits for it.
 - Tests stay away from real drives, services, the firewall, saved passwords and the network. `office::Around` is there for that. Services and the firewall are only tried in a virtual PC: `tools/backup-test.ps1`, and the USB stick with `tools/stick-test.ps1`.

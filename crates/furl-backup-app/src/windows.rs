@@ -10,7 +10,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -26,7 +26,9 @@ use windows_sys::Win32::System::Services::*;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::core::PWSTR;
 
+use crate::changes::Starts;
 use crate::drivers::text_in;
+use crate::events::{self, number_of_this_start};
 use crate::find;
 use crate::host::Host;
 use crate::keeper::Now;
@@ -37,6 +39,7 @@ use crate::network::PORT;
 use crate::office::{Around, Neighbour, Office, time};
 use crate::pipe::{Desk, NAME, Pipe, SERVER as SERVER_NAME, listen, stop_listening};
 use crate::renew::Renewal;
+use crate::service::Traces;
 use crate::store::{self, Store};
 use crate::tell::{sessions, tell};
 use crate::when::MINUTE;
@@ -68,6 +71,8 @@ pub struct Stop {
     pub token: Arc<StopToken>,
     is_over: Mutex<bool>,
     changed: Condvar,
+    /// Windows is shutting down. Otherwise somebody only ends the service.
+    pub is_shutdown: AtomicBool,
 }
 impl Stop {
     fn now(&self) {
@@ -125,7 +130,11 @@ unsafe extern "system" fn main_of_service(count: u32, words: *mut PWSTR) {
 unsafe extern "system" fn told(what: u32, _: u32, _: *mut core::ffi::c_void, _: *mut core::ffi::c_void) -> u32 {
     match what {
         SERVICE_CONTROL_STOP | SERVICE_CONTROL_PRESHUTDOWN => {
-            STOP.get_or_init(Stop::default).now();
+            let stop = STOP.get_or_init(Stop::default);
+            if what == SERVICE_CONTROL_PRESHUTDOWN {
+                stop.is_shutdown.store(true, Ordering::SeqCst);
+            }
+            stop.now();
             NO_ERROR
         }
         SERVICE_CONTROL_INTERROGATE => NO_ERROR,
@@ -487,7 +496,11 @@ fn note_time(last: u64, now: &Now) {
 pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
     let begin = |folder: &Path| -> Result<_, store::Trouble> {
         let (program, pc) = (std::env::current_exe()?, std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()));
+        let new = format!("{:032x}", crate::office::some_number());
+        let starts = Starts::begin(folder, number_of_this_start(), new);
+        let traces = Traces { starts, newest: events::newest, since: events::since };
         crate::service::Service::new(Store::new(folder), &program, &pc, true, time())
+            .map(|x| x.with(traces))
             .inspect_err(|why| log::note(&format!("can't make any backups, {why:?}")))
     };
     let office = match settings_folder() {
@@ -540,6 +553,9 @@ pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
             }
         }
         office.end();
+        if stop.is_shutdown.load(Ordering::SeqCst) {
+            office.note_shutdown(number_of_this_start());
+        }
         log::note("Furl Backup ends");
     });
 }

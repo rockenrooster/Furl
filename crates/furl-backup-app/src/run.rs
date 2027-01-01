@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use furl_engine::archive::keep::Keep;
 use furl_engine::{
     CreateOptions, Errc, Error, ImageInfo, Input, Level, LinkOutside, LinksOutside, NO_VERSION_YET, Phase, Progress,
-    ProgressFn, Result, Skipped, Stats, StopToken, Version, disk_of, forget, image, open, snapshot,
+    ProgressFn, Result, Since, Skipped, Stats, StopToken, Version, disk_of, forget, image_since, open, snapshot,
 };
 
+use crate::changes::{self, Header};
 use crate::network::{Way, mount_to_add};
 use crate::profile::{Profile, Target, What};
 
@@ -31,6 +32,26 @@ pub struct Done {
     pub forgotten: usize,
     /// ... or why none did although it was time.
     pub kept_all: Option<KeptAll>,
+    /// Of whole drives: how much is on them.
+    pub on_drives: u64,
+    /// So much of that was taken from the last version without reading it.
+    pub unread: u64,
+    /// So much had changed although nothing said so.
+    pub missed: u64,
+    /// Why everything was read, for the log.
+    pub read_all: Option<String>,
+}
+/// How much of whole drives has to be read, as the service has decided it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Changes {
+    /// See `changes::file_of`.
+    pub file: PathBuf,
+    /// Why everything is read, in the words of `changes::Why`. None: only what has changed.
+    pub read_all: Option<String>,
+    /// That is the check once a month.
+    pub is_check: bool,
+    /// For the next time. None if nobody can vouch for anything then.
+    pub next: Option<Header>,
 }
 #[derive(Debug)]
 pub enum KeptAll {
@@ -106,7 +127,7 @@ fn prepare(
 /// `way`: to the server, if that has the archive. Then `archive` only is a name for it here. `had_one`: there has been a good backup before. `shadow_copy`: the service always wants them; tests never, as they are about real drives. `readers`: accounts that may read a new archive, besides the system and administrators, who alone may change it. None in tests: whoever runs them could not clean up.
 pub fn back_up(
     profile: &Profile, archive: &Path, way: Option<&Way>, had_one: bool, shadow_copy: bool, readers: Option<&[String]>,
-    progress: Option<ProgressFn<'_>>, stop: &StopToken,
+    changes: Option<&Changes>, progress: Option<ProgressFn<'_>>, stop: &StopToken,
 ) -> Result<Done> {
     let there = match (&profile.target, way) {
         (Target::Folder(_), None) => None,
@@ -135,6 +156,7 @@ pub fn back_up(
         links_outside: LinksOutside::LeaveOut,
         ..Default::default()
     };
+    let mut known = None;
     let (stats, images) = match &profile.what {
         What::Files(all) => {
             let inputs: Vec<Input> = all.iter().cloned().map(Into::into).collect();
@@ -145,16 +167,40 @@ pub fn back_up(
             // Two drives can be on the same one. It would be in the archive once all the same, but Windows would have to copy it twice.
             disks.sort_unstable();
             disks.dedup();
-            image(
-                archive,
-                &disks,
-                &CreateOptions { exclude: Vec::new(), shadow_copy: false, ..options },
-                progress,
-                stop,
-            )?
+            let bytes = changes.and_then(|x| changes::load(&x.file)).map(|x| x.1).filter(|x| !x.is_empty());
+            let since = match (&bytes, changes) {
+                (Some(bytes), Some(x)) if x.is_check => Since::Check(bytes),
+                (Some(bytes), Some(x)) if x.read_all.is_none() => Since::Before(bytes),
+                _ => Since::Nothing,
+            };
+            let options = CreateOptions { exclude: Vec::new(), shadow_copy: false, ..options };
+            let (stats, images, now) = image_since(archive, &disks, since, &options, progress, stop)?;
+            // the new version is there, so what was known before is about another one
+            if let Some(x) = changes {
+                let header = x.next.clone().unwrap_or_default();
+                let header = Header { is_distrusted: header.is_distrusted || now.missed != 0, ..header };
+                let has_to_stay = header.is_distrusted || x.next.is_some();
+                let bytes = if header.is_distrusted || !has_to_stay { &[] } else { &now.bytes[..] };
+                changes::save(&x.file, &header, bytes);
+            }
+            let is_gone = bytes.is_none() && changes.is_some_and(|x| x.read_all.is_none());
+            let why = if is_gone {
+                Some("as what was known about the last backup is gone".into())
+            } else {
+                changes.and_then(|x| x.read_all.clone())
+            };
+            known = Some((now.unread, now.missed, why));
+            (stats, images)
         }
     };
+    let on_drives = stats.bytes_in;
     let mut done = tell(stats, &images);
+    if let Some((unread, missed, why)) = known {
+        (done.on_drives, done.unread, done.missed) = (on_drives, unread, missed);
+        // the engine has reasons of its own, such as a drive that was formatted
+        let nothing = || "as the engine couldn't tell for certain what has changed".to_string();
+        done.read_all = (unread == 0).then(|| why.unwrap_or_else(nothing));
+    }
     // on a server that is up to the server
     if let Some(keep) = profile.keep.filter(|_| there.is_none()) {
         // the new version is there, and nobody should believe that all of it begins anew
@@ -183,6 +229,7 @@ fn tell(stats: Stats, images: &[ImageInfo]) -> Done {
         links: stats.links_outside,
         forgotten: 0,
         kept_all: stats.stale.map(KeptAll::Unread),
+        ..Done::default()
     }
 }
 /// How many versions went. The backup itself is good, whatever happens here.
@@ -238,7 +285,7 @@ mod tests {
             archive_in(&self.0.join("to"), &self.profile(1))
         }
         fn run(&self, profile: &Profile, had_one: bool) -> Result<Done> {
-            back_up(profile, &self.archive(), None, had_one, false, None, None, &StopToken::new())
+            back_up(profile, &self.archive(), None, had_one, false, None, None, None, &StopToken::new())
         }
         fn versions(&self) -> Vec<u32> {
             let there = open(&self.archive(), "", &StopToken::new()).unwrap();
@@ -374,12 +421,37 @@ mod tests {
         room.write("a.txt", "text");
         let stop = StopToken::new();
         stop.stop();
-        let e = back_up(&room.profile(1), &room.archive(), None, false, false, None, None, &stop).unwrap_err();
+        let e = back_up(&room.profile(1), &room.archive(), None, false, false, None, None, None, &stop).unwrap_err();
         assert_eq!(e.code, Errc::Cancelled);
         assert!(!room.archive().exists());
         // a file is where the folder should be
         fs::remove_dir_all(room.0.join("to")).unwrap();
         fs::write(room.0.join("to"), "").unwrap();
         assert!(room.run(&room.profile(1), false).is_err());
+    }
+    /// A file stands for a disk. What becomes of the file that says what is known about it, and what people can read afterwards.
+    #[test]
+    fn what_is_known_of_a_drive() {
+        let room = Room::new("known");
+        let disk = room.0.join("disk.img");
+        fs::write(&disk, (0..3 << 20).map(|i: u32| (i / 5000) as u8).collect::<Vec<u8>>()).unwrap();
+        let profile = Profile { what: What::Drives(vec![disk]), keep: None, ..room.profile(1) };
+        let file = room.0.join("changes-1.bin");
+        let changes = |is_distrusted| {
+            let next = Header { epoch: "a".into(), is_distrusted, ..Header::default() };
+            Changes { file: file.clone(), read_all: Some("as a test".into()), is_check: false, next: Some(next) }
+        };
+        let back_up = |changes: &Changes, had_one| {
+            let stop = StopToken::new();
+            back_up(&profile, &room.archive(), None, had_one, false, None, Some(changes), None, &stop).unwrap()
+        };
+        let done = back_up(&changes(false), false);
+        assert!(done.on_drives >= 3 << 20 && done.unread == 0 && done.missed == 0);
+        assert_eq!(done.read_all.as_deref(), Some("as a test"));
+        // nothing is there, or what the engine has said about this version, and never anything older
+        assert!(changes::load(&file).is_none_or(|x| x.0.epoch == "a" && !x.1.is_empty()));
+        back_up(&changes(true), true);
+        let (header, bytes) = changes::load(&file).unwrap();
+        assert!(header.is_distrusted && bytes.is_empty(), "it stays like that");
     }
 }

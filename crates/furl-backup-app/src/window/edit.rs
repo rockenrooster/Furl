@@ -11,7 +11,7 @@ use furl_app::gfx::text::Type;
 use furl_app::gfx::theme::Tok;
 use furl_app::shell::platform;
 use furl_app::t;
-use furl_app::ui::controls::{Button, Look, Segmented};
+use furl_app::ui::controls::{Button, Look, Segmented, Switch};
 use furl_app::ui::menu::MenuItem;
 use furl_app::ui::scroll::ScrollView;
 use furl_app::ui::text_field::TextField;
@@ -183,6 +183,7 @@ pub struct EditPage {
     cpu: Rc<DropDown>,
     disk: Rc<DropDown>,
     threads: Rc<DropDown>,
+    only_changed: Rc<Switch>,
     network: Rc<DropDown>,
     network_line: Rc<Line>,
     /// At the place where the mistake is.
@@ -268,6 +269,12 @@ impl EditPage {
             disk: DropDown::new(t!("Disk"), false),
             network_line: Line::new(8.0, &[(Wide::Rest, label(t!("Network")) as _), (Wide::Own, network.clone() as _)]),
             threads,
+            only_changed: Switch::new(
+                t!("Only read what has changed"),
+                t!(
+                    "Makes later backups of a whole PC much quicker. Once a month, Furl Backup reads everything as a check."
+                ),
+            ),
             network,
             mistakes: [Part::What, Part::Name, Part::Target, Part::When, Part::Keep].map(mistake),
             reason: Words::new("", Type::Caption.wrapped(), Tok::Text2),
@@ -323,6 +330,7 @@ impl EditPage {
             self.speed.add(Line::new(8.0, &[(Wide::Rest, label(name) as _), (Wide::Own, menu.clone() as _)]));
         }
         self.speed.add(self.network_line.clone());
+        self.speed.add(self.only_changed.clone());
         right.put(14.0, &Panel::new((4.0, 6.0), speed));
         self.left.set_bleed(18.0);
         self.right.set_bleed(18.0);
@@ -347,6 +355,7 @@ impl EditPage {
             (&*self.cpu, "cpu"),
             (&*self.disk, "disk"),
             (&*self.threads, "threads"),
+            (&*self.only_changed, "only-changed"),
             (&*self.network, "network"),
             (&*self.save, "save"),
         ] {
@@ -446,6 +455,10 @@ impl EditPage {
                 page.changed(None);
             });
             page.threads.open(all, Some(&now), Vec::new(), move |to| chosen(&to));
+        }));
+        self.only_changed.on_change.set_with(when_told(me, |page: &Self, &on: &bool| {
+            page.draft.borrow_mut().profile.only_changed = on;
+            page.changed(None);
         }));
         self.network.on_open.set(when(me, |page: &Self| {
             let now = page.draft.borrow().profile.most_mb;
@@ -607,6 +620,7 @@ impl EditPage {
             self.folder.set_text(&d.folder);
             self.time.set_text(&format::time_of(d.time.0, d.time.1));
             self.days.set(d.days);
+            self.only_changed.set_on(d.profile.only_changed);
         }
         self.show_paths();
         if let Some(view) = self.app().view() {
@@ -674,6 +688,7 @@ impl EditPage {
         self.threads.set(say::threads(p.threads));
         self.network.set(say::network(p.most_mb));
         self.network_line.show(d.to_server);
+        self.only_changed.show(!d.has_files);
 
         // what is wrong, at its place if somebody has been there, and at the button
         let clash = || {

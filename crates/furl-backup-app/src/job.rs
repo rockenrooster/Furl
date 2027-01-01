@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 use furl_engine::{Errc, Error, Phase, Progress, Rank, StopToken, set_priority, stay_awake};
 use serde_json::{Value, json};
 
+use crate::changes::Header;
 use crate::log;
 use crate::model::HowFar;
 use crate::network::Way;
 use crate::profile::Profile;
-use crate::run::{Done, KeptAll, back_up};
+use crate::run::{Changes, Done, KeptAll, back_up};
 use crate::said::{how_far, how_far_to_json};
 
 pub const BACK_UP: &str = "--back-up";
@@ -41,11 +42,14 @@ pub struct Order {
     pub shadow_copy: bool,
     /// See `run::back_up`.
     pub readers: Option<Vec<String>>,
+    /// For whole drives.
+    pub changes: Option<Changes>,
 }
 impl Order {
     fn write(&self) -> String {
         let archive = self.archive.to_string_lossy();
-        json!({ "profile": self.profile.to_json(), "archive": archive, "way": self.way.as_ref().map(Way::to_json), "hadOne": self.had_one, "shadowCopy": self.shadow_copy, "readers": self.readers })
+        let changes = self.changes.as_ref().map(|x| json!({ "file": x.file.to_string_lossy(), "readAll": x.read_all, "isCheck": x.is_check, "next": x.next.as_ref().map(Header::to_json) }));
+        json!({ "profile": self.profile.to_json(), "archive": archive, "way": self.way.as_ref().map(Way::to_json), "hadOne": self.had_one, "shadowCopy": self.shadow_copy, "readers": self.readers, "changes": changes })
             .to_string()
     }
     fn read(line: &str) -> Option<Self> {
@@ -59,6 +63,15 @@ impl Order {
             readers: match v.get("readers")? {
                 Value::Null => None,
                 v => Some(v.as_array()?.iter().map(|x| x.as_str().map(String::from)).collect::<Option<_>>()?),
+            },
+            changes: match v.get("changes")? {
+                Value::Null => None,
+                v => Some(Changes {
+                    file: v["file"].as_str()?.into(),
+                    read_all: if v.get("readAll")?.is_null() { None } else { Some(v["readAll"].as_str()?.into()) },
+                    is_check: v["isCheck"].as_bool()?,
+                    next: if v.get("next")?.is_null() { None } else { Some(Header::from_json(&v["next"])?) },
+                }),
             },
         })
     }
@@ -84,6 +97,13 @@ pub struct Report {
     pub forgotten: u32,
     /// Why no old version was deleted although it was time.
     pub kept_all: Option<String>,
+    /// These four as in `run::Done`.
+    pub on_drives: u64,
+    pub unread: u64,
+    pub missed: u64,
+    pub read_all: Option<String>,
+    /// People have heard that changes were missed.
+    pub is_told: bool,
 }
 impl Report {
     fn of(done: Done) -> Self {
@@ -107,12 +127,17 @@ impl Report {
             links_count: links.len() as u32,
             forgotten: done.forgotten as u32,
             kept_all: done.kept_all.map(why),
+            on_drives: done.on_drives,
+            unread: done.unread,
+            missed: done.missed,
+            read_all: done.read_all,
+            is_told: false,
         }
     }
     pub(crate) fn to_json(&self) -> Value {
         json!({
             "version": self.version, "size": self.size, "versions": self.versions, "skipped": self.skipped, "skippedCount": self.skipped_count, "withoutCopy": self.without_copy, "links": self.links, "linksCount": self.links_count,
-            "forgotten": self.forgotten, "keptAll": self.kept_all,
+            "forgotten": self.forgotten, "keptAll": self.kept_all, "onDrives": self.on_drives, "unread": self.unread, "missed": self.missed, "readAll": self.read_all, "told": self.is_told,
         })
     }
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
@@ -132,6 +157,12 @@ impl Report {
             links_count: number("linksCount")?,
             forgotten: number("forgotten")?,
             kept_all: if v.get("keptAll")?.is_null() { None } else { Some(text(&v["keptAll"])?) },
+            // the first ones didn't have these
+            on_drives: v["onDrives"].as_u64().unwrap_or(0),
+            unread: v["unread"].as_u64().unwrap_or(0),
+            missed: v["missed"].as_u64().unwrap_or(0),
+            read_all: text(&v["readAll"]),
+            is_told: v["told"] == true,
         })
     }
 }
@@ -254,6 +285,7 @@ pub fn work(input: impl BufRead + Send + 'static, mut output: impl Write + Send)
         order.had_one,
         order.shadow_copy,
         order.readers.as_deref(),
+        order.changes.as_ref(),
         Some(&tell),
         &stop,
     );
@@ -432,7 +464,10 @@ mod tests {
             Way { address: "a:1".into(), fingerprint: "ab".into(), key: "k".into(), certificate: vec![0, 1, 255] };
         for (way, readers) in [(None, None), (Some(way), Some(vec!["S-1-5-7".to_string()]))] {
             let (profile, archive) = (profile.clone(), "x/y.furl".into());
-            let order = Order { profile, archive, way, had_one: true, shadow_copy: false, readers };
+            let header = Header { place: "e".into(), full: 7, ..Header::default() };
+            let (file, read_all) = ("x".into(), readers.as_ref().map(|_| "why".to_string()));
+            let changes = Some(Changes { file, is_check: read_all.is_some(), read_all, next: Some(header) });
+            let order = Order { profile, archive, way, had_one: true, shadow_copy: false, readers, changes };
             let line = order.write();
             assert!(!line.contains('\n') && Order::read(&line) == Some(order), "{line}");
         }
@@ -447,6 +482,11 @@ mod tests {
             links_count: 7,
             forgotten: 2,
             kept_all: Some("why".into()),
+            on_drives: 9,
+            unread: 8,
+            missed: 7,
+            read_all: Some("x".into()),
+            is_told: true,
         };
         for report in [report, Report::default()] {
             assert_eq!(Report::from_json(&report.to_json()), Some(report));
