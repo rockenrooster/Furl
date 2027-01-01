@@ -138,13 +138,21 @@ impl PcLine {
     }
     fn say_it_is_fine(&self) {
         let pc = self.pc.borrow().clone();
-        let Some(Warning::Unusual { backup, version, .. }) = pc.warning else { return };
+        let Some(Warning::Unusual { backup, version, is_less, .. }) = pc.warning else { return };
         let Some(app) = self.app.upgrade() else { return };
+        let gone = || {
+            t!(
+                "Only say so if you know why files are gone from {}. Old versions of \"{}\" will be deleted again when their time has come. If somebody has deleted the files, they're only left in the old versions.",
+                pc.name,
+                backup
+            )
+        };
         let text = t!(
             "Only say so if you know where the new data on {} came from. Old versions of \"{}\" will be deleted again when their time has come. If the files were encrypted, the old versions are the only good ones.",
             pc.name,
             backup
         );
+        let text = if is_less { gone() } else { text };
         let confirm = Command::Confirm { fingerprint: pc.fingerprint, backup, version };
         app.ask(t!("Is this backup fine?"), &text, (t!("It's fine"), Look::Accent), move |app| {
             app.tell_service(0, confirm.clone(), t!("That didn't work"));

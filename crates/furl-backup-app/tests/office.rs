@@ -361,10 +361,14 @@ fn backups_of_other_pcs() {
 
     // each thing is said once, until it is over
     assert!(one.watch_server(true).is_empty());
-    server.0.lock().unwrap().warning = Some(Warning::Unusual { backup: "Daily".into(), version: 3, archive: None });
+    server.0.lock().unwrap().warning =
+        Some(Warning::Unusual { backup: "Daily".into(), version: 3, is_less: false, archive: None });
     let news = one.watch_server(true);
     assert!(news.len() == 1 && news[0].contains("ransomware") && news[0].contains("Laptop"), "{news:?}");
     assert!(one.watch_server(true).is_empty());
+    server.0.lock().unwrap().warning =
+        Some(Warning::Unusual { backup: "Daily".into(), version: 4, is_less: true, archive: None });
+    assert!(one.watch_server(true)[0].starts_with("More than half of the files are gone"));
     server.0.lock().unwrap().warning = Some(Warning::Full);
     assert!(one.watch_server(false).is_empty(), "nobody is there");
     assert_eq!(one.watch_server(true).len(), 1);

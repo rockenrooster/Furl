@@ -442,9 +442,16 @@ fn news_of(name: &str, trouble: Trouble, now: u64) -> String {
 fn about(pc: &str, warning: &Warning) -> String {
     match warning {
         Warning::Missing { .. } => format!("There has been no backup of {pc} for more than a week."),
-        Warning::Unusual { backup, .. } => format!(
-            "Unusually many files have changed in the backup \"{backup}\" of {pc}. If you don't know why, check that PC for ransomware. All old versions stay until you say that it's fine."
-        ),
+        Warning::Unusual { backup, is_less, .. } => {
+            let what = if *is_less {
+                "More than half of the files are gone from"
+            } else {
+                "Unusually many files have changed in"
+            };
+            format!(
+                "{what} the backup \"{backup}\" of {pc}. If you don't know why, check that PC for ransomware. All old versions stay until you say that it's fine."
+            )
+        }
         Warning::Full => format!("{pc} has used up its space on this PC, so it isn't backed up any more."),
         Warning::Damaged { backup, .. } => {
             format!("Something is wrong with the backup \"{backup}\" of {pc}. Open Furl Backup to see what.")

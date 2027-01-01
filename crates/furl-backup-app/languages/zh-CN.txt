@@ -297,6 +297,12 @@ It's fine
 That didn't work
 操作未成功
 
+The last backup of "{}" has less than half of the files of the one before. Somebody may have deleted the files on {}. Nothing was deleted here, and nothing will be until you say it's fine.
+“{}”的最新备份中，文件数量不到上一次的一半。{} 上的文件可能被人删除了。这里没有删除任何内容，在您确认没有问题之前也不会删除。
+
+Only say so if you know why files are gone from {}. Old versions of "{}" will be deleted again when their time has come. If somebody has deleted the files, they're only left in the old versions.
+只有在您知道 {} 上的文件为什么消失时才确认。“{}”的旧版本到期后会再次被删除。如果有人删除了这些文件，它们就只保留在旧版本中。
+
 Only say so if you know where the new data on {} came from. Old versions of "{}" will be deleted again when their time has come. If the files were encrypted, the old versions are the only good ones.
 只有在您知道 {} 上的新数据来自哪里时才这样选择。之后，“{}”的旧版本到期后会再次被删除。如果文件已被加密，那么只有旧版本是完好的。
 

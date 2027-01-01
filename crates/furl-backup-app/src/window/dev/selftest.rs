@@ -620,7 +620,12 @@ fn others(r: &Report) {
     r.check(t.modal() && t.told().is_empty(), "\"It's fine\" asks once");
     t.do_it("yes");
     let confirm = Command::Confirm { fingerprint: "f-Accounting".into(), backup: "Shared files".into(), version: 31 };
-    r.check(t.told() == [confirm] && !t.says("Unusual backup"), "and then it is");
+    r.check(t.told() == [confirm] && !t.says("encrypted the files on Accounting"), "and then it is");
+    r.check(t.says("has less than half of the files of the one before"), "the other kind of unusual");
+    t.do_it("fine");
+    r.check(t.dialog().contains("why files are gone from Kitchen"), "which has other words");
+    t.do_it("yes");
+    r.check(t.told().len() == 1 && !t.says("Unusual backup"), "and then that is fine, too");
     t.do_it("seen");
     let seen = Command::Confirm {
         fingerprint: "f-Laptop of the new colleague".into(),

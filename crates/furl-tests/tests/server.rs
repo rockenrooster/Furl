@@ -1799,9 +1799,9 @@ fn old_versions_go_by_the_servers_rule() {
     save(desk.join("large.bin"), c.make(Kind::Random, 400_000));
     add(&mut all, "and once more");
     let before = load(&archive);
-    assert_eq!(tidy("1", 0), Tidied { gone: vec![], held: Some(6) });
-    assert_eq!(tidy("1", 5), Tidied { gone: vec![], held: Some(6) });
-    assert_eq!(tidy("1", 6), Tidied { gone: vec![], held: Some(7) });
+    assert_eq!(tidy("1", 0), Tidied { gone: vec![], held: Some((6, Strange::MuchIsNew)) });
+    assert_eq!(tidy("1", 5), Tidied { gone: vec![], held: Some((6, Strange::MuchIsNew)) });
+    assert_eq!(tidy("1", 6), Tidied { gone: vec![], held: Some((7, Strange::MuchIsNew)) });
     assert!(load(&archive) == before, "nothing was touched");
     assert_eq!(tidy("2", 7), Tidied { gone: vec![4, 5], held: None });
     same(&all[6], &[6, 7]);
@@ -1812,6 +1812,18 @@ fn old_versions_go_by_the_servers_rule() {
     same(&all[6], &[7]);
     add(&mut all, "the end");
     same(&all[7], &[7, 8]);
+
+    // somebody deletes files on the PC. Half of them can go, and nobody wonders
+    (0..8).for_each(|i| save(desk.join(format!("{i}.txt")), format!("{i}")));
+    add(&mut all, "ten files");
+    (0..5).for_each(|i| fs::remove_file(desk.join(format!("{i}.txt"))).unwrap());
+    add(&mut all, "five");
+    assert_eq!(tidy("9", 8).held, None);
+    (5..8).for_each(|i| fs::remove_file(desk.join(format!("{i}.txt"))).unwrap());
+    add(&mut all, "two");
+    assert_eq!(tidy("1", 8), Tidied { gone: vec![], held: Some((11, Strange::FilesAreGone)) });
+    same(&all[10], &[7, 8, 9, 10, 11]);
+    assert_eq!(tidy("1", 11), Tidied { gone: vec![7, 8, 9, 10], held: None });
 }
 
 /// Each PC has a limit. Whoever is at it can't add anything, and everything that is there stays and can be read.

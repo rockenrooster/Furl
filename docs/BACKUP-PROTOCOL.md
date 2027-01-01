@@ -84,7 +84,7 @@ Then the server writes the data to the disk, notes the new page in a file beside
 
 Only the server deletes old versions, by a rule that nobody can change over the network, such as one version a day for a week and one a month for a year. It goes by the server's own clock. The date in a version comes from the PC, and a hacked PC could make good versions look old.
 
-If more than a quarter of a new version is new, the server deletes nothing until its owner says that all is well. Files that ransomware has encrypted look like that. This notices ransomware, but not somebody who knows how Furl Backup works: a hacked PC can keep below the limit, for example by sending its changes bit by bit. The versions from before then stay as long as the rule says. That's why a rule always has days, weeks, months or years in it, and never only a number of versions: a hacked PC could push out all good ones by adding that many new ones.
+If more than a quarter of a new version is new, or if it has less than half of the files of the one before, the server deletes nothing until its owner says that all is well. That's what it looks like if ransomware has encrypted or deleted files. This doesn't notice somebody who knows how Furl Backup works: how many files there are, and how much is new, is what the PC says, and a hacked PC can lie about it or send its changes bit by bit. The versions from before then stay as long as the rule says. That's why a rule always has days, weeks, months or years in it, and never only a number of versions: a hacked PC could push out all good ones by adding that many new ones.
 
 ## What the server can do on its PC
 

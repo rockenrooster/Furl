@@ -362,9 +362,11 @@ pub fn keeps_others_with_trouble() -> View {
             Some(Warning::Unusual {
                 backup: "Shared files".into(),
                 version: 31,
+                is_less: false,
                 archive: Some(r"F:\Backups\Accounting\Shared files.furl".into()),
             }),
         ),
+        of("Kitchen", Some(Warning::Unusual { backup: "Recipes".into(), version: 8, is_less: true, archive: None })),
         Pc { backups: 0, size: 0, last: None, ..of("New PC", None) },
     ];
     keeps.pcs.extend(more);

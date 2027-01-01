@@ -244,14 +244,22 @@ pub fn pc_status(pc: &Pc) -> (String, Tok, String) {
             Tok::Warn,
             t!("Check that {} is turned on and connected to your network.", pc.name),
         ),
-        Warning::Unusual { backup, .. } => (
+        Warning::Unusual { backup, is_less, .. } => (
             t!("Unusual backup").into(),
             Tok::Bad,
-            t!(
-                "The last backup of \"{}\" has far more new data than usual. Somebody may have encrypted the files on {}. Nothing was deleted here, and nothing will be until you say it's fine.",
-                backup,
-                pc.name
-            ),
+            if *is_less {
+                t!(
+                    "The last backup of \"{}\" has less than half of the files of the one before. Somebody may have deleted the files on {}. Nothing was deleted here, and nothing will be until you say it's fine.",
+                    backup,
+                    pc.name
+                )
+            } else {
+                t!(
+                    "The last backup of \"{}\" has far more new data than usual. Somebody may have encrypted the files on {}. Nothing was deleted here, and nothing will be until you say it's fine.",
+                    backup,
+                    pc.name
+                )
+            },
         ),
         Warning::Full => (
             t!("Out of space").into(),

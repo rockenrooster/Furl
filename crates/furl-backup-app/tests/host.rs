@@ -143,6 +143,7 @@ fn the_backups_of_another_pc() {
     let held = Warning::Unusual {
         backup: "Daily".into(),
         version: 2,
+        is_less: false,
         archive: Some(archive.display().to_string().replace('/', "\\")),
     };
     assert_eq!(keeps(&host).pcs[0].warning, Some(held.clone()));

@@ -52,7 +52,7 @@ The PC with the backups decides how many old versions stay and how much space ea
 - a PC hasn't backed up for more than a week,
 - a PC has used up its space,
 - a backup is damaged,
-- **far more data than usual is new.** That's what ransomware looks like. Furl Backup then keeps all old versions until you've looked at the backup and clicked **It's fine**.
+- **far more data than usual is new, or more than half of the files are gone.** That's what ransomware looks like. Furl Backup then keeps all old versions until you've looked at the backup and clicked **It's fine**.
 
 Anyone who takes over the PC with the backups can delete them or read them. So it's best to use that PC for nothing else, give it a password of its own, and encrypt its disk, for example with BitLocker.
 

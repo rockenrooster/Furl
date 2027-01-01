@@ -132,9 +132,9 @@ pub struct Pc {
 pub enum Warning {
     /// No backup for so many days.
     Missing { days: u32 },
-    /// This version of this backup brought unusually much that is new. Nothing is deleted until somebody says that all is well (`Command::Confirm`).
+    /// This version of this backup brought unusually much that is new, or has far fewer files than the one before (`is_less`). Nothing is deleted until somebody says that all is well (`Command::Confirm`).
     /// `archive`: to look at it with Furl, if whoever has opened the window can read it.
-    Unusual { backup: String, version: u32, archive: Option<String> },
+    Unusual { backup: String, version: u32, is_less: bool, archive: Option<String> },
     /// It has used up its limit.
     Full,
     /// This backup has to be looked at: its newest version can't be read, or the PC has sent something that no Furl sends.

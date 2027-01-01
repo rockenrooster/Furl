@@ -23,12 +23,29 @@ use crate::{Server, newest};
 pub struct Tidied {
     /// The versions that went.
     pub gone: Vec<u32>,
-    /// Nothing went, because this version brought unusually much that is new. Perhaps somebody has encrypted all files on that PC, and then the older versions are the good ones. They stay until the owner of the
+    /// Nothing went, because there is something strange about this version. Perhaps somebody has encrypted or deleted all files on that PC, and then the older versions are the good ones. They stay until the owner of the
     /// server says that all is well, see `confirmed`. If there are several it is the first one: all before it are good for certain, and nobody agrees to one that he has not seen.
-    pub held: Option<u32>,
+    pub held: Option<(u32, Strange)>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Strange {
+    /// Unusually much in it is new.
+    MuchIsNew,
+    /// It has less than half of the files of the one before.
+    FilesAreGone,
 }
 /// Of all that is in a version so much can be new, and nobody wonders: a quarter. What somebody has encrypted is new as a whole, and can't be made smaller.
 const USUAL: u64 = 4;
+/// What these numbers say comes from the PC, so this is about programs that encrypt or delete files there. Whoever knows Furl and has taken over the PC can lie.
+fn strange(x: &Version, before: &Version) -> Option<Strange> {
+    if x.added > x.bytes / USUAL {
+        Some(Strange::MuchIsNew)
+    } else if x.files < before.files.div_ceil(2) {
+        Some(Strange::FilesAreGone)
+    } else {
+        None
+    }
+}
 
 impl Server {
     /// `confirmed`: the last version that the owner has looked at, or 0. `patience`: so long does a PC that has the archive open get to finish. Nobody is disturbed if there is nothing to do.
@@ -60,9 +77,9 @@ fn plan(archive: &Path, keep: &Keep, confirmed: u32) -> Res<Tidied> {
     }
     let times = times_of(archive, &now.header)?;
     let mut versions: Vec<Version> = book_of(&now).versions.iter().map(|x| x.about.clone()).collect();
-    let is_unusual = |(i, x): &(usize, &Version)| *i != 0 && x.number > confirmed && x.added > x.bytes / USUAL;
-    if let Some((_, x)) = versions.iter().enumerate().find(is_unusual) {
-        return Ok(Tidied { held: Some(x.number), ..Default::default() });
+    let new = versions.windows(2).filter(|x| x[1].number > confirmed);
+    if let Some(held) = new.filter_map(|x| Some((x[1].number, strange(&x[1], &x[0])?))).next() {
+        return Ok(Tidied { held: Some(held), ..Default::default() });
     }
     // one that the owner has put there himself has no other time
     versions.iter_mut().for_each(|x| x.created = times.get(&x.number).copied().unwrap_or(x.created));

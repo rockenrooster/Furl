@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use furl_backup::{About, Held, Identity, News, Pc as KnownPc, Server, from_text, listen, to_text};
+use furl_backup::{About, Held, Identity, News, Pc as KnownPc, Server, Strange, from_text, listen, to_text};
 use furl_engine::archive::io::IN_USE;
 use furl_engine::{Errc, Error, Keep, StopToken, open};
 use serde_json::{Value, json};
@@ -76,7 +76,7 @@ impl Settings {
 struct Seen {
     code: Option<(String, Instant)>,
     /// Backups of which nothing is deleted until the owner says that this version is fine.
-    held: BTreeMap<String, u32>,
+    held: BTreeMap<String, (u32, Strange)>,
     /// Backups that somebody has to look at, and why.
     damaged: BTreeMap<String, String>,
     /// Folders of PCs that have used up their limit, and since when.
@@ -241,7 +241,7 @@ impl Host {
         let mut seen = lock(&self.seen);
         match done {
             Ok(done) => match done.held {
-                Some(version) => _ = seen.held.insert(name, version),
+                Some(held) => _ = seen.held.insert(name, held),
                 None => _ = seen.held.remove(&name),
             },
             Err(e) if is_for_later(&e) => {}
@@ -283,8 +283,14 @@ impl Host {
         let called = |x: &Held| x.archive.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         // somebody may have encrypted the files on that PC
         let held = |x: &Held| {
-            let version = *seen.held.get(&self.name_of(&x.archive))?;
-            Some(Warning::Unusual { backup: called(x), version, archive: Some(x.archive.display().to_string()) })
+            let (version, why) = *seen.held.get(&self.name_of(&x.archive))?;
+            let is_less = why == Strange::FilesAreGone;
+            Some(Warning::Unusual {
+                backup: called(x),
+                version,
+                is_less,
+                archive: Some(x.archive.display().to_string()),
+            })
         };
         let damaged = |x: &Held| {
             let why = seen.damaged.get(&self.name_of(&x.archive))?.clone();
@@ -348,7 +354,7 @@ impl Host {
             lock(&self.seen).damaged.remove(&name);
         } else {
             // only what has been looked at, and another one may have come meanwhile
-            if lock(&self.seen).held.get(&name) != Some(&version) {
+            if lock(&self.seen).held.get(&name).is_none_or(|x| x.0 != version) {
                 return Err("This backup has changed in the meantime. Please look at it once more.".into());
             }
             self.change(|x| _ = x.confirmed.insert(name.clone(), version))?;
