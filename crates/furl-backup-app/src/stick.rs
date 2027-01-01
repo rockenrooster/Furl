@@ -305,7 +305,7 @@ impl Helper for Stick {
             *lock(&its).insert((&now.drive, &now.partitions) == (&agreed.drive, &agreed.partitions))
         });
         let options = RestoreOptions { confirm, ..options };
-        let (steps, began, is_over) = (notes::Steps::default(), Instant::now(), AtomicBool::new(false));
+        let (steps, began) = (notes::Steps::default(), Instant::now());
         let from = match lock(&self.visit).as_ref().filter(|x| x.has(&wish.archive)) {
             Some(_) => Away::Server,
             None => lock(&self.place).unwrap_or(Away::Drive),
@@ -315,12 +315,11 @@ impl Helper for Stick {
             steps.news(p, &note);
             progress(p);
         };
-        let done = std::thread::scope(|scope| {
-            _ = std::thread::Builder::new().spawn_scoped(scope, || self.note_gaps(&is_over));
-            let done = restore(&there.path.join(&wish.disk.file), &wish.drive, &options, Some(&report), stop);
-            is_over.store(true, Relaxed);
-            done
-        });
+        let image = there.path.join(&wish.disk.file);
+        let done = notes::beside(
+            |is_over| self.note_gaps(is_over),
+            || restore(&image, &wish.drive, &options, Some(&report), stop),
+        );
         steps.end(&note);
         let said = done.as_ref().map_or_else(notes::error, |_| "restored".into());
         note(&format!("the restore ends after {} s: {said}", began.elapsed().as_secs()));

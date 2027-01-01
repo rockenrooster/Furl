@@ -1,6 +1,7 @@
 //! What the stick writes down about a restore, for whoever looks into it later why one went wrong or was slow (`stick::note`). Only what is needed for that: no names of people, PCs, backups or files, no addresses, and nothing that somebody has typed.
 use std::path::Path;
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
@@ -86,6 +87,22 @@ pub fn pc_in(folder: &Path) -> String {
     text.strip_prefix(r"\\").and_then(|x| x.split('\\').next()).unwrap_or_default().to_string()
 }
 
+/// Something looks on as long as the work goes on, and ends with it, however that ends. If a mistake in the program breaks off the work, people have to hear of it, and nobody would if this waited for ever.
+pub fn beside<T>(looks_on: impl FnOnce(&AtomicBool) + Send, work: impl FnOnce() -> T) -> T {
+    struct Over<'a>(&'a AtomicBool);
+    impl Drop for Over<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Relaxed);
+        }
+    }
+    let is_over = &AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        _ = std::thread::Builder::new().spawn_scoped(scope, move || looks_on(is_over));
+        let _over = Over(is_over);
+        work()
+    })
+}
+
 /// How a restore goes on, a line for each step that begins or ends.
 #[derive(Default)]
 pub struct Steps(Mutex<Option<(&'static str, Instant, u64)>>);
@@ -167,6 +184,17 @@ mod tests {
             "writing ends after 0 s, at 2.0 GB",
         ];
         assert_eq!(all, expected);
+    }
+    #[test]
+    fn whoever_looks_on_ends_with_the_work() {
+        let looks_on = |is_over: &AtomicBool| {
+            while !is_over.load(Relaxed) {
+                std::thread::yield_now();
+            }
+        };
+        assert_eq!(beside(looks_on, || 7), 7);
+        let broken = std::panic::catch_unwind(|| beside(looks_on, || panic!("a mistake on purpose")));
+        assert!(broken.is_err());
     }
     #[test]
     fn what_is_known_of_this_pc() {
