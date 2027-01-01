@@ -57,7 +57,8 @@ fn all_news(service: &mut Service, time: u64) -> Vec<(u32, News)> {
 fn log_file() -> &'static Path {
     static FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     FILE.get_or_init(|| {
-        let folder = std::env::temp_dir().join(format!("furl-backup-service-log-{}", std::process::id()));
+        // no `Room` has a name like this, as it goes with its test
+        let folder = std::env::temp_dir().join(format!("furl-backup-log-of-all-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         log::begin(&folder, "log.txt");
         folder.join("log.txt")
