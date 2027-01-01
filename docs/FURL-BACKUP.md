@@ -84,4 +84,5 @@ Furl Backup stays quiet as long as everything works. If a backup fails, it tries
 - Backups of whole drives need a drive with NTFS. For other drives and for drive pools, choose **Files and folders**.
 - Backups aren't encrypted. To protect them from someone who takes the disk, encrypt the disk.
 - Removing a backup from the window only ends the schedule. The archive stays where it is.
+- Furl Backup always lies in Program Files, also if you install Furl somewhere else, because it may read and write everything on your PC. If everyone can change the folder of Furl, Furl Backup doesn't install updates by itself. Update Furl as usual then.
 - Furl Backup runs on Windows 10 (version 1809 or later), Windows 11, and Windows Server 2019 or later.

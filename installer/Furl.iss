@@ -108,7 +108,8 @@ Source: "{#SourceDir}\FurlMenu.dll"; DestDir: "{app}"; Flags: ignoreversion; Min
 Source: "{#Package}"; DestDir: "{app}"; Flags: ignoreversion; MinVersion: 10.0.22000
 Source: "..\assets\furl.png"; DestDir: "{app}"; DestName: "Furl.png"; Flags: ignoreversion; MinVersion: 10.0.22000
 #ifndef Test
-Source: "{#SourceDir}\FurlBackup.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: WantsBackup
+Source: "{#SourceDir}\FurlBackup.exe"; DestDir: "{code:BackupFolder}"; Flags: ignoreversion; Check: WantsBackup
+Source: "{#SourceDir}\FurlNoAVX2.dll"; DestDir: "{code:BackupFolder}"; Flags: ignoreversion; Check: WantsBackupElsewhere
 #endif
 Source: "{#SourceDir}\7-Zip License.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\License.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -117,7 +118,7 @@ Source: "{#SourceDir}\Third-party notices.txt"; DestDir: "{app}"; Flags: ignorev
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#ExeName}"
 #ifndef Test
-Name: "{autoprograms}\Furl Backup"; Filename: "{app}\FurlBackup.exe"; Check: WantsBackup
+Name: "{autoprograms}\Furl Backup"; Filename: "{code:BackupFolder}\FurlBackup.exe"; Check: WantsBackup
 #endif
 
 #ifndef Test
@@ -127,14 +128,14 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#ExeNa
 
 [Run]
 Filename: "{app}\{#ExeName}"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
-Filename: "{app}\FurlBackup.exe"; Description: "Open Furl Backup"; Flags: nowait postinstall skipifsilent runasoriginaluser; Tasks: backup
+Filename: "{code:BackupFolder}\FurlBackup.exe"; Description: "Open Furl Backup"; Flags: nowait postinstall skipifsilent runasoriginaluser; Tasks: backup
 Filename: "ms-settings:defaultapps?registeredAppMachine={#AppName}"; Description: "Choose which archive types open with Furl in Windows Settings"; Flags: shellexec nowait postinstall skipifsilent unchecked runasoriginaluser; Tasks: open
 #endif
 
 [UninstallRun]
 #ifndef Test
 ; its services; backups and settings stay
-Filename: "{app}\FurlBackup.exe"; Parameters: "--remove"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "Backup"
+Filename: "{code:BackupFolder}\FurlBackup.exe"; Parameters: "--remove"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "Backup"
 #endif
 ; closes the app and takes away what it has written for Explorer
 Filename: "{app}\{#ExeName}"; Parameters: "--clean-up{#StringChange(More, '"', '""')}"; Flags: runhidden waituntilterminated; RunOnceId: "Explorer"
@@ -210,9 +211,51 @@ end;
 #ifndef Test
 // ---- Furl Backup
 
+const
+  // what --install ends with, see crates\furl-backup-app\src\windows.rs
+  ProgramNotSafe = $20000001;
+  SettingsNotSafe = $20000002;
+
+var
+  // the program of the service, if it was there before
+  BackupBefore: String;
+  // it was stopped, and has not been started again
+  BackupStopped: Boolean;
+
+// Its service can do everything on this PC. So it only lies where nobody but administrators can put another program in its place, wherever people want to have Furl.
+function BackupIsElsewhere: Boolean;
+var
+  Programs: String;
+begin
+  Programs := Lowercase(AddBackslash(ExpandConstant('{commonpf}')));
+  Result := Pos(Programs, Lowercase(ExpandFileName(AddBackslash(ExpandConstant('{app}'))))) <> 1;
+end;
+
+function BackupFolder(Param: String): String;
+begin
+  if BackupIsElsewhere then
+    Result := ExpandConstant('{commonpf}\Furl Backup')
+  else
+    Result := ExpandConstant('{app}');
+end;
+
 function BackupExe: String;
 begin
-  Result := ExpandConstant('{app}\FurlBackup.exe');
+  Result := AddBackslash(BackupFolder('')) + 'FurlBackup.exe';
+end;
+
+// Where Windows starts it from now: "C:\...\FurlBackup.exe" --service
+function ProgramOfService: String;
+var
+  Line: String;
+begin
+  Result := '';
+  if RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Services\FurlBackup', 'ImagePath', Line) then
+    if Copy(Line, 1, 1) = '"' then
+    begin
+      Delete(Line, 1, 1);
+      Result := Copy(Line, 1, Pos('"', Line) - 1);
+    end;
 end;
 
 // Its service says so, wherever the files lie.
@@ -229,43 +272,89 @@ begin
     Result := BackupWasThere;
 end;
 
-// Without a window. Returns whether it has worked.
-function AskBackup(const Word: String): Boolean;
-var
-  Code: Integer;
+function WantsBackupElsewhere: Boolean;
 begin
-  Result := False;
-  if not FileExists(BackupExe) then
+  Result := WantsBackup and BackupIsElsewhere;
+end;
+
+// Without a window. Returns what it ends with, and that is 0 if all is well.
+function AskBackup(const App, Word: String): Integer;
+begin
+  Result := -1;
+  if not FileExists(App) then
     exit;
   try
-    Result := Exec(BackupExe, Word, '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
-    Log('Furl Backup ' + Word + ': ' + IntToStr(Code));
+    if not Exec(App, Word, '', SW_HIDE, ewWaitUntilTerminated, Result) then
+      Result := -1;
   except
-    Log('Furl Backup ' + Word + ': ' + GetExceptionMessage);
+    Log(GetExceptionMessage);
+    Result := -1;
   end;
+  Log(App + ' ' + Word + ': ' + IntToStr(Result));
 end;
 
 // Its services use the files that are replaced now. A backup that is going on breaks off, and begins again later.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if BackupWasThere and FileExists(BackupExe) then
-    if not AskBackup('--stop') then
+  BackupBefore := ProgramOfService;
+  if FileExists(BackupBefore) then
+  begin
+    BackupStopped := True;
+    if AskBackup(BackupBefore, '--stop') <> 0 then
       Result := 'Furl Backup is still running and couldn''t be stopped. Restart your PC, then run Setup again.';
+  end;
+end;
+
+// However Setup ends: if it has stopped the backups and broken off then, they go on.
+procedure DeinitializeSetup;
+begin
+  if BackupStopped then
+    AskBackup(ProgramOfService, '--install');
+end;
+
+procedure RemoveBackup(const App: String);
+begin
+  DeleteFile(App);
+  // in a folder of its own
+  if CompareText(RemoveBackslashUnlessRoot(ExtractFilePath(App)), ExpandConstant('{commonpf}\Furl Backup')) = 0 then
+  begin
+    DeleteFile(ExpandConstant('{commonpf}\Furl Backup\FurlNoAVX2.dll'));
+    RemoveDir(ExpandConstant('{commonpf}\Furl Backup'));
+  end;
 end;
 
 procedure SetBackup;
+var
+  Code: Integer;
+  Why: String;
 begin
   if WantsBackup then
   begin
-    if not AskBackup('--install') then
-      SuppressibleMsgBox('Furl is installed, but Windows couldn''t start Furl Backup. Restart your PC and run Setup again to fix that.', mbError, MB_OK, IDOK);
+    Code := AskBackup(BackupExe, '--install');
+    case Code of
+      0: Why := '';
+      ProgramNotSafe: Why := 'People without administrator rights can change the folder ' + BackupFolder('') + ', so they could put another program in the place of Furl Backup. Ask whoever looks after this PC to correct the permissions of this folder, then run Setup again.';
+      SettingsNotSafe: Why := 'Somebody without administrator rights has made the folder ' + ExpandConstant('{commonappdata}\Furl Backup') + ' or put files into it. Delete this folder, then run Setup again.';
+    else
+      Why := 'Restart your PC and run Setup again to fix that.';
+    end;
+    if Why <> '' then
+      SuppressibleMsgBox('Furl is installed, but Furl Backup didn''t start. ' + Why, mbError, MB_OK, IDOK)
+    else
+    begin
+      BackupStopped := False;
+      // it was in the other place before
+      if (BackupBefore <> '') and (CompareText(BackupBefore, BackupExe) <> 0) then
+        RemoveBackup(BackupBefore);
+    end;
   end
-  else if FileExists(BackupExe) then
+  else if FileExists(BackupBefore) then
   begin
     // the box was cleared
-    AskBackup('--remove');
-    DeleteFile(BackupExe);
+    BackupStopped := False;
+    AskBackup(BackupBefore, '--remove');
+    RemoveBackup(BackupBefore);
     DeleteFile(ExpandConstant('{autoprograms}\Furl Backup.lnk'));
   end;
 end;

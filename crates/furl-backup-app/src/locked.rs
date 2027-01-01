@@ -112,6 +112,86 @@ pub fn are_all_ours(folder: &Path) -> io::Result<bool> {
     }
     Ok(true)
 }
+/// Whether nobody without the rights of an administrator can put another program in the place of one that lies in this folder: what Windows starts as a service from there can do everything. That goes for the folder, for all that is in it,
+/// and for every folder above it, as somebody could move that away.
+pub fn is_safe_for_programs(folder: &Path) -> io::Result<bool> {
+    const CHANGE: u32 = DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL | GENERIC_WRITE | FILE_DELETE_CHILD;
+    const WRITE: u32 = CHANGE | FILE_WRITE_DATA | FILE_APPEND_DATA; // for a folder: new files and folders in it
+    for entry in std::fs::read_dir(folder)? {
+        if !is_only_for_administrators(&entry?.path(), WRITE)? {
+            return Ok(false);
+        }
+    }
+    // also where a link leads on the way
+    for folder in [folder, &folder.canonicalize()?] {
+        if !knows_rights(folder)? || !is_only_for_administrators(folder, WRITE)? {
+            return Ok(false);
+        }
+        for above in folder.ancestors().skip(1) {
+            // anybody may make a folder in C:\, and that changes nothing that is there
+            if !is_only_for_administrators(above, CHANGE)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+/// Whether everybody else has none of these rights.
+fn is_only_for_administrators(path: &Path, rights: u32) -> io::Result<bool> {
+    // the installer of Windows: most of Windows belongs to it
+    const INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+    const ALLOWED: u32 = 0;
+    const ALLOWED_IF: u32 = 9;
+    const DENIED: [u32; 2] = [1, 10];
+    let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    let there = std::fs::OpenOptions::new().access_mode(READ_CONTROL).custom_flags(flags).open(path)?;
+    let (mut owner, mut list, mut all, none) = (null_mut(), null_mut(), null_mut(), null_mut());
+    let is_one = |who: PSID| unsafe {
+        let known = [WinBuiltinAdministratorsSid, WinLocalSystemSid];
+        known.iter().any(|x| IsWellKnownSid(who, *x) != 0) || name_of(who).is_some_and(|x| x == INSTALLER)
+    };
+    unsafe {
+        let (handle, what) = (there.as_raw_handle(), OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION);
+        let error = GetSecurityInfo(handle, SE_FILE_OBJECT, what, &mut owner, none, &mut list, null_mut(), &mut all);
+        if error != NO_ERROR {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+        // without any list everybody may do everything
+        let mut is = is_one(owner) && !list.is_null();
+        for i in 0..if is { u32::from((*list).AceCount) } else { 0 } {
+            let mut rule = null_mut();
+            is &= GetAce(list, i, &mut rule) != 0;
+            if !is {
+                break;
+            }
+            let rule = rule.cast::<ACCESS_ALLOWED_ACE>();
+            let (kind, how) = (u32::from((*rule).Header.AceType), u32::from((*rule).Header.AceFlags));
+            // some only go for what comes into the folder later
+            if how & INHERIT_ONLY_ACE != 0 || DENIED.contains(&kind) {
+                continue;
+            }
+            is &= match kind {
+                ALLOWED | ALLOWED_IF => (*rule).Mask & rights == 0 || is_one((&raw mut (*rule).SidStart).cast()),
+                _ => false, // nobody knows
+            };
+        }
+        LocalFree(all);
+        Ok(is)
+    }
+}
+/// "S-1-5-..."
+unsafe fn name_of(who: PSID) -> Option<String> {
+    let mut text = null_mut();
+    unsafe {
+        if ConvertSidToStringSidW(who, &mut text) == 0 {
+            return None;
+        }
+        let length = (0..).take_while(|i| *text.add(*i) != 0).count();
+        let name = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+        LocalFree(text.cast());
+        Some(name)
+    }
+}
 /// With these rights from the first moment on, or somebody could open it before it has them.
 fn make(folder: &Path, rights: &Rights) -> io::Result<()> {
     let path: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
@@ -128,7 +208,7 @@ fn make(folder: &Path, rights: &Rights) -> io::Result<()> {
 }
 /// Whether the system, an administrator or one of these accounts has made it, and whether `lock_up` has been here: what comes from a copy, or from the folder above, has no rights of its own.
 fn whose(there: &File, accounts: &[&str]) -> io::Result<(bool, bool)> {
-    let (mut owner, mut all, mut text, none) = (null_mut(), null_mut(), null_mut(), null_mut());
+    let (mut owner, mut all, none) = (null_mut(), null_mut(), null_mut());
     let (mut control, mut revision) = (0, 0);
     unsafe {
         let (handle, what) = (there.as_raw_handle(), OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION);
@@ -140,12 +220,7 @@ fn whose(there: &File, accounts: &[&str]) -> io::Result<(bool, bool)> {
         let has_own =
             GetSecurityDescriptorControl(all, &mut control, &mut revision) != 0 && control & SE_DACL_PROTECTED != 0;
         let is_locked = is && has_own;
-        if !is && ConvertSidToStringSidW(owner, &mut text) != 0 {
-            let length = (0..).take_while(|i| *text.add(*i) != 0).count();
-            let name = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
-            is = accounts.contains(&&name[..]);
-            LocalFree(text.cast());
-        }
+        is = is || name_of(owner).is_some_and(|name| accounts.contains(&&name[..]));
         LocalFree(all);
         Ok((is, is_locked))
     }
@@ -176,6 +251,8 @@ fn knows_rights(folder: &Path) -> io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     /// What it takes to change the owner only the service has, so the rest is tried in `tools/backup-test.ps1`.
@@ -218,6 +295,23 @@ mod tests {
         std::fs::remove_dir_all(room.join("PC")).unwrap();
         assert!(are_all_ours(&room).unwrap(), "nothing is in there");
         std::fs::remove_dir_all(&room).unwrap();
+    }
+    #[test]
+    fn where_a_program_can_lie() {
+        let of_windows = |name: &str| PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(name);
+        assert!(is_safe_for_programs(&of_windows("Cursors")).unwrap());
+        // everybody can put files in there
+        let folder = PathBuf::from(std::env::var_os("ProgramData").unwrap());
+        assert!(!is_only_for_administrators(&folder, FILE_WRITE_DATA).unwrap());
+        assert!(is_only_for_administrators(&folder, FILE_DELETE_CHILD | DELETE).unwrap());
+        let drive = of_windows("").ancestors().last().unwrap().to_path_buf();
+        assert!(is_only_for_administrators(&drive, FILE_DELETE_CHILD | DELETE | WRITE_DAC).unwrap());
+        // and whoever runs this can do everything in his own folder
+        let own = std::env::temp_dir().join(format!("furl-backup-program-{}", std::process::id()));
+        std::fs::create_dir_all(&own).unwrap();
+        assert!(!is_safe_for_programs(&own).unwrap());
+        std::fs::remove_dir(&own).unwrap();
+        assert!(is_safe_for_programs(Path::new(r"C:\no such folder")).is_err());
     }
     #[test]
     fn where_there_are_rights() {

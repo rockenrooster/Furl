@@ -15,6 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use furl_app::shell::processes::running;
+use furl_app::update::installer::installed_folder;
 use furl_app::update::updates::RealUpdates;
 use furl_engine::{Rank, StopToken};
 use windows_sys::Win32::Foundation::*;
@@ -28,7 +29,7 @@ use windows_sys::core::PWSTR;
 use crate::find;
 use crate::host::Host;
 use crate::keeper::Now;
-use crate::locked::{are_all_ours, lock_up};
+use crate::locked::{are_all_ours, is_safe_for_programs, lock_up};
 use crate::model::{self, Answer, Backend, Keeps, View};
 use crate::network::PORT;
 use crate::office::{Around, Neighbour, Office, time};
@@ -281,10 +282,17 @@ impl Service {
         self.wait_for(SERVICE_STOPPED)
     }
 }
+/// What `install` ends with if people without administrator rights can change the folder of the program, or have made that for the settings. The installer has words for both (`installer/Furl.iss`).
+const PROGRAM_NOT_SAFE: i32 = 0x2000_0001;
+const SETTINGS_NOT_SAFE: i32 = 0x2000_0002;
 /// Enters both services, or tells Windows where the program lies now, and starts the first one. Only administrators can do that.
 pub fn install() -> io::Result<()> {
-    settings_folder()?;
     let program = std::env::current_exe()?;
+    if !is_safe_for_programs(program.parent().unwrap_or(&program))? {
+        return Err(io::Error::from_raw_os_error(PROGRAM_NOT_SAFE));
+    }
+    settings_folder()
+        .map_err(|e| if e.raw_os_error().is_some() { e } else { io::Error::from_raw_os_error(SETTINGS_NOT_SAFE) })?;
     for (name, shown, about, word, account, start) in [
         (
             SERVICE,
@@ -474,8 +482,10 @@ pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
                 std::thread::sleep(Duration::from_secs(10));
             }
         });
-        let updates = settings_folder().map(|x| Renewal::new(Box::new(RealUpdates::of_service(x.join("Updates")))));
-        let mut updates = updates.ok();
+        // The installer starts the programs that are there already, with all rights. If everybody can change these, Furl is updated by people.
+        let is_safe = installed_folder().is_some_and(|x| is_safe_for_programs(&x).unwrap_or(false));
+        let folder = settings_folder().ok().filter(|_| is_safe);
+        let mut updates = folder.map(|x| Renewal::new(Box::new(RealUpdates::of_service(x.join("Updates")))));
         let mut round = 0u32;
         loop {
             let now = now();
@@ -498,8 +508,8 @@ pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
 }
 /// The installer would end these in the middle of something.
 fn nobody_uses_furl() -> bool {
-    let Ok(program) = std::env::current_exe() else { return false };
-    ["FurlApp.exe", "furl.exe"].iter().all(|name| running(&program.with_file_name(name)).is_empty())
+    let Some(folder) = installed_folder() else { return false };
+    ["FurlApp.exe", "furl.exe"].iter().all(|name| running(&folder.join(name)).is_empty())
 }
 /// Keeps the backups of other PCs in the folder that the other service has said.
 pub fn keep_backups(words: &[OsString], stop: &Stop) {

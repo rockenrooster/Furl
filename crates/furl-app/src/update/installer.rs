@@ -26,17 +26,22 @@ pub const WITHOUT_WINDOW: &str = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOS
 fn own_folder() -> PathBuf {
     own_path().parent().map(PathBuf::from).unwrap_or_default()
 }
-/// Whether this program is where the installer has put it.
+/// Where the installer has put Furl, if it is installed.
+pub fn installed_folder() -> Option<PathBuf> {
+    registry_text(HKEY_LOCAL_MACHINE, &HSTRING::from(ENTRY), "InstallLocation").map(PathBuf::from)
+}
+/// Whether this program is where the installer has put it. Furl Backup has a folder of its own if Furl lies where everybody can change it.
 pub fn is_installed_copy() -> bool {
-    let place = registry_text(HKEY_LOCAL_MACHINE, &HSTRING::from(ENTRY), "InstallLocation");
-    place.is_some_and(|place| same_place(Path::new(&place), &own_folder()))
+    let (own, programs) = (own_folder(), std::env::var_os("ProgramFiles").map(PathBuf::from));
+    let of_backup = programs.map(|x| x.join("Furl Backup"));
+    installed_folder().is_some_and(|place| same_place(&place, &own) || of_backup.is_some_and(|x| same_place(&x, &own)))
 }
 
 /// Checks size and SHA-256 once more, while nobody can change the file any more, and starts it. One sentence when that does
 /// not work. The installer starts the same file again when Windows has asked for administrator rights, and until then it
 /// has to stay what it is: so whoever calls keeps it open as long as the process runs.
 pub fn start_installer(file: &Path, size: u64, sha256: &str, how: &str) -> Result<(Child, File), String> {
-    if !running(&own_folder().join("furl.exe")).is_empty() {
+    if !running(&installed_folder().unwrap_or_else(own_folder).join("furl.exe")).is_empty() {
         // the installer would end it in the middle of its work
         return Err(t!("The furl command is still running. Try again when it finishes.").into());
     }
