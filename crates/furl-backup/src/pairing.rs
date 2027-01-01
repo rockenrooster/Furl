@@ -110,6 +110,8 @@ impl Invitation {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::PathBuf;
+    use std::sync::Arc;
 
     use super::*;
     use crate::to_text;
@@ -162,12 +164,37 @@ mod tests {
         assert!(is_same(b"abc", b"abc") && !is_same(b"abc", b"abd") && !is_same(b"abc", b"ab") && !is_same(b"", b"a"));
     }
 
+    /// A server with an empty folder.
+    fn server_in(name: &str) -> (Arc<Server>, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("furl-{name}-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        (Server::new(&folder), folder)
+    }
+    /// The server shows another code while it still looks whether somebody knows the one before. By then that is too old, and the new one stays.
+    #[test]
+    fn another_code_meanwhile() {
+        let (server, folder) = server_in("meanwhile");
+        let (pc, own) = ([1; 32], [2; 32]);
+        let [said, _] = proofs(&server.invite().unwrap(), &pc, &own).ok().unwrap();
+        let new = std::thread::scope(|scope| {
+            let first = scope.spawn(|| server.pair(&pc, &own, &said, "Mine").is_err());
+            // this takes as long as a password does, so there is time enough
+            while lock(&server.invitation).as_ref().unwrap().tries == 0 {
+                std::thread::yield_now();
+            }
+            let new = server.invite().unwrap();
+            assert!(first.join().unwrap(), "his code doesn't count any more");
+            new
+        });
+        assert!(server.is_inviting() && server.pcs().unwrap().is_empty());
+        let [said, expected] = proofs(&new, &pc, &own).ok().unwrap();
+        assert_eq!(server.pair(&pc, &own, &said, "Mine").ok(), Some(expected));
+        fs::remove_dir_all(folder).unwrap();
+    }
     /// After ten minutes nobody can use a code any more, whatever he says.
     #[test]
     fn a_code_that_is_too_old() {
-        let folder = std::env::temp_dir().join(format!("furl-too-old-{}", std::process::id()));
-        fs::create_dir_all(&folder).unwrap();
-        let server = Server::new(&folder);
+        let (server, folder) = server_in("too-old");
         let (pc, own) = ([1; 32], [2; 32]);
         for (age, works) in [(LASTS - Duration::from_secs(60), true), (LASTS, false)] {
             let code = server.invite().unwrap();

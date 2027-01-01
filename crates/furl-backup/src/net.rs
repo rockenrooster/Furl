@@ -151,6 +151,10 @@ mod tests {
         let door = TcpListener::bind("127.0.0.1:0").unwrap();
         for says_something in [false, true] {
             let mut other = TcpStream::connect(door.local_addr().unwrap()).unwrap();
+            if says_something {
+                other.write_all(b"x").unwrap();
+            }
+            let began = Instant::now();
             let mut socket = Socket::new(door.accept().unwrap().0, Duration::from_millis(400)).unwrap();
             for (level, what, expected) in IS_ANYBODY_THERE {
                 let (mut value, mut size) = ([0; 4], 4);
@@ -158,7 +162,6 @@ mod tests {
                 assert_eq!(unsafe { getsockopt(one, level, what, value.as_mut_ptr(), &mut size) }, 0);
                 assert_eq!(value[0], expected as u8, "{what}");
             }
-            let began = Instant::now();
             let (is_over, over) = std::sync::mpsc::channel::<()>();
             let talks = std::thread::spawn(move || {
                 while over.recv_timeout(Duration::from_millis(50)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {

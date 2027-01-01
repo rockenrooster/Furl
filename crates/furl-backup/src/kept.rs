@@ -111,9 +111,10 @@ pub fn newest(file: &Arc<File>, size: u64) -> Res<(Container, Option<[u8; PAGE]>
         let new = check(&old, &page, size).map_err(|e| if is_refused(&e) { corrupt(path) } else { e })?;
         return Ok((new, Some(page)));
     }
-    // A page from a PC would stand beside the archive, so this one wasn't from a PC. The server itself was taking versions out, and all that was there before is still there. That counts once more.
+    // A page from a PC would stand beside the archive, so this one wasn't from a PC. The server itself was taking versions out, and all that was there before is still there. That counts once more. What comes next goes behind everything that
+    // is there: perhaps somebody has put this archive here himself, and then nobody writes over its newest version.
     let count = was.count.checked_add(1).ok_or_else(|| corrupt(path))?;
-    let same = Ledger { count, ..was.clone() };
+    let same = Ledger { count, end: size.max(was.end), ..was.clone() };
     let page = same.page(&old.header.pack(), None)?;
     Ok((Container::of_ledger(file, old.header.clone(), &same, &None)?, Some(page)))
 }

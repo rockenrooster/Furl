@@ -189,7 +189,7 @@ impl Victim {
             // it claims to be older than what counts, so it is none that the server had begun to write
             Ok(end) => {
                 let now = open_strictly(&self.archive).book.unwrap();
-                assert!(end == self.was.len() as u64 && now.lost.is_none() && now.versions == self.versions, "{what}");
+                assert!(end >= self.was.len() as u64 && now.lost.is_none() && now.versions == self.versions, "{what}");
             }
         }
     }
@@ -1042,6 +1042,21 @@ fn half_a_page() {
         assert_eq!(numbers_in(&archive), [1, 3, 4], "{what}");
         save(pages_of(&archive), &notes);
     }
+    // Or the owner has put an archive there himself that has more versions than the server knows of, and its newest page is damaged. The server goes on from the version before, but nothing of the lost one is written over.
+    let (now, place) = (&then[2], PAGE * (1 + 3 % 2));
+    let mut torn = now.clone();
+    torn[place + 50] ^= 1;
+    save(&archive, &torn);
+    save(pages_of(&archive), &notes[..2 * RECORD]);
+    assert_eq!(begin(), Ok(now.len() as u64));
+    good(keep_there(&server, "A", &folder), "and goes on");
+    let after = load(&archive);
+    assert!(after[3 * PAGE..now.len()] == now[3 * PAGE..], "something of the lost version is gone");
+    assert_eq!(numbers_in(&archive), [1, 2, 3], "the lost one was the third, and so is the new one");
+    // whoever finds its page again has it back
+    let mut found = after[..now.len()].to_vec();
+    found[PAGE..3 * PAGE].copy_from_slice(&now[PAGE..3 * PAGE]);
+    assert!(found == *now);
 }
 
 /// A disk that writes only a part of a page and says so, and goes on afterwards as if nothing had happened.

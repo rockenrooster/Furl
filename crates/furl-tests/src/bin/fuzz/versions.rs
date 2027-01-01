@@ -322,10 +322,15 @@ fn power_of(desk: &Desk, rng: &mut Rng, is_served: bool) {
                         }
                         _ => note.clone(),
                     };
-                    fs::write(pages_of(&diary.archive), there).unwrap();
+                    fs::write(pages_of(&diary.archive), &there).unwrap();
                     let r = attempt(|| as_the_server(|| Kept::begin(&diary.archive).map(|_| ())));
                     check(r.is_ok(), "the server does not go on");
                     check(!is_flawed(&diary.archive), "the server leaves something that nobody can read");
+                    // a version that counts stands there, too, or nobody could say later since when it has been there
+                    let (file, now) = (fs::read(&diary.archive).unwrap(), open_with(&diary.archive, ""));
+                    let is_noted = file[PAGE..3 * PAGE].chunks(PAGE).any(|page| there.ends_with(page));
+                    let has_come = now.is_ok_and(|a| a.info().versions.len() > known.len());
+                    check(!has_come || is_noted, "a version counts, and nobody can say since when");
                     _ = fs::remove_file(pages_of(&diary.archive));
                     count("the server goes on");
                 }
