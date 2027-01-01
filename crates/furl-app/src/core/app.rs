@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use furl_engine::archive::attributes::is_link;
-use furl_engine::archive::io::{local_path, set_web_mark, web_mark};
+use furl_engine::archive::io::{ask_for, local_path, set_web_mark, web_mark};
 use furl_engine::*;
 
 use super::archive_model::{ArchiveModel, NodeId, ROOT, simplify};
@@ -94,6 +94,8 @@ pub struct Session {
     pub back: RefCell<Vec<String>>,
     pub forward: RefCell<Vec<String>>,
     pub query: RefCell<String>,
+    /// What is in here is about a state that nobody can read any more, see `App::reopen`.
+    stale: Cell<bool>,
     /// Row to return to after a reload.
     pub focus_name: RefCell<String>,
     pub scroll: Cell<f64>,
@@ -129,6 +131,8 @@ enum Then {
     /// What had to wait for the password, see `App::unlock`.
     GoOn,
 }
+/// Sees to it that the archive can be opened under its path. Called in another thread every time before it is opened, and may take a while.
+pub type Bring = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 /// What a self-extracting archive has been told on its command line.
 #[derive(Clone, Default, Debug)]
 pub struct Wishes {
@@ -214,6 +218,8 @@ pub struct App {
     small: Cell<bool>,
     /// The program is an archive that unpacks itself, and this window is there for nothing else.
     wishes: RefCell<Option<Wishes>>,
+    /// This window is there for one archive that lies somewhere else, and can only read it.
+    bring: RefCell<Option<Bring>>,
     /// What the small window has grown by; it does not shrink again under the pointer.
     grown: Cell<f32>,
     /// The last job of this window did all that it was to do.
@@ -294,6 +300,7 @@ impl App {
             one_task: Cell::default(),
             small: Cell::default(),
             wishes: RefCell::default(),
+            bring: RefCell::default(),
             grown: Cell::default(),
             went_well: Cell::default(),
             open_after: RefCell::default(),
@@ -503,12 +510,18 @@ impl App {
         self.opener.cancel();
         self.ui.cancel_timers(self.load_timer);
         *around.focus_name.borrow_mut() = session.map_or(String::new(), |s| name_of(&s.path));
-        *self.session.borrow_mut() = Some(around);
+        *self.session.borrow_mut() = Some(around.clone());
         self.show_archive();
+        if around.stale.take() {
+            self.load(&around.path, &around.password.borrow(), around.version.get(), Then::Browse, "");
+        }
     }
     pub fn show_home(&self) {
         if EXTRACTOR {
             return self.host().close_window();
+        }
+        if self.only_reads() {
+            return; // there is nothing else in this window
         }
         self.opener.cancel();
         self.ui.cancel_timers(self.load_timer);
@@ -554,8 +567,40 @@ impl App {
             self.put_view(ArchiveView::new(&self.me, &session));
         }
     }
+    /// The folder that is on the screen, for the tests of others.
+    #[cfg(feature = "dev")]
+    pub fn folder(&self) -> String {
+        self.session.borrow().as_ref().map_or(String::new(), |s| s.folder.borrow().clone())
+    }
+    #[cfg(feature = "dev")]
+    pub fn browse(&self, folder: &str) {
+        if let Some(view) = self.view_as::<ArchiveView>() {
+            view.browse(folder, true);
+        }
+    }
     pub fn open_archive(&self, path: &Path) {
         self.load(path, "", None, Then::Browse, "");
+    }
+    /// Shows an archive that another program gets from somewhere, and nothing else from now on. It can't be changed.
+    pub fn show_from_elsewhere(&self, path: &Path, bring: Bring) {
+        *self.bring.borrow_mut() = Some(bring);
+        self.title_bar.settings.show(false);
+        self.open_archive(path);
+    }
+    pub fn only_reads(&self) -> bool {
+        !EXTRACTOR && self.bring.borrow().is_some()
+    }
+    /// What has been opened can't be read any more. Opens it anew, in the same folder if that is still there.
+    pub fn reopen(&self) {
+        let session = self.session.borrow().clone();
+        if let Some(s) = session.filter(|_| !self.working()) {
+            let mut around = s.around.clone();
+            while let Some(x) = around {
+                x.stale.set(true);
+                around = x.around.clone();
+            }
+            self.load(&s.path, &s.password.borrow(), s.version.get(), Then::Browse, "");
+        }
     }
     pub fn open_and_extract(&self, path: &Path) {
         self.load(path, "", None, Then::ExtractAsk, "");
@@ -661,7 +706,7 @@ impl App {
             return true;
         }
         let ctrl = e.mods == Mods::CTRL;
-        let usable = !self.small.get() && !EXTRACTOR;
+        let usable = !self.small.get() && !EXTRACTOR && !self.only_reads();
         match e.vk {
             key::ESCAPE if !e.mods.ctrl && !e.mods.alt => view.back(),
             key::COMMA if ctrl && usable => self.show_settings(),
@@ -699,13 +744,22 @@ impl App {
         // what will be on the screen: after a change that is the folder that people are in
         let folder = self.session.borrow().as_ref().filter(|s| s.path == path).map(|s| s.folder.borrow().clone());
         let (folder, sort) = (folder.unwrap_or_default(), self.settings.borrow().sort());
+        let bring = self.bring.borrow().clone();
         // for a look inside nobody needs the password, unless the names are encrypted as well
         let is_a_look = then == Then::Browse && version.is_none();
         let open: fn(&Path, &str, Option<u32>, &StopToken) -> Result<Box<dyn Archive>> =
             if is_a_look { engine::look_into } else { engine::open };
         let work = move |stop: &StopToken| -> Option<Opened> {
             let open = || open(&file, &secret, version, stop).map_err(|e| engine::with_reason(e, &file, stop));
-            let build = || Ok(ArchiveModel::build(open()?, &folder, sort, stop));
+            let build = || {
+                let Some(bring) = bring.filter(|_| !EXTRACTOR) else {
+                    return Ok(ArchiveModel::build(open()?, &folder, sort, stop));
+                };
+                ask_for(stop, || bring())?;
+                let mut model = ArchiveModel::build(open()?, &folder, sort, stop);
+                model.iter_mut().filter_map(Arc::get_mut).for_each(ArchiveModel::only_read);
+                Ok(model)
+            };
             or_error(build).transpose()
         };
         let (me, file, secret, toast) = (self.me.clone(), path.to_path_buf(), password.to_string(), toast.to_string());
@@ -757,7 +811,7 @@ impl App {
             self.begin_session(path);
         }
         let Some(session) = self.session.borrow().clone() else { return };
-        if then != Then::Unfurl && version.is_none() && session.around.is_none() && !EXTRACTOR {
+        if then != Then::Unfurl && version.is_none() && session.around.is_none() && !EXTRACTOR && !self.only_reads() {
             self.remember(path, &model);
         }
         *session.password.borrow_mut() = password.into();
@@ -841,7 +895,9 @@ impl App {
             self.ui.open(password_dialog(&name, e, again, give_up));
             return;
         }
-        if !self.one_task.get() {
+        // without the archive there is nothing that this window could show
+        let is_all = self.one_task.get() || (self.only_reads() && self.model().is_none());
+        if !is_all {
             give_up();
         }
         if let Some(image) = self.image_at(path) {
@@ -862,7 +918,7 @@ impl App {
                 }),
             );
         }
-        if self.one_task.get() {
+        if is_all {
             dialog.on_closed.set(when(&self.me, |app: &Self| app.host().close_window()));
         }
         self.ui.open(dialog);

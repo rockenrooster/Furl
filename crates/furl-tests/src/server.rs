@@ -12,7 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use furl_backup::{
-    Ask, Far, Fingerprint, HEAD, Hello, Link, MOST_DATA, Message, Pc, Server, is_a_name, newest, pages_of, serve,
+    Ask, Far, Fingerprint, HEAD, Hello, Link, MOST_DATA, Message, Pc, Server, is_a_name, newest, pages_of, pass, serve,
 };
 use furl_engine::archive::container::{Container, HEADER_SIZE, Header};
 use furl_engine::archive::group::pack_small;
@@ -181,6 +181,10 @@ pub fn serve_this(server: &Arc<Server>, mut end: End, pc: Pc) -> JoinHandle<io::
     assert!(visit.is_from(&pc.fingerprint));
     spawn(move || as_the_server(|| serve(&mut end, &visit, &pc, &[8; 32])))
 }
+/// The service of a PC that lets somebody read one backup, who has no key himself. `far`: that one.
+pub fn pass_at(mut end: End, far: Far) -> JoinHandle<io::Result<()>> {
+    spawn(move || pass(&mut end, &far, |_| Ok(())))
+}
 /// This one belongs to the test, so it has to begin even if the system is failing at the moment.
 fn spawn<T: Send + 'static>(act: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
     let act = Arc::new(Mutex::new(Some(act)));
@@ -328,7 +332,8 @@ impl Rogue {
         let (here, there) = line();
         Self::on(here, serve_this(server, there, pc))
     }
-    fn on(mut here: End, server: JoinHandle<io::Result<()>>) -> Self {
+    /// `server`: whoever is at the other end.
+    pub fn on(mut here: End, server: JoinHandle<io::Result<()>>) -> Self {
         Hello::send(&mut here).unwrap();
         assert_eq!(Hello::receive(&mut here).unwrap(), Hello::OWN);
         Self { line: Some(here), message: Message::default(), server: Some(server) }

@@ -277,9 +277,14 @@ impl ArchiveView {
             button.on_click(when(me, action));
         }
         self.extract.may_say([t!("Unfurl all"), ""]);
-        self.extract.on_menu.set(when(me, |view: &Self| {
-            open_menu_under(&view.ui(), view.extract.rect(), view.extract_entries(), 0);
-        }));
+        let only_reads = self.app().only_reads();
+        if !only_reads {
+            self.extract.on_menu.set(when(me, |view: &Self| {
+                open_menu_under(&view.ui(), view.extract.rect(), view.extract_entries(), 0);
+            }));
+        }
+        self.add.show(!only_reads);
+        self.delete.show(!only_reads);
 
         WidgetExt::add(self, self.search.clone()).set_tag("search");
         self.search.set_icon(Icon::Search);
@@ -705,8 +710,12 @@ impl ArchiveView {
                 view.extract_chosen();
             }
         });
+        let to = MenuItem::new(to, Icon::Extract, ask).help(t!("Extract to a folder")).shortcut("Ctrl+E");
+        if self.app().only_reads() {
+            return vec![to]; // there is no folder beside it
+        }
         vec![
-            MenuItem::new(to, Icon::Extract, ask).help(t!("Extract to a folder")).shortcut("Ctrl+E"),
+            to,
             MenuItem::new(here, Icon::FolderOpen, into(beside.clone()))
                 .help(t!("Extract to the same folder as the archive")),
             MenuItem::new(into_new, Icon::FolderAdd, into(beside.join(&name)))
@@ -731,14 +740,16 @@ impl ArchiveView {
     fn row_menu(&self, id: NodeId, at: Point) {
         let Some(model) = self.model() else { return };
         let me = &self.me;
-        let changes = self.can_change() && self.ready();
+        let (changes, only_reads) = (self.can_change() && self.ready(), self.app().only_reads());
         let mut entries = Vec::new();
         if id == ROOT {
-            entries.push(MenuItem::new(t!("Add files..."), Icon::Add, when(me, Self::add_files)).enabled(changes));
-            entries.push(
-                MenuItem::new(t!("Add folder..."), Icon::FolderAdd, when(me, Self::add_folders)).enabled(changes),
-            );
-            entries.push(MenuItem::line());
+            if !only_reads {
+                entries.push(MenuItem::new(t!("Add files..."), Icon::Add, when(me, Self::add_files)).enabled(changes));
+                entries.push(
+                    MenuItem::new(t!("Add folder..."), Icon::FolderAdd, when(me, Self::add_folders)).enabled(changes),
+                );
+                entries.push(MenuItem::line());
+            }
             let all = when(me, |view: &Self| {
                 view.list.select_all();
                 view.selection_changed();
@@ -777,7 +788,9 @@ impl ArchiveView {
             let copy = when(me, move |view: &Self| view.app().host().set_clipboard(&name));
             entries.push(MenuItem::new(t!("Copy name"), Icon::Copy, copy));
             let delete = MenuItem::new(t!("Delete"), Icon::Delete, when(me, Self::delete_selection));
-            entries.push(delete.shortcut("Del").enabled(changes).danger());
+            if !only_reads {
+                entries.push(delete.shortcut("Del").enabled(changes).danger());
+            }
         }
         open_menu(&self.ui(), at, entries);
     }
@@ -863,6 +876,9 @@ impl ArchiveView {
     fn only_read(&self) -> String {
         let Some(model) = self.model() else { return String::new() };
         let info = model.info();
+        if self.app().only_reads() {
+            return t!("You can only read this backup here").into();
+        }
         if info.is_disk {
             return t!("Disk images are read-only").into();
         }
@@ -894,6 +910,11 @@ fn folder_of(model: &ArchiveModel, id: NodeId) -> &str {
 impl View for ArchiveView {
     fn title(&self) -> String {
         name_of(&self.session.path)
+    }
+    /// If there is nothing else in this window: only from something in it back to the archive.
+    fn has_back(&self) -> bool {
+        let is_old = || self.model().is_some_and(|m| self.old_version(&m).is_some());
+        !self.app().only_reads() || self.session.around.is_some() || is_old()
     }
     fn shown(&self) {
         self.loading_since.set(self.now());

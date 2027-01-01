@@ -27,7 +27,9 @@ Setting up or changing backups takes administrator rights. Everyone who uses the
 
 Click **Open** next to a backup. Furl shows your files as they were in the newest version, and you drag out what you need. For an older version, click **Versions**. The backup stays as it is.
 
-**If the backup is on a [backup server](#keep-backups-on-another-pc),** you can't open it from your own PC. Open it with Furl on the PC that keeps the backups. Look in the folder that you chose there, or in **Furl Backups** inside it. Each PC has a folder with its name.
+**If the backup is on a [backup server](#keep-backups-on-another-pc),** this works the same way, as long as that PC is on and connected to your network. If the connection breaks, Furl keeps trying and says so. On the PC that keeps the backups, you can also open them with Furl directly. Look in the folder that you chose there, or in **Furl Backups** inside it. Each PC has a folder with its name.
+
+While you get files back from a backup server, the next backup waits until you're done, for up to two hours. If you don't want to wait, click **Start now**. This stops getting files back. After a new backup, click **Open again** to see the newest files.
 
 **If you need your files on another PC,** install Furl there and connect the drive with the backup. Your old PC has a folder with its name there, so open an archive such as `E:\Backups\Laptop\Documents.furl`. Windows may ask for administrator rights before it lets you in.
 

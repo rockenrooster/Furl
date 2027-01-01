@@ -11,6 +11,7 @@ mod others;
 mod parts;
 #[cfg(any(test, feature = "dev"))]
 pub mod pretended;
+pub mod reader;
 pub mod rescue;
 #[cfg(feature = "dev")]
 mod rescue_dev;
@@ -66,7 +67,8 @@ pub const SETTINGS: &str = "--settings";
 /// Whether this word is for the window.
 #[cfg(feature = "dev")]
 pub fn is_known(word: &str) -> bool {
-    ["--shot", "--selftest", "--monkey", "--pretend", "--shot-stick", "--pretend-stick"].contains(&word)
+    ["--shot", "--selftest", "--monkey", "--pretend", "--shot-reading", "--shot-stick", "--pretend-stick"]
+        .contains(&word)
 }
 
 /// Shows the window until somebody closes it, and ends the process.

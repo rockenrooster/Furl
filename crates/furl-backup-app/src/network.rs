@@ -1,11 +1,11 @@
 //! Backups on a Furl Backup Server: how this PC gets there, and the archive over there as one that the engine can add to.
-use std::net::ToSocketAddrs;
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use furl_backup::{About, Identity, Link, PC_TOO_OLD, connect, from_text};
-use furl_engine::{Errc, Error, Result, mount, unmount};
+use furl_backup::{About, Far, Fingerprint, Identity, Link, PC_TOO_OLD, connect, connect_soon, from_text};
+use furl_engine::{Errc, Error, Result, StopToken, mount, unmount};
 use serde_json::{Value, json};
 
 use crate::store::{bytes, digits};
@@ -40,15 +40,16 @@ impl Way {
 
 /// What the server says about itself: see `About`, and which Furl it has, like `VERSION_NUMBER`. That one is known as well if the two don't understand each other any more.
 pub fn about(way: &Way) -> (Option<About>, u32) {
-    match enter(way, false) {
+    match enter(way, &connect, false) {
         Ok(mut link) => (link.about().ok(), link.program),
         // so it is a newer one, whichever that is
         Err(e) if e.detail == PC_TOO_OLD => (None, u32::MAX),
         Err(_) => (None, 0),
     }
 }
+type Connect<'a> = &'a dyn Fn(SocketAddr, &Identity, &Fingerprint) -> Result<Link>;
 /// `look_for_it`: asks the whole network if it isn't where it was.
-fn enter(way: &Way, look_for_it: bool) -> Result<Link> {
+fn enter(way: &Way, connect: Connect<'_>, look_for_it: bool) -> Result<Link> {
     let unknown = || {
         Error::new(Errc::InvalidArgument, "The settings for the backup server are damaged. Connect to it again.", "")
     };
@@ -77,6 +78,18 @@ fn enter(way: &Way, look_for_it: bool) -> Result<Link> {
     }
     link
 }
+/// A backup on the server, to be read by somebody who waits in front of a window. `Errc::NotFound` if it can't be reached at the moment: it may help to try that again. `stop`: ends it at any moment, also as long as he reads.
+pub fn to_read(way: &Way, name: &str, patience: Duration, stop: &StopToken) -> Result<Far> {
+    let connect = |to, me: &Identity, server: &Fingerprint| connect_soon(to, me, server, patience, stop);
+    let far = enter(way, &connect, true)?.open(name);
+    far.map_err(|e| match e.code {
+        // the server looks after its old versions just now
+        Errc::AccessDenied => Error { code: Errc::NotFound, os_code: 0, ..e },
+        // that won't change
+        Errc::NotFound => Error { code: Errc::Unsupported, ..e },
+        _ => e,
+    })
+}
 /// An archive on the server under this path, for as long as this is there. Nobody else can add to it meanwhile.
 pub struct Mounted<'a>(&'a Path);
 impl Drop for Mounted<'_> {
@@ -88,7 +101,7 @@ impl Drop for Mounted<'_> {
 pub fn mount_to_add<'a>(
     way: &Way, name: &str, most_mb: u32, had_one: bool, path: &'a Path,
 ) -> Result<(Mounted<'a>, bool)> {
-    let mut link = enter(way, true)?;
+    let mut link = enter(way, &connect, true)?;
     link.limit(u64::from(most_mb) * 1_000_000);
     // The first one can have come through although this PC has never heard so, or went off right after it.
     let is_there = had_one || link.list()?.iter().any(|x| x.name == name);

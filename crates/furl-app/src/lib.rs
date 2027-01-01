@@ -298,6 +298,20 @@ fn run() -> i32 {
     0
 }
 
+/// Furl in its window.
+pub type Furl = core::app::App;
+/// The window of Furl for one archive that another program gets from somewhere, until somebody closes it. That program uses it with nothing else of Furl around it (`App::show_from_elsewhere`). `begin`: what it does with its window before that can be seen.
+pub fn show_from_elsewhere(name: &str, options: Options, begin: impl FnOnce(&Rc<Window>)) -> i32 {
+    _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
+    let Some(window) = Window::create(Options { is_of_another: true, ..options }) else { return could_not_open(name) };
+    begin(&window);
+    window.show_as_started();
+    window.run();
+    window.app().close();
+    drop(window);
+    wait_for_all(Duration::from_secs(60));
+    0
+}
 /// Runs until the window is closed, and ends the process.
 pub fn main() -> ! {
     furl_engine::load_nothing_from_current_folder();

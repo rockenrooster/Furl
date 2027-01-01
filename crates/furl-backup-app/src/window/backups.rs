@@ -57,6 +57,8 @@ struct Places {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Main {
     BackUp,
+    /// Without waiting for somebody who restores files.
+    AtOnce,
     Stop,
     Resume,
 }
@@ -127,6 +129,7 @@ impl Card {
     fn what_main_does(&self) -> Main {
         match self.backup.borrow().state {
             State::Running { .. } | State::Waiting => Main::Stop,
+            State::WaitsForReader { .. } => Main::AtOnce,
             State::Paused => Main::Resume,
             _ => Main::BackUp,
         }
@@ -138,28 +141,34 @@ impl Card {
         let is_touched = self.app.upgrade().is_some_and(|app| app.is_touched(self.id()));
         self.main.set_text(match main {
             Main::BackUp => t!("Back up now"),
+            Main::AtOnce => t!("Start now"),
             Main::Stop => t!("Stop"),
             Main::Resume => t!("Resume"),
         });
         // starting is for everybody
         let (is_allowed, why) = match main {
             Main::BackUp => (true, ""),
+            Main::AtOnce => (
+                backup.may_stop,
+                t!("Only administrators and the person who set up this backup can interrupt restoring files."),
+            ),
             Main::Stop => {
                 (backup.may_stop, t!("Only administrators and the person who set up this backup can stop it."))
             }
             Main::Resume => (may_change, furl_app::base::words::of(say::ONLY_ADMINISTRATORS)),
         };
         self.main.enable(is_allowed && !is_touched);
-        self.main.set_tooltip(if is_allowed { "" } else { why });
-        let (archive, target) = (&backup.archive, &backup.profile.target);
-        self.open.enable(archive.is_some());
-        self.open.set_tooltip(match (archive, target) {
-            (Some(_), _) => t!("Look inside and restore files"),
-            _ if backup.last_good.is_none() => t!("There is no backup to open yet"),
-            (None, Target::Server { .. }) => {
-                t!("To get files out of this backup, open it on the PC that keeps your backups")
-            }
-            (None, Target::Folder(_)) => t!("The backup can't be reached right now"),
+        self.main.set_tooltip(match main {
+            _ if !is_allowed => why,
+            Main::AtOnce => t!("Stops restoring files from this backup"),
+            _ => "",
+        });
+        let can_open = backup.archive.is_some() || backup.is_on_server;
+        self.open.enable(can_open);
+        self.open.set_tooltip(match can_open {
+            true => t!("Look inside and restore files"),
+            false if backup.last_good.is_none() => t!("There is no backup to open yet"),
+            false => t!("The backup can't be reached right now"),
         });
         let words = Self::words_for(backup, view);
         self.more.set_label(t!("More for {}", words.name));
@@ -188,6 +197,7 @@ impl Card {
         let id = self.id();
         self.with_app(|app| match self.what_main_does() {
             Main::BackUp => app.tell_service(id, Command::BackUpNow { id }, t!("The backup didn't start")),
+            Main::AtOnce => app.tell_service(id, Command::BackUpAtOnce { id }, t!("The backup didn't start")),
             Main::Stop => app.tell_service(id, Command::Stop { id }, t!("The backup didn't stop")),
             Main::Resume => self.pause(false),
         });
@@ -198,6 +208,9 @@ impl Card {
         self.with_app(|app| app.save(profile, failed));
     }
     fn open_archive(&self) {
+        if self.backup.borrow().is_on_server {
+            return self.with_app(|app| app.open_on_server(&self.backup.borrow()));
+        }
         let (archive, place) = {
             let b = self.backup.borrow();
             (b.archive.clone(), say::target(&b.profile.target))

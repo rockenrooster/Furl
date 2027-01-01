@@ -3,23 +3,24 @@
 use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use furl_backup::{Identity, Server, listen};
+use furl_backup::{Identity, Lasting, Persistence, Server, listen};
 use furl_backup_app::keeper::Now;
 use furl_backup_app::model::{
     Answer, Backend, Command, Drive, Keeps, Pc, Seen, State, Stick, StickStep, StickTo, Sticks, Update, UsbDrive, View,
     Warning,
 };
 use furl_backup_app::office::{Around, Neighbour, Office, time};
-use furl_backup_app::pipe::Desk;
+use furl_backup_app::pipe::{Desk, Pipe, stop_listening};
 use furl_backup_app::profile::{Profile, Target, What};
 use furl_backup_app::rescue::READS;
 use furl_backup_app::service::Service;
 use furl_backup_app::store::Store;
-use furl_backup_app::when::DAY;
-use furl_engine::{StopToken, open};
+use furl_backup_app::when::{DAY, HOUR};
+use furl_engine::{MadeUp, StopToken, mount, open, unmount};
 
 /// Somebody who sits at this PC.
 const ME: &str = "S-1-5-21-1-2-3-1001";
@@ -394,6 +395,208 @@ fn connected_from_the_window() {
     assert_eq!(connect(&server.invite().unwrap().to_string()), Answer::Done);
     assert_eq!(server.pcs().unwrap().len(), 2);
     assert_eq!(disconnect(), Answer::Done, "or its key would stay on this PC");
+}
+
+const SOON: Duration = Duration::from_secs(5);
+/// Of whoever runs this test (SID).
+fn own_account() -> String {
+    let who = std::process::Command::new("whoami").args(["/user", "/fo", "csv", "/nh"]).output().unwrap().stdout;
+    let who = String::from_utf8_lossy(&who).trim().trim_matches('"').rsplit('"').next().unwrap().to_string();
+    assert!(who.starts_with("S-1-5-"), "{who}");
+    who
+}
+/// Files come back out of a backup on a server: from the archive over there through the service, which has the key, to somebody without any rights. And what becomes of the next backup meanwhile.
+#[test]
+fn files_back_from_a_server() {
+    let room = Room::new("back");
+    let name = format!("furl-test-back-{}", std::process::id());
+    let me = Identity::make(&name).unwrap();
+    struct Key(String);
+    impl Drop for Key {
+        fn drop(&mut self) {
+            let _ = Identity::delete(&self.0);
+        }
+    }
+    let _key = Key(name);
+    let (server, door) = (Server::new(&room.0.join("backups")), TcpListener::bind("127.0.0.1:0").unwrap());
+    let address = door.local_addr().unwrap().to_string();
+    let its = server.clone();
+    std::thread::spawn(move || listen(&door, &Arc::new(me), &its));
+    // the other tests in here write to the same one
+    furl_backup_app::log::begin(&room.0, "log.txt");
+    let office = Arc::new(room.office());
+    let code = server.invite().unwrap().to_string();
+    assert_eq!(act(&*office, Command::Connect { address, code }), Answer::Done);
+    let fingerprint = office.look(true).servers.remove(0).fingerprint;
+    let to = || Target::Server { fingerprint: fingerprint.clone(), name: "Attic".into() };
+
+    // whoever runs this test has set up the first one, and somebody else the other
+    let who = own_account();
+    assert_eq!(office.act(Command::Set(Box::new(room.profile("Daily", to()))), &who), Answer::Done);
+    assert_eq!(act(&*office, Command::Set(Box::new(room.profile("Other", to())))), Answer::Done);
+    let view = finish(&office);
+    assert!(view.backups.iter().all(|x| x.state == State::Good && x.is_on_server && x.archive.is_none()), "{view:?}");
+
+    let (name, stop) = (format!(r"\\.\pipe\furl-test-back-{}", std::process::id()), Arc::new(AtomicBool::new(false)));
+    let (its, pipe, ends) = (office.clone(), name.clone(), stop.clone());
+    let listens = std::thread::spawn(move || furl_backup_app::pipe::listen(&pipe, &its, &ends));
+    let began = Instant::now();
+    let pipe = loop {
+        let pipe = Pipe::of_anybody(&name);
+        match pipe.look() {
+            Some(view) if view.backups[0].may_stop => break pipe,
+            Some(_) => panic!("it's his"),
+            None => assert!(began.elapsed() < Duration::from_secs(20)),
+        }
+    };
+    let why = |id: u32| pipe.to_read(id, SOON).err().map(|e| e.detail).unwrap_or_default();
+    let may_change = pipe.look().unwrap().may_change;
+    assert!(may_change || why(2).contains("Only administrators"), "{}", why(2));
+    assert!(why(7).contains("isn't there") || !may_change);
+
+    let place = room.0.join("Attic/PC/Daily.furl");
+    let read = |patience: u64| {
+        let name = name.clone();
+        let dial = Box::new(move |patience| Pipe::of_anybody(&name).to_read(1, patience));
+        let patience = Duration::from_secs(patience);
+        Lasting::open(dial, None, "", Persistence { patience, ..Persistence::new(&StopToken::new()) })
+    };
+    mount(&place, Arc::new(read(20).unwrap()));
+    let there = open(&place, "", &StopToken::new()).unwrap();
+    let to = room.0.join("out");
+    let all = there.extract(&[], &to, &Default::default(), None, &StopToken::new()).unwrap();
+    assert!(all.skipped.is_empty() && fs::read_to_string(to.join("Work/a.txt")).unwrap() == "text");
+
+    // somebody gets files back just now, so the next one waits, and says until when
+    let now = || office.look(true).backups.remove(0).state;
+    let tick =
+        || office.tick(Now { time: time(), on_for: u64::MAX, on_battery: false, is_anybody_there: true }).unwrap();
+    assert_eq!(act(&*office, Command::BackUpNow { id: 1 }), Answer::Done);
+    tick();
+    assert!(matches!(now(), State::WaitsForReader { until } if until > time() + HOUR), "{:?}", now());
+    assert!(!office.seen(time(), true).is_idle, "nor does an update come in between");
+    fs::write(room.0.join("Work/b.txt"), "more").unwrap();
+    // unless somebody doesn't want that
+    assert_eq!(pipe.act(Command::BackUpAtOnce { id: 1 }), Answer::Done);
+    tick();
+    if let State::Running { .. } = now() {
+        let why = why(1);
+        assert!(why.contains("adding a new version") || now() == State::Good, "{why}");
+    }
+    let one = finish(&office).backups.remove(0);
+    assert_eq!((&one.state, one.versions), (&State::Good, Some(2)), "the one who read wasn't in its way: {one:?}");
+    // what he sees isn't there any more, and nothing of the new one gets in between
+    let e = there.extract(&[], &room.0.join("late"), &Default::default(), None, &StopToken::new());
+    assert!(e.as_ref().is_err_and(|e| e.detail.contains("has changed")), "{e:?}");
+    drop(there);
+    mount(&place, Arc::new(read(20).unwrap()));
+    let there = open(&place, "", &StopToken::new()).unwrap();
+    assert_eq!((there.info().versions.len(), there.info().files), (2, 2));
+    drop(there);
+    unmount(&place);
+
+    // the service ends, as for an update
+    stop_listening(&name, &stop);
+    listens.join().unwrap().unwrap();
+    let e = read(1).err().unwrap();
+    assert!(e.detail.contains("doesn't answer"), "{e}");
+
+    let log = fs::read_to_string(room.0.join("log.txt")).unwrap();
+    let count = |what: &str| log.lines().filter(|x| x.contains("\"Daily\"") && x.contains(what)).count();
+    assert!(count("is opened to be read") > 0 && count("isn't read any more after") > 1, "{log}");
+    assert!(count("waits, as somebody reads it, until") == 1 && log.contains("and had to go"), "{log}");
+    assert!(may_change || log.contains("backup 2 can't be opened to be read, Only administrators"), "{log}");
+    assert!(count("") < 40, "not one for each request: {log}");
+}
+
+/// How long it takes until somebody sees the files in the backup of a whole PC on a server, and how much is read for that. Only by hand: FURL_BACKUP_OF_A_PC is an archive with the image of a disk in it, on the drive of TEMP, and 7z.dll has to lie beside this test.
+///
+/// `cargo test --profile quick -p furl-backup-app --test office -- --ignored --nocapture how_long`
+#[test]
+#[ignore = "needs the backup of a PC"]
+fn how_long_it_takes_to_look_into_a_pc() {
+    /// Counts what goes through it.
+    struct Counted(Lasting, Arc<(AtomicU64, AtomicU64)>);
+    impl MadeUp for Counted {
+        fn size(&self) -> u64 {
+            self.0.size()
+        }
+        fn read_at(&self, offset: u64, to: &mut [u8]) -> furl_engine::Result<usize> {
+            let n = self.0.read_at(offset, to)?;
+            self.1.0.fetch_add(1, Relaxed);
+            self.1.1.fetch_add(n as u64, Relaxed);
+            Ok(n)
+        }
+        fn is_still(&self) -> bool {
+            true
+        }
+    }
+    let Some(archive) = std::env::var_os("FURL_BACKUP_OF_A_PC").map(PathBuf::from) else { panic!("which one?") };
+    let (room, never) = (Room::new("image"), StopToken::new());
+    let name = format!("furl-test-image-{}", std::process::id());
+    let me = Identity::make(&name).unwrap();
+    struct Key(String);
+    impl Drop for Key {
+        fn drop(&mut self) {
+            let _ = Identity::delete(&self.0);
+        }
+    }
+    let _key = Key(name);
+    let (server, door) = (Server::new(&room.0.join("backups")), TcpListener::bind("127.0.0.1:0").unwrap());
+    let address = door.local_addr().unwrap().to_string();
+    let its = server.clone();
+    std::thread::spawn(move || listen(&door, &Arc::new(me), &its));
+    let office = Arc::new(room.office());
+    let code = server.invite().unwrap().to_string();
+    assert_eq!(act(&*office, Command::Connect { address, code }), Answer::Done);
+    let fingerprint = office.look(true).servers.remove(0).fingerprint;
+    let daily = Profile { paused: true, ..room.profile("Daily", Target::Server { fingerprint, name: "Attic".into() }) };
+    assert_eq!(office.act(Command::Set(Box::new(daily)), &own_account()), Answer::Done);
+    fs::hard_link(&archive, room.0.join("backups/PC/Daily.furl")).unwrap();
+
+    let (name, stop) = (format!(r"\\.\pipe\furl-test-image-{}", std::process::id()), Arc::new(AtomicBool::new(false)));
+    let (its, pipe, ends) = (office.clone(), name.clone(), stop.clone());
+    let listens = std::thread::spawn(move || furl_backup_app::pipe::listen(&pipe, &its, &ends));
+    while Pipe::of_anybody(&name).look().is_none() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let image = |there: &Path| {
+        let all = open(there, "", &never).unwrap();
+        let image = all.entries().iter().find(|x| x.path.ends_with(".vhdx")).expect("an image").path.clone();
+        there.join(image)
+    };
+    for through_the_pipe in [false, true] {
+        let (place, counts) = (room.0.join("Attic/PC/Daily.furl"), Arc::<(AtomicU64, AtomicU64)>::default());
+        let began = Instant::now();
+        let tell = |what: &str| {
+            let (n, bytes) = (counts.0.swap(0, Relaxed), counts.1.swap(0, Relaxed));
+            println!("  {:6.2} s  {n:5} reads, {:7.1} MB: {what}", began.elapsed().as_secs_f64(), bytes as f64 / 1e6);
+        };
+        println!("{}", if through_the_pipe { "through the service, from the server" } else { "from the disk" });
+        let path = if through_the_pipe {
+            let name = name.clone();
+            let dial = Box::new(move |patience| Pipe::of_anybody(&name).to_read(1, patience));
+            let lasting = Lasting::open(dial, None, "", Persistence::new(&never)).unwrap();
+            mount(&place, Arc::new(Counted(lasting, counts.clone())));
+            &place
+        } else {
+            &archive
+        };
+        let image = image(path);
+        tell("the archive is open");
+        let there = open(&image, "", &never).unwrap();
+        tell(&format!("{} files in the image are listed", there.entries().len()));
+        let wanted = there.entries().iter().enumerate().filter(|(_, x)| !x.is_folder() && x.size > 20_000);
+        let wanted: Vec<u32> = wanted.step_by(20_000).map(|(i, _)| i as u32).collect();
+        for one in &wanted {
+            there.extract(&[*one], &room.0.join("out"), &Default::default(), None, &never).unwrap();
+        }
+        tell(&format!("{} single files are there", wanted.len()));
+        drop(there);
+        unmount(&place);
+    }
+    stop_listening(&name, &stop);
+    listens.join().unwrap().unwrap();
 }
 
 /// The service that keeps the backups of other PCs, pretended.

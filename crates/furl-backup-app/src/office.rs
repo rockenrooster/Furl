@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use furl_backup::{About, Code, Identity, pair, to_text};
-use furl_engine::{Errc, StopToken, disk_of, local_date};
+use furl_backup::{About, Code, Far, Identity, pair, to_text};
+use furl_engine::{Errc, Error, StopToken, disk_of, local_date};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
 };
@@ -23,6 +23,7 @@ use crate::model::{
 use crate::network::{PORT, Way};
 use crate::pipe::Desk;
 use crate::profile::{Profile, Target, Unreadable, is_whole};
+use crate::readers::Reading;
 use crate::renew::Seen;
 use crate::rescue::{Own, READS};
 use crate::run::archive_in;
@@ -35,6 +36,8 @@ const DRIVES_LAST: Duration = Duration::from_secs(10);
 
 /// So long do servers have to answer.
 const LISTEN: Duration = Duration::from_millis(1500);
+/// So long does somebody who wants to read wait for the place of one who is just leaving.
+const FOR_A_PLACE: Duration = Duration::from_secs(2);
 /// Nobody needs to know more exactly how much room there is on a server.
 const ASK_AGAIN: Duration = Duration::from_secs(10 * 60);
 
@@ -295,8 +298,9 @@ impl Office {
     pub fn seen(&self, time: u64, is_free: bool) -> Seen {
         let keeps = self.keeps();
         let of_servers = lock(&self.abouts).values().map(|x| x.2).max().unwrap_or(0);
+        // whoever gets files back needs the service as well, and the installer would end his window
         let is_backing_up = match &*self.service() {
-            Ok(service) => service.states().iter().any(|x| x.progress.is_some()),
+            Ok(service) => service.is_read() || service.states().iter().any(|x| x.progress.is_some()),
             Err(_) => false,
         };
         let is_making = lock(&self.bench).sticks.making.is_some();
@@ -517,6 +521,24 @@ impl Desk for Office {
         let all = service.as_ref().map(|x| x.states()).unwrap_or_default();
         all.iter().any(|x| x.profile.id == id && x.profile.reader == who)
     }
+    fn to_read(&self, id: u32, who: &str, patience: Duration) -> furl_engine::Result<(Far, Reading)> {
+        let until = Instant::now() + FOR_A_PLACE;
+        let (way, name, reading) = loop {
+            let found = match &*self.service() {
+                Ok(service) => service.to_read(id, who),
+                Err(why) => return Err(Error::new(Errc::Unsupported, why.clone(), "")),
+            };
+            match found {
+                Ok(found) => break found,
+                Err((_, true)) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+                Err((why, _)) => return Err(Error::new(Errc::Unsupported, why, "")),
+            }
+        };
+        // the server can take its time, and nobody else has to wait for it
+        let far = crate::network::to_read(&way, &name, patience, &reading.stop())?;
+        log::note_change(&format!("read {id}"), &format!("\"{}\" is opened to be read", reading.name()));
+        Ok((far, reading))
+    }
     fn act(&self, command: Command, who: &str) -> Answer {
         match command {
             Command::Connect { address, code } => return self.connect(&address, &code),
@@ -567,7 +589,10 @@ impl Desk for Office {
         };
         match command {
             Command::BackUpNow { id } if service.back_up_now(id) => Answer::Done,
-            Command::BackUpNow { .. } => Answer::No("This backup isn't there any more.".into()),
+            Command::BackUpAtOnce { id } if service.back_up_at_once(id) => Answer::Done,
+            Command::BackUpNow { .. } | Command::BackUpAtOnce { .. } => {
+                Answer::No("This backup isn't there any more.".into())
+            }
             Command::Stop { id } => {
                 service.stop(id);
                 Answer::Done
@@ -707,6 +732,7 @@ fn backup(x: &service::State, is_behind: bool, now: u64) -> Backup {
     };
     let state = match (x.progress, x.last) {
         (Some((done, total)), _) => State::Running { done, total },
+        _ if x.waits_until.is_some() => State::WaitsForReader { until: x.waits_until.unwrap_or(now) },
         _ if x.is_waiting => State::Waiting,
         _ if *paused => State::Paused,
         (_, last) if past.failed != 0 || x.trouble.is_some() => {
@@ -740,6 +766,7 @@ fn backup(x: &service::State, is_behind: bool, now: u64) -> Backup {
         links: report.map(|x| x.links.clone()).unwrap_or_default(),
         unfollowed: report.map_or(0, |x| x.links_count),
         archive: archive.map(|x| x.to_string_lossy().into_owned()),
+        is_on_server: is_there && matches!(target, Target::Server { .. }),
         may_stop: true,
     }
 }
@@ -822,6 +849,7 @@ mod tests {
             last: None,
             progress: None,
             is_waiting: false,
+            waits_until: None,
             trouble: Some(missing),
         };
         for (is_behind, says) in [(true, "waits for it"), (false, "battery")] {

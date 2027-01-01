@@ -2,12 +2,14 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::job::{End, Job, Order, Report};
 use crate::keeper::{Keeper, Now};
 use crate::log;
 use crate::network::Way;
 use crate::profile::{Profile, Target, What, at_the_same_place};
+use crate::readers::{Readers, Reading};
 use crate::run::archive_in;
 use crate::store::{Store, Trouble as StoreTrouble};
 use crate::when::{Calendar, MINUTE, Past, Trouble};
@@ -27,6 +29,8 @@ pub struct State<'a> {
     pub progress: Option<(u64, u64)>,
     /// It waits for another one.
     pub is_waiting: bool,
+    /// It waits for somebody who gets files out of it, and until when at most.
+    pub waits_until: Option<u64>,
     /// What people have heard about it.
     pub trouble: Option<Trouble>,
 }
@@ -56,6 +60,8 @@ pub struct Service {
     /// To the servers that this PC is connected to, by their fingerprints.
     ways: BTreeMap<String, Way>,
     job: Option<(u32, Job)>,
+    /// Who reads the backups of this PC on a server just now.
+    readers: Arc<Readers>,
     /// Where the one goes that is going on, as `Target::place` has it. Somebody can choose another place meanwhile.
     goes_to: String,
     /// When it began.
@@ -79,6 +85,7 @@ impl Service {
             keeper,
             ways,
             job: None,
+            readers: Arc::default(),
             goes_to: String::new(),
             begun: 0,
             last,
@@ -94,6 +101,7 @@ impl Service {
             self.ended(id, end, now.time);
             self.store.save_past(&self.keeper)?;
         }
+        self.keeper.note_readers(self.readers.read_now());
         if let Some(id) = self.keeper.next(&self.profiles, now, calendar) {
             self.goes_to = self.profiles.iter().find(|x| x.id == id).map_or(String::new(), |x| x.target.place());
             self.begun = now.time;
@@ -105,6 +113,14 @@ impl Service {
                 self.store.save_past(&self.keeper)?;
             }
         }
+        for x in &self.profiles {
+            if let Some(until) = self.keeper.waits_until(x.id, now.time) {
+                let [.., hour, minute] = calendar(until).unwrap_or_default();
+                let text =
+                    format!("\"{}\" waits, as somebody reads it, until {hour:02}:{minute:02} at the latest", x.name);
+                log::note_change(&format!("waits {}", x.id), &text);
+            }
+        }
         let news = self.keeper.news(&self.profiles, now, calendar);
         if !news.is_empty() {
             // if that can't be written people hear it once more after the next start, and that's better than not at all
@@ -114,6 +130,8 @@ impl Service {
     }
     fn begin(&mut self, id: u32) -> io::Result<()> {
         let profile = self.profiles.iter().find(|x| x.id == id).ok_or(io::ErrorKind::NotFound)?.clone();
+        // nobody gets in again before it has ended, see `to_read`
+        self.readers.send_away(id);
         let (folder, way) = match &profile.target {
             Target::Folder(folder) => (folder.clone(), None),
             // nothing is ever made there, it only is a name
@@ -203,6 +221,7 @@ impl Service {
                 last: self.last.get(&profile.id),
                 progress: job.map(|x| x.1.progress()),
                 is_waiting: self.keeper.is_waiting(profile.id),
+                waits_until: self.keeper.waits_until(profile.id, self.time),
                 trouble: self.keeper.trouble(profile.id),
             });
         }
@@ -215,6 +234,35 @@ impl Service {
             self.keeper.ask(id);
         }
         is_there
+    }
+    /// The same for somebody who doesn't want to wait for others who get files out of it.
+    pub fn back_up_at_once(&mut self, id: u32) -> bool {
+        let is_there = self.back_up_now(id);
+        if is_there {
+            self.keeper.insist(id);
+        }
+        is_there
+    }
+    /// What it takes to read a backup on a server: the way there, and what it is called. Or why that can't be, in words for people, and whether that may be different in a moment.
+    pub fn to_read(&self, id: u32, who: &str) -> Result<(Way, String, Reading), (&'static str, bool)> {
+        let profile = self.profiles.iter().find(|x| x.id == id).ok_or(("This backup isn't there any more.", false))?;
+        let Target::Server { fingerprint, .. } = &profile.target else {
+            return Err(("This backup isn't on a backup server.", false));
+        };
+        if self.job.as_ref().is_some_and(|x| x.0 == id) {
+            return Err(("Furl Backup is adding a new version to this backup. Open it again when that's done.", false));
+        }
+        let way =
+            self.ways.get(fingerprint).ok_or(("This PC isn't connected to the backup server any more.", false))?;
+        // one that has just been closed may not be gone yet
+        let many =
+            "There are too many windows open with backups from a backup server. Close one of them, then try again.";
+        let reading = self.readers.enter(id, who, &profile.name).ok_or((many, true))?;
+        Ok((way.clone(), profile.file.clone(), reading))
+    }
+    /// Whether somebody gets files out of a backup on a server just now.
+    pub fn is_read(&self) -> bool {
+        !self.readers.read_now().is_empty()
     }
     /// It ends within a moment, and the archive has all that was in it before. One that waits for another one doesn't begin.
     pub fn stop(&mut self, id: u32) {
@@ -276,6 +324,7 @@ impl Service {
         let all: Vec<Profile> = self.profiles.iter().filter(|x| x.id != id).cloned().collect();
         self.store.save_profiles(&all)?;
         self.profiles = all;
+        self.readers.send_away(id);
         self.stop(id);
         self.last.remove(&id);
         Ok(())

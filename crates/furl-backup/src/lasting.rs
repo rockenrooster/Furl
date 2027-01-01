@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use furl_engine::archive::io::asked_by;
 use furl_engine::archive::ledger::FIRST_DATA;
 use furl_engine::base::pool::lock;
 use furl_engine::{Errc, Error, MadeUp, Result, StopToken};
@@ -69,8 +70,10 @@ impl Persistence {
             if next >= until {
                 return Err(why);
             }
+            // or only the job that reads just now has been cancelled
+            let job = asked_by();
             while Instant::now() < next {
-                if self.stop.cancelled() {
+                if self.stop.cancelled() || job.cancelled() {
                     return Err(Errc::Cancelled.into());
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -168,7 +171,11 @@ impl Lasting {
         });
         if let Err(why) = &done {
             let mut line = lock(&self.line);
-            if let Line::Broken(_) = &*line {
+            // if only this job was cancelled, whoever reads next may have more patience
+            let is_over = why.code != Errc::Cancelled || self.how.stop.cancelled();
+            if let Line::Broken(_) = &*line
+                && is_over
+            {
                 *line = Line::Gone(why.clone());
             }
         }

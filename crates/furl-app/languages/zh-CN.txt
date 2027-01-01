@@ -273,6 +273,9 @@ Only the latest version can be changed
 Disk images are read-only
 磁盘映像只能读取
 
+You can only read this backup here
+此备份在这里只能读取
+
 Your files are in this disk image
 您的文件就在这个磁盘映像中
 

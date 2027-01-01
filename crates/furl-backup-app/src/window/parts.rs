@@ -117,27 +117,43 @@ pub fn rights_button(app: &Weak<App>) -> Rc<Button> {
 pub struct Problem {
     base: Base,
     words: Rc<Words>,
+    /// What people can do about it.
+    button: Option<Rc<Button>>,
     /// Left and right, and above.
     around: (f32, f32),
 }
 impl Problem {
     pub fn new(what: &str) -> Rc<Self> {
-        Self::with((24.0, 4.0), what)
+        Self::with((24.0, 4.0), what, None)
+    }
+    pub fn with_button(what: &str, text: &str, act: impl Fn() + 'static) -> Rc<Self> {
+        let button = Button::plain(text);
+        button.on_click(act);
+        Self::with((24.0, 4.0), what, Some(button))
     }
     /// In a page, which has a margin of its own.
     pub fn inside() -> Rc<Self> {
-        Self::with((0.0, 0.0), "")
+        Self::with((0.0, 0.0), "", None)
     }
-    fn with(around: (f32, f32), what: &str) -> Rc<Self> {
+    fn with(around: (f32, f32), what: &str, button: Option<Rc<Button>>) -> Rc<Self> {
         let words = Words::new(furl_app::base::words::of_any(what), Type::Row.wrapped(), Tok::Text1);
-        let strip = Rc::new_cyclic(|me| Self { base: Base::new(me), words, around });
+        let strip = Rc::new_cyclic(|me| Self { base: Base::new(me), words, button, around });
         strip.add(strip.words.clone());
+        strip.button.iter().for_each(|button| strip.add(button.clone()).set_tag("strip-button"));
         strip
     }
     /// None: it is not there.
     pub fn set(&self, what: Option<&str>) {
         self.show(what.is_some());
         self.words.set(what.map_or(String::new(), furl_app::base::words::of_any), Tok::Text1);
+    }
+    /// What it says, in the language of the window.
+    pub fn text(&self) -> String {
+        self.words.label()
+    }
+    /// For the button, and between that and the words.
+    fn beside(&self) -> f32 {
+        self.button.as_ref().map_or(0.0, |button| button.measure(0.0).w + 16.0)
     }
     fn card(&self) -> Rect {
         let mut r = self.rect().inset_by(self.around.0, 0.0);
@@ -150,11 +166,20 @@ impl Widget for Problem {
         &self.base
     }
     fn measure(&self, max_width: f32) -> Size {
-        size(max_width, self.words.measure(max_width - 2.0 * self.around.0 - 56.0).h + 22.0 + self.around.1)
+        let words = self.words.measure(max_width - 2.0 * self.around.0 - 56.0 - self.beside()).h;
+        let least = if self.button.is_some() { 32.0 - 6.0 } else { 0.0 };
+        size(max_width, words.max(least) + 22.0 + self.around.1)
     }
     fn layout(&self) {
         let mut r = self.card().inset_by(14.0, 11.0);
         r.cut_left(16.0, 12.0);
+        if let Some(button) = &self.button {
+            let (w, card) = (button.measure(0.0).w, self.card());
+            button.place(rect(card.right() - 8.0 - w, card.centre().y - 16.0, w, 32.0));
+            r.cut_right(self.beside(), 0.0);
+            let words = self.words.measure(r.w).h;
+            r = r.middle(r.w, words);
+        }
         self.words.place(r);
     }
     fn paint(&self, c: &Canvas) {
@@ -162,7 +187,8 @@ impl Widget for Problem {
         c.fill(card, c[Tok::Surface1], 8.0);
         c.stroke(card, c[Tok::Bad], 8.0);
         let first = c.text_engine.line_height(Type::Row);
-        c.icon(rect(card.x + 14.0, card.y + 11.0, 16.0, first), Icon::Error, c[Tok::Bad]);
+        // beside the first line, wherever that is
+        c.icon(rect(card.x + 14.0, self.words.rect().y, 16.0, first), Icon::Error, c[Tok::Bad]);
         self.paint_children(c);
     }
 }

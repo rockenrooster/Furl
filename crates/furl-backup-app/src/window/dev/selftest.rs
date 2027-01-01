@@ -23,7 +23,7 @@ use furl_app::ui::text_field::TextField;
 use furl_app::ui::widget::{Mods, Role, Widget, WidgetExt, key};
 use furl_engine::{Keep, Rank};
 
-use super::{SCENES, stage};
+use super::{SCENES, reading, stage};
 use crate::model::{Command, State, StickStep, StickTo, Update, View};
 use crate::profile::{Target, What};
 use crate::when::Often;
@@ -50,6 +50,10 @@ const ALL: &[(&str, fn(&Report))] = &[
     ("reader", reader),
     ("sizes", sizes),
     ("closing", closing),
+    ("waiting", waiting),
+    ("reading", reading::reads),
+    ("reading-broken-lines", reading::broken_lines),
+    ("reading-words", reading::words_fit),
     ("stick", stick::pages),
     ("stick-keyboard", stick::keyboard),
     ("stick-keyboard-used", stick::keyboard_used_drive),
@@ -319,6 +323,26 @@ fn resting(r: &Report) {
     }
 }
 
+/// A backup waits for somebody who gets files back, and one on a server can be opened from here.
+fn waiting(r: &Report) {
+    let t = Test::new(r, "While somebody restores files", pretended::somebody_reads());
+    r.check(t.says("Starts when no more files are being restored from it"), "people can read why it waits");
+    let main = || t.card(0).main.clone();
+    r.check(main().text() == "Start now" && main().enabled(), "and don't have to wait for it");
+    t.click("main");
+    t.answered();
+    r.check(t.told() == [Command::BackUpAtOnce { id: 1 }], "then the service hears that");
+    // he has only set up number 3
+    t.news(|v| (v.may_change, v.backups[0].state) = (false, State::WaitsForReader { until: pretended::at(0, 23, 5) }));
+    r.check(!main().enabled() && main().tooltip().contains("interrupt"), "nobody else may send him away");
+    r.check(t.card(0).open.enabled(), "what is on a server can be opened from here");
+    t.click_at(t.card(0).open.rect().centre());
+    t.pause(0.3);
+    r.check(t.dialog().contains("the person who set up this backup can open it"), "but not by everybody");
+    t.key(key::ESCAPE);
+    t.pause(0.3);
+    r.check(t.told().is_empty(), "the service has nothing to do with that");
+}
 fn commands(r: &Report) {
     let t = Test::new(r, "What people do with a backup", pretended::usual_view());
     t.service.patience.store(200, Ordering::Relaxed);

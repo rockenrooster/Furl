@@ -9,6 +9,7 @@
 | `connect.rs`, `sign_in.rs` | the dialogs that connect this PC to a server, and the service to a folder of another PC |
 | `say.rs` | everything that is said about a backup, a server or a PC. No widgets |
 | `parts.rs` | small widgets, and `Stack`, `Line` and `Panel`, which put things in their place |
+| `reader.rs` | Furl's own window for a backup on a server, and the line above it that says what is in the way |
 | `letters.rs` | connected drive letters, which the service doesn't have |
 | `pretended.rs` | a service that is none, with every state there is |
 | `dev.rs`, `dev/` | pictures, self-test and random clicker, only with the feature `dev` |
@@ -18,6 +19,7 @@
 ```
 python tools/app-test.py --backup [NAME...]                                               the self-test, off screen, on the pretended service
 cargo run --profile quick -p furl-backup-app --features furl-backup-app/dev -- --shot SCENE|all OUT [--cut]   pictures of every state: look at them after a change
+cargo run --profile quick -p furl-backup-app --features furl-backup-app/dev -- --shot-reading SCENE|all OUT    the same of a backup on a server in Furl's window (`dev/reading.rs`)
 cargo run --profile quick -p furl-backup-app --features furl-backup-app/dev -- --monkey [SECONDS] [SEED]      clicks and types at random
 cargo run --profile quick -p furl-backup-app --features furl-backup-app/dev -- --pretend                      the window itself, without a service
 ```

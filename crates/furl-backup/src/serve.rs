@@ -145,12 +145,8 @@ impl Session<'_> {
                     Open::Reading(file, _) => file,
                     Open::Adding(kept, _) => kept.file(),
                 };
-                let (place, size) = body.split_first_chunk().ok_or_else(makes_no_sense)?;
-                let size = u32::from_le_bytes(size.try_into().map_err(|_| makes_no_sense())?) as usize;
-                if size > MOST_DATA {
-                    return Err(makes_no_sense());
-                }
-                let n = file.read_at(u64::from_le_bytes(*place), answer.stretch(size))?;
+                let (place, size) = place_and_size(body)?;
+                let n = file.read_at(place, answer.stretch(size))?;
                 answer.cut(n);
             }
             Ask::Add => {
@@ -198,6 +194,12 @@ impl Session<'_> {
     }
 }
 
+/// What somebody wants to read, and never more than fits into an answer.
+pub(crate) fn place_and_size(body: &[u8]) -> Res<(u64, usize)> {
+    let (place, size) = body.split_first_chunk().ok_or_else(makes_no_sense)?;
+    let size = u32::from_le_bytes(size.try_into().map_err(|_| makes_no_sense())?) as usize;
+    if size > MOST_DATA { Err(makes_no_sense()) } else { Ok((u64::from_le_bytes(*place), size)) }
+}
 fn makes_no_sense() -> Fault {
     no("The backup server didn't understand this request.")
 }
@@ -208,14 +210,14 @@ fn pair(visit: &Visit, pc: &Fingerprint, own: &Fingerprint, body: &[u8]) -> Res<
 }
 
 /// Who the PC is, and whether the two understand each other. If not, the PC knows that as well by now, and tells people.
-fn greet(line: &mut (impl Read + Write)) -> io::Result<(Hello, bool)> {
+pub(crate) fn greet(line: &mut (impl Read + Write)) -> io::Result<(Hello, bool)> {
     let pc = Hello::receive(line)?;
     Hello::send(line)?;
     Ok((pc, Hello::obstacle(&pc, &Hello::OWN).is_none()))
 }
 /// Makes a no of whatever the answer was going to be.
-fn refuse(answer: &mut Message, why: Fault, folder: &Path) -> io::Result<()> {
-    let (said, words) = Said::of(&why.into_error(folder));
+pub(crate) fn refuse(answer: &mut Message, why: Error) -> io::Result<()> {
+    let (said, words) = Said::of(&why);
     answer.begin(said as u8, words.len())?;
     answer.add(words.as_bytes());
     Ok(())
@@ -238,7 +240,7 @@ pub fn meet(
         _ => Err(no("The backup server doesn't know this PC. Connect it again with a new code.")),
     };
     if let Err(why) = done {
-        refuse(&mut answer, why, Path::new(""))?;
+        refuse(&mut answer, why.into_error(Path::new("")))?;
     }
     answer.send(line)
 }
@@ -264,7 +266,7 @@ pub fn serve(line: &mut (impl Read + Write), visit: &Visit, pc: &Pc, own: &Finge
                 // Nobody knows what is on the disk by now. Whoever wants to go on begins anew, behind what counts.
                 session.close();
             }
-            refuse(&mut answer, why, &pc.folder)?;
+            refuse(&mut answer, why.into_error(&pc.folder))?;
         }
         answer.send(line)?;
     }

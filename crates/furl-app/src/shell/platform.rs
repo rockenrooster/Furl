@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 use furl_engine::{ARCHIVE_EXTENSIONS, DISK_EXTENSIONS};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
+use windows::Win32::Security::{
+    DuplicateTokenEx, GetTokenInformation, SecurityImpersonation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID,
+    TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation, TokenPrimary,
+};
 use windows::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::*;
@@ -16,8 +20,9 @@ use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
-    ALL_PROCESSOR_GROUPS, GetActiveProcessorCount, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes,
-    WaitForSingleObject,
+    ALL_PROCESSOR_GROUPS, CreateProcessWithTokenW, GetActiveProcessorCount, GetCurrentProcess, GetExitCodeProcess,
+    GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    STARTUPINFOW, WaitForSingleObject,
 };
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Shell::Common::{COMDLG_FILTERSPEC, ITEMIDLIST};
@@ -312,6 +317,58 @@ pub fn run_as_administrator(owner: HWND, arguments: &str) -> bool {
 pub fn open_as_administrator(owner: HWND, arguments: &str) -> bool {
     let process = start_with_rights(owner, arguments, SW_SHOWNORMAL);
     process.map(|process| unsafe { CloseHandle(process) }).is_some()
+}
+/// Whether this program has the rights of an administrator now.
+fn has_rights() -> bool {
+    let (mut token, mut info, mut size) = (HANDLE::default(), TOKEN_ELEVATION::default(), 0);
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return true; // whoever isn't sure is careful
+        }
+        let (to, length) = (Some((&raw mut info).cast()), size_of::<TOKEN_ELEVATION>() as u32);
+        let known = GetTokenInformation(token, TokenElevation, to, length, &mut size).is_ok();
+        _ = CloseHandle(token);
+        !known || info.TokenIsElevated != 0
+    }
+}
+/// Starts this program once more without the rights of an administrator, whether this one has them or not. It gets those of Explorer, which shows the desktop.
+pub fn start_without_rights(arguments: &str) -> bool {
+    let program = own_path();
+    if !has_rights() {
+        return std::process::Command::new(program).raw_arg(arguments).spawn().is_ok();
+    }
+    let mut line: Vec<u16> = format!("\"{}\" {arguments}", program.display()).encode_utf16().chain([0]).collect();
+    let mut start = || -> Result<()> {
+        unsafe {
+            let mut id = 0;
+            GetWindowThreadProcessId(GetShellWindow(), Some(&mut id));
+            let explorer = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id)?);
+            let (mut its, mut own) = (HANDLE::default(), HANDLE::default());
+            OpenProcessToken(*explorer, TOKEN_DUPLICATE, &mut its)?;
+            let its = Owned::new(its);
+            let rights =
+                TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+            DuplicateTokenEx(*its, rights, None, SecurityImpersonation, TokenPrimary, &mut own)?;
+            let own = Owned::new(own);
+            let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+            let (mut made, line) = (PROCESS_INFORMATION::default(), Some(PWSTR(line.as_mut_ptr())));
+            let program = HSTRING::from(program.as_path());
+            CreateProcessWithTokenW(
+                *own,
+                Default::default(),
+                &program,
+                line,
+                Default::default(),
+                None,
+                None,
+                &startup,
+                &mut made,
+            )?;
+            drop((Owned::new(made.hProcess), Owned::new(made.hThread)));
+            Ok(())
+        }
+    };
+    start().is_ok()
 }
 fn start_with_rights(owner: HWND, arguments: &str, show: SHOW_WINDOW_CMD) -> Option<HANDLE> {
     let (program, arguments) = (HSTRING::from(own_path().as_path()), HSTRING::from(arguments));

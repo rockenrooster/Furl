@@ -278,6 +278,7 @@ impl Widget for VersionList {
 
 /// What to do with those that are selected is up to the buttons, so the list comes to them as well. `picked`: the numbers of those that are selected at first, or none for the one on screen.
 pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel, picked: &[u32]) -> Rc<Dialog> {
+    let only_reads = app.only_reads();
     let (info, name, app) = (model.info(), name_of(&session.path), &Rc::downgrade(app));
     let next = when(app, |app: &App| app.new_version());
     if info.versions.is_empty() {
@@ -287,7 +288,9 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel, pi
         );
         let dialog = Dialog::new(t!("Versions of {}", name), note, Dialog::WIDTH);
         dialog.set_tag("versions-sheet");
-        dialog.add_button(t!("New version..."), Look::Accent, next).set_tag("new-version");
+        if !only_reads {
+            dialog.add_button(t!("New version..."), Look::Accent, next).set_tag("new-version");
+        }
         dialog.add_button(t!("Close"), Look::Plain, || {}).set_tag("cancel");
         return dialog;
     }
@@ -302,7 +305,7 @@ pub fn versions_sheet(app: &Rc<App>, session: &Session, model: &ArchiveModel, pi
     let dialog = Dialog::new(t!("Versions of {}", name), note.clone(), 680.0);
     dialog.set_tag("versions-sheet");
     // an older one that is open cannot be changed, but all of them can still come and go
-    let can_change = info.format == Format::Furl;
+    let can_change = info.format == Format::Furl && !only_reads;
     let list = dialog.set_body(VersionList::new(&info.versions, info.version, can_change));
     dialog.set_first_focus(&*list);
 

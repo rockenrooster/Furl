@@ -5,15 +5,21 @@
 //!
 //! The window doesn't believe everything either: another program could have made a pipe of this name before the service did, and say that all is well. So the window asks Windows whose pipe it is, and never
 //! lends its rights to whoever answers (`SECURITY_IDENTIFICATION`).
+//!
+//! There is one more thing that a window can ask for: to read a backup on a server (`to_read`). Then the connection stays, and the window says on it what it would say to the server (`furl_backup::pass`). It is nobody's business but that of the service which archive that is, and with which key.
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use furl_backup::{Far, Link, pass};
+use furl_engine::archive::io::asked_by;
+use furl_engine::{Errc, Error, StopToken};
 use serde_json::{Value, json};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::Authorization::{
@@ -29,6 +35,7 @@ use windows_sys::core::w;
 
 use crate::log;
 use crate::model::{Answer, Backend, Command, View, Warning};
+use crate::readers::{IDLE, Reading};
 use crate::said;
 
 pub const NAME: &str = r"\\.\pipe\FurlBackup";
@@ -43,6 +50,9 @@ const MOST_ANSWER: usize = 16 << 20;
 const MOST_ASKED: usize = 1 << 20;
 /// Whoever says nothing for so long has to come again.
 const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+/// So long does the service try to reach a server for somebody who reads, whatever he says.
+const SHORTEST: Duration = Duration::from_secs(1);
+const LONGEST: Duration = Duration::from_secs(30);
 /// So long does a window wait if all ends are in use.
 const FOR_A_TURN: Duration = Duration::from_secs(10);
 /// For an answer of the service that keeps the backups of other PCs. It looks into all their folders for that.
@@ -53,6 +63,14 @@ const MOST: u32 = 16;
 /// Whether only administrators may do that. Everybody may look, and make a backup that is there already. Whoever has set one up may also stop it. Nobody else: a program could stop all of them again and again.
 pub fn needs_rights(command: &Command) -> bool {
     !matches!(command, Command::BackUpNow { .. })
+}
+/// The backup that this is about, if whoever has set that up may do it as well.
+fn is_about_his(command: &Command) -> Option<u32> {
+    match command {
+        // the other one sends somebody away who gets files back
+        Command::Stop { id } | Command::BackUpAtOnce { id } => Some(*id),
+        _ => None,
+    }
 }
 
 // ---- in the service
@@ -84,6 +102,10 @@ pub trait Desk: Send + Sync + 'static {
     /// Whether he has set up this backup.
     fn is_his(&self, _id: u32, _who: &str) -> bool {
         false
+    }
+    /// A backup on a server, for somebody who may read it. `Errc::NotFound` if it may help to ask once more. `patience`: to reach the server.
+    fn to_read(&self, _id: u32, _who: &str, _patience: Duration) -> furl_engine::Result<(Far, Reading)> {
+        Err(Errc::Unsupported.into())
     }
 }
 
@@ -142,38 +164,184 @@ fn welcome(there: OwnedHandle, desk: &impl Desk) -> io::Result<()> {
     let mut there = File::from(there);
     let asked = in_time(PATIENCE, || receive(&mut there, MOST_ASKED))?;
     let (is_administrator, who) = who_is_there(&there)?;
+    if let Some(id) = asked.get("read") {
+        let id = id.as_u64().and_then(|id| u32::try_from(id).ok()).ok_or(ErrorKind::InvalidData)?;
+        let patience = Duration::from_secs(asked["seconds"].as_u64().unwrap_or_default()).clamp(SHORTEST, LONGEST);
+        return let_read(there, desk, id, patience, is_administrator, &who);
+    }
     let answer = match (asked.get("look"), said::command(&asked["act"])) {
         (Some(_), _) if is_administrator => said::view_to_json(&desk.look(true)),
         (Some(_), _) => said::view_to_json(&for_everybody(desk.look(false), &who)),
-        (None, Some(Command::Stop { id })) if !is_administrator && !desk.is_his(id, &who) => {
-            let why = "Only administrators and the person who set up this backup can stop it.";
-            said::answer_to_json(&Answer::No(why.into()))
-        }
-        (None, Some(command))
-            if needs_rights(&command) && !is_administrator && !matches!(command, Command::Stop { .. }) =>
-        {
-            said::answer_to_json(&Answer::No("Only administrators can change backups.".into()))
-        }
-        (None, Some(command)) => {
-            let word = said::word_for(&command);
-            let answer = desk.act(command, &who);
-            let no = if let Answer::No(why) = &answer { format!(", and can't, {why}") } else { String::new() };
-            log::note(&format!("is asked to {word}{no}"));
-            said::answer_to_json(&answer)
-        }
+        (None, Some(command)) if needs_rights(&command) && !is_administrator => match is_about_his(&command) {
+            Some(id) if desk.is_his(id, &who) => carry_out(desk, command, &who),
+            Some(_) => {
+                let why = "Only administrators and the person who set up this backup can stop it.";
+                said::answer_to_json(&Answer::No(why.into()))
+            }
+            None => said::answer_to_json(&Answer::No("Only administrators can change backups.".into())),
+        },
+        (None, Some(command)) => carry_out(desk, command, &who),
         (None, None) => return Err(ErrorKind::InvalidData.into()),
     };
     in_time(PATIENCE, || send(&mut there, &answer).and_then(|()| there.sync_all())) // until he has read it
 }
-/// Ends what this thread reads or writes if that takes too long.
-fn in_time<T>(patience: Duration, act: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    let me = unsafe {
+fn carry_out(desk: &impl Desk, command: Command, who: &str) -> Value {
+    let word = said::word_for(&command);
+    let answer = desk.act(command, who);
+    let no = if let Answer::No(why) = &answer { format!(", and can't, {why}") } else { String::new() };
+    log::note(&format!("is asked to {word}{no}"));
+    said::answer_to_json(&answer)
+}
+/// Lets somebody read a backup on a server, until he hangs up, asks for nothing for a while, or has to go.
+fn let_read(
+    mut there: File, desk: &impl Desk, id: u32, patience: Duration, is_administrator: bool, who: &str,
+) -> io::Result<()> {
+    let found = if is_administrator || desk.is_his(id, who) {
+        desk.to_read(id, who, patience)
+    } else {
+        let why = "Only administrators and the person who set up this backup can open it.";
+        Err(Error::new(Errc::AccessDenied, why, ""))
+    };
+    let answer = match &found {
+        Ok(_) => json!("done"),
+        Err(e) => json!({ "no": e.to_string(), "again": e.code == Errc::NotFound }),
+    };
+    if let Err(e) = &found {
+        // a window asks again and again
+        log::note_change(&format!("read {id}"), &format!("backup {id} can't be opened to be read, {e}"));
+    }
+    in_time(PATIENCE, || send(&mut there, &answer))?;
+    // without an answer there is nothing to read, and this waits until he has heard why
+    let Ok((far, reading)) = found else { return in_time(PATIENCE, || there.sync_all()) };
+    let limits = Limits { has_to_go: reading.stop(), until: Instant::now() + PATIENCE };
+    let mut line = Line { there, watch: Watch::new()?, limits: Some(limits), is_waiting: false };
+    let done = pass(&mut line, &far, |bytes| reading.asks(bytes));
+    // nobody may hear that he is gone before the server knows
+    drop(far);
+    drop(reading);
+    done
+}
+/// A pipe for as long as somebody reads through it, at either end.
+struct Line {
+    there: File,
+    watch: Watch,
+    /// In the service. At the other end only the job that reads says when it is over.
+    limits: Option<Limits>,
+    /// Nobody has said anything since the last answer.
+    is_waiting: bool,
+}
+struct Limits {
+    has_to_go: StopToken,
+    /// Until then the window has to have said all that it wants to say now, or to have taken an answer.
+    until: Instant,
+}
+impl Line {
+    fn give(&mut self, time: Duration) {
+        self.limits.iter_mut().for_each(|x| x.until = Instant::now() + time);
+    }
+    fn during<T>(&self, act: impl FnOnce(&File) -> io::Result<T>) -> io::Result<T> {
+        let is_over: IsOver = match &self.limits {
+            Some(Limits { has_to_go, until }) => {
+                let (has_to_go, until) = (has_to_go.clone(), *until);
+                Box::new(move || has_to_go.cancelled() || Instant::now() >= until)
+            }
+            None => {
+                let job = asked_by();
+                Box::new(move || job.cancelled())
+            }
+        };
+        self.watch.during(is_over, || act(&self.there))
+    }
+}
+impl Read for Line {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        if self.is_waiting {
+            self.give(IDLE);
+        }
+        let n = self.during(|mut there| there.read(to))?;
+        if std::mem::take(&mut self.is_waiting) {
+            self.give(PATIENCE); // for the rest of it
+        }
+        Ok(n)
+    }
+}
+impl Write for Line {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if !self.is_waiting {
+            self.give(PATIENCE);
+        }
+        self.is_waiting = true;
+        self.during(|mut there| there.write(data))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+type IsOver = Box<dyn Fn() -> bool + Send>;
+/// A thread that waits for something just now, and whether anybody still wants that.
+type Waits = (OwnedHandle, IsOver);
+/// Ends what threads read or write on a line, one at a time, when nobody wants it any more. Nobody else can do that: Windows lets them wait for ever.
+struct Watch {
+    now: Arc<Mutex<Option<Waits>>>,
+    is_over: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+impl Watch {
+    /// So soon does somebody notice.
+    const PACE: Duration = Duration::from_millis(50);
+
+    fn new() -> io::Result<Self> {
+        let (now, is_over) = (Arc::<Mutex<Option<Waits>>>::default(), Arc::<AtomicBool>::default());
+        let (its, ends) = (now.clone(), is_over.clone());
+        let watch = move || {
+            while !ends.load(Ordering::Acquire) {
+                // as long as this has the lock, it is still the same that the thread waits for
+                if let Some((thread, is_over)) = &*lock(&its)
+                    && is_over()
+                {
+                    unsafe { CancelSynchronousIo(thread.as_raw_handle()) };
+                }
+                std::thread::park_timeout(Self::PACE);
+            }
+        };
+        let thread = std::thread::Builder::new().name("furl watch".into()).spawn(watch)?;
+        Ok(Self { now, is_over, thread: Some(thread) })
+    }
+    fn during<T>(&self, is_over: IsOver, act: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        if is_over() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        *lock(&self.now) = Some((this_thread()?, is_over));
+        let done = act();
+        *lock(&self.now) = None;
+        done
+    }
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.is_over.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
+            _ = thread.join();
+        }
+    }
+}
+fn lock<T>(x: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    x.lock().unwrap_or_else(PoisonError::into_inner)
+}
+/// For others, who want to end what it waits for.
+fn this_thread() -> io::Result<OwnedHandle> {
+    unsafe {
         let (mut me, process) = (null_mut(), windows_sys::Win32::System::Threading::GetCurrentProcess());
         if DuplicateHandle(process, GetCurrentThread(), process, &mut me, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
             return Err(io::Error::last_os_error());
         }
-        OwnedHandle::from_raw_handle(me)
-    };
+        Ok(OwnedHandle::from_raw_handle(me))
+    }
+}
+/// Ends what this thread reads or writes if that takes too long.
+fn in_time<T>(patience: Duration, act: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    let me = this_thread()?;
     let (done, until) = (AtomicBool::new(false), Instant::now() + patience);
     std::thread::scope(|scope| {
         let watch = scope.spawn(|| {
@@ -294,13 +462,36 @@ impl Pipe {
     pub fn to_server(account: Vec<u8>) -> Self {
         Self { name: SERVER.into(), owner: Some(Owner::One(account)), patience: Some(LONGEST_ANSWER) }
     }
-    fn ask(&self, what: &Value) -> io::Result<Value> {
-        let mut there = enter(&self.name)?;
-        if let Some(owner) = &self.owner
-            && !is_of(&there, owner)?
-        {
-            return Err(ErrorKind::PermissionDenied.into());
+    /// For tests: one that anybody may have made.
+    pub fn of_anybody(name: &str) -> Self {
+        Self { name: name.into(), owner: None, patience: None }
+    }
+    fn enter(&self) -> io::Result<File> {
+        let there = enter(&self.name)?;
+        match &self.owner {
+            Some(owner) if !is_of(&there, owner)? => Err(ErrorKind::PermissionDenied.into()),
+            _ => Ok(there),
         }
+    }
+    /// A backup on a server, by its number, as if this was a connection to the server. Whatever the job waits for that reads just now ends if it is cancelled. `Errc::NotFound` if it may help to try that again.
+    ///
+    /// `patience`: for the service to reach the server.
+    pub fn to_read(&self, id: u32, patience: Duration) -> furl_engine::Result<Link> {
+        // an update restarts the service
+        let silent = |_| Error::new(Errc::NotFound, "The Furl Backup service doesn't answer.", "");
+        let there = self.enter().map_err(silent)?;
+        let mut line = Line { there, watch: Watch::new().map_err(silent)?, limits: None, is_waiting: false };
+        let answer = send(&mut line, &json!({ "read": id, "seconds": patience.as_secs() }))
+            .and_then(|()| receive(&mut line, MOST_ASKED));
+        let answer = answer.map_err(silent)?;
+        if answer == "done" {
+            return Link::new(line);
+        }
+        let code = if answer["again"] == false { Errc::Unsupported } else { Errc::NotFound };
+        Err(Error::new(code, answer["no"].as_str().unwrap_or_default(), ""))
+    }
+    fn ask(&self, what: &Value) -> io::Result<Value> {
+        let mut there = self.enter()?;
         let mut talk = || send(&mut there, what).and_then(|()| receive(&mut there, MOST_ANSWER));
         match self.patience {
             Some(patience) => in_time(patience, talk),
@@ -358,12 +549,43 @@ const _: () = assert!(RIGHTS & FILE_CREATE_PIPE_INSTANCE == 0);
 mod tests {
     use std::sync::Mutex;
 
+    use furl_engine::MadeUp;
+
     use super::*;
+    use crate::readers::Readers;
     use crate::said::tests::{commands, full};
 
+    /// A file in the folder of a server, as somebody gets it who is connected to that.
+    fn far(root: &std::path::Path) -> Far {
+        crate::window::pretended::daily_of(root).unwrap()
+    }
+    /// That one as somebody reads it through the pipe.
+    fn through(name: &str) -> furl_engine::Result<Far> {
+        to(name).to_read(1, LONGEST)?.open("")
+    }
+    struct Room(std::path::PathBuf, Vec<u8>);
+    impl Room {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("furl-pipe-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(root.join("Laptop")).unwrap();
+            let bytes: Vec<u8> = (0..3_000_000u32).map(|x| (x.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+            std::fs::write(root.join("Laptop/Daily.furl"), &bytes).unwrap();
+            Self(root, bytes)
+        }
+    }
+    impl Drop for Room {
+        fn drop(&mut self) {
+            _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[derive(Default)]
-    struct Pretended(Mutex<Vec<Command>>);
+    struct Pretended(Mutex<Vec<Command>>, Mutex<Option<std::path::PathBuf>>, Arc<Readers>);
     impl Desk for Pretended {
+        fn to_read(&self, id: u32, who: &str, _: Duration) -> furl_engine::Result<(Far, Reading)> {
+            let root = lock(&self.1).clone().ok_or_else(|| Error::new(Errc::NotFound, "Not now.", ""))?;
+            Ok((far(&root), self.2.enter(id, who, "Daily").ok_or_else(|| Error::new(Errc::NotFound, "Too many.", ""))?))
+        }
         fn look(&self, may_change: bool) -> View {
             View { may_change, ..full() }
         }
@@ -378,7 +600,7 @@ mod tests {
         }
     }
     fn to(name: &str) -> Pipe {
-        Pipe { name: name.into(), owner: None, patience: None }
+        Pipe::of_anybody(name)
     }
     fn with_pipe(name: &str, act: impl FnOnce(&str, &Pretended)) {
         let name = format!(r"\\.\pipe\furl-test-{name}-{}", std::process::id());
@@ -408,7 +630,10 @@ mod tests {
             assert_eq!(view, if may_change { all } else { for_everybody(all, "S-1-5-7") });
             let all = commands();
             // he has set up number 1, see `is_his`
-            let is_allowed = |x: &Command| may_change || !needs_rights(x) || matches!(x, Command::Stop { id: 1 });
+            let is_allowed = |x: &Command| {
+                let is_his = matches!(x, Command::Stop { id: 1 } | Command::BackUpAtOnce { id: 1 });
+                may_change || !needs_rights(x) || is_his
+            };
             for command in &all {
                 let is_allowed = is_allowed(command);
                 let answer = pipe.act(command.clone());
@@ -423,6 +648,121 @@ mod tests {
             });
         });
         assert!(to(r"\\.\pipe\furl-test-nobody").look().is_none());
+    }
+    /// What lies on the server comes through the service, and nothing else can be asked for.
+    #[test]
+    fn a_backup_to_read() {
+        let room = Room::new("read");
+        with_pipe("read", |name, desk| {
+            let why = |id: u32| to(name).to_read(id, LONGEST).err().map(|e| (e.code, e.detail));
+            assert_eq!(why(1), Some((Errc::NotFound, "Not now.".into())));
+            let may_change = to(name).look().unwrap().may_change;
+            let others = why(2).unwrap();
+            assert!(may_change || others.0 == Errc::Unsupported && others.1.contains("can open it"), "{others:?}");
+            *lock(&desk.1) = Some(room.0.clone());
+
+            let far = through(name).unwrap();
+            let mut to_here = vec![0; room.1.len() + 10];
+            assert!(far.size() == room.1.len() as u64 && desk.2.read_now() == [1]);
+            assert!(far.read_at(0, &mut to_here).unwrap() == room.1.len() && to_here[..room.1.len()] == room.1);
+            assert_eq!(far.read_at(5, &mut to_here[..7]).unwrap(), 7);
+            assert!(to_here[..7] == room.1[5..12] && far.read_at(1 << 40, &mut to_here[..7]).unwrap() == 0);
+            drop(far);
+
+            // he says what only somebody may say who has the key
+            let before = std::fs::read(room.0.join("Laptop/Daily.furl")).unwrap();
+            for other in ["list", "begin", "new", "about"] {
+                let mut link = to(name).to_read(1, LONGEST).unwrap();
+                let e = match other {
+                    "list" => link.list().err(),
+                    "begin" => link.begin("Daily").err(),
+                    "new" => link.begin_new("Other").err(),
+                    _ => link.about().err(),
+                };
+                assert!(furl_backup::is_lost(&e.unwrap()), "{other}");
+            }
+            assert!(through(name).unwrap().write_at(room.1.len() as u64, b"more").is_err());
+            assert!(std::fs::read(room.0.join("Laptop/Daily.furl")).unwrap() == before);
+            assert_eq!(std::fs::read_dir(room.0.join("Laptop")).unwrap().count(), 1);
+            // all of that is over, and nobody is left
+            let began = Instant::now();
+            while !desk.2.read_now().is_empty() {
+                assert!(began.elapsed() < Duration::from_secs(20));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+    }
+    /// A window that hangs, and one that has to go. Whoever only has it open doesn't even notice.
+    #[test]
+    fn who_reads_for_too_long() {
+        let room = Room::new("long");
+        with_pipe("long", |name, desk| {
+            *lock(&desk.1) = Some(room.0.clone());
+            let is_gone = || {
+                let began = Instant::now();
+                while desk.2.is_there(1) {
+                    assert!(began.elapsed() < Duration::from_secs(20), "he is still there");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            // he asks for nothing
+            let far = through(name).unwrap();
+            is_gone();
+            assert!(far.read_at(0, &mut [0; 9]).is_err());
+            // and with `Lasting` that is no trouble
+            let (other, tries) = (name.to_string(), Arc::new(std::sync::atomic::AtomicU32::new(0)));
+            let its = tries.clone();
+            let dial = move |patience: Duration| {
+                its.fetch_add(1, Ordering::Relaxed);
+                to(&other).to_read(1, patience)
+            };
+            let how = furl_backup::Persistence::new(&furl_engine::StopToken::new());
+            let lasting = furl_backup::Lasting::open(Box::new(dial), None, "", how).unwrap();
+            is_gone();
+            let mut some = [0; 9];
+            assert!(lasting.read_at(70, &mut some).unwrap() == 9 && some == room.1[70..79]);
+            assert!(tries.load(Ordering::Relaxed) > 1);
+            drop(lasting);
+            is_gone();
+
+            // he asks for more and more, and never takes an answer
+            let mut there = enter(name).unwrap();
+            send(&mut there, &json!({ "read": 1 })).unwrap();
+            assert_eq!(receive(&mut there, 100).unwrap(), "done");
+            furl_backup::Hello::send(&mut there).unwrap();
+            for _ in 0..4 {
+                let mut ask = vec![furl_backup::Ask::Read as u8, 12, 0, 0, 0];
+                ask.extend(0u64.to_le_bytes());
+                ask.extend((1u32 << 20).to_le_bytes());
+                there.write_all(&ask).unwrap();
+            }
+            is_gone();
+            drop(there);
+
+            // a backup begins, and he hasn't even finished what he reads
+            let far = through(name).unwrap();
+            std::thread::scope(|scope| {
+                let reads = scope.spawn(|| while far.read_at(0, &mut [0; 9]).is_ok() {});
+                std::thread::sleep(IDLE / 10);
+                desk.2.send_away(1);
+                assert!(!desk.2.is_there(1), "he is still there");
+                reads.join().unwrap();
+            });
+        });
+    }
+    /// The service doesn't say anything, and somebody doesn't want to wait any longer.
+    #[test]
+    fn nobody_waits_for_a_silent_service() {
+        let name = format!(r"\\.\pipe\furl-test-silent-{}", std::process::id());
+        let _silent = make(&name, true).unwrap();
+        let (stop, began) = (furl_engine::StopToken::new(), Instant::now());
+        std::thread::scope(|scope| {
+            let waits =
+                scope.spawn(|| furl_engine::archive::io::ask_for(&stop, || to(&name).to_read(1, LONGEST).is_err()));
+            std::thread::sleep(Duration::from_millis(200));
+            stop.stop();
+            assert!(waits.join().unwrap() && began.elapsed() < Duration::from_secs(10));
+        });
     }
     /// Somebody who says nothing, or nonsense, or goes away is in nobody's way.
     #[test]

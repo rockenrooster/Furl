@@ -32,11 +32,12 @@ use super::backups::BackupsPage;
 use super::edit::EditPage;
 use super::others::OthersPage;
 use super::parts::{NewVersion, Problem};
+use super::reader;
 use super::say;
 use super::sign_in;
 use super::silent::SilentPage;
 use super::stick::StickPage;
-use crate::model::{Answer, Backend, Command, Update, View};
+use crate::model::{Answer, Backend, Backup, Command, Update, View};
 use crate::profile::Profile;
 use crate::when::MINUTE;
 
@@ -375,6 +376,17 @@ impl App {
             };
             app.say(t!("The backup can't be opened"), &why);
         });
+    }
+    /// In a window of its own, which reads it through the service.
+    pub fn open_on_server(&self, backup: &Backup) {
+        let why = if !backup.may_stop {
+            t!("Only administrators and the person who set up this backup can open it.")
+        } else if self.host().start_without_rights(&reader::words_for(backup, self.settings_file.as_deref())) {
+            return;
+        } else {
+            t!("Windows couldn't start Furl.")
+        };
+        self.say(t!("The backup can't be opened"), why);
     }
     /// A message with nothing to decide.
     pub fn say(&self, title: &str, text: &str) {

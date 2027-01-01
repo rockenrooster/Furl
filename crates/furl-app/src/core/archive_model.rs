@@ -142,6 +142,10 @@ impl ArchiveModel {
             first: None,
         })
     }
+    /// Whoever shows it doesn't let anybody change it.
+    pub fn only_read(&mut self) {
+        self.info.can_change = false;
+    }
     /// None when detached.
     pub fn archive(&self) -> Option<&dyn Archive> {
         if let Source::Open(archive) = &self.source { Some(&**archive) } else { None }

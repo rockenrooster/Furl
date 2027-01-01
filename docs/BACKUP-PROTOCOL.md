@@ -107,6 +107,17 @@ Every backup is unpacked and checked once when it's new, and then once a month. 
 
 While somebody is adding to a backup or reading one, the PC with the backups doesn't go to sleep by itself. As soon as no backup is open any more, it may.
 
+## Opening a backup on the PC it belongs to
+
+To get single files back, people open the backup in Furl's window on their PC. That window runs without administrator rights and never gets the PC's key. It asks the Furl Backup service on the same PC through a named pipe, and the service reads for it over its own connection.
+
+- **The service only does two things for a window:** open to read (3) and read (6), with the same messages as above. Any other message ends the connection. Nothing that a window sends is passed on to the server.
+- **The window says the number of a backup, not its name.** Which archive that is, and on which server, is in the settings of the service.
+- **Only administrators and the person who set up the backup can read it.** Windows tells the service who is asking, and it checks this for each connection. An administrator who hasn't confirmed the question from Windows counts as everyone else.
+- **Limits:** 4 windows at a time and 2 for each person, 10 seconds to take an answer, and a minute without a request. Then the service closes the connection, and the window gets a new one when it needs it. So the server doesn't stay awake for a window that's only open.
+
+Nobody can add to a backup while somebody reads it. If files were read within the last minute, a backup that is due waits, for two hours at most. Then the service ends the reading and starts the backup.
+
 ## On the server's disk
 
 Every PC has a folder of its own, and no request leads out of it.

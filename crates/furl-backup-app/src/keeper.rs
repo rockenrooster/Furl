@@ -4,10 +4,13 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::profile::Profile;
-use crate::when::{Calendar, MINUTE, MISSING, Past, Trouble};
+use crate::when::{Calendar, HOUR, MINUTE, MISSING, Past, Trouble};
 
 /// After the PC has started, people want to work, and drives and networks may still be missing.
 const AFTER_START: u64 = 5 * MINUTE;
+
+/// Whoever gets files back out of a backup on a server isn't disturbed by the next one. But after so long he is, or somebody could keep all backups away by reading for ever.
+pub const READERS_GET: u64 = 2 * HOUR;
 
 /// What the service sees of the PC.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -28,29 +31,64 @@ pub struct Keeper {
     asked: Vec<u32>,
     /// What people have heard already, so that nobody hears the same twice.
     told: BTreeMap<u32, Trouble>,
+    /// Backups that somebody gets files out of just now.
+    read: Vec<u32>,
+    /// Those that wait for that, and since when.
+    held: BTreeMap<u32, u64>,
+    /// Somebody doesn't want to wait for that.
+    at_once: Vec<u32>,
 }
 impl Keeper {
     /// The one to begin, if none is running. It counts as running from then on, until `end`.
     pub fn next(&mut self, profiles: &[Profile], now: Now, calendar: Calendar) -> Option<u32> {
         self.follow(profiles, now.time);
+        let may_begin = now.on_for >= AFTER_START && !now.on_battery;
+        let is_due = |x: &&Profile| !x.paused && may_begin && self.pasts[&x.id].is_due(&x.often, now.time, calendar);
+        let mut due: Vec<u32> = profiles.iter().filter(is_due).map(|x| x.id).collect();
+        // the one that has waited longest, so that one that fails again and again is in nobody's way
+        due.sort_by_key(|id| self.pasts[id].began);
+        // whoever asks for one does not want to wait
+        let wanted: Vec<u32> = self.asked.iter().copied().chain(due).filter(|id| self.running != Some(*id)).collect();
+        self.held.retain(|id, _| wanted.contains(id));
+        let has_to_wait: Vec<bool> = wanted.iter().map(|id| self.has_to_wait(*id, now.time)).collect();
         if self.running.is_some() {
             return None;
         }
-        let asked = !self.asked.is_empty();
-        let id = match asked {
-            // whoever asks for one does not want to wait
-            true => self.asked.remove(0),
-            false if now.on_for < AFTER_START || now.on_battery => return None,
-            false => {
-                let is_due = |x: &&Profile| !x.paused && self.pasts[&x.id].is_due(&x.often, now.time, calendar);
-                // the one that has waited longest, so that one that fails again and again is in nobody's way
-                profiles.iter().filter(is_due).min_by_key(|x| self.pasts[&x.id].began)?.id
-            }
-        };
+        let id = wanted[has_to_wait.iter().position(|x| !x)?];
+        let asked = self.asked.contains(&id);
+        self.take_back(id);
+        self.held.remove(&id);
         let often = &profiles.iter().find(|x| x.id == id)?.often;
         self.pasts.get_mut(&id)?.begin(often, asked, now.time, calendar);
         self.running = Some(id);
         Some(id)
+    }
+    /// Whether somebody gets files out of it, now that it is its turn.
+    fn has_to_wait(&mut self, id: u32, time: u64) -> bool {
+        if !self.read.contains(&id) {
+            self.held.remove(&id);
+            return false;
+        }
+        let since = self.held.entry(id).or_insert(time);
+        // somebody may have set the clock back
+        *since = time.min(*since);
+        time - *since < READERS_GET && !self.at_once.contains(&id)
+    }
+    /// Out of these somebody gets files just now.
+    pub fn note_readers(&mut self, read: Vec<u32>) {
+        self.read = read;
+    }
+    /// If it waits for somebody who gets files out of it: until when at most. After that, or if somebody doesn't want it, it can only be another backup that it waits for.
+    pub fn waits_until(&self, id: u32, time: u64) -> Option<u64> {
+        let until = self.held.get(&id)?.saturating_add(READERS_GET);
+        (until > time && !self.at_once.contains(&id)).then_some(until)
+    }
+    /// The same as `ask` for somebody who doesn't want to wait for that.
+    pub fn insist(&mut self, id: u32) {
+        self.ask(id);
+        if self.running != Some(id) && !self.at_once.contains(&id) {
+            self.at_once.push(id);
+        }
     }
     /// For these there was something written down, and nobody can read it. All are due, and each adds a version if its archive is there.
     pub fn forgotten(profiles: &[Profile], time: u64) -> Self {
@@ -65,6 +103,7 @@ impl Keeper {
         self.pasts.retain(|id, _| is_there(id));
         self.told.retain(|id, _| is_there(id));
         self.asked.retain(is_there);
+        self.at_once.retain(is_there);
         for x in profiles {
             self.pasts.entry(x.id).or_insert_with(|| Past { made: time, ..Default::default() });
         }
@@ -100,6 +139,7 @@ impl Keeper {
     /// The same person doesn't want it any more.
     pub fn take_back(&mut self, id: u32) {
         self.asked.retain(|x| *x != id);
+        self.at_once.retain(|x| *x != id);
     }
     /// Somebody has asked for it, and another one comes first.
     pub fn is_waiting(&self, id: u32) -> bool {
@@ -236,6 +276,53 @@ mod tests {
         // whoever has waited longest comes first, although the other one stands before him
         k.end(false, START + DAY + 3 * HOUR);
         assert_eq!(k.at(&all, DAY + 4 * HOUR), Some(2));
+    }
+    /// Somebody gets files out of the first one. The other one goes on, and the first one begins as soon as he is done, or after two hours.
+    #[test]
+    fn whoever_gets_files_back_goes_first() {
+        let (all, mut k) = (two(), Keeper::default());
+        k.note_readers(vec![1]);
+        assert_eq!(k.at(&all, 0), Some(2));
+        k.end(true, START);
+        assert_eq!(
+            (k.at(&all, HOUR), k.waits_until(1, START), k.waits_until(2, START)),
+            (None, Some(START + READERS_GET), None)
+        );
+        k.note_readers(vec![]);
+        assert_eq!((k.at(&all, HOUR), k.waits_until(1, START)), (Some(1), None));
+        k.end(true, START + HOUR);
+        // for as long as he likes, if none is due
+        k.note_readers(vec![1, 2]);
+        assert_eq!((k.at(&all, 23 * HOUR), k.waits_until(1, START)), (None, None));
+        // counted from when it was due, and not from when he began
+        assert_eq!((k.at(&all, 25 * HOUR), k.at(&all, 25 * HOUR + READERS_GET - 1)), (None, None));
+        assert!(k.at(&all, 25 * HOUR + READERS_GET).is_some());
+        k.end(true, START + 27 * HOUR);
+
+        // "Back up now" waits as well, unless somebody doesn't want that
+        let mut k = Keeper::default();
+        let paused: Vec<Profile> = all.iter().map(|x| Profile { paused: true, ..x.clone() }).collect();
+        k.note_readers(vec![1]);
+        k.ask(1);
+        // or nobody would know who it is about
+        k.follow(&paused, START);
+        assert_eq!((k.at(&paused, 0), k.is_waiting(1), k.waits_until(1, START).is_some()), (None, true, true));
+        k.ask(2);
+        assert_eq!(k.at(&paused, 0), Some(2), "nobody else has to wait for that");
+        k.end(true, START);
+        // another one is going on, and that is all that it waits for then
+        k.ask(2);
+        assert_eq!(k.at(&paused, 0), Some(2));
+        k.insist(1);
+        assert_eq!((k.at(&paused, 1), k.is_waiting(1), k.waits_until(1, START)), (None, true, None));
+        k.end(true, START);
+        assert_eq!((k.at(&paused, 1), k.is_waiting(1)), (Some(1), false));
+        k.end(true, START);
+        // that was only for this one
+        k.ask(1);
+        assert_eq!(k.at(&paused, 2), None);
+        k.take_back(1);
+        assert_eq!((k.at(&paused, 3), k.waits_until(1, START)), (None, None));
     }
     #[test]
     fn when_nothing_begins_by_itself() {

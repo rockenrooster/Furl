@@ -205,6 +205,8 @@ pub struct Options {
     pub below: Option<String>,
     /// Without it nobody looks for new versions: tests stay off the network.
     pub updates: Option<MakeUpdates>,
+    /// Another program shows this window, and it has nothing to do with how Furl is installed here.
+    pub is_of_another: bool,
 }
 
 type Work = Box<dyn FnOnce() + Send>;
@@ -1550,6 +1552,9 @@ impl<A: Program> Host for WindowOf<A> {
         let done = explorer::apply(&mut self.software(false), wish, &platform::own_path());
         explorer::notify();
         done
+    }
+    fn start_without_rights(&self, arguments: &str) -> bool {
+        !self.options.test && !EXTRACTOR && platform::start_without_rights(arguments)
     }
     fn open_as_administrator(&self, arguments: &str) -> bool {
         !self.options.test && !EXTRACTOR && platform::open_as_administrator(self.hwnd.get(), arguments)

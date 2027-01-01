@@ -49,6 +49,7 @@ fn state_to_json(x: &State) -> Value {
         State::New => json!("new"),
         State::Good => json!("good"),
         State::Waiting => json!("waiting"),
+        State::WaitsForReader { until } => json!({ "reader": until }),
         State::Paused => json!("paused"),
         State::Running { done, total } => json!({ "done": done, "total": total }),
         State::Failed { why, trouble } => json!({ "why": why, "trouble": trouble.as_ref().map(trouble_to_json) }),
@@ -62,13 +63,14 @@ fn state(v: &Value) -> Option<State> {
         Some("paused") => State::Paused,
         Some(_) => return None,
         None if v.get("done").is_some() => State::Running { done: v["done"].as_u64()?, total: v["total"].as_u64()? },
+        None if v.get("reader").is_some() => State::WaitsForReader { until: v["reader"].as_u64()? },
         None => State::Failed { why: text(&v["why"])?, trouble: maybe(v, "trouble", trouble)? },
     })
 }
 fn backup_to_json(x: &Backup) -> Value {
     json!({
         "profile": x.profile.to_json(), "state": state_to_json(&x.state), "lastGood": x.last_good, "versions": x.versions, "size": x.size, "next": x.next, "skipped": x.skipped,
-        "mayStop": x.may_stop, "unread": x.unread, "links": x.links, "unfollowed": x.unfollowed, "archive": x.archive,
+        "mayStop": x.may_stop, "unread": x.unread, "links": x.links, "unfollowed": x.unfollowed, "archive": x.archive, "isOnServer": x.is_on_server,
     })
 }
 fn backup(v: &Value) -> Option<Backup> {
@@ -84,6 +86,7 @@ fn backup(v: &Value) -> Option<Backup> {
         links: list(&v["links"], pair)?,
         unfollowed: small(&v["unfollowed"])?,
         archive: maybe(v, "archive", text)?,
+        is_on_server: v["isOnServer"].as_bool()?,
         may_stop: v["mayStop"].as_bool()?,
     })
 }
@@ -250,6 +253,7 @@ pub fn word_for(x: &Command) -> String {
 pub fn command_to_json(x: &Command) -> Value {
     match x {
         Command::BackUpNow { id } => json!({ "do": "back up", "id": id }),
+        Command::BackUpAtOnce { id } => json!({ "do": "back up at once", "id": id }),
         Command::Stop { id } => json!({ "do": "stop", "id": id }),
         Command::Set(profile) => json!({ "do": "set", "profile": profile.to_json() }),
         Command::Remove { id } => json!({ "do": "remove", "id": id }),
@@ -282,6 +286,7 @@ pub fn command(v: &Value) -> Option<Command> {
     let (id, fingerprint) = (|| small(&v["id"]), || text(&v["fingerprint"]));
     Some(match v["do"].as_str()? {
         "back up" => Command::BackUpNow { id: id()? },
+        "back up at once" => Command::BackUpAtOnce { id: id()? },
         "stop" => Command::Stop { id: id()? },
         "set" => Command::Set(Box::new(Profile::from_json(&v["profile"])?)),
         "remove" => Command::Remove { id: id()? },
@@ -357,6 +362,7 @@ pub(crate) mod tests {
             State::New,
             State::Good,
             State::Waiting,
+            State::WaitsForReader { until: 9 },
             State::Paused,
             State::Running { done: 1 << 50, total: 1 << 51 },
             State::Failed { why: "Zeile 1\n\"2\"".into(), trouble: None },
@@ -376,6 +382,7 @@ pub(crate) mod tests {
             links: vec![("C:\\ö".into(), "D:\\ö".into())],
             unfollowed: 3,
             archive: some.map(|_| "E:\\a.furl".into()),
+            is_on_server: true,
             may_stop: true,
         };
         let warnings = [
@@ -457,6 +464,7 @@ pub(crate) mod tests {
         let (fingerprint, keep) = ("ab".to_string(), Keep { last: 3, days: 1, ..Default::default() });
         vec![
             Command::BackUpNow { id: 1 },
+            Command::BackUpAtOnce { id: 1 },
             Command::Stop { id: 2 },
             Command::FindServers,
             Command::FindUsb,

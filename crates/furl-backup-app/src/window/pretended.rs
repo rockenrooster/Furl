@@ -1,7 +1,10 @@
 //! A service that is none: for pictures, for tests, and to look at the window without one (`FurlBackup.exe --pretend`). It does what it is told, in its own memory.
-use std::sync::Mutex;
+use std::io::{self, Read, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
+use furl_backup::{Far, Link};
 use furl_engine::{Keep, local_date};
 
 use crate::model::*;
@@ -48,6 +51,58 @@ impl Pretended {
         std::thread::sleep(std::time::Duration::from_millis(self.patience.load(Ordering::Relaxed).into()));
     }
 }
+/// One way there and one back, in memory.
+struct Both(io::PipeReader, io::PipeWriter, Arc<AtomicBool>);
+impl Both {
+    fn is_there(&self) -> io::Result<()> {
+        if self.2.load(Ordering::Acquire) { Err(io::ErrorKind::ConnectionReset.into()) } else { Ok(()) }
+    }
+}
+impl Read for Both {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        self.is_there()?;
+        self.0.read(to)
+    }
+}
+impl Write for Both {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.is_there()?;
+        self.1.write(data)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+/// Breaks a line.
+pub struct Cut(Arc<AtomicBool>);
+impl Cut {
+    pub fn now(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+fn line() -> (Both, Both, Cut) {
+    let ((a, b), (c, d)) = (io::pipe().unwrap(), io::pipe().unwrap());
+    let is_cut = Arc::<AtomicBool>::default();
+    (Both(a, d, is_cut.clone()), Both(c, b, is_cut.clone()), Cut(is_cut))
+}
+/// "Daily" on a server in this program, which keeps the backups of a PC in "Laptop" in this folder.
+pub fn daily_of(root: &Path) -> furl_engine::Result<Far> {
+    let (here, mut there, _) = line();
+    let pc = furl_backup::Pc { fingerprint: [1; 32], folder: root.join("Laptop"), only_reads: false };
+    let visit = furl_backup::Server::new(root).enter(|| {}).unwrap();
+    std::thread::spawn(move || furl_backup::serve(&mut there, &visit, &pc, &[2; 32]));
+    Link::new(here)?.open("Daily")
+}
+/// The same as the service lets a window read it.
+pub fn daily_through_service(root: &Path) -> (furl_engine::Result<Link>, Cut) {
+    let (here, mut there, cut) = line();
+    let far = match daily_of(root) {
+        Ok(far) => far,
+        Err(e) => return (Err(e), cut),
+    };
+    std::thread::spawn(move || furl_backup::pass(&mut there, &far, |_| Ok(())));
+    (Link::new(here), cut)
+}
 impl Backend for Pretended {
     fn look(&self) -> Option<View> {
         self.looks.fetch_add(1, Ordering::Relaxed);
@@ -89,7 +144,8 @@ impl Backend for Pretended {
         }
         let mut view = self.view.lock().unwrap();
         let view = &mut *view;
-        let anybody = matches!(command, Command::BackUpNow { .. } | Command::Stop { .. });
+        let anybody =
+            matches!(command, Command::BackUpNow { .. } | Command::BackUpAtOnce { .. } | Command::Stop { .. });
         if !view.may_change && !anybody {
             return Answer::No("Only administrators can change backups.".into());
         }
@@ -108,7 +164,9 @@ impl Backend for Pretended {
                 view.sticks.made.retain(|x| x.made != made);
                 view.sticks.is_too_old = false;
             }
-            Command::BackUpNow { id } => change(view, id, &|b| b.state = State::Running { done: 0, total: 0 }),
+            Command::BackUpNow { id } | Command::BackUpAtOnce { id } => {
+                change(view, id, &|b| b.state = State::Running { done: 0, total: 0 });
+            }
             Command::Stop { id } => {
                 change(view, id, &|b| b.state = if b.last_good.is_some() { State::Good } else { State::New });
             }
@@ -194,6 +252,7 @@ fn one(profile: Profile, state: State) -> Backup {
         links: Vec::new(),
         unfollowed: 0,
         archive: None,
+        is_on_server: false,
         may_stop: true,
     }
 }
@@ -236,7 +295,7 @@ pub fn usual_view() -> View {
         last_good: Some(at(0, 0, 4)),
         versions: Some(23),
         size: Some(214 * GB),
-        archive: Some(r"\\Attic\Desktop\Whole PC.furl".into()),
+        is_on_server: true,
         ..one(Profile::new(1, 1, "Whole PC", What::Drives(vec![r"C:\".into()]), on_attic()), State::Good)
     };
     let documents = Backup {
@@ -244,7 +303,7 @@ pub fn usual_view() -> View {
         versions: Some(41),
         size: Some(31 * GB),
         next: Some(at(-1, 21, 30)),
-        archive: Some(r"\\Attic\Desktop\Documents and photos.furl".into()),
+        is_on_server: true,
         ..one(
             Profile::new(2, 2, "Documents and photos", files(&[r"D:\Documents", r"D:\Photos"]), on_attic()),
             State::Running { done: 12 * GB / 10, total: 29 * GB / 10 },
@@ -284,6 +343,12 @@ pub fn usual_view() -> View {
     View { backups: vec![whole, documents, projects, music], ..many(0) }
 }
 /// So many, in turn in every state there is, and some with long names.
+/// Somebody gets files out of the first one, which would be due.
+pub fn somebody_reads() -> View {
+    let mut view = usual_view();
+    view.backups[0].state = State::WaitsForReader { until: at(0, 23, 5) };
+    view
+}
 pub fn many(n: u32) -> View {
     let states = [
         State::New,

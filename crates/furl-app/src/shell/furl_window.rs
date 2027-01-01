@@ -92,19 +92,17 @@ impl Program for App {
         if o.test {
             settings.language = Some(Language::English); // whatever this Windows speaks
         }
+        // or the entries in Explorer would lead to another program
+        let is_furl = !o.test && !EXTRACTOR && !o.is_of_another;
         let old = settings.old_records.iter().any(|r| !r.is_empty());
-        if !o.test && !EXTRACTOR && old && explorer::are_free(&settings.old_records, &platform::own_path()) {
+        if is_furl && old && explorer::are_free(&settings.old_records, &platform::own_path()) {
             window.renew_explorer(&mut settings);
         }
         // For everybody the installer does that.
-        if !o.test
-            && !EXTRACTOR
-            && !is_installed_copy()
-            && explorer::renew(&mut window.software(false), &platform::own_path())
-        {
+        if is_furl && !is_installed_copy() && explorer::renew(&mut window.software(false), &platform::own_path()) {
             explorer::notify();
         }
-        if !o.test && !EXTRACTOR && is_installed_copy() {
+        if is_furl && is_installed_copy() {
             old_copy::leave_quietly(ENTRY);
         }
         App::new(&host, window.text().clone(), settings, o.settings.clone())

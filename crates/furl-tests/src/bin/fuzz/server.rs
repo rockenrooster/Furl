@@ -1,5 +1,5 @@
 //! The backup server, and somebody who has taken over a PC: new versions that drop, change or renumber old ones, sheets that lie, requests in any order, cut off, too large, and two connections at once. Then the other way round, a PC and a
-//! server that says what it wants.
+//! server that says what it wants. And in between them the service of a PC, which reads a backup for a window: that one can ask for anything, and the server can answer anything.
 //!
 //! Whatever comes from the network: all versions that were there before are what they were, nothing else in the folder of the server has changed, and the server can take out again whatever it has accepted.
 use std::fs;
@@ -7,12 +7,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use furl_backup::{Ask, MOST_DATA, Pc, Server, meet, pages_of};
+use furl_backup::{Ask, Link, MOST_DATA, Pc, Server, meet, pages_of};
 use furl_engine::archive::ledger::{FIRST_DATA, Ledger, PAGE, Sheet};
 use furl_engine::base::hash::hash_leaf;
 use furl_engine::base::memory;
 use furl_engine::*;
-use furl_tests::server::{Forged, Parcel, Rogue, Served, Wants, line, serve_at};
+use furl_tests::server::{Forged, Parcel, Rogue, Served, Wants, line, pass_at, serve_at};
 use furl_tests::{Quietly, Rng, SmallGroups, files_in, open_with, save};
 
 use crate::damage::{below, odd_number, spoil_bytes};
@@ -73,7 +73,8 @@ pub fn run(seconds: f64) {
         save(stage.root.join("another/Files.furl"), &stage.bases[0].before);
         memory::trim();
         begin_case();
-        match rng.below(10) {
+        match rng.below(12) {
+            10 | 11 => stage.a_window(base, rng),
             0..=5 => stage.a_forged_version(base, rng),
             6 | 7 => stage.any_requests(base, rng),
             8 => stage.a_line_that_breaks(base, rng),
@@ -308,6 +309,75 @@ impl Stage {
         let r = self.diary.snapshot_of(&path);
         unmount(&path);
         r
+    }
+
+    /// Somebody without a key reads a backup through the service of his PC. He can only read, whatever he asks for. And neither he nor a server that lies gets the service to fall over.
+    fn a_window(&self, base: &Base, rng: &mut Rng) {
+        let (lies, is_furl) = (rng.one_in(2), rng.one_in(2));
+        let patience = Duration::from_millis(if lies { 500 } else { 60_000 });
+        let (to_server, mut server) = line();
+        if lies {
+            server = server.lies(rng.number(), 1 + rng.size(200_000)).gives_up_after(patience);
+        }
+        let serves = serve_at(server, &self.pc);
+        let far = Link::new(to_server.gives_up_after(patience)).and_then(|link| link.open("Files"));
+        check(lies || far.is_ok(), format!("the service can't open it: {}", full(&far.as_ref().map(|_| ()))));
+        if let Ok(far) = far {
+            let (window, service) = line();
+            let (window, passes) = (window.gives_up_after(2 * patience), pass_at(service, far));
+            if is_furl {
+                let (r, path) = (Served::on(window, passes, "", Wants::ToRead), self.own.join("far.furl"));
+                let r = r.and_then(|served| {
+                    mount(&path, Arc::new(served));
+                    let r = open_with(&path, "").and_then(|a| a.check()).map(|_| ());
+                    unmount(&path);
+                    r
+                });
+                count(if r.is_ok() { "a window reads it" } else { "a window cannot read it" });
+                check(lies || r.is_ok(), format!("nobody lies, and it can't be read: {}", full(&r)));
+                let is_mistake = |e: &Error| e.is_internal() && e.detail != NOT_READ_BACK;
+                check(!r.as_ref().is_err_and(is_mistake), format!("a mistake: {}", full(&r)));
+            } else if !lies {
+                self.any_requests_to_the_service(Rogue::on(window, passes), base, rng);
+            } else {
+                let mut rogue = Rogue::on(window, passes);
+                let what = [&0u64.to_le_bytes()[..], &(MOST_DATA as u32).to_le_bytes()].concat();
+                (0..3).for_each(|_| _ = rogue.ask(Ask::Read, &what));
+            }
+        }
+        check(serves.join().is_ok(), "the server falls over");
+        self.all_is_as_it_was(base, false);
+    }
+    fn any_requests_to_the_service(&self, mut rogue: Rogue, base: &Base, rng: &mut Rng) {
+        for _ in 0..1 + rng.below(25) {
+            let end = base.before.len() as u64;
+            let (place, n) = (odd_number(end, rng), odd_number(4096, rng) as u32);
+            let (kind, body) = match rng.below(8) {
+                0 => (Ask::Open as u8, (0..rng.below(20)).map(|_| rng.number() as u8).collect()),
+                1 => (rng.number() as u8, vec![rng.number() as u8; rng.size(5000)]),
+                2 => (Ask::Read as u8, vec![1; rng.below(20)]),
+                _ => (Ask::Read as u8, [&place.to_le_bytes()[..], &n.to_le_bytes()].concat()),
+            };
+            let is_known = [Ask::Open as u8, Ask::Read as u8].contains(&kind);
+            match rogue.say(kind, &body) {
+                Ok((0, said)) if kind == Ask::Open as u8 => {
+                    check(said == end.to_le_bytes(), "it isn't as large as the service says");
+                }
+                Ok((0, said)) => {
+                    check(kind == Ask::Read as u8 && body.len() == 12, "the service does something else than to read");
+                    let place = u64::from_le_bytes(body[..8].try_into().unwrap_or_default());
+                    let there = base.before.get(place.min(end) as usize..).unwrap_or_default();
+                    let n = u32::from_le_bytes(body[8..].try_into().unwrap_or_default()) as usize;
+                    check(said == there[..n.min(there.len())], "other bytes than those on the server");
+                    count("the service reads");
+                }
+                Ok(_) => {
+                    check(is_known, "the service answers what nobody can ask for");
+                    count("the service refuses");
+                }
+                Err(_) => return count("the service hangs up"),
+            }
+        }
     }
 
     /// Everything that the PC hears may be wrong. It may believe it, but it does not fall over, and it does not wait for ever.

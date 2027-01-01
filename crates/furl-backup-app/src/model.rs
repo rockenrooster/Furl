@@ -109,9 +109,11 @@ pub struct Backup {
     /// Links that lead out of what is backed up, and where to. Nobody follows them, so that is not in the backup. `unfollowed` is how many there were.
     pub links: Vec<(String, String)>,
     pub unfollowed: u32,
-    /// The archive, for "Open". None if it is on a server, where only the PC with the backups opens it, or if there is none yet.
+    /// The archive, for "Open". None if it is on a server, or if there is none yet.
     pub archive: Option<String>,
-    /// Whoever has opened the window is an administrator or has set it up.
+    /// There is one on a server. For "Open" as well, but only the service can read it, see `pipe`.
+    pub is_on_server: bool,
+    /// Whoever has opened the window is an administrator or has set it up. He may read it, too.
     pub may_stop: bool,
 }
 #[derive(Clone, PartialEq, Debug)]
@@ -126,6 +128,10 @@ pub enum State {
     },
     /// It waits for another one.
     Waiting,
+    /// It waits for somebody who gets files out of this backup just now, but not longer than until then (FILETIME).
+    WaitsForReader {
+        until: u64,
+    },
     /// The last one failed, and why. It is tried again. `trouble`: several in a row failed, or there has been none for days.
     Failed {
         why: String,
@@ -210,6 +216,10 @@ pub enum Warning {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Command {
     BackUpNow {
+        id: u32,
+    },
+    /// The same, also if somebody gets files out of that backup just now. He has to go.
+    BackUpAtOnce {
         id: u32,
     },
     Stop {

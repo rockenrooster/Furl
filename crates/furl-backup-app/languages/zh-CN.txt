@@ -21,9 +21,6 @@ Look inside and restore files
 There is no backup to open yet
 还没有可以打开的备份
 
-To get files out of this backup, open it on the PC that keeps your backups
-要从此备份中取出文件，请在保存备份的电脑上打开它
-
 The backup can't be reached right now
 目前无法访问此备份
 
@@ -1672,3 +1669,42 @@ Another program is using {}. Close everything that uses this drive, and try agai
 
 Your other PCs can't be backed up to this PC, because Furl Backup can't read which folder their backups are in. Turn on "Keep backups for other PCs" again and choose the same folder.
 其他电脑无法备份到这台电脑，因为 Furl Backup 无法读取存放其备份的文件夹。请重新开启“为其他电脑保存备份”，并选择同一个文件夹。
+
+Starts when no more files are being restored from it, at {} at the latest
+不再从中恢复文件时开始，最晚 {}
+
+Start now
+立即开始
+
+Only administrators and the person who set up this backup can interrupt restoring files.
+只有管理员和设置此备份的人才能中断文件恢复。
+
+Stops restoring files from this backup
+停止从此备份中恢复文件
+
+The backup server isn't answering. Furl keeps trying.
+备份服务器没有响应。Furl 会继续尝试。
+
+Open again
+重新打开
+
+The backup server can't be reached any more.
+无法再连接到备份服务器。
+
+There's a new version of this backup, so the files you see here can't be read any more.
+此备份有了新版本，因此无法再读取您在此处看到的文件。
+
+The Furl Backup service doesn't answer.
+Furl Backup 服务没有响应。
+
+Furl Backup is adding a new version to this backup. Open it again when that's done.
+Furl Backup 正在为此备份添加新版本。请在完成后重新打开。
+
+This backup isn't on a backup server.
+此备份不在备份服务器上。
+
+This PC isn't connected to the backup server any more.
+这台电脑已不再连接到备份服务器。
+
+There are too many windows open with backups from a backup server. Close one of them, then try again.
+打开的备份服务器备份窗口过多。请关闭其中一个，然后重试。

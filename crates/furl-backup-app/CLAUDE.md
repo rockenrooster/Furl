@@ -9,6 +9,7 @@ One program, `FurlBackup.exe`. What it does depends on its first word:
 | `--back-up` | the system, one process for each backup | one backup; the service tells it which one through a pipe |
 | `--server` | an account of its own with few rights | keeps the backups of other PCs ([furl-backup](../furl-backup/CLAUDE.md)) |
 | `--tell TEXT` | whoever is signed in | shows one message from the service, in the language that they have chosen in Furl |
+| `--open NUMBER NAME` | whoever is signed in, without administrator rights | Furl's window with a backup that lies on a server, which the service reads for it |
 | `--ask` | anybody | one message to the service from stdin, for `tools/backup-test.ps1` |
 | `--stick` | the system, in Windows' recovery environment | the window of the USB stick, which restores a PC |
 | `--install`, `--stop`, `--remove` | an administrator | for the installer |
@@ -20,6 +21,7 @@ From the schedule to the disk:
 - `service`: the loop; `job`: the process for a backup; `run`: the backup itself; `network`: the way to a server.
 - `host`: looks after the backups of other PCs: old versions, a monthly test, warnings.
 - `model`: what window and service tell each other, and the only thing that the window knows; `said`: the same as text; `pipe`: how it gets there; `office`: answers the window.
+- `readers`: who reads a backup on a server through the service just now.
 - `rescue`: finds backups and the disks in them, for the USB stick; `stick`: does for its window what this PC really can. The window (`window/rescue.rs`) only knows the trait between them, so tests have a PC that isn't there.
 - `make`: makes the stick, out of this PC's own recovery environment; `drivers`: which drivers go along; `iso`: the same as an ISO file; `bitlocker`: unlocks drives when the PC has started from the stick.
 - `reach`: keeps a backup that is a file readable while its drive or the network is gone for a moment.
@@ -30,6 +32,7 @@ From the schedule to the disk:
 
 - **The service can read and write everything, so it believes nobody.** Who may change something, Windows says (`pipe::is_from_administrator`), never the window. Whatever a new command does: what could somebody without rights get out of it?
 - Links that lead out of the folders of a backup aren't followed. Whoever can write to such a folder could otherwise get a copy of files that they must not see.
+- **No window gets the key of this PC.** It asks the service to read, which does that and nothing else, for whoever may (`pipe::let_read`, `furl_backup::pass`). On the server, whoever reads and whoever adds shut each other out. So a window that asks for nothing for a minute loses its connection, a backup waits for somebody who restores files (`keeper::READERS_GET`), and before one begins, `Readers::send_away` ends whoever is left. The log has a line when somebody begins to read and when he ends, never one for each request.
 - **Folders with backups are locked** (`locked.rs`): only the system and administrators change them, and whoever has set the backup up may read them. On a second drive, Windows would let everybody do everything. A link in the place of such a folder is refused, or the rights of something else would change. So is a folder that somebody without rights has made: as long as he has it open, he can take all of that back.
 - **The program only lies where administrators alone can change it** (`locked::is_safe_for_programs`): `--install` refuses any other folder, and the service doesn't update Furl if that lies in one, as Setup runs what is there.
 - **Old versions go by the date, and never by a number alone** (`profile::goes_by_date`). Whoever can make five versions in five minutes would get rid of all good ones.

@@ -13,6 +13,7 @@
 //! - `check`: whether what somebody has added may count. Old backups are safe as long as this and `kept` are right.
 //!
 //! On the PC, `far` makes a file of an archive on the server, and Furl's engine does with it what it does with any other (`furl_engine::mount`). `lasting` is the same for somebody who only reads, and gets a new connection if one breaks.
+//! `pass` lets another program on the PC read one backup that way, without the key.
 mod check;
 mod far;
 #[cfg(windows)]
@@ -22,6 +23,7 @@ mod lasting;
 #[cfg(windows)]
 mod net;
 mod pairing;
+mod pass;
 mod serve;
 mod server;
 mod tidy;
@@ -38,6 +40,7 @@ pub use lasting::{AT_FIRST, Dial, DialServer, Lasting, PATIENCE, Persistence, Tr
 #[cfg(windows)]
 pub use net::{aside, connect, connect_soon, listen, pair, visit};
 pub use pairing::Code;
+pub use pass::pass;
 pub use serve::{MOST_BACKUPS, is_a_name, meet, serve};
 pub use server::{About, Alone, FINGERPRINT, Held, News, Pc, Server, Visit};
 pub use tidy::{Strange, Tidied, strange};

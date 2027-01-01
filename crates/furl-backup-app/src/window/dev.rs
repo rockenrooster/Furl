@@ -2,11 +2,13 @@
 //!
 //! ```text
 //! FurlBackup.exe --shot SCENE|all OUT ...       pictures, with the same options as those of Furl (crates/furl-app/src/dev/pictures.rs)
+//! FurlBackup.exe --shot-reading SCENE|all OUT ...    the same of Furl's window with a backup on a server
 //! FurlBackup.exe --selftest [--only NAME]       drives the real window off screen
 //! FurlBackup.exe --monkey [SECONDS] [SEED]      clicks and types at random
 //! FurlBackup.exe --pretend                      the window itself, to look at it
 //! ```
 mod monkey;
+mod reading;
 mod selftest;
 
 use std::rc::{Rc, Weak};
@@ -36,6 +38,7 @@ pub fn run(arguments: &[String]) -> Option<i32> {
         "--shot-stick" => {
             Some(pictures::run(rest, super::rescue_dev::SCENES, super::rescue_dev::stage, |_, _, _, _| None))
         }
+        "--shot-reading" => Some(pictures::run(rest, reading::SCENES, reading::stage, |_, _, _, _| None)),
         "--selftest" => Some(selftest::run(rest)),
         "--monkey" => Some(furl_app::dev::monkey::run(rest, monkey::one)),
         _ => None,
@@ -410,6 +413,8 @@ const SCENES: &[(&str, fn(&Stage))] = &[
         settle(s);
         s.advance(0.5);
     }),
+    ("backups-wait-for-reader", |s| show(s, pretended::somebody_reads())),
+    ("backups-wait-for-reader-others", |s| show(s, readonly(pretended::somebody_reads()))),
     ("backups-stick-too-old", |s| sticks(s, |x| x.is_too_old = true)),
     ("backups-others-need-a-look", |s| show(s, pretended::keeps_others_with_trouble())),
 ];

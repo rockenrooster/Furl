@@ -52,6 +52,7 @@ $asAnna = {
     foreach ($x in @{ do = 'invite' }, @{ do = 'remove'; id = 1 }, @{ do = 'keep for others'; folder = 'E:\x' }, @{ do = 'find servers' }, @{ do = 'sign in'; folder = '\\x\y'; user = 'a'; password = 'b' }) { Say ("$((Act $x).no)" -like '*administrators*') "nor: $($x.do)" }
     Say ((Act @{ do = 'back up'; id = 1 }) -eq 'done') 'but she can start one that is there'
     Say ($view.keeps -and !$view.keeps.code) "there is a code for another PC, and she doesn't see it"
+    Say ("$((Ask @{ read = 1 }).no)" -like '*can open it*') 'nor does the service read a backup for her that somebody else has set up'
     $read = try { Get-Content 'C:\ProgramData\Furl Backup\profiles.json' -ErrorAction Stop; 'she can' } catch { 'no' }
     Say ($read -eq 'no') "nor can she read the settings: $read"
     $write = try { [IO.File]::WriteAllText('C:\Program Files\Furl Backup\FurlBackup.exe', 'x'); 'she can' } catch { 'no' }
@@ -157,6 +158,8 @@ $more = {
     $there = "E:\Furl Backups\$env:COMPUTERNAME\There.furl"
     & 'C:\Program Files\Furl Backup\furl.exe' t $there -q
     Say ($LASTEXITCODE -eq 0) 'and what is there is good'
+    Say (($x = Ask @{ read = 2 }) -eq 'done') "the service reads it for somebody who may: $($x.no)"
+    Say (($x = Save-Now 2) -eq 'good') "and he is not in the way of the next one: $x"
     $found = (Act @{ do = 'find servers' }).found
     Say (@($found | Where-Object { $_[0] -eq $env:COMPUTERNAME }).Count -ge 1) "it is found in the network: $($found | ForEach-Object { $_ -join ' at ' })"
     Say (Wait-For 90 { (Look).keeps.tested }) "the server has tested it: $((Look).keeps.tested -join ', ')"

@@ -158,6 +158,10 @@ pub trait Host {
     fn open_as_administrator(&self, _arguments: &str) -> bool {
         false
     }
+    /// Opens this program once more with the rights that its user usually has, also if this window has more.
+    fn start_without_rights(&self, _arguments: &str) -> bool {
+        false
+    }
     /// That is for everybody who uses this PC, so Windows asks for permission.
     fn explorer_is_shared(&self) -> bool {
         false

@@ -436,13 +436,14 @@ are those that somebody has chosen in Furl. Its icon stands in the title bar, th
 The window only shows what the service says and sends what people want. It asks once a second while it can be seen, and not at all while it is minimized. It never waits: a button that was pressed is off until the service has answered, and everything else goes on.
 
 ### Backups
-One card for each backup: a sign for what it is, its name, what goes where ("Drive C: and everything Windows needs to start → server "Attic""), on the right how it is, and the buttons `Back up now`, `Open` and "...", with Edit, Pause and Remove. While a backup runs or waits the first one is `Stop`, and for a paused one `Resume`.
+One card for each backup: a sign for what it is, its name, what goes where ("Drive C: and everything Windows needs to start → server "Attic""), on the right how it is, and the buttons `Back up now`, `Open` and "...", with Edit, Pause and Remove. While a backup runs or waits the first one is `Stop`, and for a paused one `Resume`. If it waits for somebody who restores files, it is `Start now`, which ends that. Its tooltip says so, and only administrators and whoever has set up the backup can press it.
 
 | State | In bold | Below |
 |---|---|---|
 | good | Backed up today at 9:04 PM (green) | 23 versions, 214 GB |
 | running | Backing up, 41% (accent), and a bar | 1.2 GB of 2.9 GB |
 | waits for another one | Waiting | Starts when the other backup is done |
+| waits for somebody who restores files from it | Waiting | Starts when no more files are being restored from it, at 11:05 PM at the latest |
 | failed once | The last backup failed (yellow) | why |
 | failed several times | The last backups failed (red) | why |
 | none for days | No backup for 4 days (yellow), or "No backup yet" (red) if there never was one | why |
@@ -453,6 +454,17 @@ and says which backup comes next. Before a backup is removed, people hear that t
 
 Without any backup the page has one sentence and the button `New backup`. If the service doesn't answer there is never an empty list, which would look like that, but "The backup service isn't answering" and `Try again`. It goes back by itself as soon as there is an answer. What
 somebody is typing into a form stays meanwhile. If something is wrong with all of Furl Backup, a red frame above every page says so. If there's a newer Furl as well, its banner says both and has the button, because the newer one may put it right.
+
+### A backup on a server
+`Open` shows a backup on a server in Furl's own window, like any other backup. That window is there for this one archive. What can't be done there isn't shown at all: no `Add` and `Delete`, no "Unfurl here", no start page, no settings, and in the list of versions no `Delete` and `New version...`. The back arrow is only there if it leads somewhere, from an older version or from a disk image in the backup.
+
+A red frame above the page says what is in the way, and only if it lasts for more than a second:
+
+- "The backup server isn't answering. Furl keeps trying." It goes as soon as there is an answer, and whatever was going on goes on. `Cancel` works meanwhile.
+- "There's a new version of this backup, so the files you see here can't be read any more.", with the button `Open again`. That shows the newest version, in the same folder if it's still there.
+- "Furl Backup is adding a new version to this backup. Open it again when that's done.", with the same button.
+
+If the server doesn't answer when somebody opens the backup, Furl tries for a minute, as the server may have to wake up first. If the backup can't be opened at all, a message says why, and the window closes after it.
 
 ### New backup, Edit
 One page, with good answers filled in: the whole PC, the first server, every day at 9:00 PM. On the left what to back up: `Whole PC` with the drives, or `Files and folders` with a list. On the right the name, where to, when, old versions, and "Speed and priority". The name follows what was chosen until

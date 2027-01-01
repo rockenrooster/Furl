@@ -27,6 +27,7 @@ pub mod pipe;
 pub mod profile;
 #[cfg(windows)]
 pub mod reach;
+pub mod readers;
 #[cfg(windows)]
 pub mod renew;
 pub mod rescue;
@@ -64,6 +65,7 @@ pub fn main() {
             "--remove" => windows::remove(),
             stick::STICK => stick::run(),
             stick::WINDOW => stick::show(std::env::args().nth(2)),
+            window::reader::OPEN => window::reader::open(std::env::args_os().skip(2)),
             "" | window::SETTINGS => window::open(std::sync::Arc::new(pipe::Pipe::to_service())),
             #[cfg(feature = "dev")]
             _ if window::is_known(&word) => window::open(std::sync::Arc::new(pipe::Pipe::to_service())),
