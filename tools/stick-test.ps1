@@ -271,9 +271,7 @@ try {
         Get-VMHardDiskDrive -VM $script:pc | Where-Object Path -eq $new | Remove-VMHardDiskDrive
     }
     if ($FromIso) { $x = if ($nas) { 'C:' } else { 'E:' }; Copy-Item "$x\stick.iso" "$Work\stick-$PID.iso" -FromSession $script:there }
-    Remove-PSSession $script:there; $script:there = $null
-    Stop-VM -VM $script:pc -Force
-    Wait-Off 10 'Shutting down'
+    Stop-There
     Remove-Pc
 
     # the PC has a new drive

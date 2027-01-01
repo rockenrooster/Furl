@@ -154,6 +154,13 @@ function Wait-Off([int]$Minutes, [string]$What) {
     }
 }
 
+# Windows shuts itself down. Hyper-V could ask it for that, but the service in there that answers isn't always there ("The interface is unknown").
+function Stop-There {
+    Invoke-Command -Session $script:there { shutdown.exe /s /f /t 3 }
+    Remove-PSSession $script:there; $script:there = $null
+    Wait-Off 10 'Shutting down'
+}
+
 # Hyper-V's own view of it: a keyboard, and what is on the screen.
 function Get-Inside([string]$Class) {
     $system = Get-CimInstance -Namespace root\virtualization\v2 -ClassName Msvm_ComputerSystem -Filter "Name = '$($script:pc.Id)'"
@@ -215,9 +222,7 @@ function Get-Base([string]$Iso, [int]$Index, [string]$Folder, [string]$Log) {
         Write-Host (Wait-There 25)
         # everything has to be on the disk when it goes off, and nothing kept for a quicker start
         Invoke-Command -Session $script:there { powercfg.exe /hibernate off }
-        Remove-PSSession $script:there; $script:there = $null
-        Stop-VM -VM $script:pc -Force
-        Wait-Off 10 'Shutting down'
+        Stop-There
         Remove-Pc
         Set-ItemProperty -LiteralPath $disk IsReadOnly $true
         Move-Item -LiteralPath $disk $base

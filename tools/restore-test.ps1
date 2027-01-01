@@ -423,8 +423,7 @@ try {
     Save-Screen "$Log\the old PC after that.png"
     if ($script:bad) { throw 'There is nothing to start from.' }
     # Only the backup and the new drive are left. What the new PC writes goes somewhere else, so that the drive stays as Furl has left it.
-    Remove-PSSession $there; $script:there = $null
-    Stop-VM -VM $script:pc -Force; Wait-Off 10 'Shutting down'
+    Stop-There
     Remove-Pc
     New-Disk "$Work\started.vhdx" "$Work\small.vhdx"
     Start-Pc 'furl-restored' "$Work\started.vhdx", "$Work\backup.vhdx"
