@@ -167,7 +167,7 @@ impl Widget for Problem {
     }
 }
 
-/// There is a newer Furl. In the same place, if nothing is wrong.
+/// There is a newer Furl. In the same place, and with what is wrong, if something is.
 pub struct NewVersion {
     base: Base,
     head: Rc<Words>,
@@ -179,13 +179,18 @@ impl NewVersion {
     /// Left and right of it, and above.
     const AROUND: (f32, f32) = (24.0, 4.0);
 
-    pub fn new(app: &Weak<App>, update: &Update, may_change: bool) -> Rc<Self> {
+    pub fn new(app: &Weak<App>, update: &Update, may_change: bool, problem: Option<&str>) -> Rc<Self> {
         let head = Words::new(t!("Furl {} is available", update.version), Type::RowStrong, Tok::Text1);
+        let of_any = furl_app::base::words::of_any;
         let (line, tone) = match &update.why {
+            why if problem.is_some() => {
+                let all: Vec<String> = problem.into_iter().chain(why.as_deref()).map(of_any).collect();
+                (all.join("\n"), Tok::Bad)
+            }
             _ if update.is_coming => {
                 (t!("It will be installed as soon as no backup is running and Furl is closed.").into(), Tok::Text2)
             }
-            Some(why) => (furl_app::base::words::of_any(why), Tok::Bad),
+            Some(why) => (of_any(why), Tok::Bad),
             None if !may_change => (t!("To install it, continue as administrator.").into(), Tok::Text2),
             None => (t!("It also updates Furl Backup. Your backups and settings stay.").into(), Tok::Text2),
         };

@@ -118,6 +118,9 @@ const SCENES: &[(&str, fn(&Stage))] = &[
         others(s, View { problem: Some(PROBLEM.into()), ..pretended::keeps_others() });
     }),
     ("update", |s| show(s, View { update: Some(newer(false, None)), ..pretended::usual_view() })),
+    ("update-and-problem", |s| {
+        show(s, View { update: Some(newer(false, None)), problem: Some(PROBLEM.into()), ..pretended::many(0) });
+    }),
     ("update-may-only-look", |s| {
         show(s, View { update: Some(newer(false, None)), may_change: false, ..pretended::usual_view() });
     }),

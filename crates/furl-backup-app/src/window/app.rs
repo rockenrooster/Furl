@@ -66,7 +66,8 @@ enum Strip {
     Nothing,
     Problem(String),
     /// And whether whoever has opened the window may install it.
-    Update(Update, bool),
+    /// With what is wrong, if something is: perhaps the newer one puts that right.
+    Update(Update, bool, Option<String>),
 }
 
 type Then = Box<dyn FnOnce(&Rc<App>, Answer)>;
@@ -236,14 +237,16 @@ impl App {
             self.tell_page();
         }
     }
-    /// What is wrong with everything comes first, and then a newer version.
+    /// What is wrong with everything is always there, and beside it a newer version, unless that is on its way already.
     fn show_strip(&self) {
         let view = self.view();
         let now = match view.as_deref() {
-            Some(View { problem: Some(problem), .. }) => Strip::Problem(problem.clone()),
-            Some(View { update: Some(update), may_change, .. }) if update.version != *self.put_off.borrow() => {
-                Strip::Update(update.clone(), *may_change)
+            Some(View { update: Some(update), may_change, problem, .. })
+                if update.version != *self.put_off.borrow() && !(update.is_coming && problem.is_some()) =>
+            {
+                Strip::Update(update.clone(), *may_change, problem.clone())
             }
+            Some(View { problem: Some(problem), .. }) => Strip::Problem(problem.clone()),
             _ => Strip::Nothing,
         };
         if *self.strip.borrow() == now {
@@ -255,8 +258,9 @@ impl App {
                 self.ui.show_strip(Problem::new(problem));
                 self.ui.announce(problem);
             }
-            Strip::Update(update, may_change) => {
-                self.ui.show_strip(NewVersion::new(&self.me, update, *may_change));
+            Strip::Update(update, may_change, problem) => {
+                self.ui.show_strip(NewVersion::new(&self.me, update, *may_change, problem.as_deref()));
+                problem.iter().for_each(|x| self.ui.announce(x));
                 self.ui.announce(&t!("Furl {} is available", update.version));
             }
         }

@@ -194,7 +194,10 @@ fn basics(r: &Report) {
     t.news(|v| v.update = Some(newer.clone()));
     r.check(t.says("Furl 1.9.0 is available") && t.has_visible("update"), "a newer version stands above the page");
     t.news(|v| v.problem = Some("Nothing works.".into()));
-    r.check(!t.has_visible("update") && t.says("Nothing works."), "but what is wrong comes first");
+    r.check(t.has_visible("update") && t.says("Nothing works."), "with what is wrong, as it may put that right");
+    t.news(|v| v.update.as_mut().unwrap().is_coming = true);
+    r.check(!t.has_visible("update") && t.says("Nothing works."), "which stays there until it has come");
+    t.news(|v| v.update = Some(newer.clone()));
     t.news(|v| v.problem = None);
     t.click("update");
     t.pause(0.5);
