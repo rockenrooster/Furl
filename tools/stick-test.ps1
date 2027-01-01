@@ -62,7 +62,9 @@ $prepare = {
     if ('FROM' -ne 'Drive') {
         Get-NetAdapter | New-NetIPAddress -IPAddress 10.99.0.1 -PrefixLength 24 | Out-Null
         Add-Content C:\Windows\System32\drivers\etc\hosts "`r`n10.99.0.2 FURLNAS"
-        Say (Wait-For 60 { Test-Connection 10.99.0.2 -Count 1 -Quiet }) 'the other PC can be reached'
+        # not with a ping, which the firewall of the other PC may not answer
+        $port = if ('FROM' -eq 'Server') { 47820 } else { 445 }
+        Say (Wait-For 60 { $t = [Net.Sockets.TcpClient]::new(); try { $t.Connect('10.99.0.2', $port); $true } catch { $false } finally { $t.Dispose() } }) 'the other PC can be reached'
     }
     $to = @{ folder = 'E:\Backups' }
     if ('FROM' -eq 'Folder') {
@@ -239,7 +241,7 @@ try {
     if ($Used) {
         # somebody takes the old drive of another PC
         Add-VMHardDiskDrive -VM $script:pc -ControllerType SCSI -Path $new; Start-Sleep 10
-        Invoke-There ([scriptblock]::Create("$disksOn`n" + 'Get-Disk | Where-Object { $_.Size -eq SIZE -and $_.PartitionStyle -eq ''RAW'' } | Initialize-Disk -PartitionStyle GPT -PassThru | New-Partition -UseMaximumSize -AssignDriveLetter | Format-Volume -FileSystem NTFS -NewFileSystemLabel ''Old things'' | ForEach-Object { [IO.File]::WriteAllText("$($_.DriveLetter):\letter.txt", ''an old letter''); Say $true "the new drive has something on it: $($_.FileSystemLabel)" }; "$script:wrong"'.Replace('SIZE', "$Size")))
+        Invoke-There ([scriptblock]::Create("$disksOn`n" + 'Get-Disk | Where-Object { $_.Size -eq SIZE -and $_.PartitionStyle -eq ''RAW'' } | Initialize-Disk -PartitionStyle GPT -PassThru | New-Partition -UseMaximumSize -AssignDriveLetter | Format-Volume -FileSystem NTFS -NewFileSystemLabel ''Old things'' | ForEach-Object { [IO.File]::WriteAllText("$($_.DriveLetter):\letter.txt", ''an old letter''); $l = New-Item -ItemType Directory "$($_.DriveLetter):\Backups\Laptop"; C:\furl\furl.exe s "$l\Documents.furl" C:\furl-test\1.bin -c "Furl Backup $(''0'' * 31)7" | Out-Null; Say (Test-Path "$l\Documents.furl") ''and a backup of files''; Say $true "the new drive has something on it: $($_.FileSystemLabel)" }; "$script:wrong"'.Replace('SIZE', "$Size")))
         Get-VMHardDiskDrive -VM $script:pc | Where-Object Path -eq $new | Remove-VMHardDiskDrive
     }
     if ($FromIso) { $x = if ($nas) { 'C:' } else { 'E:' }; Copy-Item "$x\stick.iso" "$Work\stick-$PID.iso" -FromSession $script:there }
