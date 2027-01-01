@@ -2,7 +2,7 @@
 # Runs the tests on Linux from a PC with Windows, in Git Bash, without a compiler or anything else on the Linux side: builds them here, against the
 # stand-ins that build-linux.sh makes, and runs them in WSL, each test in a process of its own, twelve at once, in memory. Three to four minutes.
 #
-#   tools/linux/tests.sh [NAME of a test program...]          furl_engine furl_cli furl_backup cli archives codecs formats windows10 images inside versions elsewhere server served
+#   tools/linux/tests.sh [NAME of a test program...]          furl_engine furl_cli furl_backup cli archives codecs formats windows10 images restore inside versions elsewhere server served
 #
 # NO_AVX2=yes does the same with the build for processors without AVX2. EMULATOR="/mnt/.../qemu-x86_64-static -cpu Nehalem" has the test programs run in an emulator, which knows no other instructions than
 # such a processor. That takes many times as long: LIMIT=7200 is how many seconds all of it may take.
@@ -40,7 +40,7 @@ exit
 # ---- on Linux: tests.sh SOURCES PATH-ON-WINDOWS FOLDER-WITH-THE-PROGRAMS [NAME...]
 exec 2>&1 # wsl.exe writes both kinds of output from the same place on if they go to one file, so errors would stand where the results have been
 here=$1 windows=${2//\//\\} folder=$3 into=$here/$3/x86_64-unknown-linux-gnu; shift 3 # wsl.exe takes backslashes away
-all=(furl_engine furl_cli furl_backup cli archives codecs formats windows10 images inside versions elsewhere server served)
+all=(furl_engine furl_cli furl_backup cli archives codecs formats windows10 images restore inside versions elsewhere server served)
 [ $# = 0 ] || all=("$@")
 # never below /dev: Furl makes no images of anything there
 export room=$(mktemp -d /tmp/furl-tests-XXXXXX)
