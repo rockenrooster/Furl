@@ -28,6 +28,8 @@ use furl_tests::system::{
 };
 use furl_tests::*;
 
+#[path = "versions/histories.rs"]
+mod histories;
 #[path = "versions/on_another_pc.rs"]
 mod on_another_pc;
 
