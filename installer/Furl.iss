@@ -42,7 +42,7 @@
   #define BoxOfBackup ""
 #else
   #define CloseBackup ",FurlBackup.exe"
-  #define BoxOfBackup " + ',' + Box('backup', BackupWasThere)"
+  #define BoxOfBackup " + ',' + Box('backup', BackupWasThere) + ',' + Box('backup\icon', FileExists(BackupIcon))"
 #endif
 
 [Setup]
@@ -93,7 +93,9 @@ Name: "path"; Description: "Add the furl command to PATH"; GroupDescription: "Mo
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "More:"; Flags: unchecked
 #ifndef Test
 ; it runs in the background all the time, so nobody gets it who hasn't asked for it
-Name: "backup"; Description: "Install Furl Backup, which backs up this PC on a schedule"; GroupDescription: "Backups:"; Flags: unchecked
+Name: "backup"; Description: "Install Furl Backup, which backs up this PC on a schedule"; GroupDescription: "Backups:"; Flags: unchecked checkablealone
+; gets its tick along with the one above
+Name: "backup\icon"; Description: "Create a desktop shortcut for Furl Backup"; GroupDescription: "Backups:"; Flags: unchecked
 #endif
 
 [Files]
@@ -144,6 +146,7 @@ Filename: "{app}\{#ExeName}"; Parameters: "--clean-up{#StringChange(More, '"', '
 Type: files; Name: "{autodesktop}\{#AppName}.lnk"
 Type: files; Name: "{app}\FurlMenu.*.old"
 #ifndef Test
+Type: files; Name: "{autodesktop}\Furl Backup.lnk"
 Type: filesandordirs; Name: "{localappdata}\{#AppName}\Updates"
 #endif
 
@@ -324,6 +327,26 @@ begin
   end;
 end;
 
+function BackupIcon: String;
+begin
+  Result := ExpandConstant('{autodesktop}\Furl Backup.lnk');
+end;
+
+// An update leaves it alone: somebody may have deleted it. But one that is there has to lead to where the program is now.
+procedure SetBackupIcon;
+var
+  Add: Boolean;
+begin
+  if SomebodyChose then
+    Add := WizardIsTaskSelected('backup\icon')
+  else
+    Add := FileExists(BackupIcon);
+  if Add then
+    CreateShellLink(BackupIcon, '', BackupExe, '', ExtractFilePath(BackupExe), '', 0, SW_SHOWNORMAL)
+  else if FileExists(BackupIcon) then
+    DeleteFile(BackupIcon);
+end;
+
 procedure SetBackup;
 var
   Code: Integer;
@@ -331,6 +354,7 @@ var
 begin
   if WantsBackup then
   begin
+    SetBackupIcon;
     Code := AskBackup(BackupExe, '--install');
     case Code of
       0: Why := '';
@@ -357,6 +381,7 @@ begin
       BackupStopped := False;
       RemoveBackup(BackupBefore);
       DeleteFile(ExpandConstant('{autoprograms}\Furl Backup.lnk'));
+      DeleteFile(BackupIcon);
     end
     else
       SuppressibleMsgBox('Furl is installed, but Windows couldn''t remove Furl Backup, so your backups go on. To remove Furl Backup, restart your PC, run Setup again and clear its box.', mbError, MB_OK, IDOK);
