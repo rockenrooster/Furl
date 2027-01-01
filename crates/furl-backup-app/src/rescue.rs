@@ -426,8 +426,17 @@ pub struct Wish {
     /// As in `DriveInfo::path`.
     pub drive: PathBuf,
 }
+/// What is going to happen to the drive that somebody has chosen, and what he has to know about it before he agrees.
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct Plan {
+    pub info: RestoreInfo,
+    /// Backups on that drive, such as "Laptop (Daily)". They go as well.
+    pub backups: Vec<String>,
+    /// Why nobody knows whether there are more, in words for people.
+    pub unsure: Option<String>,
+}
 /// Asks whether everything on a drive may go, and waits for the answer.
-pub type Ask<'a> = &'a (dyn Fn(&RestoreInfo) -> bool + Sync);
+pub type Ask<'a> = &'a (dyn Fn(&Plan) -> bool + Sync);
 /// Whoever does the work for the window. Everything here can take long, so the window asks in other threads. Errors are in words for people.
 pub trait Helper: Send + Sync {
     /// If the window had to be opened a second time: why, and what that means.

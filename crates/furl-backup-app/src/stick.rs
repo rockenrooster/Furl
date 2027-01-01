@@ -10,7 +10,10 @@ use furl_engine::{DriveInfo, Errc, Error, ProgressFn, RestoreInfo, RestoreOption
 use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, GetVolumeInformationW};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use crate::rescue::{Ask, Disk, Failure, Found, Helper, Opened, Visit, Wish, disks_in, is_the_stick, look_in};
+use crate::make::look_through;
+use crate::rescue::{
+    Ask, Disk, Failure, Found, Helper, Opened, Own, Plan, Visit, Wish, disks_in, is_the_stick, look_in,
+};
 use crate::{bitlocker, find, shares, window};
 
 /// How the stick starts this program.
@@ -211,7 +214,12 @@ impl Helper for Stick {
         let Some(plan) = lock(&seen).take() else {
             return Err(said.err().map_or_else(|| "Nobody was asked.".into(), Failure::from));
         };
-        if !ask(&plan) {
+        // Only now, and only this drive: the list of backups has nothing in it that isn't of a whole PC, and nobody has to have waited for it.
+        let (on_it, unsure) = plan
+            .drive
+            .as_ref()
+            .map_or_else(Default::default, |drive| look_through(drive, &Own::default(), &|| stop.stopped()));
+        if !ask(&Plan { info: plan.clone(), backups: on_it.others, unsure }) {
             return Err("Cancelled.".into());
         }
         let there = self.open(&wish.archive, stop).map_err(Failure::before_writing)?;

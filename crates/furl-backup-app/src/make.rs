@@ -68,7 +68,7 @@ pub fn usb_drives(stays: &Stays) -> Done<Vec<Seen>> {
             Err(e) => return Err(e.to_string()),
         }
     }
-    Ok(put_together(&first, &others, &may_be_one, &|drive| look_through(drive, &stays.own)))
+    Ok(put_together(&first, &others, &may_be_one, &|drive| look_through(drive, &stays.own, &|| false)))
 }
 /// `first`: the drives, and whether Windows needs them. `others`: the same, asked for each folder that has to stay. `look`: what is on a drive, and why that isn't certain.
 fn put_together(
@@ -95,23 +95,28 @@ fn put_together(
     }
     all
 }
-/// Searches all that Windows shows of a drive, also what has no letter.
-fn look_through(drive: &DriveInfo, own: &Own) -> (OnIt, Option<String>) {
-    let (mut on_it, mut why) = (OnIt::default(), None);
+/// Searches all that Windows shows of a drive for backups, also what has no letter. And why nobody knows whether there are more, if that is so. `stop`: nobody waits for it any more.
+pub fn look_through(drive: &DriveInfo, own: &Own, stop: &dyn Fn() -> bool) -> (OnIt, Option<String>) {
     let number = number_of(drive);
     let is_its = |name: &String| places_of(name).is_ok_and(|all| all.iter().any(|p| Some(p.disk) == number));
     let roots: Vec<PathBuf> = volumes().unwrap_or_default().into_iter().filter(is_its).map(PathBuf::from).collect();
-    if roots.is_empty() && !drive.is_blank {
+    look_at(&roots, drive.is_blank, &bitlocker::is_locked, own, stop)
+}
+fn look_at(
+    roots: &[PathBuf], is_blank: bool, is_locked: &dyn Fn(&Path) -> bool, own: &Own, stop: &dyn Fn() -> bool,
+) -> (OnIt, Option<String>) {
+    let (mut on_it, mut why) = (OnIt::default(), None);
+    if roots.is_empty() && !is_blank {
         why = Some(UNREADABLE);
     }
     let until = Instant::now() + LOOKS;
     for root in roots {
-        if bitlocker::is_locked(&root) {
+        if is_locked(root) {
             why = Some("It's locked with BitLocker, so Furl can't tell whether there are backups on it.");
-        } else if fs::read_dir(&root).is_err() {
+        } else if fs::read_dir(root).is_err() {
             why = why.or(Some(UNREADABLE));
         } else {
-            own.look_on(&root, MOST_LOOKED_AT, &|| Instant::now() >= until, &mut on_it);
+            own.look_on(root, MOST_LOOKED_AT, &|| stop() || Instant::now() >= until, &mut on_it);
         }
     }
     if on_it.is_unsure {
@@ -667,6 +672,46 @@ mod tests {
     }
     fn its_path(number: u32) -> PathBuf {
         format!(r"\\.\PhysicalDrive{number}").into()
+    }
+    /// Before a drive is erased, people hear of everything on it that may be a backup.
+    #[test]
+    fn what_is_on_a_drive() {
+        let room = Room(std::env::temp_dir().join(format!("furl on a drive {}", std::process::id())));
+        let (one, two) = (room.0.join("one"), room.0.join("two"));
+        for folder in [&one.join(r"Backups\Laptop"), &two] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let (own, stop) = (Own::default(), StopToken::new());
+        let look = |roots: &[PathBuf], is_blank, locked: &Path| {
+            let (on_it, why) = look_at(roots, is_blank, &|x| x == locked, &own, &|| stop.stopped());
+            assert!(!on_it.has_own);
+            (on_it.others, why)
+        };
+        let nobody = Path::new("");
+        assert_eq!(look(&[one.clone(), two.clone()], false, nobody), (vec![], None));
+        // files alone, and no image of a PC
+        let options =
+            furl_engine::CreateOptions { comment: format!("{}{:032x}", crate::run::MARK, 7), ..Default::default() };
+        let letter = room.0.join("letter.txt");
+        fs::write(&letter, "a letter").unwrap();
+        let files = one.join(r"Backups\Laptop\Documents.furl");
+        furl_engine::snapshot(&files, &[letter.into()], &options, None, &stop).unwrap();
+        // it has a password, or it is damaged
+        fs::write(two.join("locked.furl"), &fs::read(&files).unwrap()[..100]).unwrap();
+        let names = |all: &[&str]| all.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let both = [one.clone(), two.clone()];
+        assert_eq!(look(&both, false, nobody), (names(&["Laptop (Documents)", "locked"]), None));
+        // part of it is locked, and that's said beside the rest
+        let (found, why) = look(&both, false, &two);
+        assert!(found == names(&["Laptop (Documents)"]) && why.unwrap().contains("locked with BitLocker"));
+        // Windows shows nothing of it, or can't read it
+        assert_eq!(look(&[], true, nobody), (vec![], None));
+        for roots in [&[][..], &[room.0.join("gone")]] {
+            assert_eq!(look(roots, false, nobody).1.as_deref(), Some(UNREADABLE));
+        }
+        // whoever has gone back doesn't wait for all of it
+        stop.stop();
+        assert!(look(&both, false, nobody).1.is_some());
     }
     /// What the engine says for each folder comes together with what was found on the drives themselves.
     #[test]

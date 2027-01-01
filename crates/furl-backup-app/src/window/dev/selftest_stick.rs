@@ -514,6 +514,8 @@ pub fn only_the_backup_drive(r: &Report) {
         all.remove(2);
         all.remove(0);
         (all[0].refused, all[0].is_usb) = (None, true);
+        let names = ["Desktop (Whole PC)", "Laptop (Whole PC)"].map(String::from);
+        *pc.on_it.lock().unwrap() = vec![(all[0].path.clone(), names.into(), None)];
     });
     t.click("on-server");
     t.until(5.0, || t.says("Attic"));
@@ -529,12 +531,44 @@ pub fn only_the_backup_drive(r: &Report) {
         t.pause(0.1);
     }
     t.go("next", Step::Confirm);
-    let all: Vec<String> = t.everything().iter().map(|x| x.name.clone()).collect();
-    let warns = all.iter().any(|x| x.contains("2 backups") || x.contains("backups of Desktop"));
     r.check(
-        warns,
-        format!("says that the backups of Desktop and Laptop, which it has found there, go as well: {all:?}"),
+        t.says("The backups of Desktop (Whole PC), Laptop (Whole PC) on this drive"),
+        "says what else will be gone",
     );
+}
+
+/// The code of the server comes while the drives are still being looked through. So nobody has seen yet what is on the drive that somebody chooses, and a list of backups of whole PCs wouldn't have all of it anyway.
+pub fn on_the_drive(r: &Report) {
+    let t = Test::new(r, "What else is on the chosen drive", |pc| {
+        let (locked, files) = (
+            "It's locked with BitLocker, so Furl can't tell whether there are backups on it.",
+            vec!["Laptop (Documents)".to_string()],
+        );
+        let drives = pc.drives.lock().unwrap();
+        *pc.on_it.lock().unwrap() =
+            vec![(drives[0].path.clone(), vec![], Some(locked.into())), (drives[2].path.clone(), files, None)];
+    });
+    t.pc.looks_for_long.store(true, Relaxed);
+    t.app().look_again();
+    t.pause(0.3);
+    t.click("on-server");
+    t.until(5.0, || t.says("Attic"));
+    t.pause(0.3);
+    t.fill("code", "R4WN-8TCH");
+    t.click("look");
+    t.until(5.0, || !t.modal() && t.app().is_idle());
+    t.pause(0.3);
+    t.go("next", Step::Drive);
+    t.app().choose_drive(2);
+    t.pause(0.1);
+    t.go("next", Step::Confirm);
+    let files = "The backups of Laptop (Documents) on this drive will be deleted as well.";
+    r.check(t.says(files) && !t.says("BitLocker"), "a backup of files is named, although it's in no list");
+    t.go("back-button", Step::Drive);
+    t.app().choose_drive(0);
+    t.pause(0.1);
+    t.go("next", Step::Confirm);
+    r.check(t.says("It's locked with BitLocker") && !t.says(files), "a locked drive says so, and nothing of the other");
 }
 
 /// The only drive has something on it that Windows doesn't show, such as a Linux.

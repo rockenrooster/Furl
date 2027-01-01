@@ -209,6 +209,7 @@ impl Office {
         folders.extend(own.keeps.clone());
         Ok(Stays { folders, own })
     }
+    /// In a thread of its own. The window sees from the `View` how it goes.
     fn make_stick(&self, to: StickTo) -> Answer {
         let stays = match (self.stays(), &to) {
             (Ok(stays), _) => stays,

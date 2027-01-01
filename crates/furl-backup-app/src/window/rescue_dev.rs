@@ -14,7 +14,7 @@ use furl_engine::{
 
 use super::pretended::at;
 use super::rescue::{RescueApp, Step};
-use crate::rescue::{Ask, Backup, Disk, Failure, Found, Helper, Saved, Wish};
+use crate::rescue::{Ask, Backup, Disk, Failure, Found, Helper, Plan, Saved, Wish};
 
 const GB: u64 = 1_000_000_000;
 
@@ -26,6 +26,8 @@ pub struct PretendedPc {
     pub is_lost: std::sync::atomic::AtomicBool,
     /// Of the window before this one.
     pub error: Mutex<Option<String>>,
+    /// What lies on a drive besides, and why that may not be all.
+    pub on_it: Mutex<Vec<(PathBuf, Vec<String>, Option<String>)>>,
     /// Why the restore doesn't work, before or after somebody has agreed.
     pub refuses: Mutex<Option<String>>,
     pub fails: Mutex<Option<Failure>>,
@@ -91,6 +93,7 @@ impl PretendedPc {
             disks: Mutex::new(vec![Disk { file: "C.vhdx".into(), name: "C".into() }]),
             is_lost: Default::default(),
             error: Mutex::default(),
+            on_it: Mutex::default(),
             refuses: Mutex::default(),
             fails: Mutex::default(),
             stops_at: AtomicU64::new(1000),
@@ -185,7 +188,9 @@ impl Helper for PretendedPc {
             std::thread::sleep(Duration::from_millis(2));
         }
         let plan = self.plan(wish);
-        if !ask(&plan) {
+        let on_it = self.on_it.lock().unwrap().iter().find(|x| x.0 == wish.drive).cloned();
+        let (_, backups, unsure) = on_it.unwrap_or_default();
+        if !ask(&Plan { info: plan.clone(), backups, unsure }) {
             return Err("Cancelled.".into());
         }
         self.agreed.fetch_add(1, Relaxed);

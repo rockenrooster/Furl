@@ -24,12 +24,12 @@ use furl_app::ui::text_field::TextField;
 use furl_app::ui::title_bar::TitleBar;
 use furl_app::ui::ui::Ui;
 use furl_app::ui::widget::*;
-use furl_engine::{DriveInfo, Phase, RestoreInfo, StopToken};
+use furl_engine::{DriveInfo, Phase, StopToken};
 
 use super::parts::{DropDown, Stack, Tick, Words};
 use super::say;
 use super::sheet::{Goes, Sheet, as_sold};
-use crate::rescue::{Backup, Disk, Failure, Found, Helper, Saved, Wish};
+use crate::rescue::{Backup, Disk, Failure, Found, Helper, Plan, Saved, Wish};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Step {
@@ -48,7 +48,7 @@ enum News {
     Disks(Result<Vec<Disk>, String>),
     Drives(Result<Vec<DriveInfo>, String>),
     /// The job with this number is ready to begin and waits for an answer. If nobody takes it, that is a no.
-    Asks(u32, Box<RestoreInfo>, Answers<bool>),
+    Asks(u32, Box<Plan>, Answers<bool>),
     Ended(u32, Result<(), Failure>),
     /// A mistake in the program itself, where somebody waits for one of the others.
     Broken(String),
@@ -61,7 +61,7 @@ struct Job {
     created: u64,
     stop: StopToken,
     /// What is going to happen, and who waits for a yes.
-    plan: Option<(RestoreInfo, Answers<bool>)>,
+    plan: Option<(Plan, Answers<bool>)>,
 }
 /// How the drive is that somebody has restored to. Closing the window says so.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -101,8 +101,6 @@ pub struct RescueApp {
     disk: Cell<usize>,
     drives: RefCell<Vec<DriveInfo>>,
     drive: Cell<Option<usize>>,
-    /// What was found on the drives of this PC, also while the list shows something else.
-    here: RefCell<Vec<Backup>>,
     job: RefCell<Option<Job>>,
     /// Whoever has a yes needs this, and there is only one.
     turn: Arc<AtomicBool>,
@@ -147,7 +145,6 @@ impl RescueApp {
             disk: Cell::default(),
             drives: RefCell::default(),
             drive: Cell::default(),
-            here: RefCell::default(),
             job: RefCell::default(),
             turn: Arc::default(),
             far: Arc::default(),
@@ -219,7 +216,6 @@ impl RescueApp {
     fn hear(&self, news: News) {
         match news {
             News::Found(found) => {
-                self.here.borrow_mut().clone_from(&found.backups);
                 self.take_found(found);
             }
             News::Disks(Ok(disks)) => {
@@ -378,7 +374,7 @@ impl RescueApp {
             let asks = Mutex::new(sender.clone());
             // from the yes until all of it is over
             let mine = Mutex::new(None);
-            let ask = |plan: &RestoreInfo| {
+            let ask = |plan: &Plan| {
                 let (answer, answers) = channel();
                 lock(&asks).send(News::Asks(number, Box::new(plan.clone()), answer));
                 *lock(&mine) = answers.recv().unwrap_or(false).then(|| Turn::take(&turn)).flatten();
@@ -629,23 +625,27 @@ impl RescueApp {
         let (page, job) = (&self.page, self.job.borrow());
         let Some((job, (plan, _))) = job.as_ref().and_then(|job| Some((job, job.plan.as_ref()?))) else { return };
         page.head(t!("Everything on this drive will be deleted"), "");
-        if let Some(drive) = &plan.drive {
+        let info = &plan.info;
+        if let Some(drive) = &info.drive {
             page.list.add(Goes::new(&what_goes(drive), &drive_name(drive, true)));
-            let on_it: Vec<String> = self.here.borrow().iter().filter(|x| lies_on(x, drive)).map(name_of).collect();
-            if !on_it.is_empty() {
-                page.add_problem(&t!("The backups of {} on this drive will be deleted as well.", on_it.join(", ")));
+            if !plan.backups.is_empty() {
+                let all = plan.backups.join(", ");
+                page.add_problem(&t!("The backups of {} on this drive will be deleted as well.", all));
+            }
+            if let Some(why) = &plan.unsure {
+                page.add_warning(&words::of_any(why));
             }
         }
         page.add_text(&t!("After that, Furl restores {} from {} to it.", job.backup, say::from(job.created)));
-        for p in plan.partitions.iter().filter(|p| p.size != p.size_before) {
+        for p in info.partitions.iter().filter(|p| p.size != p.size_before) {
             let name = if p.name.is_empty() { t!("Partition {}", p.number) } else { p.name.clone() };
             let (before, now) = (as_sold(p.size_before), as_sold(p.size));
             page.add_text(&t!("{} will have {} instead of {}.", name, now, before));
         }
-        if !plan.in_use.is_empty() {
+        if !info.in_use.is_empty() {
             page.add_text(&t!(
                 "Other programs could write to {} while this backup was made. Files there may be damaged.",
-                plan.in_use.join(", ")
+                info.in_use.join(", ")
             ));
         }
         page.add_text(t!("Furl checks the whole backup first. If something is wrong with it, nothing is deleted."));
@@ -868,11 +868,6 @@ fn lock<T>(x: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 // ---- what is said about all that
 
-/// Whether this backup is on that drive, as it was found. Its place begins with the letter: "E: (Backups)".
-fn lies_on(backup: &Backup, drive: &DriveInfo) -> bool {
-    let letters = drive.volumes.iter().map(|(path, _)| path.trim_end_matches('\\')).filter(|x| !x.is_empty());
-    letters.into_iter().any(|letter| backup.place.split(' ').next().is_some_and(|x| x.eq_ignore_ascii_case(letter)))
-}
 fn icon_of(backup: &Backup) -> Icon {
     if backup.place.starts_with(r"\\") || backup.place.len() > 1 && !backup.place[1..].starts_with(':') {
         Icon::Server
