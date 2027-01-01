@@ -234,8 +234,13 @@ $messages = {
     'what becomes of a message'
     Say (Wait-For 60 { !(Get-Told) }) 'the program that shows it has ended'
     [IO.File]::WriteAllText('C:\furl\history.ps1', '$m = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]; $m::History.GetHistory("Furl.Backup") | ForEach-Object { $_.Content.InnerText } | Set-Content C:\Users\Public\history.txt')
-    Invoke-AtTheScreen powershell.exe '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\furl\history.ps1'
-    $kept = "$(Get-Content C:\Users\Public\history.txt -ErrorAction SilentlyContinue)"
+    # Windows can take a moment to put it there
+    foreach ($i in 1..6) {
+        Invoke-AtTheScreen powershell.exe '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\furl\history.ps1'
+        $kept = "$(Get-Content C:\Users\Public\history.txt -ErrorAction SilentlyContinue)"
+        if ($kept -like '*used up its space*') { break }
+        Start-Sleep 5
+    }
     Say ($kept -like '*used up its space*') "but the message is still in the notification centre: $kept"
 
     'while the screen is locked'
