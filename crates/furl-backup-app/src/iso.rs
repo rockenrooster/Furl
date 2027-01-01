@@ -124,7 +124,7 @@ mod tests {
         let at = u32::from_le_bytes(image[0x8847..0x884B].try_into().unwrap()) as usize * 2048;
         assert!(image[at] == 1 && image[at + 1] == 0 && image[at + 32] == 0x88);
         assert!(image[at + 64] == 0x91 && image[at + 65] == 0xEF, "{:?}", &image[at..at + 96]);
-        // Neither may behave like a floppy disk, which Windows wants for images of that size: no EFI starts from one.
+        // Neither may behave like a floppy disk, which Windows wants for images of that size. A virtual PC starts all the same, but Windows' own discs don't do that.
         let (bios, efi) = (&image[at + 32..at + 64], &image[at + 96..at + 128]);
         assert!(bios[..2] == [0x88, 0] && efi[..2] == [0x88, 0], "{bios:x?} {efi:x?}");
         assert!(image.windows(4096).step_by(2048).any(|x| x == &bytes[..4096]));
