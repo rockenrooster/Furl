@@ -1,5 +1,5 @@
 //! The server of Furl Backup, and what somebody can try who has taken over a PC: whatever he sends, all older versions come back as they were.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -1812,4 +1812,39 @@ fn old_versions_go_by_the_servers_rule() {
     same(&all[6], &[7]);
     add(&mut all, "the end");
     same(&all[7], &[7, 8]);
+}
+
+/// Each PC has a limit. Whoever is at it can't add anything, and everything that is there stays and can be read.
+#[test]
+fn a_pc_that_is_full() {
+    let (s, mut c) = (Scratch::new("full"), Content::new("full"));
+    let (here, desk) = (s.join("pcs"), s.join("in"));
+    let (one, two) = (here.join("one"), here.join("two"));
+    [&one, &two].iter().for_each(|x| fs::create_dir_all(x).unwrap());
+    save(desk.join("a.bin"), c.make(Kind::Random, 300_000));
+    let server = Server::new(&here);
+    let add = |folder: &Path, name: &str, wants: Wants| {
+        let (at, there) = line();
+        keep_on(Served::on(at, serve_for(&server, there, folder), name, wants)?, folder, name, &desk)
+    };
+    // as `serve_for` calls it
+    let pc = served_as(&one);
+    server.set_limits(Some(1_000_000), HashMap::from([(pc, 500_000)]));
+    good(add(&one, "a", Wants::ANewOne), "there is room");
+    good(add(&two, "a", Wants::ANewOne), "there is room");
+    let before = load(one.join("a.furl"));
+    save(desk.join("b.bin"), c.make(Kind::Random, 300_000));
+    for _ in 0..3 {
+        let e = fails(add(&one, "a", Wants::ToAdd), Errc::DiskFull, "its own limit");
+        assert!(e.detail.contains("used all the space"), "{e}");
+    }
+    // not with another name either
+    fails(add(&one, "b", Wants::ANewOne), Errc::DiskFull, "one more backup");
+    assert!(load(one.join("a.furl")) == before, "nothing was changed");
+    assert_eq!(server.news(), [News::Full { folder: one.clone() }], "people hear of it once");
+    good(add(&two, "a", Wants::ToAdd), "the other one has more room");
+    // somebody raises the limit, and it goes on
+    server.set_limits(None, HashMap::new());
+    good(add(&one, "a", Wants::ToAdd), "without a limit");
+    assert_eq!((numbers_in(&one.join("a.furl")), server.news()), (vec![1, 2], vec![]));
 }

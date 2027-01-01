@@ -1,6 +1,6 @@
 # The backup server, and how PCs talk to it
 
-Both sides of Furl Backup, as a library: no window, no service, no schedule, no limit for the disk. [docs/BACKUP-PROTOCOL.md](../../docs/BACKUP-PROTOCOL.md) has the protocol and the rules, for people who want to check them. Whoever changes one of these changes that page as well.
+Both sides of Furl Backup, as a library: no window, no service and no schedule. [docs/BACKUP-PROTOCOL.md](../../docs/BACKUP-PROTOCOL.md) has the protocol and the rules, for people who want to check them. Whoever changes one of these changes that page as well.
 
 **What it's for:** whoever takes over a PC gets nowhere near the backups that are there already. Everything from the network is hostile, also with the right certificate and right checksums. This is the only part of Furl that listens on a network, so it has little code, nothing clever, and nothing that isn't needed. When in doubt it refuses.
 
@@ -9,6 +9,7 @@ Both sides of Furl Backup, as a library: no window, no service, no schedule, no 
 | `check.rs` | whether a new version may count. The heart of it |
 | `kept.rs` | an archive on the server that somebody adds to: the only place that writes to one |
 | `serve.rs`, `server.rs` | what a PC may ask for; who is there, and what the owner of the server should hear of |
+| `tidy.rs` | deletes old versions, by the rule of the server's owner and the server's clock |
 | `wire.rs` | the messages and their limits |
 | `pairing.rs`, `identity.rs`, `tls.rs`, `net.rs` | the code, the key of a PC, TLS, sockets. The last three only on Windows |
 | `far.rs` | the PC's side: an archive on the server as a file for the engine (`MadeUp`) |

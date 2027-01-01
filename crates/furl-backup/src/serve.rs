@@ -8,7 +8,7 @@ use furl_engine::archive::io::{File, disk_name, key_of};
 use furl_engine::archive::ledger::PAGE;
 use furl_engine::base::pool::attempt;
 use furl_engine::base::{Fault, Res};
-use furl_engine::{EXTENSION, Errc};
+use furl_engine::{EXTENSION, Errc, Error};
 
 use crate::kept::{self, size_of};
 use crate::pairing::PROOF;
@@ -76,6 +76,15 @@ impl Session<'_> {
         self.visit.goes_to(&path)?;
         Ok(path)
     }
+    /// How much this PC may still add. Other connections of it may be adding as well, but not for long: each begins with what is there then.
+    fn room(&self) -> Res<u64> {
+        let limit = self.visit.server().limit_of(&self.pc.fingerprint);
+        if limit == u64::MAX {
+            return Ok(limit);
+        }
+        let used = archives_in(&self.pc.folder)?.iter().fold(0u64, |sum, (_, size)| sum.saturating_add(*size));
+        Ok(limit.saturating_sub(used))
+    }
     /// Does what it is asked to, and adds to the answer what there is to say.
     fn answer(&mut self, ask: Ask, body: &[u8], answer: &mut Message) -> Res {
         match ask {
@@ -126,6 +135,11 @@ impl Session<'_> {
             }
             Ask::Add => {
                 let (place, data) = body.split_first_chunk().ok_or_else(makes_no_sense)?;
+                if data.len() as u64 > self.room()? {
+                    self.visit.server().tell(News::Full { folder: self.pc.folder.clone() });
+                    let why = "This PC has used all the space that it may have on the backup server. The server's owner can change that.";
+                    return Err(Error::new(Errc::DiskFull, why, "").into());
+                }
                 self.kept()?.add(u64::from_le_bytes(*place), data)?;
             }
             Ask::Commit => {

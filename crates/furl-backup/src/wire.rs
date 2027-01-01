@@ -144,7 +144,9 @@ impl Said {
                 plain(Self::InUse, "This backup is in use on the backup server. Try again later.")
             }
             Errc::AlreadyExists => plain(Self::IsThere, "The backup server has a backup with this name already."),
-            Errc::DiskFull => plain(Self::DiskFull, "The backup server's disk is full."),
+            // or it is only this PC that has no room there
+            Errc::DiskFull if e.detail.is_empty() => plain(Self::DiskFull, "The backup server's disk is full."),
+            Errc::DiskFull => plain(Self::DiskFull, &e.detail),
             Errc::OutOfMemory if e.detail.is_empty() => {
                 plain(Self::No, "The backup server doesn't have enough memory for this.")
             }

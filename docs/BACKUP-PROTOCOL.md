@@ -73,6 +73,12 @@ Then the server writes the data to the disk, notes the new page in a file beside
 
 **If the newest version is damaged in any other way,** the server doesn't accept anything new for this backup and tells whoever looks after the server. New data would lie over the damaged version, and perhaps there's still a way to rescue it.
 
+## How old versions are deleted
+
+Only the server deletes old versions, by a rule that nobody can change over the network, such as one version a day for a week and one a month for a year. It goes by the server's own clock. The date in a version comes from the PC, and a hacked PC could make good versions look old.
+
+If more than a quarter of a new version is new, the server deletes nothing until its owner says that all is well. Files that ransomware has encrypted look like that. A hacked PC that sends its changes bit by bit can stay below that, but the versions from before stay as long as the rule says.
+
 ## On the server's disk
 
 Every PC has a folder of its own, and no request leads out of it.
@@ -81,7 +87,7 @@ Every PC has a folder of its own, and no request leads out of it.
 |---|---|
 | `fingerprint.txt` | the fingerprint of the PC. Without this file, the server doesn't know the PC any more; its backups stay |
 | `NAME.furl` | an ordinary `.furl` archive with versions, which you can open on the server |
-| `NAME.pages` | every page that ever counted. Each has 8 bytes in front: the date and time by the server's own clock, as Windows counts it (steps of 100 ns since 1601) |
+| `NAME.pages` | the page of every version that's still there, and the newest one in any case. Each has 8 bytes in front: the date and time by the server's own clock, as Windows counts it (steps of 100 ns since 1601) |
 
 ## Limits
 
@@ -91,6 +97,7 @@ Every PC has a folder of its own, and no request leads out of it.
 | Connections of one PC | 8 at a time |
 | PCs that add to the same backup | 1 at a time |
 | Backups of one PC | 1,000 |
+| Space for one PC | as much as the server's owner allows |
 | A connection that's dead, for example because the cable is out | noticed within half a minute |
 
 ## What this can't prevent
@@ -98,7 +105,7 @@ Every PC has a folder of its own, and no request leads out of it.
 - **Someone who has taken over a PC can read that PC's backups.** The PC needs to, or it couldn't restore anything. It never sees those of other PCs.
 - **They can spoil the backups that come later**, for example by saying that a file hasn't changed when it has. So once the PC is clean again, start a new backup.
 - **They may have copied the PC's key.** Windows doesn't hand it out, but with administrator rights there are ways around that. Then they can go on reading and adding from another PC on your network. So once the PC is clean again, delete its `fingerprint.txt` on the server, and connect it with a new key and a new code. Its old backups stay on the server, and nobody can reach them over the network any more.
-- **They can fill the server's disk.** The old versions stay, but there's no room for new ones.
+- **They can use up the space that this PC has on the server.** The owner can set a limit for each PC. At the limit, the server takes nothing more from that PC, deletes nothing, and tells its owner. Without a limit, a hacked PC can fill the whole disk, and then there's no room for the backups of other PCs.
 - **Someone who has taken over the server can do anything.** The backups on it aren't encrypted by Furl, and the server refuses archives with a password, because it couldn't check them.
 - **Someone on your network can use up the tries for a code.** The server shows that it happened, and you ask it for a new code.
 

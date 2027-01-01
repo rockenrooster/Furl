@@ -1,4 +1,5 @@
 //! The PC that keeps the backups of others: whom it knows, who is connected at the moment, and what its owner should hear of.
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,8 @@ pub enum News {
     Refused { archive: PathBuf, why: String },
     /// A PC wanted to add to an archive whose newest version can't be read. The server adds nothing, because that would lie over the newest version, see `Server::stuck`.
     Stuck { archive: PathBuf },
+    /// A PC wanted to add more than its limit allows, so its backups don't go on. The owner can raise the limit, or take versions out.
+    Full { folder: PathBuf },
 }
 
 /// Somebody who is connected.
@@ -67,6 +70,13 @@ pub struct Server {
     guests: Mutex<Guests>,
     somebody_has_left: Condvar,
     news: Mutex<Vec<News>>,
+    /// How many bytes each PC may have here, see `set_limits`.
+    limits: Mutex<Limits>,
+}
+#[derive(Default)]
+struct Limits {
+    usual: Option<u64>,
+    own: HashMap<Fingerprint, u64>,
 }
 impl Server {
     pub fn new(folder: &Path) -> Arc<Self> {
@@ -76,6 +86,7 @@ impl Server {
             guests: Mutex::default(),
             somebody_has_left: Condvar::new(),
             news: Mutex::default(),
+            limits: Mutex::default(),
         })
     }
     /// All PCs that the server knows.
@@ -128,13 +139,24 @@ impl Server {
         Ok(())
     }
 
+    /// So many bytes may the backups of each PC have here, or those in `own` another number. Otherwise somebody who has taken over a PC could fill the disk, and no other PC could be backed up. Nothing is ever
+    /// deleted because of that: whoever has more already can't add anything.
+    pub fn set_limits(&self, usual: Option<u64>, own: HashMap<Fingerprint, u64>) {
+        *lock(&self.limits) = Limits { usual, own };
+    }
+    pub(crate) fn limit_of(&self, pc: &Fingerprint) -> u64 {
+        let limits = lock(&self.limits);
+        limits.own.get(pc).copied().or(limits.usual).unwrap_or(u64::MAX)
+    }
     /// What has happened since somebody last asked.
     pub fn news(&self) -> Vec<News> {
         std::mem::take(&mut *lock(&self.news))
     }
     pub(crate) fn tell(&self, news: News) {
         let mut all = lock(&self.news);
-        if all.len() < MOST_NEWS {
+        // a PC that is full says so with every backup
+        let is_known = matches!(news, News::Full { .. }) && all.contains(&news);
+        if all.len() < MOST_NEWS && !is_known {
             all.push(news);
         }
     }

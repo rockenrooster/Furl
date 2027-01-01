@@ -11,7 +11,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use furl_backup::{Ask, Far, HEAD, Hello, Link, MOST_DATA, Message, Pc, Server, is_a_name, newest, pages_of, serve};
+use furl_backup::{
+    Ask, Far, Fingerprint, HEAD, Hello, Link, MOST_DATA, Message, Pc, Server, is_a_name, newest, pages_of, serve,
+};
 use furl_engine::archive::container::{Container, HEADER_SIZE, Header};
 use furl_engine::archive::group::pack_small;
 use furl_engine::archive::index::{Group, Index, LATEST_VERSION};
@@ -164,9 +166,15 @@ pub fn as_the_server<R>(act: impl FnOnce() -> R) -> R {
 pub fn serve_at(end: End, folder: &Path) -> JoinHandle<io::Result<()>> {
     serve_for(&Server::new(folder.parent().unwrap()), end, folder)
 }
+/// What the PC is known by whose folder that is.
+pub fn served_as(folder: &Path) -> Fingerprint {
+    let name = folder.to_string_lossy();
+    let parts = [0, 1, 2, 3].map(|i| hash_leaf(name.as_bytes(), i).to_le_bytes());
+    parts.concat().try_into().expect("32 bytes")
+}
 pub fn serve_for(server: &Arc<Server>, mut end: End, folder: &Path) -> JoinHandle<io::Result<()>> {
     let visit = server.enter(end.hang_up()).expect("there is room for one more");
-    let pc = Pc { fingerprint: [7; 32], folder: folder.to_path_buf() };
+    let pc = Pc { fingerprint: served_as(folder), folder: folder.to_path_buf() };
     assert!(visit.is_from(&pc.fingerprint));
     spawn(move || as_the_server(|| serve(&mut end, &visit, &pc, &[8; 32])))
 }
