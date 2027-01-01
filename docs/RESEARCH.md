@@ -1152,8 +1152,8 @@ Furl Backup makes a stick that starts a PC which has lost its drive. It's made o
 
 **What went wrong on the way:**
 
-- The ISO file didn't start with EFI, and the PC only said "The boot loader failed". Microsoft's small program at the beginning of a disc looks for `bootmgr.efi` in the top folder, which a stick doesn't need. With that file alone added, the PC starts from it.
-- On the way there we saw that Windows' own way to write a disc (IMAPI) marks this image as a floppy disk, because it has exactly that size. "No emulation" only counts if it's set after the image has been handed over.
+- The ISO file didn't start with EFI, and the PC only said "The boot loader failed". Microsoft's small program at the beginning of a disc looks for `bootmgr.efi` in the top folder, which a stick doesn't need. Of two ISO files that only differed in this file, the one with it started and the other didn't.
+- Windows' own way to write a disc (IMAPI) marks the image for EFI as a floppy disk, because it has exactly that size. "No emulation" only counts if it's set after the image has been handed over. Windows' own discs don't have that mark.
 - Microsoft's image for discs comes in two kinds. The usual one waits five seconds for a key and then fails, so the ISO file uses `efisys_noprompt.bin`.
 - A USB drive in a storage pool has no volumes that Windows would show. For a list that only looks at volumes, it's empty. So making a stick asks the same function as a restore which drives have to stay as they are.
 

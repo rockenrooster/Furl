@@ -1,9 +1,10 @@
 //! Direct3D 11 and Direct2D devices, and the two things we draw to: a window (through DirectComposition, so that Mica can
-//! show behind transparent pixels) and an offscreen bitmap. Windows' recovery environment has no DirectComposition. There the picture goes straight into the window.
+//! show behind transparent pixels) and an offscreen bitmap. Windows' recovery environment has no DirectComposition. There every picture is copied into the window.
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -13,6 +14,9 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, ReleaseDC, SetDIBitsToDevice,
+};
 use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Threading::WaitForSingleObjectEx;
 use windows::core::{Interface, Result, w};
@@ -188,11 +192,60 @@ impl Shown {
         }
     }
 }
+/// How a picture gets into the window where nobody puts windows together: it is drawn in memory, read back, and copied there with GDI.
+///
+/// Not with a swap chain, as one would expect: in the recovery environment of Windows 11, `dxgi.dll` damages its own stack after some minutes of that, and Windows ends the program (docs/RESEARCH.md).
+struct Copied {
+    target: ID2D1Bitmap1,
+    readable: ID2D1Bitmap1,
+    window: HWND,
+    size: (u32, u32),
+    generation: u32,
+    /// Nothing else keeps an animation from drawing as often as the processor can.
+    next: Cell<Option<Instant>>,
+}
+impl Copied {
+    fn new(device: &Device, window: HWND, size: (u32, u32), generation: u32) -> Result<Self> {
+        let all = D2D_SIZE_U { width: size.0, height: size.1 };
+        let make = |how| unsafe { device.dc.CreateBitmap(all, None, 0, &bitmap_properties(how)) };
+        let target = make(D2D1_BITMAP_OPTIONS_TARGET)?;
+        let readable = make(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)?;
+        Ok(Self { target, readable, window, size, generation, next: Cell::new(None) })
+    }
+    fn wait(&self) {
+        if let Some(left) = self.next.get().and_then(|x| x.checked_duration_since(Instant::now())) {
+            std::thread::sleep(left);
+        }
+    }
+    fn show(&self) -> Result<()> {
+        self.next.set(Some(Instant::now() + Duration::from_millis(16)));
+        unsafe {
+            self.readable.CopyFromBitmap(None, &self.target, None)?;
+            let mapped = self.readable.Map(D2D1_MAP_OPTIONS_READ)?;
+            let about = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: (mapped.pitch / 4) as i32,
+                    biHeight: -(self.size.1 as i32), // the top row comes first
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let to = GetDC(Some(self.window));
+            let (wide, high) = self.size;
+            SetDIBitsToDevice(to, 0, 0, wide, high, 0, 0, 0, high, mapped.bits.cast(), &about, DIB_RGB_COLORS);
+            ReleaseDC(Some(self.window), to);
+            self.readable.Unmap()
+        }
+    }
+}
 struct Surface {
     swap: IDXGISwapChain2,
     /// Signalled when the compositor has taken the last frame.
-    taken: Option<HANDLE>,
-    flags: DXGI_SWAP_CHAIN_FLAG,
+    taken: HANDLE,
     size: (u32, u32),
     generation: u32,
     target: Option<ID2D1Bitmap1>,
@@ -201,30 +254,38 @@ struct Surface {
 }
 impl Drop for Surface {
     fn drop(&mut self) {
-        if let Some(taken) = self.taken {
-            _ = unsafe { CloseHandle(taken) };
-        }
+        _ = unsafe { CloseHandle(self.taken) };
     }
 }
 #[derive(Default)]
 pub struct WindowSurface {
-    /// None as well where nobody composes: then the surface belongs to the window itself.
     shown: Option<Shown>,
     surface: Option<Surface>,
+    /// Instead of both others, where nobody puts windows together.
+    copied: Option<Copied>,
 }
 impl WindowSurface {
     /// Makes the surface match the window size and device, and returns what to draw to.
     pub fn prepare(&mut self, gfx: &Gfx, window: HWND, width: u32, height: u32) -> Result<ID2D1Bitmap1> {
         let size = (width.max(1), height.max(1));
         let device = gfx.ensure()?;
-        if self.shown.is_none() && composes() {
+        if !composes() {
+            let generation = gfx.generation.get();
+            self.copied.take_if(|x| x.size != size || x.generation != generation);
+            let copied = match &mut self.copied {
+                Some(copied) => copied,
+                none => none.insert(Copied::new(&device, window, size, generation)?),
+            };
+            return Ok(copied.target.clone());
+        }
+        if self.shown.is_none() {
             self.shown = Some(Shown::new(window)?);
         }
         // Of another device: its last picture can be seen until there is a new one.
         self.surface.take_if(|s| s.generation != gfx.generation.get());
         let s = match &mut self.surface {
             Some(s) => s,
-            none => none.insert(Surface::new(&device, window, size, gfx.generation.get())?),
+            none => none.insert(Surface::new(&device, size, gfx.generation.get())?),
         };
         if let Some(target) = s.target.as_ref().filter(|_| s.size == size) {
             return Ok(target.clone());
@@ -233,7 +294,7 @@ impl WindowSurface {
             if s.size != size {
                 device.dc.SetTarget(None);
                 s.target = None;
-                s.swap.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, s.flags)?;
+                s.swap.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, SWAP_CHAIN_FLAGS)?;
                 s.size = size;
             }
             let buffer: IDXGISurface = s.swap.GetBuffer(0)?;
@@ -244,23 +305,26 @@ impl WindowSurface {
     }
     /// Blocks until the last frame was taken by the compositor, so input is sampled as late as possible.
     pub fn wait(&self) {
-        if let Some(taken) = self.surface.as_ref().and_then(|s| s.taken) {
-            unsafe { WaitForSingleObjectEx(taken, 100, false) };
+        if let Some(s) = &self.surface {
+            unsafe { WaitForSingleObjectEx(s.taken, 100, false) };
+        }
+        if let Some(copied) = &self.copied {
+            copied.wait();
         }
     }
     /// `interval`: in monitor refreshes; 0 shows it at once.
     pub fn present(&mut self, gfx: &Gfx, interval: u32) -> Result<()> {
         unsafe { gfx.ensure()?.dc.SetTarget(None) };
-        let Some(s) = &mut self.surface else { return Ok(()) };
-        unsafe { s.swap.Present(interval, DXGI_PRESENT(0)) }.ok()?;
-        match &self.shown {
-            Some(shown) if core::mem::take(&mut s.is_new) => shown.show(&s.swap),
-            _ => Ok(()),
+        if let Some(copied) = &self.copied {
+            return copied.show();
         }
+        let (Some(shown), Some(s)) = (&self.shown, &mut self.surface) else { return Ok(()) };
+        unsafe { s.swap.Present(interval, DXGI_PRESENT(0)) }.ok()?;
+        if core::mem::take(&mut s.is_new) { shown.show(&s.swap) } else { Ok(()) }
     }
     /// The device is gone.
     pub fn forget(&mut self) {
-        self.surface = None;
+        (self.surface, self.copied) = (None, None);
     }
     /// The window is.
     pub fn close(&mut self) {
@@ -269,10 +333,7 @@ impl WindowSurface {
 }
 const SWAP_CHAIN_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 impl Surface {
-    fn new(device: &Device, window: HWND, size: (u32, u32), generation: u32) -> Result<Self> {
-        if !composes() {
-            return Self::of_window(device, window, size, generation);
-        }
+    fn new(device: &Device, size: (u32, u32), generation: u32) -> Result<Self> {
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: size.0,
             Height: size.1,
@@ -292,33 +353,7 @@ impl Surface {
             let swap: IDXGISwapChain2 = factory.CreateSwapChainForComposition(&device.d3d, &desc, None)?.cast()?;
             swap.SetMaximumFrameLatency(1)?;
             let taken = swap.GetFrameLatencyWaitableObject();
-            let (taken, flags) = (Some(taken), SWAP_CHAIN_FLAGS);
-            Ok(Self { swap, taken, flags, size, generation, target: None, is_new: true })
-        }
-    }
-    /// The picture is copied into the window, as programs did before Windows put windows together. Nothing can show through it.
-    fn of_window(device: &Device, window: HWND, size: (u32, u32), generation: u32) -> Result<Self> {
-        let desc = DXGI_SWAP_CHAIN_DESC1 {
-            Width: size.0,
-            Height: size.1,
-            Format: PIXELS.format,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 1,
-            Scaling: DXGI_SCALING_STRETCH,
-            SwapEffect: DXGI_SWAP_EFFECT_DISCARD,
-            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
-            ..Default::default()
-        };
-        unsafe {
-            let dxgi: IDXGIDevice = device.d3d.cast()?;
-            let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
-            let swap: IDXGISwapChain2 =
-                factory.CreateSwapChainForHwnd(&device.d3d, window, &desc, None, None)?.cast()?;
-            // Alt+Enter is none of its business
-            _ = factory.MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);
-            let flags = DXGI_SWAP_CHAIN_FLAG(0);
-            Ok(Self { swap, taken: None, flags, size, generation, target: None, is_new: false })
+            Ok(Self { swap, taken, size, generation, target: None, is_new: true })
         }
     }
 }
