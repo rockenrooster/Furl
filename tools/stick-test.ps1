@@ -108,6 +108,17 @@ $others = {
     Say ($y -like '*Nothing was deleted*') "whoever hasn't read that doesn't get it erased: $y"
     "$script:wrong"
 }
+# What the stick has written about all that. It is for anybody to read, so there is no name in it.
+$log = {
+    Start-Sleep 5; $file = Get-Volume | Where-Object DriveLetter | ForEach-Object { "$($_.DriveLetter):\Furl Backup stick.log" } | Where-Object { Test-Path $_ } | Select-Object -First 1
+    $said = if ($file) { [IO.File]::ReadAllText($file) } else { '' }
+    $said -split "`r?`n" | Where-Object { $_ } | ForEach-Object { "    $_" }
+    $wants = 'the stick has started', 'drive 0:', 'a restore begins, from', 'checking begins', 'writing begins', 'comparing ends', 'restored'
+    if ('CUT' -eq 'True') { $wants += 'is gone', 'there again after' }
+    $missing = @($wants | Where-Object { !$said.Contains($_) }); Say (!$missing) "the stick has written down how it went $(if ($missing) { "but not: $($missing -join ', ')" })"
+    $names = @('FURLTEST', 'FURLNAS', 'Otto', 'Whole PC', '169.254.', 'Shared' | Where-Object { $said -cmatch [regex]::Escape($_) }); Say (!$names) "and no names $names"
+    "$script:wrong"
+}
 $withWindows = {
     $w = [Diagnostics.Stopwatch]::StartNew(); $all = @((Act @{ do = 'find usb' }).usb); $took = [int]$w.Elapsed.TotalSeconds
     $x = $all | Where-Object { $_.drive.size -eq 64GB -and $_.drive.refused -notlike '*running*' -and $_.drive.refused -notlike 'Your backups*' }
@@ -334,6 +345,7 @@ try {
     }
     Wait-There
     Invoke-There ([scriptblock]::Create("$after".Replace('SIZE', "$Size")))
+    if (!$FromIso -and !$Bios) { Invoke-There ([scriptblock]::Create("$disksOn`n$log".Replace('CUT', "$Cut"))) }
 } catch {
     try { Save-Screen "$Log\when it broke off.png" } catch { }
     Write-Host "  WRONG   $_ $($_.ScriptStackTrace)"; $wrong++

@@ -71,6 +71,24 @@ impl Drive {
     pub fn is_usb(&self) -> bool {
         self.bus == USB
     }
+    /// How it is connected, in a word.
+    pub fn connection(&self) -> &'static str {
+        match self.bus {
+            1 => "SCSI",
+            2 | 3 => "ATA",
+            USB => "USB",
+            8 => "RAID",
+            ISCSI => "iSCSI",
+            10 => "SAS",
+            11 => "SATA",
+            12 | 13 => "memory card",
+            VIRTUAL | IN_A_FILE => "virtual",
+            POOL => "storage pool",
+            17 => "NVMe",
+            NVME_OVER_NETWORK => "NVMe over a network",
+            _ => "unknown connection",
+        }
+    }
     /// Something that behaves like a drive, but lies on others: a virtual disk, a storage pool, or what a program makes up.
     pub fn is_made_up(&self) -> bool {
         matches!(self.bus, VIRTUAL | IN_A_FILE | POOL)

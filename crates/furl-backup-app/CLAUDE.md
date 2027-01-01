@@ -23,6 +23,7 @@ From the schedule to the disk:
 - `rescue`: finds backups and the disks in them, for the USB stick; `stick`: does for its window what this PC really can. The window (`window/rescue.rs`) only knows the trait between them, so tests have a PC that isn't there.
 - `make`: makes the stick, out of this PC's own recovery environment; `drivers`: which drivers go along; `iso`: the same as an ISO file; `bitlocker`: unlocks drives when the PC has started from the stick.
 - `reach`: keeps a backup that is a file readable while its drive or the network is gone for a moment.
+- `notes`: what the stick writes into its log, `Furl Backup stick.log` on the stick. Never a name, an address or anything that somebody has typed.
 - `windows`, `tell`, `shares`, `find`: services, messages, folders on other PCs, servers on the network.
 
 ## Rules

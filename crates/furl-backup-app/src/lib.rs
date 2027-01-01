@@ -19,6 +19,8 @@ pub mod make;
 pub mod model;
 pub mod network;
 #[cfg(windows)]
+mod notes;
+#[cfg(windows)]
 pub mod office;
 #[cfg(windows)]
 pub mod pipe;
