@@ -21,8 +21,16 @@ use crate::run::MARK;
 
 /// So deep below the top of a drive somebody looks for backups: "E:\Backups\My PC\Daily.furl". Whoever has them further down can choose the folder.
 const DEEPEST: usize = 3;
-/// So many files and folders of a drive are looked at. Backups lie on top, and nobody wants to wait for a drive with millions of pictures.
-pub const MOST_LOOKED_AT: usize = 20_000;
+/// So many files and folders of a drive are looked at then. Backups lie on top, and nobody wants to wait for a drive with millions of pictures.
+const MOST_LOOKED_AT: usize = 20_000;
+/// So many are looked at before a drive is erased, if there is enough time for that. Their folders have to fit into the memory.
+pub const MOST_BEFORE_ERASING: usize = 3_000_000;
+/// What lies at the top of every drive with a Windows. Hardly anybody has backups in there.
+const OF_WINDOWS: [&str; 6] =
+    ["Windows", "Program Files", "Program Files (x86)", "ProgramData", "$Recycle.Bin", "System Volume Information"];
+fn is_of_windows(name: &std::ffi::OsStr) -> bool {
+    OF_WINDOWS.iter().any(|x| name.eq_ignore_ascii_case(x))
+}
 
 /// An archive with images of the drives of a PC.
 #[derive(Clone, PartialEq, Debug)]
@@ -161,11 +169,8 @@ enum Walked {
     /// Nobody can open the folder itself.
     Nowhere,
 }
-/// Shows all files in a folder and a little below it, as long as somebody wants to go on. `most`: so many files and folders.
+/// For somebody who wants a backup back: shows the files in a folder and a little below it, as long as he wants to go on. `most`: so many files and folders. It leaves out what hardly ever has a backup in it, so whoever erases something asks `sweep`.
 fn walk(folder: &Path, most: usize, goes_on: &mut dyn FnMut() -> bool, show: &mut dyn FnMut(&Path)) -> Walked {
-    /// What lies at the top of every drive with a Windows, and has no backups of ours in it.
-    const NOT_THERE: [&str; 6] =
-        ["Windows", "Program Files", "Program Files (x86)", "ProgramData", "$Recycle.Bin", "System Volume Information"];
     let mut left = most;
     // one level after the other, as most of them lie on top
     let mut level = vec![folder.to_path_buf()];
@@ -186,17 +191,63 @@ fn walk(folder: &Path, most: usize, goes_on: &mut dyn FnMut() -> bool, show: &mu
                 let (Ok(kind), path) = (entry.file_type(), entry.path()) else { continue };
                 if kind.is_file() {
                     show(&path);
-                } else if kind.is_dir() && depth < DEEPEST {
-                    let name = entry.file_name();
-                    if depth != 0 || !NOT_THERE.iter().any(|x| name.eq_ignore_ascii_case(x)) {
-                        next.push(path);
-                    }
+                } else if kind.is_dir() && depth < DEEPEST && (depth != 0 || !is_of_windows(&entry.file_name())) {
+                    next.push(path);
                 }
             }
         }
         level = next;
     }
     Walked::All
+}
+
+/// Why nobody can say that all of a drive was looked at.
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Missed {
+    /// There is too much on it, or it takes too long.
+    TooMuch,
+    /// Windows doesn't show what is in a folder.
+    Unreadable,
+}
+/// For somebody who is going to erase all of it: shows every file, however deep it lies, and says what it hasn't looked at. One level after the other, and what Windows has for itself comes last: if the time is over before that, most likely nothing was missed, but
+/// nobody says so.
+///
+/// It doesn't follow links: what lies on this drive is found where it really is, and whatever lies on another one stays.
+#[cfg(windows)]
+fn sweep(root: &Path, most: usize, goes_on: &mut dyn FnMut() -> bool, show: &mut dyn FnMut(&Path)) -> Option<Missed> {
+    let (mut left, mut missed) = (most, None);
+    let (mut level, mut last) = (vec![root.to_path_buf()], Vec::new());
+    let mut is_top = true;
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for folder in std::mem::take(&mut level) {
+            let Ok(entries) = fs::read_dir(&folder) else {
+                missed = Some(Missed::Unreadable);
+                continue;
+            };
+            for entry in entries {
+                if left == 0 || !goes_on() {
+                    return Some(Missed::TooMuch);
+                }
+                left -= 1;
+                let Some((entry, kind)) = entry.ok().and_then(|x| x.file_type().ok().map(|kind| (x, kind))) else {
+                    missed = Some(Missed::Unreadable);
+                    continue;
+                };
+                let path = entry.path();
+                if kind.is_dir() {
+                    if is_top && is_of_windows(&entry.file_name()) { &mut last } else { &mut next }.push(path);
+                } else if kind.is_file() || is_archive(&path) {
+                    // also a link that is called like a backup, as the file itself may be called differently
+                    show(&path);
+                }
+            }
+        }
+        is_top = false;
+        level = if next.is_empty() { std::mem::take(&mut last) } else { next };
+    }
+    missed
 }
 
 /// Which backups are this PC's own, wherever they lie by now.
@@ -217,8 +268,8 @@ pub struct OnIt {
     pub has_own: bool,
     /// Backups of other PCs, or of nobody knows whom, as people know them: "Laptop (Daily)".
     pub others: Vec<String>,
-    /// Not all of it could be looked at.
-    pub is_unsure: bool,
+    /// Not all of it was looked at, for this reason. Only without one is "nothing" an answer.
+    pub missed: Option<Missed>,
 }
 #[cfg(windows)]
 impl Own {
@@ -266,8 +317,9 @@ impl Own {
             let is_called_so = pc.is_some_and(|pc| self.pcs.iter().any(|x| key_of(x) == key_of(&pc)));
             if is_own || is_called_so { on_it.has_own = true } else { on_it.others.push(in_folder) }
         };
-        on_it.is_unsure |= walk(root, most, &mut || !stop(), &mut show) != Walked::All;
+        on_it.missed = on_it.missed.or(sweep(root, most, &mut || !stop(), &mut show));
         on_it.others.sort();
+        on_it.others.dedup();
     }
 }
 
@@ -573,6 +625,77 @@ mod tests {
         CreateOptions { level: Level::Fast, comment: comment.into(), ..Default::default() }
     }
 
+    /// Before a drive is erased, "nothing" is only said if all of it was looked at.
+    #[test]
+    fn nothing_is_left_out() {
+        let room = Room::new("sweep");
+        let (top, never) = (room.0.join("drive"), || true);
+        let files = ["a.txt", r"Windows\deep\er\b.txt", r"1\2\3\4\5\6\7\c.txt", r"1\windows\d.txt"];
+        for file in files {
+            fs::create_dir_all(top.join(file).parent().unwrap()).unwrap();
+            fs::write(top.join(file), "x").unwrap();
+        }
+        let look = |most: usize, goes_on: &dyn Fn() -> bool| {
+            let mut all = Vec::new();
+            let missed = sweep(&top, most, &mut || goes_on(), &mut |file| {
+                all.push(file.strip_prefix(&top).unwrap().to_string_lossy().into_owned());
+            });
+            (all, missed)
+        };
+        // what Windows has for itself comes last, and only at the top
+        let order = [files[0], files[3], files[2], files[1]];
+        let (all, missed) = look(1000, &never);
+        assert!(all == order && missed.is_none(), "{all:?} {missed:?}");
+        // 4 files and 11 folders
+        assert_eq!(look(15, &never), (all.clone(), None));
+        let (some, missed) = look(14, &never);
+        assert!(some == order[..3] && missed == Some(Missed::TooMuch), "{some:?} {missed:?}");
+        assert_eq!(look(1000, &|| false), (vec![], Some(Missed::TooMuch)));
+
+        // a link leads to what is found anyway, and never around in circles
+        let run = |program: &str, words: &[&std::ffi::OsStr]| {
+            let done = std::process::Command::new(program).args(words).output().unwrap();
+            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stdout));
+        };
+        let link = top.join(r"1\again");
+        run("cmd.exe", &["/c".as_ref(), "mklink".as_ref(), "/J".as_ref(), link.as_ref(), top.as_ref()]);
+        assert_eq!(look(1000, &never), (all.clone(), None));
+        // but a file can be called differently from what leads to it
+        if std::os::windows::fs::symlink_file(top.join("a.txt"), top.join("old.furl")).is_ok() {
+            assert!(look(1000, &never).0.contains(&"old.furl".to_string()));
+            fs::remove_file(top.join("old.furl")).unwrap();
+        }
+        // nobody may look into a folder, and everything else is still found
+        let closed = top.join(r"1\2\3\closed");
+        fs::create_dir(&closed).unwrap();
+        run("icacls.exe", &[closed.as_ref(), "/deny".as_ref(), "*S-1-1-0:(RD)".as_ref()]);
+        let seen = look(1000, &never);
+        run("icacls.exe", &[closed.as_ref(), "/remove:d".as_ref(), "*S-1-1-0".as_ref()]);
+        assert_eq!(seen, (all, Some(Missed::Unreadable)));
+    }
+    /// For whoever changes the limits: FURL_LOOK_AT=C:\\ cargo test -- --ignored --nocapture how_long_it_takes
+    #[test]
+    #[ignore = "looks through a drive of this PC"]
+    fn how_long_it_takes() {
+        let Some(root) = std::env::var_os("FURL_LOOK_AT") else { return };
+        let (began, mut entries, mut files) = (std::time::Instant::now(), 0, 0);
+        let mut next = 20_000;
+        let missed = sweep(
+            Path::new(&root),
+            usize::MAX,
+            &mut || {
+                entries += 1;
+                if entries == next {
+                    println!("{entries} after {:.1} s", began.elapsed().as_secs_f64());
+                    next *= 2;
+                }
+                true
+            },
+            &mut |_| files += 1,
+        );
+        println!("all {entries}, {files} of them files, after {:.1} s: {missed:?}", began.elapsed().as_secs_f64());
+    }
+
     /// Nobody in front of the stick has ever made an image.
     #[test]
     fn nobody_hears_of_images() {
@@ -719,12 +842,12 @@ mod tests {
         fs::write(drive.join("broken.furl"), cut).unwrap();
         let others = ["Laptop (Daily)", "Laptop (Files)", "broken", "by hand"];
         let now = look(&own, 100, false);
-        assert!(now.others == others && !now.has_own && !now.is_unsure, "{now:?}");
+        assert!(now.others == others && !now.has_own && now.missed.is_none(), "{now:?}");
         // not all of it was looked at
-        assert!(look(&own, 2, false).is_unsure && look(&own, 100, true).is_unsure);
+        assert_eq!([look(&own, 2, false), look(&own, 100, true)].map(|x| x.missed), [Some(Missed::TooMuch); 2]);
         let mut nowhere = OnIt::default();
         own.look_on(&drive.join("no such folder"), 100, &|| false, &mut nowhere);
-        assert!(nowhere.is_unsure, "a drive that nobody can read isn't an empty one");
+        assert_eq!(nowhere.missed, Some(Missed::Unreadable), "a drive that nobody can read isn't an empty one");
 
         // one of this PC, in any folder
         save("Old/Somewhere/Files.furl", &mark(0xABC), false);

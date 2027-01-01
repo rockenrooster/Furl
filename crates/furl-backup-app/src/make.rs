@@ -22,7 +22,7 @@ use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, NORMAL_PRIORITY_CL
 
 use crate::locked::{is_safe_file, knows_rights};
 use crate::model::{Seen, StickStep as Step, StickTo as To, UsbDrive};
-use crate::rescue::{ABOUT, MOST_LOOKED_AT, OnIt, Own};
+use crate::rescue::{ABOUT, MOST_BEFORE_ERASING, Missed, OnIt, Own};
 use crate::{bitlocker, drivers, iso};
 
 /// FAT can't be larger with what Windows makes of it, and the stick needs less than two.
@@ -116,13 +116,15 @@ fn look_at(
         } else if fs::read_dir(root).is_err() {
             why = why.or(Some(UNREADABLE));
         } else {
-            own.look_on(root, MOST_LOOKED_AT, &|| stop() || Instant::now() >= until, &mut on_it);
+            own.look_on(root, MOST_BEFORE_ERASING, &|| stop() || Instant::now() >= until, &mut on_it);
         }
     }
-    if on_it.is_unsure {
-        why = why
-            .or(Some("There's so much on it that Furl hasn't looked at all of it. There may be backups further down."));
-    }
+    why = why.or(on_it.missed.map(|missed| match missed {
+        Missed::TooMuch => {
+            "There's so much on it that Furl hasn't looked at all of it. There may be backups further down."
+        }
+        Missed::Unreadable => UNREADABLE,
+    }));
     (on_it, why.map(Into::into))
 }
 const UNREADABLE: &str = "Windows can't read everything on it, so Furl can't tell whether there are backups on it.";
@@ -705,6 +707,14 @@ mod tests {
         let names = |all: &[&str]| all.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let both = [one.clone(), two.clone()];
         assert_eq!(look(&both, false, nobody), (names(&["Laptop (Documents)", "locked"]), None));
+        // wherever somebody has moved it, and whatever it lies in
+        for place in [r"Old\Year\Backups\Laptop", r"Windows\Laptop", r"ProgramData\a\b\c\d\Laptop"] {
+            let there = one.join(place).join("Documents.furl");
+            fs::create_dir_all(there.parent().unwrap()).unwrap();
+            fs::rename(&files, &there).unwrap();
+            assert_eq!(look(&both, false, nobody), (names(&["Laptop (Documents)", "locked"]), None), "{place}");
+            fs::rename(&there, &files).unwrap();
+        }
         // part of it is locked, and that's said beside the rest
         let (found, why) = look(&both, false, &two);
         assert!(found == names(&["Laptop (Documents)"]) && why.unwrap().contains("locked with BitLocker"));
@@ -748,7 +758,7 @@ mod tests {
             let on_it = |has_own, others: &[&str]| OnIt {
                 has_own,
                 others: others.iter().map(|x| x.to_string()).collect(),
-                is_unsure: false,
+                missed: None,
             };
             match &x.serial[..] {
                 "S3" => (on_it(true, &[]), None),
