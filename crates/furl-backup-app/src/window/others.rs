@@ -16,6 +16,7 @@ use furl_app::ui::scroll::ScrollView;
 use furl_app::ui::widget::*;
 
 use super::app::{App, Page};
+use super::keep;
 use super::parts::{DropDown, Line, Problem, Stack, Wide, Words, draw_panel, rights_line};
 use super::say;
 use crate::model::{Command, Keeps, Pc, View, Warning};
@@ -331,7 +332,13 @@ impl OthersPage {
             let Some(now) = page.keeps.borrow().as_ref().map(|k| (k.keep, k.limit)) else { return };
             let all = say::keeps(Some(now.0)).into_iter().map(|k| (say::keep(&k), k)).collect();
             let app = page.app.clone();
-            page.content.keep.open(all, Some(&now.0), Vec::new(), move |keep| set_rule(&app, keep, now.1));
+            let me = page.app.clone();
+            let own = when(&page.app, move |app: &App| {
+                let me = me.clone();
+                keep::ask(app, now.0, true, move |keep| set_rule(&me, keep, now.1));
+            });
+            let own = vec![MenuItem::new(t!("Custom..."), Icon::None, own)];
+            page.content.keep.open(all, Some(&now.0), own, move |keep| set_rule(&app, keep, now.1));
         }));
         content.limit.on_open.set(when(me, |page: &Self| {
             let Some(now) = page.keeps.borrow().as_ref().map(|k| (k.keep, k.limit)) else { return };

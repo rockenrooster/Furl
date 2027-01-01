@@ -165,7 +165,7 @@ impl Backend for Pretended {
                 view.sticks.is_too_old = false;
             }
             Command::BackUpNow { id } | Command::BackUpAtOnce { id } => {
-                change(view, id, &|b| b.state = State::Running { done: 0, total: 0 });
+                change(view, id, &|b| b.state = State::Running(HowFar::default()));
             }
             Command::Stop { id } => {
                 change(view, id, &|b| b.state = if b.last_good.is_some() { State::Good } else { State::New });
@@ -306,7 +306,17 @@ pub fn usual_view() -> View {
         is_on_server: true,
         ..one(
             Profile::new(2, 2, "Documents and photos", files(&[r"D:\Documents", r"D:\Photos"]), on_attic()),
-            State::Running { done: 12 * GB / 10, total: 29 * GB / 10 },
+            State::Running(HowFar {
+                done: 12 * GB / 10,
+                total: 29 * GB / 10,
+                added: 310 << 20,
+                files: 3420,
+                files_total: 12_041,
+                seconds: 75,
+                speed: 85 << 20,
+                memory: 1_240 << 20,
+                is_finishing: false,
+            }),
         )
     };
     let projects = Backup {
@@ -353,8 +363,8 @@ pub fn many(n: u32) -> View {
     let states = [
         State::New,
         State::Good,
-        State::Running { done: 0, total: 0 },
-        State::Running { done: 700 << 20, total: 0 },
+        State::Running(HowFar::default()),
+        State::Running(HowFar { done: 700 << 20, seconds: 9, speed: 80_000_000, ..HowFar::default() }),
         State::Waiting,
         State::Failed { why: "The connection to the backup server was lost.".into(), trouble: None },
         State::Failed {

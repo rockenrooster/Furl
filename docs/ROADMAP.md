@@ -28,11 +28,11 @@ Still to come, these first:
 
 - [ ] [#18](https://github.com/rockenrooster/Furl/issues/18), CPUs without AVX2: it's built and tested in virtual PCs. Somebody still has to try it on a real one, and the author of #16 has offered to
 - [ ] **Furl Backup** (the owner on 31 December): a simple app of its own that backs up drives and folders on a schedule, for everyone.
-  1. Choose what to back up, where to and how often. Only the first backup has everything, each later one just adds what's new. You decide how many old versions stay.
+  1. Choose what to back up, where to and how often. Only the first backup has everything, each later one just adds what's new. You decide how many old versions stay. There are four ready-made rules, and you can make your own (the owner on 1 January).
   2. **Furl Backup Server** runs on the PC that keeps the backups. Your other PCs find it on the network and connect with a passcode. They can add and restore backups, but not delete any, so old backups survive if one of these PCs is hacked. Backups to a USB drive or a shared folder work too, but without that protection.
   3. Get back single files, also from the backup of a whole drive, or the whole PC: start from a USB stick that Furl Backup has made and choose a version. If that stick is too old for your backups, Furl Backup tells you in time. The new drive may be smaller, as long as everything fits.
   4. Furl Backup stays quiet unless a backup fails or hasn't run for days.
-  5. Backups stay out of your way. Each backup profile has its own CPU and disk priority, both at the lowest setting by default, and a speed limit for the network if you want one. Restoring runs at normal priority.
+  5. Backups stay out of your way. Each backup profile has its own CPU and disk priority, both at the lowest setting by default, and a speed limit for the network if you want one. You can also limit its CPU threads, and while it runs you see its speed, files, memory and time left (the owner on 1 January). Restoring runs at normal priority.
 
   6. It comes with Furl's installer, as a checkbox that's off by default, and Furl's updates bring it up to date as well (the owner on 1 January). It looks for updates once a day and shows a banner. If you turn on automatic updates, it installs them by itself when nothing is running, and a PC and its backup server keep each other up to date.
 

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use furl_engine::archive::keep::Keep;
 use furl_engine::{
-    CreateOptions, Errc, Error, ImageInfo, Input, Level, LinkOutside, LinksOutside, NO_VERSION_YET, ProgressFn, Result,
-    Skipped, Stats, StopToken, Version, disk_of, forget, image, open, snapshot,
+    CreateOptions, Errc, Error, ImageInfo, Input, Level, LinkOutside, LinksOutside, NO_VERSION_YET, Phase, Progress,
+    ProgressFn, Result, Skipped, Stats, StopToken, Version, disk_of, forget, image, open, snapshot,
 };
 
 use crate::network::{Way, mount_to_add};
@@ -125,6 +125,7 @@ pub fn back_up(
         _ => prepare(archive, profile, had_one, there.is_some(), readers, stop)?,
     };
     let options = CreateOptions {
+        threads: profile.threads,
         // at the next one it takes ten times as long to get a single file out of an image
         level: Level::Balanced,
         comment: mark(profile),
@@ -156,7 +157,9 @@ pub fn back_up(
     let mut done = tell(stats, &images);
     // on a server that is up to the server
     if let Some(keep) = profile.keep.filter(|_| there.is_none()) {
-        match clean_up(archive, profile, &keep, &done, progress, stop) {
+        // the new version is there, and nobody should believe that all of it begins anew
+        let tell = |p: &Progress| progress.iter().for_each(|f| f(&Progress { phase: Phase::Finishing, ..p.clone() }));
+        match clean_up(archive, profile, &keep, &done, Some(&tell), stop) {
             Ok(n) => done.forgotten = n,
             Err(why) => done.kept_all = Some(why),
         }
@@ -200,7 +203,8 @@ fn clean_up(
         keep.gone(&ours)
     }; // it has to be closed for what follows
     if !gone.is_empty() {
-        forget(archive, &gone, &CreateOptions::default(), progress, stop).map_err(KeptAll::Failed)?;
+        forget(archive, &gone, &CreateOptions { threads: profile.threads, ..Default::default() }, progress, stop)
+            .map_err(KeptAll::Failed)?;
     }
     Ok(gone.len())
 }

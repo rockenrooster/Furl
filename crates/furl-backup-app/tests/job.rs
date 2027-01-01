@@ -104,7 +104,7 @@ fn one_that_is_stopped() {
     for goes_away in [false, true] {
         let mut job = start(&order);
         let began = Instant::now();
-        while job.progress().0 == 0 {
+        while job.progress().done == 0 {
             assert!(began.elapsed() < Duration::from_secs(120) && job.end().is_none(), "it says nothing");
             std::thread::sleep(Duration::from_millis(1));
         }

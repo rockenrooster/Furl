@@ -44,6 +44,25 @@ fn trouble(v: &Value) -> Option<Trouble> {
         Some(Trouble::Missing { since: maybe(v, "since", Value::as_u64)? })
     }
 }
+pub(crate) fn how_far_to_json(x: &HowFar) -> Value {
+    json!({
+        "done": x.done, "total": x.total, "added": x.added, "files": x.files, "filesTotal": x.files_total, "seconds": x.seconds,
+        "speed": x.speed, "memory": x.memory, "finishing": x.is_finishing,
+    })
+}
+pub(crate) fn how_far(v: &Value) -> Option<HowFar> {
+    Some(HowFar {
+        done: v["done"].as_u64()?,
+        total: v["total"].as_u64()?,
+        added: v["added"].as_u64()?,
+        files: small(&v["files"])?,
+        files_total: small(&v["filesTotal"])?,
+        seconds: small(&v["seconds"])?,
+        speed: v["speed"].as_u64()?,
+        memory: v["memory"].as_u64()?,
+        is_finishing: v["finishing"].as_bool()?,
+    })
+}
 fn state_to_json(x: &State) -> Value {
     match x {
         State::New => json!("new"),
@@ -51,7 +70,7 @@ fn state_to_json(x: &State) -> Value {
         State::Waiting => json!("waiting"),
         State::WaitsForReader { until } => json!({ "reader": until }),
         State::Paused => json!("paused"),
-        State::Running { done, total } => json!({ "done": done, "total": total }),
+        State::Running(x) => how_far_to_json(x),
         State::Failed { why, trouble } => json!({ "why": why, "trouble": trouble.as_ref().map(trouble_to_json) }),
     }
 }
@@ -62,7 +81,7 @@ fn state(v: &Value) -> Option<State> {
         Some("waiting") => State::Waiting,
         Some("paused") => State::Paused,
         Some(_) => return None,
-        None if v.get("done").is_some() => State::Running { done: v["done"].as_u64()?, total: v["total"].as_u64()? },
+        None if v.get("done").is_some() => State::Running(how_far(v)?),
         None if v.get("reader").is_some() => State::WaitsForReader { until: v["reader"].as_u64()? },
         None => State::Failed { why: text(&v["why"])?, trouble: maybe(v, "trouble", trouble)? },
     })
@@ -364,7 +383,17 @@ pub(crate) mod tests {
             State::Waiting,
             State::WaitsForReader { until: 9 },
             State::Paused,
-            State::Running { done: 1 << 50, total: 1 << 51 },
+            State::Running(HowFar {
+                done: 1 << 50,
+                total: 1 << 51,
+                added: 1 << 49,
+                files: 7,
+                files_total: 9,
+                seconds: 5,
+                speed: 1 << 40,
+                memory: 1 << 33,
+                is_finishing: true,
+            }),
             State::Failed { why: "Zeile 1\n\"2\"".into(), trouble: None },
             State::Failed { why: String::new(), trouble: Some(Trouble::Failed) },
             State::Failed { why: "x".into(), trouble: Some(missing) },
@@ -529,7 +558,8 @@ pub(crate) mod tests {
         for (at, name) in all {
             let mut v = good.clone();
             v.pointer_mut(&at).unwrap().as_object_mut().unwrap().remove(&name);
-            assert_eq!(view(&v), None, "without {at}/{name}");
+            // profiles from before don't have that one, see `Profile::from_json`
+            assert_eq!(view(&v).is_some(), name == "threads", "without {at}/{name}");
         }
         for v in [json!(null), json!({}), json!([]), json!({ "do": "delete everything" }), json!({ "do": "stop" })] {
             assert!(command(&v).is_none() && view(&v).is_none() && answer(&v).is_none(), "{v}");

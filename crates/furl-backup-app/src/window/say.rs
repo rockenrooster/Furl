@@ -7,7 +7,7 @@ use furl_app::gfx::theme::Tok;
 use furl_app::t;
 use furl_engine::{Keep, Rank};
 
-use crate::model::{Backup, Drive, Pc, State, View, Warning};
+use crate::model::{Backup, Drive, HowFar, Pc, State, View, Warning};
 use crate::profile::{Target, What};
 use crate::when::Trouble;
 
@@ -64,9 +64,28 @@ pub struct Status {
     pub line: String,
     /// How far it is, 0 to 1. None if none is running, or if nobody knows.
     pub progress: Option<f32>,
+    /// More about one that is going on, below that.
+    pub facts: String,
+}
+/// "85 MB/s · 3,420 of 12,041 files · up to 1.2 GB of memory · 310 MB added to the backup · running for 1:15 · about 1:46 left"
+fn facts(x: &HowFar) -> String {
+    let seconds = f64::from(x.seconds);
+    // at the average speed so far, as in the window of Furl. In the first seconds that says nothing.
+    let left = seconds * (x.total as f64 / x.done.max(1) as f64 - 1.0);
+    let all = [
+        (x.speed > 0).then(|| format::speed(x.speed as f64)),
+        // a drive isn't made of files
+        (x.files_total > 1)
+            .then(|| t!("{} of {} files", format::count(x.files.into()), format::count(x.files_total.into()))),
+        (x.memory > 0).then(|| t!("up to {} of memory", format::size_round(x.memory))),
+        (x.added > 0).then(|| t!("{} added to the backup", format::size_round(x.added))),
+        (x.seconds > 0).then(|| t!("running for {}", format::clock(seconds))),
+        (x.seconds >= 10 && x.done > 0 && x.done < x.total).then(|| t!("about {} left", format::clock(left.ceil()))),
+    ];
+    all.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
 }
 pub fn status(b: &Backup) -> Status {
-    let of = |head: String, tone, line: String| Status { head, tone, line, progress: None };
+    let of = |head: String, tone, line: String| Status { head, tone, line, progress: None, facts: String::new() };
     let none = || t!("No backup yet").to_string();
     let size = b.size.filter(|&n| n > 0).map(format::size_round);
     match &b.state {
@@ -76,16 +95,19 @@ pub fn status(b: &Backup) -> Status {
             let facts: Vec<String> = versions.into_iter().chain(size).collect();
             of(b.last_good.map_or_else(none, backed_up), Tok::Good, facts.join(", "))
         }
-        State::Running { done, total } => {
-            let (done, total) = (*done, *total);
+        State::Running(HowFar { is_finishing: true, .. }) => {
+            Status { progress: Some(1.0), ..of(t!("Finishing...").into(), Tok::Accent, String::new()) }
+        }
+        State::Running(far) => {
+            let (done, total, facts) = (far.done, far.total, facts(far));
             if total == 0 {
                 let line = if done == 0 { String::new() } else { t!("{} so far", format::size_round(done)) };
-                return of(t!("Backing up...").into(), Tok::Accent, line);
+                return Status { facts, ..of(t!("Backing up...").into(), Tok::Accent, line) };
             }
             let share = (done as f64 / total as f64).clamp(0.0, 1.0);
             let line = t!("{} of {}", format::size_round(done.min(total)), format::size_round(total));
             let head = t!("Backing up, {}%", (share * 100.0) as u32);
-            Status { progress: Some(share as f32), ..of(head, Tok::Accent, line) }
+            Status { progress: Some(share as f32), facts, ..of(head, Tok::Accent, line) }
         }
         State::Waiting => of(t!("Waiting").into(), Tok::Text2, t!("Starts when the other backup is done").into()),
         State::WaitsForReader { until } => {
@@ -203,13 +225,11 @@ pub fn keep(k: &Keep) -> String {
     said.collect::<Vec<_>>().join(", ")
 }
 const NONE: Keep = Keep { last: 0, days: 0, weeks: 0, months: 0, years: 0 };
+pub const USUAL: Keep = Keep { days: 7, weeks: 4, months: 12, ..NONE };
 /// What is offered, from little to much. Never only a number of versions, see `profile::goes_by_date`. What somebody has now is there as well.
 pub fn keeps(now: Option<Keep>) -> Vec<Keep> {
-    let mut all = vec![
-        Keep { days: 7, weeks: 4, ..NONE },
-        Keep { days: 7, weeks: 4, months: 12, ..NONE },
-        Keep { days: 30, weeks: 12, months: 24, years: 10, ..NONE },
-    ];
+    let mut all =
+        vec![Keep { days: 7, weeks: 4, ..NONE }, USUAL, Keep { days: 30, weeks: 12, months: 24, years: 10, ..NONE }];
     all.extend(now.filter(|k| !all.contains(k)));
     all
 }
@@ -220,6 +240,21 @@ pub fn rank(rank: Rank) -> &'static str {
 /// 0 for no limit.
 pub fn network(most_mb: u32) -> String {
     if most_mb == 0 { t!("No limit").into() } else { format!("{most_mb} MB/s") }
+}
+/// 0 for all that the PC has.
+pub fn threads(n: u32) -> String {
+    if n == 0 { t!("All").into() } else { n.to_string() }
+}
+/// What is offered on a PC with so many, and what somebody has now.
+pub fn threads_to_choose(all: u32, now: u32) -> Vec<u32> {
+    let mut few = vec![1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128];
+    few.retain(|n| *n < all);
+    if now != 0 && !few.contains(&now) {
+        few.push(now);
+        few.sort_unstable();
+    }
+    few.insert(0, 0);
+    few
 }
 pub fn limit(bytes: u64) -> String {
     if bytes == 0 { t!("No limit").into() } else { format::size_round(bytes) }
@@ -347,7 +382,7 @@ fn damaged(n: u32) -> String {
 
 // ---- a new backup
 
-/// What it is called until somebody gives it another name. Names of files are the same in every language. `is_free`: whether no other backup has it.
+/// What it is called until somebody gives it another name, with the name of this PC in front: backups of several PCs can lie side by side. Names of files are the same in every language. `is_free`: whether no other backup has it.
 pub fn suggested_name(what: &What, view: &View, is_free: impl Fn(&str) -> bool) -> String {
     let of_path = |x: &PathBuf| match x.file_name() {
         Some(name) => name.to_string_lossy().into_owned(),
@@ -361,6 +396,8 @@ pub fn suggested_name(what: &What, view: &View, is_free: impl Fn(&str) -> bool) 
         }
         What::Drives(all) | What::Files(all) => all.first().map_or_else(|| "Backup".into(), of_path),
     };
+    // nobody knows it before the service has answered
+    let name = if view.pc.is_empty() { name } else { format!("{} - {name}", view.pc) };
     let another = (2..).map(|n| format!("{name} {n}"));
     std::iter::once(name.clone()).chain(another).find(|x| is_free(x)).unwrap_or(name)
 }
@@ -376,18 +413,19 @@ mod tests {
         let free = |_: &str| true;
         let files = |all: &[&str]| What::Files(all.iter().map(PathBuf::from).collect());
         for (what, name) in [
-            (What::Drives(vec![r"c:\".into(), r"G:\".into()]), "Whole PC"),
-            (What::Drives(vec![r"G:\".into()]), "Drive G"),
-            (files(&[r"D:\Work\Plans 2026", r"D:\x"]), "Plans 2026"),
-            (files(&[r"D:\"]), "Drive D"),
-            (files(&[r"\\NAS\Photos\"]), "Drive NAS Photos"),
-            (files(&[]), "Backup"),
+            (What::Drives(vec![r"c:\".into(), r"G:\".into()]), "Desktop - Whole PC"),
+            (What::Drives(vec![r"G:\".into()]), "Desktop - Drive G"),
+            (files(&[r"D:\Work\Plans 2026", r"D:\x"]), "Desktop - Plans 2026"),
+            (files(&[r"D:\"]), "Desktop - Drive D"),
+            (files(&[r"\\NAS\Photos\"]), "Desktop - Drive NAS Photos"),
+            (files(&[]), "Desktop - Backup"),
         ] {
             assert_eq!(suggested_name(&what, &view, free), name, "{what:?}");
         }
-        let taken = ["Whole PC", "Whole PC 2"];
+        let taken = ["Desktop - Whole PC", "Desktop - Whole PC 2"];
         let what = What::Drives(vec![r"C:\".into()]);
-        assert_eq!(suggested_name(&what, &view, |x| !taken.contains(&x)), "Whole PC 3");
+        assert_eq!(suggested_name(&what, &view, |x| !taken.contains(&x)), "Desktop - Whole PC 3");
+        assert_eq!(suggested_name(&what, &View { pc: String::new(), ..view }, free), "Whole PC");
     }
     #[test]
     fn places() {
@@ -400,6 +438,42 @@ mod tests {
         assert_eq!(files(&[r"D:\Music"]), r"D:\Music");
         assert_eq!(files(&[r"D:\a", r"D:\b"]), "2 items on D:");
         assert_eq!(files(&[r"D:\a", r"E:\b", r"\\NAS\Share\c"]), r"3 items on D:, E: and \\NAS\Share");
+    }
+    #[test]
+    fn a_backup_that_is_going_on() {
+        let far = HowFar {
+            done: 1_000_000_000,
+            total: 4_000_000_000,
+            added: 310 << 20,
+            files: 3420,
+            files_total: 12_041,
+            seconds: 75,
+            speed: 85 << 20,
+            memory: 1_240 << 20,
+            is_finishing: false,
+        };
+        let all = "85 MB/s \u{b7} 3,420 of 12,041 files \u{b7} up to 1.2 GB of memory \u{b7} 310 MB added to the backup \u{b7} running for 1:15 \u{b7} about 3:45 left";
+        assert_eq!(facts(&far), all);
+        // a drive, and one of which nobody knows how large it is
+        assert_eq!(
+            facts(&HowFar { files: 0, files_total: 1, added: 0, memory: 0, ..far }),
+            "85 MB/s \u{b7} running for 1:15 \u{b7} about 3:45 left"
+        );
+        assert_eq!(
+            facts(&HowFar { total: 0, done: 5, files_total: 0, seconds: 9, added: 0, speed: 0, memory: 0, ..far }),
+            "running for 0:09"
+        );
+        assert!(!facts(&HowFar { done: far.total, ..far }).contains("left") && facts(&HowFar::default()).is_empty());
+        let mut b = pretended::many(1).backups.remove(0);
+        b.state = State::Running(HowFar { is_finishing: true, ..far });
+        assert_eq!((&status(&b).head[..], status(&b).progress), ("Finishing...", Some(1.0)));
+    }
+    #[test]
+    fn how_many_threads() {
+        assert_eq!(threads_to_choose(8, 0), [0, 1, 2, 3, 4, 6]);
+        // from a PC that had more
+        assert_eq!(threads_to_choose(4, 20), [0, 1, 2, 3, 20]);
+        assert_eq!((threads_to_choose(1, 0), &threads(0)[..], &threads(6)[..]), (vec![0], "All", "6"));
     }
     #[test]
     fn rules() {

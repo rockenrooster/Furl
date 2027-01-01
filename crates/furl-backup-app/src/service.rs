@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::job::{End, Job, Order, Report};
 use crate::keeper::{Keeper, Now};
 use crate::log;
+use crate::model::HowFar;
 use crate::network::Way;
 use crate::profile::{Profile, Target, What, at_the_same_place};
 use crate::readers::{Readers, Reading};
@@ -26,7 +27,7 @@ pub struct State<'a> {
     pub past: Option<&'a Past>,
     pub last: Option<&'a Last>,
     /// Bytes that are done and all of them, if it is going on.
-    pub progress: Option<(u64, u64)>,
+    pub progress: Option<HowFar>,
     /// It waits for another one.
     pub is_waiting: bool,
     /// It waits for somebody who gets files out of it, and until when at most.
@@ -97,8 +98,8 @@ impl Service {
     pub fn tick(&mut self, now: Now, calendar: Calendar) -> io::Result<Vec<(u32, Trouble)>> {
         self.time = now.time;
         if let Some((id, end)) = self.job.as_mut().and_then(|(id, job)| Some((*id, job.end()?))) {
-            self.job = None;
-            self.ended(id, end, now.time);
+            let far = self.job.take().map(|x| x.1.progress()).unwrap_or_default();
+            self.ended(id, end, far, now.time);
             self.store.save_past(&self.keeper)?;
         }
         self.keeper.note_readers(self.readers.read_now());
@@ -109,7 +110,7 @@ impl Service {
             let begun = self.store.save_past(&self.keeper).map(|()| self.begin(id));
             if !matches!(begun, Ok(Ok(()))) {
                 let why = begun.and_then(|x| x).unwrap_err();
-                self.ended(id, End::Failed(why.to_string()), now.time);
+                self.ended(id, End::Failed(why.to_string()), HowFar::default(), now.time);
                 self.store.save_past(&self.keeper)?;
             }
         }
@@ -163,7 +164,7 @@ impl Service {
         Ok(())
     }
     /// For the log: how it went, and how long it took.
-    fn write_down(&self, id: u32, end: &End, time: u64) {
+    fn write_down(&self, id: u32, end: &End, far: HowFar, time: u64) {
         let name = self.profiles.iter().find(|x| x.id == id).map_or("a backup that was removed", |x| &x.name[..]);
         let took = time.saturating_sub(self.begun) / (MINUTE / 60);
         let how = match end {
@@ -188,10 +189,25 @@ impl Service {
             End::Stopped => format!("was stopped after {took} s"),
             End::Crashed => format!("ended unexpectedly after {took} s"),
         };
-        log::note(&format!("\"{name}\" {how}"));
+        // the last numbers that it has told, so they can be a moment old
+        let mb = |n: u64| n / 1_000_000;
+        let numbers = if far == HowFar::default() {
+            String::new()
+        } else {
+            format!(
+                ", {} of {} MB and {} of {} files done, {} MB added, at most {} MB of memory",
+                mb(far.done),
+                mb(far.total),
+                far.files,
+                far.files_total,
+                mb(far.added),
+                mb(far.memory)
+            )
+        };
+        log::note(&format!("\"{name}\" {how}{numbers}"));
     }
-    fn ended(&mut self, id: u32, end: End, time: u64) {
-        self.write_down(id, &end, time);
+    fn ended(&mut self, id: u32, end: End, far: HowFar, time: u64) {
+        self.write_down(id, &end, far, time);
         let last = match end {
             End::Good(report) => Some(Last::Good(report)),
             End::Failed(why) => Some(Last::Failed(why)),

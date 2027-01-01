@@ -240,6 +240,60 @@ Choose a folder for the backup
 Keep all versions
 保留所有版本
 
+up to {} of memory
+内存最高 {}
+
+All
+全部
+
+{} added to the backup
+已向备份添加 {}
+
+running for {}
+已运行 {}
+
+about {} left
+大约还需 {}
+
+{} of {} files
+第 {} 个文件，共 {} 个
+
+Custom...
+自定义...
+
+How many old versions?
+保留多少旧版本？
+
+Furl Backup keeps the last version of each of these days, weeks, months and years, and deletes the other old versions. Leave a field empty if you don't need it.
+Furl Backup 会为所设的每一天、每一周、每个月和每一年各保留最后一个版本，并删除其他旧版本。不需要的项目可以留空。
+
+This goes for the backups of all your PCs. This PC keeps the last version of each of these days, weeks, months and years, and deletes the other old versions. Leave a field empty if you don't need it.
+此规则适用于您所有电脑的备份。这台电脑会为所设的每一天、每一周、每个月和每一年各保留最后一个版本，并删除其他旧版本。不需要的项目可以留空。
+
+days
+天
+
+weeks
+周
+
+months
+个月
+
+years
+年
+
+newest versions, even if they're from the same day
+个最新版本，即使它们来自同一天
+
+Keeps up to {}.
+最多保留 {}。
+
+Only type whole numbers up to 9999.
+请只输入不超过 9999 的整数。
+
+Use this rule
+使用此规则
+
 Drive {}
 驱动器 {}
 

@@ -386,7 +386,7 @@ in the settings and never a button.
 ### The installer
 Light or dark, as Windows is. Furl is installed for everybody who uses the PC, in Program Files. The installer offers four things, all ticked: the
 right-click menu, opening `.furl` files with Furl, offering Furl for archives of other kinds, and `furl` in the command line (PATH); a
-shortcut on the desktop and "Install Furl Backup" are not ticked. When Furl is there already the boxes show how things stand, and what is chosen then counts. An
+shortcut on the desktop and "Install Furl Backup" are not ticked. Whoever ticks Furl Backup gets a shortcut for it on the desktop as well, unless they clear that box. When Furl is there already the boxes show how things stand, and what is chosen then counts. An
 update asks nothing and leaves all of that as it is: it must not bring back what somebody has switched off. The last page offers to
 start Furl, and to open the settings of Windows in which one can let it open archives of other kinds.
 
@@ -442,12 +442,15 @@ One card for each backup: a sign for what it is, its name, what goes where ("Dri
 |---|---|---|
 | good | Backed up today at 9:04 PM (green) | 23 versions, 214 GB |
 | running | Backing up, 41% (accent), and a bar | 1.2 GB of 2.9 GB |
+| deletes old versions | Finishing... (accent), and a full bar | |
 | waits for another one | Waiting | Starts when the other backup is done |
 | waits for somebody who restores files from it | Waiting | Starts when no more files are being restored from it, at 11:05 PM at the latest |
 | failed once | The last backup failed (yellow) | why |
 | failed several times | The last backups failed (red) | why |
 | none for days | No backup for 4 days (yellow), or "No backup yet" (red) if there never was one | why |
 | paused | Paused | Last backup on December 20, 88 GB |
+
+Below the bar of a backup that's running are its numbers, in as many lines as they need: "85 MB/s · 3,420 of 12,041 files · up to 1.2 GB of memory · 310 MB added to the backup · running for 1:15 · about 1:46 left". What isn't known isn't there. The speed is that of the last few seconds, and the time left goes by the average, as in Furl's own window.
 
 A reason that is too long for the right end has the full width below. Skipped files are a quiet button on the card, "3 files skipped", which opens a list with the reasons. Links that lead out of the backup have a quiet line of their own at the bottom of the card, "3 links weren't followed", which opens the same kind of list. The line at the bottom leads to "Backups of other PCs", with a warning sign if something is wrong there,
 and says which backup comes next. Before a backup is removed, people hear that the backup files stay, and where.
@@ -468,7 +471,7 @@ If the server doesn't answer when somebody opens the backup, Furl tries for a mi
 
 ### New backup, Edit
 One page, with good answers filled in: the whole PC, the first server, every day at 9:00 PM. On the left what to back up: `Whole PC` with the drives, or `Files and folders` with a list. On the right the name, where to, when, old versions, and "Speed and priority". The name follows what was chosen until
-somebody types one. A time can be typed ("21:30", "9 pm") or chosen. Drives that Windows can't back up as a whole are off and say what to do instead. A speed limit is only there for a server, and there the server decides about old versions.
+somebody types one. A time can be typed ("21:30", "9 pm") or chosen. Drives that Windows can't back up as a whole are off and say what to do instead. The name begins with that of the PC ("Laptop - Whole PC"), as backups of several PCs can lie side by side. "CPU threads" offers `All` and lower numbers. A speed limit is only there for a server, and there the server decides about old versions. `Custom...` at the end of the rules for old versions asks for days, weeks, months, years and newest versions, and says how many versions that keeps at most. The server has the same. A number of newest versions alone isn't a rule, because anyone who can start backups could push out the good ones.
 
 A mistake is said in red where it is, but only after somebody has been there. What is still missing stands above the button, and in its tooltip. If a backup gets another place, a line says that it saves everything again there.
 

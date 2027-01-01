@@ -60,6 +60,8 @@ pub struct Profile {
     pub exclude: Vec<String>,
     pub cpu: Rank,
     pub disk: Rank,
+    /// So many threads at most, 0 for as many as the PC has.
+    pub threads: u32,
     /// MB a second to and from a server, 0 for no limit.
     pub most_mb: u32,
     /// Nothing happens by itself until somebody goes on.
@@ -84,6 +86,7 @@ impl Profile {
             exclude: Vec::new(),
             cpu: Rank::Lowest,
             disk: Rank::Lowest,
+            threads: 0,
             most_mb: 0,
             paused: false,
             reader: String::new(),
@@ -165,14 +168,14 @@ impl Profile {
         let called = |x: Rank| RANKS.iter().find(|y| y.0 == x).map(|y| y.1);
         json!({
             "id": self.id, "owner": format!("{:032x}", self.owner), "name": self.name, "file": self.file, kind: sources, "to": target, "often": often, "keep": keep, "exclude": self.exclude, "cpu": called(self.cpu),
-            "disk": called(self.disk), "mostMB": self.most_mb, "paused": self.paused, "reader": self.reader, "pc": self.pc,
+            "disk": called(self.disk), "threads": self.threads, "mostMB": self.most_mb, "paused": self.paused, "reader": self.reader, "pc": self.pc,
         })
     }
     /// None if anything is missing, or is not known: a backup that does something else than people have chosen is worse than one that says it can't be read.
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
-        const KNOWN: [&str; 16] = [
+        const KNOWN: [&str; 17] = [
             "id", "owner", "name", "file", "drives", "files", "to", "often", "keep", "exclude", "cpu", "disk",
-            "mostMB", "paused", "reader", "pc",
+            "threads", "mostMB", "paused", "reader", "pc",
         ];
         let fields = known(v, &KNOWN)?;
         let (what, to, often) = (|name| fields.get(name).map(texts), &v["to"], &v["often"]);
@@ -213,6 +216,8 @@ impl Profile {
             exclude: texts(&v["exclude"])?,
             cpu: urgency("cpu")?,
             disk: urgency("disk")?,
+            // the first ones didn't have it
+            threads: fields.get("threads").map_or(Some(0), number)?,
             most_mb: number(&v["mostMB"])?,
             paused: v["paused"].as_bool()?,
             reader: text(&v["reader"])?,
@@ -329,7 +334,7 @@ mod tests {
         let mut drives = Profile::new(1, 0xabc, "Whole PC", What::Drives(vec![r"C:\".into()]), server);
         let files = What::Files(vec![r"D:\Work".into(), r"\\PC\Photos\2026".into()]);
         let mut second = Profile::new(7, u128::MAX, "Arbeit.alt", files, Target::Folder(r"E:\Backups".into()));
-        drives.most_mb = 40;
+        (drives.threads, drives.most_mb) = (4, 40);
         (second.often, second.keep, second.paused) = (Often::Hours(6), None, true);
         (second.cpu, second.disk) = (Rank::Low, Rank::Normal);
         second.exclude = vec!["*.tmp".into(), "node_modules".into()];
@@ -344,7 +349,11 @@ mod tests {
         let slow = Profile { most_mb: 40, ..some()[1].clone() };
         assert!(slow.problem().is_some_and(|x| x.contains("speed limit")), "nobody would keep to it there");
         let new = Profile::new(1, 2, "x", What::Files(vec![]), Target::Folder("".into()));
-        assert_eq!((new.cpu, new.disk, new.most_mb), (Rank::Lowest, Rank::Lowest, 0), "unless people change it");
+        assert_eq!(
+            (new.cpu, new.disk, new.threads, new.most_mb),
+            (Rank::Lowest, Rank::Lowest, 0, 0),
+            "unless people change it"
+        );
     }
     /// Whatever is missing, unknown or of another kind: nobody guesses, and nothing is left out in silence.
     #[test]
@@ -353,11 +362,19 @@ mod tests {
         let reads = |v: &Value| read(&v.to_string());
         for i in 0..2 {
             let names: Vec<String> = good["profiles"][i].as_object().unwrap().keys().cloned().collect();
-            assert_eq!(names.len(), 15);
+            assert_eq!(names.len(), 16);
             for name in &names {
                 let mut v = good.clone();
                 v["profiles"][i].as_object_mut().unwrap().remove(name);
-                assert_eq!(reads(&v), Err(Unreadable::Damaged), "without {name}");
+                if name == "threads" {
+                    // the first ones didn't have it, and nobody may lose his backups for that
+                    let all = reads(&v).unwrap();
+                    assert!(
+                        all[i].threads == 0 && Profile { threads: some()[i].threads, ..all[i].clone() } == some()[i]
+                    );
+                } else {
+                    assert_eq!(reads(&v), Err(Unreadable::Damaged), "without {name}");
+                }
                 for other in [json!(-1), json!(1.5), json!({}), json!([[]]), json!("?!"), json!(1u64 << 40)] {
                     // any text is a name, and the file does not say which ones are good
                     if ["name", "file", "reader", "pc"].contains(&&name[..]) && other.is_string() {

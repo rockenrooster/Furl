@@ -38,6 +38,7 @@ const ALL: &[(&str, fn(&Report))] = &[
     ("resting", resting),
     ("commands", commands),
     ("new", new),
+    ("own-rule", own_rule),
     ("edit", edit),
     ("mistakes", mistakes),
     ("connecting", connecting),
@@ -413,11 +414,17 @@ fn new(r: &Report) {
     let whole = p.what == What::Drives(vec![r"C:\".into()])
         && matches!(&p.target, Target::Server { name, .. } if name == "Attic")
         && p.often == Often::At { hour: 21, minute: 0, on: [true; 7] };
-    r.check(p.id == 0 && p.problem().is_none() && whole && p.name == "Whole PC", "the whole PC to the server, daily");
-    r.check(t.app().place() == Place::Backups && t.says("Whole PC. Drive C:"), "and then it is on the first page");
+    r.check(
+        p.id == 0 && p.problem().is_none() && whole && p.name == "Desktop - Whole PC",
+        "the whole PC to the server, daily",
+    );
+    r.check(
+        t.app().place() == Place::Backups && t.says("Desktop - Whole PC. Drive C:"),
+        "and then it is on the first page",
+    );
 
     t.do_it("new");
-    r.check(t.says("Name") && t.value("name") == "Whole PC 2", "the next one gets another name by itself");
+    r.check(t.says("Name") && t.value("name") == "Desktop - Whole PC 2", "the next one gets another name by itself");
     let tick = t.every(|w| w.label().starts_with("Games (G:)")).pop().expect("a drive");
     t.app().ui().focus(Some(&tick), true);
     t.news(|v| v.drives.iter_mut().for_each(|d| d.used += 1 << 30));
@@ -434,7 +441,7 @@ fn new(r: &Report) {
     page.add_paths(vec![r"D:\Work".into(), r"D:\Photos".into(), r"d:\work\".into()]);
     t.pause(0.2);
     r.check(
-        t.value("name") == "Work" && t.says(r"D:\Photos"),
+        t.value("name") == "Desktop - Work" && t.says(r"D:\Photos"),
         "files and folders, each only once, and the first gives the name",
     );
     page.add_paths(vec![r"D:\x".into()]);
@@ -451,7 +458,11 @@ fn new(r: &Report) {
     t.pause(0.1);
     t.click_at(t.every(|w| w.role() == Role::Toggle).first().expect("seven days").rect().centre());
     t.fill("time", "6:30 am");
-    let menus = menus && t.choose("keep", "7 days, 4 weeks") && t.choose("cpu", "Normal") && t.choose("disk", "Low");
+    let menus = menus
+        && t.choose("keep", "7 days, 4 weeks")
+        && t.choose("cpu", "Normal")
+        && t.choose("disk", "Low")
+        && t.choose("threads", "1");
     r.check(menus, "the menus can be used");
     r.check(!t.has_visible("network"), "a limit for the network is only offered for a server");
     t.do_it("save");
@@ -465,10 +476,59 @@ fn new(r: &Report) {
             && p.target == Target::Folder(r"E:\Backups".into())
             && p.often == Often::At { hour: 6, minute: 30, on: [false, true, true, true, true, false, false] }
             && p.keep == Some(Keep { days: 7, weeks: 4, ..Default::default() })
-            && (p.cpu, p.disk, p.most_mb) == (Rank::Normal, Rank::Lowest, 0)
+            && (p.cpu, p.disk, p.threads, p.most_mb) == (Rank::Normal, Rank::Lowest, 1, 0)
             && (&p.name[..], &p.file[..]) == ("Büro", "Büro"),
         format!("everything arrives as it was chosen: {p:?}"),
     );
+}
+
+/// A rule for old versions that isn't in the menu.
+fn own_rule(r: &Report) {
+    let t = Test::new(r, "An own rule for old versions", pretended::usual_view());
+    t.do_it("new");
+    t.find("to").select_item(1);
+    t.pause(0.1);
+    t.fill("folder", r"E:\Backups");
+    r.check(t.choose("keep", "Custom...") && t.modal(), "the menu has it");
+    r.check(
+        ["7", "4", "12"] == ["keep-days", "keep-weeks", "keep-months"].map(|x| t.value(x)),
+        "it begins with what there is",
+    );
+    r.check(t.says("Keeps up to 23 versions."), "and says how much that is");
+    for tag in ["keep-days", "keep-weeks", "keep-months"] {
+        t.fill(tag, "0");
+    }
+    r.check(!t.find("use-rule").enabled() && t.says("Choose for how many days"), "nothing at all isn't a rule");
+    t.fill("keep-last", "5");
+    r.check(!t.find("use-rule").enabled(), "nor is a number of versions alone");
+    t.fill("keep-days", "x");
+    r.check(!t.find("use-rule").enabled() && t.says("Only type whole numbers"), "nor something else");
+    t.fill("keep-days", "14");
+    t.fill("keep-years", "3");
+    r.check(t.says("Keeps up to 22 versions."), "now it is one");
+    t.do_it("use-rule");
+    r.check(!t.modal() && t.says("5 newest versions, 14 days, 3 years"), "the page has it");
+    r.check(t.choose("keep", "5 newest versions"), "and so has the menu, like any other");
+    t.choose("keep", "Custom...");
+    t.fill("keep-days", "99");
+    t.key(key::ESCAPE);
+    t.pause(0.3);
+    r.check(!t.modal() && t.says("5 newest versions, 14 days, 3 years"), "Escape changes nothing");
+    t.do_it("save");
+    let keep = Some(Keep { last: 5, days: 14, years: 3, ..Default::default() });
+    let told = t.told();
+    r.check(matches!(&told[..], [Command::Set(p)] if p.keep == keep), format!("it is sent like that: {told:?}"));
+}
+/// The same for the backups of all PCs, which begins with what the server has.
+fn own_rule_of_the_server(r: &Report, t: &Test) {
+    r.check(t.choose("keep", "Custom...") && t.dialog().contains("all your PCs"), "it says whom it goes for");
+    t.fill("keep-months", "6");
+    t.do_it("use-rule");
+    let told = t.told();
+    let keep = Keep { days: 7, weeks: 4, months: 6, ..Default::default() };
+    r.check(matches!(&told[..], [Command::SetRule { keep: k, .. }] if *k == keep), format!("an own rule: {told:?}"));
+    t.choose("keep", "7 days, 4 weeks, 12 months");
+    r.check(t.told().len() == 1, "and back");
 }
 
 fn edit(r: &Report) {
@@ -708,6 +768,7 @@ fn others(r: &Report) {
     );
     t.do_it("stop-inviting");
     r.check(t.told() == [Command::StopInviting] && t.says("Add a PC"), "and that can be taken back as well");
+    own_rule_of_the_server(r, &t);
     let limit = t.choose("limit", "1.0 TB") && t.choose("keep", "30 days");
     let (keep, old) = (
         Keep { days: 30, weeks: 12, months: 24, years: 10, ..Default::default() },

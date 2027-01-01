@@ -19,7 +19,7 @@ Files that are open in other programs are saved too. If a file can't be read any
 
 Furl Backup doesn't follow links that lead out of the folders you've chosen, such as a Documents folder that's really on another drive. The window shows them, so you can add those places to the backup.
 
-Backups have the lowest priority for the CPU and the disk, so you shouldn't notice them. To change that, open **Speed and priority**. If a backup goes to a backup server, you can also limit how much of your network it uses.
+Backups have the lowest priority for the CPU and the disk, so you shouldn't notice them. To change that, open **Speed and priority**. You can also limit how many CPU threads a backup uses there. While it runs, you see its speed, how much memory it has used at most, and about how long it still takes. If a backup goes to a backup server, you can also limit how much of your network it uses.
 
 Setting up or changing backups takes administrator rights. Everyone who uses the PC can see them and click **Back up now**. Only administrators and the person who set up a backup can stop it. The files in a backup are protected too: only administrators can change or delete it, and besides them, only the person who set it up can open it. Drives with FAT or exFAT, such as many USB sticks, can't protect files like that.
 
@@ -63,6 +63,8 @@ If a drive is locked with BitLocker, the stick needs its password or its recover
 ## Old versions
 
 **7 days, 4 weeks, 12 months** means: one version for each of the last 7 days, one for each of the last 4 weeks, and one for each of the last 12 months. Days without a backup don't count. However many backups run in one day, Furl Backup keeps the last one, so they can't push out your older versions. Furl Backup deletes the others after the next successful backup. If a file couldn't be read this time, it deletes nothing, because an older version may have the last good copy.
+
+**To make your own rule,** choose **Custom...** at the end of the list, and type how many days, weeks, months and years you want. If you back up every hour, you can also keep some of the newest versions, such as the last 24, even if they're from the same day. The PC that keeps your backups has the same choice. Its rule goes for the backups of all your PCs.
 
 ## Keep backups on another PC
 

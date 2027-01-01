@@ -361,6 +361,13 @@ const SCENES: &[(&str, fn(&Stage))] = &[
         s.click("keep");
         s.advance(0.3);
     }),
+    ("others-keep-own", |s| {
+        others(s, pretended::keeps_others());
+        s.click("keep");
+        s.advance(0.3);
+        s.app.ui().top().inspect(|menu| menu.invoke_item(3));
+        s.advance(0.5);
+    }),
     ("others-fine", |s| {
         others(s, pretended::keeps_others_with_trouble());
         s.click("fine");

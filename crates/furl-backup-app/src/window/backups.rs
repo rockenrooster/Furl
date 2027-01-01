@@ -52,6 +52,8 @@ struct Places {
     /// The links that nobody followed, in a line of their own.
     links: Rect,
     track: Rect,
+    /// Below that, in as many lines as it takes.
+    facts: Rect,
 }
 /// What the large button does.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -128,14 +130,14 @@ impl Card {
     }
     fn what_main_does(&self) -> Main {
         match self.backup.borrow().state {
-            State::Running { .. } | State::Waiting => Main::Stop,
+            State::Running(_) | State::Waiting => Main::Stop,
             State::WaitsForReader { .. } => Main::AtOnce,
             State::Paused => Main::Resume,
             _ => Main::BackUp,
         }
     }
     fn set(&self, backup: &Backup, view: &View) {
-        let was_running = matches!(self.backup.borrow().state, State::Running { .. });
+        let was_running = matches!(self.backup.borrow().state, State::Running(_));
         *self.backup.borrow_mut() = backup.clone();
         let (main, may_change) = (self.what_main_does(), view.may_change);
         let is_touched = self.app.upgrade().is_some_and(|app| app.is_touched(self.id()));
@@ -180,7 +182,7 @@ impl Card {
         if *self.shown.borrow() != before {
             self.relayout();
             if was_running
-                && !matches!(backup.state, State::Running { .. })
+                && !matches!(backup.state, State::Running(_))
                 && let Some(ui) = self.try_ui()
             {
                 ui.announce(&self.label());
@@ -359,9 +361,14 @@ impl Card {
             p.links = rect(left.x - 10.0, r.y + 4.0, self.links.measure(0.0).w, row + 6.0);
             r.y = p.links.bottom() - 2.0;
         }
-        if matches!(self.backup.borrow().state, State::Running { .. }) {
+        if matches!(self.backup.borrow().state, State::Running(_)) {
             p.track = rect(r.x, r.y + 12.0, r.w, 4.0);
             r.y += 16.0;
+            if !status.facts.is_empty() {
+                let h = text.measure_in(&status.facts, Type::Row.wrapped(), r.w).h.ceil();
+                p.facts = rect(r.x, r.y + 8.0, r.w, h);
+                r.y += 8.0 + h;
+            }
         }
         p.high = (r.y + 16.0 - all.y).ceil();
         p
@@ -448,6 +455,7 @@ impl Widget for Card {
             c.fill(p.track, c[Tok::Surface3], 2.0);
             let done = rect(p.track.x, p.track.y, p.track.w * status.progress.unwrap_or(0.0), p.track.h);
             c.fill(done, c[Tok::Accent], 2.0);
+            c.text_top(p.facts, &status.facts, Type::Row.wrapped(), c[Tok::Text2]);
         }
         self.paint_children(c);
     }
@@ -458,7 +466,8 @@ impl Widget for Card {
         let s = self.shown.borrow();
         let line =
             if s.status.line.is_empty() { String::new() } else { format!(" {}.", s.status.line.trim_end_matches('.')) };
-        t!("{}. {}, to {}. {}.{}", s.name, s.what, s.to, s.status.head, line)
+        let all = t!("{}. {}, to {}. {}.{}", s.name, s.what, s.to, s.status.head, line);
+        if s.status.facts.is_empty() { all } else { format!("{all} {}", s.status.facts) }
     }
 }
 

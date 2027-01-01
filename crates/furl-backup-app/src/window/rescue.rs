@@ -934,6 +934,8 @@ fn icon_of(backup: &Backup) -> Icon {
 fn name_of(backup: &Backup) -> String {
     match &backup.pc[..] {
         "" => backup.name.clone(),
+        // as Furl Backup suggests it, see `say::suggested_name`
+        pc if backup.name.starts_with(&format!("{pc} - ")) => backup.name.clone(),
         pc => format!("{pc} ({})", backup.name),
     }
 }

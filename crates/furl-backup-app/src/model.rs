@@ -116,16 +116,30 @@ pub struct Backup {
     /// Whoever has opened the window is an administrator or has set it up. He may read it, too.
     pub may_stop: bool,
 }
+/// How far a backup is that is going on.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct HowFar {
+    /// Bytes of the files or drives that are done, and all of them, or 0 while nobody knows.
+    pub done: u64,
+    pub total: u64,
+    /// What has come into the archive for that.
+    pub added: u64,
+    pub files: u32,
+    pub files_total: u32,
+    pub seconds: u32,
+    /// Of `done`, so many bytes in a second just now.
+    pub speed: u64,
+    /// The most memory that it had so far.
+    pub memory: u64,
+    /// The new version is there, and old ones are deleted.
+    pub is_finishing: bool,
+}
 #[derive(Clone, PartialEq, Debug)]
 pub enum State {
     /// There has been none so far.
     New,
     Good,
-    /// Bytes that are done, and all of them, or 0 while nobody knows.
-    Running {
-        done: u64,
-        total: u64,
-    },
+    Running(HowFar),
     /// It waits for another one.
     Waiting,
     /// It waits for somebody who gets files out of this backup just now, but not longer than until then (FILETIME).

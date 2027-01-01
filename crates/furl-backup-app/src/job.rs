@@ -10,13 +10,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use furl_engine::{Errc, Error, Progress, Rank, StopToken, set_priority, stay_awake};
+use furl_engine::{Errc, Error, Phase, Progress, Rank, StopToken, set_priority, stay_awake};
 use serde_json::{Value, json};
 
 use crate::log;
+use crate::model::HowFar;
 use crate::network::Way;
 use crate::profile::Profile;
 use crate::run::{Done, KeptAll, back_up};
+use crate::said::{how_far, how_far_to_json};
 
 pub const BACK_UP: &str = "--back-up";
 const STOP: &str = "stop";
@@ -158,6 +160,37 @@ pub enum End {
 
 // ---- in the process of the backup
 
+/// What this process has in memory, as the Task Manager counts it.
+#[cfg(windows)]
+fn memory() -> u64 {
+    furl_app::shell::platform::load().memory as u64
+}
+#[cfg(not(windows))]
+fn memory() -> u64 {
+    0
+}
+/// How fast it is just now: of the last few seconds more than of those before.
+#[derive(Default)]
+struct Speed {
+    at: f64,
+    done: u64,
+    speed: f64,
+}
+impl Speed {
+    /// So many seconds count.
+    const OVER: f64 = 3.0;
+
+    fn of(&mut self, at: f64, done: u64) -> u64 {
+        let span = at - self.at;
+        if span > 0.0 {
+            let now = done.saturating_sub(self.done) as f64 / span;
+            self.speed += (now - self.speed) * (span / Self::OVER).min(1.0);
+        }
+        (self.at, self.done) = (at, done);
+        self.speed as u64
+    }
+}
+
 /// Does what the first line says. `input`, `output`: the pipes to the service.
 pub fn work(input: impl BufRead + Send + 'static, mut output: impl Write + Send) {
     let (stop, input) = (Arc::new(StopToken::new()), Arc::new(Mutex::new(input)));
@@ -186,13 +219,21 @@ pub fn work(input: impl BufRead + Send + 'static, mut output: impl Write + Send)
     #[cfg(windows)]
     order.profile.paths().for_each(crate::shares::enter);
     stay_awake(true);
-    let output = Mutex::new((output, None::<Instant>));
+    let output = Mutex::new((output, None::<Instant>, Speed::default(), HowFar::default()));
     let tell = |p: &Progress| {
-        let (output, last) = &mut *lock(&output);
+        let (output, last, speed, far) = &mut *lock(&output);
         if last.is_none_or(|last| last.elapsed() >= PACE) {
             *last = Some(Instant::now());
             // if nobody hears it, the end of the other pipe says so as well
-            let _ = writeln!(output, "{}", json!({ "done": p.bytes_done, "total": p.bytes_total }));
+            far.memory = far.memory.max(memory());
+            far.is_finishing = p.phase == Phase::Finishing;
+            // what comes then is counted anew, and has nothing to do with the files of this backup
+            if !far.is_finishing {
+                (far.done, far.total, far.added) = (p.bytes_done, p.bytes_total, p.bytes_packed);
+                (far.files, far.files_total, far.seconds) = (p.files_done, p.files_total, p.seconds as u32);
+                far.speed = speed.of(p.seconds, p.bytes_done);
+            }
+            let _ = writeln!(output, "{}", how_far_to_json(far));
             let _ = output.flush();
         }
     };
@@ -224,7 +265,7 @@ fn lock<T>(x: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[derive(Default)]
 struct Heard {
-    progress: (u64, u64),
+    progress: HowFar,
     end: Option<End>,
 }
 /// A backup that is going on. Whoever drops it stops it, and waits until it has ended.
@@ -263,8 +304,7 @@ impl Job {
         let _ = input.as_mut().map(|x| writeln!(x, "{}", order.write()).and_then(|()| x.flush()));
         Ok(Self { child, input, heard, reader: Some(reader), was_stopped: AtomicBool::new(false) })
     }
-    /// Bytes that are done, and all of them, or 0 while nobody knows.
-    pub fn progress(&self) -> (u64, u64) {
+    pub fn progress(&self) -> HowFar {
         lock(&self.heard).progress
     }
     /// It ends soon after that, and the archive is as it was. Unless it was done already.
@@ -301,8 +341,8 @@ impl Drop for Job {
 fn hear(heard: &Mutex<Heard>, line: &str) {
     let Ok(v) = serde_json::from_str::<Value>(line) else { return };
     let mut heard = lock(heard);
-    if let (Some(done), Some(total)) = (v["done"].as_u64(), v["total"].as_u64()) {
-        heard.progress = (done, total);
+    if let Some(far) = how_far(&v) {
+        heard.progress = far;
     } else if let Some(report) = Report::from_json(&v["good"]) {
         heard.end = Some(End::Good(report));
     } else if let Some(why) = v["failed"].as_str() {
@@ -326,6 +366,18 @@ mod tests {
         let link = |path: &Path| furl_engine::LinkOutside { path: path.into(), to: "D:\\x".into() };
         let report = Report::of(Done { links: vec![link(&all), link(Path::new("a"))], ..Done::default() });
         assert_eq!((report.links, report.links_count), (vec![("a".to_string(), "D:\\x".to_string())], 1));
+    }
+    #[test]
+    fn how_fast_it_is() {
+        let mut speed = Speed::default();
+        // 50 MB in every second, told five times a second
+        let steady = (1..=100).map(|i| speed.of(f64::from(i) * 0.2, i as u64 * 10_000_000)).last().unwrap();
+        assert!((49_000_000..=51_000_000).contains(&steady), "{steady}");
+        // it stands still, and after a few seconds people see that
+        let still = (101..=175).map(|i| speed.of(f64::from(i) * 0.2, 1_000_000_000)).last().unwrap();
+        assert!(still < 1_000_000, "{still}");
+        // the clock stands still, or goes back
+        assert!(speed.of(35.0, 1_000_000_009) <= still && speed.of(0.1, 9) <= still);
     }
     #[test]
     fn what_is_said_arrives() {
@@ -359,6 +411,6 @@ mod tests {
         for line in ["", "x", "{}", "[1]", "{\"good\":{}}", "{\"done\":1}", "{\"stopped\":false}"] {
             hear(&heard, line);
         }
-        assert!(lock(&heard).end.is_none() && lock(&heard).progress == (0, 0));
+        assert!(lock(&heard).end.is_none() && lock(&heard).progress == HowFar::default());
     }
 }

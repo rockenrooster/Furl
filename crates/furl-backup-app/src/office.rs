@@ -731,7 +731,7 @@ fn backup(x: &service::State, is_behind: bool, now: u64) -> Backup {
         _ => None,
     };
     let state = match (x.progress, x.last) {
-        (Some((done, total)), _) => State::Running { done, total },
+        (Some(far), _) => State::Running(far),
         _ if x.waits_until.is_some() => State::WaitsForReader { until: x.waits_until.unwrap_or(now) },
         _ if x.is_waiting => State::Waiting,
         _ if *paused => State::Paused,

@@ -9,6 +9,7 @@ use furl_app::gfx::canvas::Canvas;
 use furl_app::gfx::icons::Icon;
 use furl_app::gfx::text::Type;
 use furl_app::gfx::theme::Tok;
+use furl_app::shell::platform;
 use furl_app::t;
 use furl_app::ui::controls::{Button, Look, Segmented};
 use furl_app::ui::menu::MenuItem;
@@ -19,6 +20,7 @@ use furl_engine::Rank;
 
 use super::app::{App, Page, Place};
 use super::connect;
+use super::keep;
 use super::letters::real_path;
 use super::parts::{Choice, Days, DropDown, Line, Panel, PathLine, Stack, Tick, Wide, Words};
 use super::say;
@@ -180,6 +182,7 @@ pub struct EditPage {
     speed: Rc<Stack>,
     cpu: Rc<DropDown>,
     disk: Rc<DropDown>,
+    threads: Rc<DropDown>,
     network: Rc<DropDown>,
     network_line: Rc<Line>,
     /// At the place where the mistake is.
@@ -208,6 +211,7 @@ impl EditPage {
         let (folder, browse) =
             (TextField::new(t!("Folder or USB drive"), t!("Choose a folder")), Button::plain(t!("Browse")));
         let network = DropDown::new(t!("Network"), false);
+        let threads = DropDown::new(t!("CPU threads"), false);
         let mistake = |part| (part, Words::new("", Type::Caption.wrapped(), Tok::Bad));
         let page = Rc::new_cyclic(|me: &Weak<Self>| Self {
             me: me.clone(),
@@ -263,6 +267,7 @@ impl EditPage {
             cpu: DropDown::new(t!("CPU"), false),
             disk: DropDown::new(t!("Disk"), false),
             network_line: Line::new(8.0, &[(Wide::Rest, label(t!("Network")) as _), (Wide::Own, network.clone() as _)]),
+            threads,
             network,
             mistakes: [Part::What, Part::Name, Part::Target, Part::When, Part::Keep].map(mistake),
             reason: Words::new("", Type::Caption.wrapped(), Tok::Text2),
@@ -314,7 +319,7 @@ impl EditPage {
         // in line with the words of the button
         let before = Words::new("", Type::Row, Tok::Text2);
         speed.put(0.0, &Line::new(0.0, &[(Wide::Fixed(10.0), before as _), (Wide::Rest, self.speed.clone() as _)]));
-        for (name, menu) in [(t!("CPU"), &self.cpu), (t!("Disk"), &self.disk)] {
+        for (name, menu) in [(t!("CPU"), &self.cpu), (t!("Disk"), &self.disk), (t!("CPU threads"), &self.threads)] {
             self.speed.add(Line::new(8.0, &[(Wide::Rest, label(name) as _), (Wide::Own, menu.clone() as _)]));
         }
         self.speed.add(self.network_line.clone());
@@ -341,6 +346,7 @@ impl EditPage {
             (&*self.fold, "fold"),
             (&*self.cpu, "cpu"),
             (&*self.disk, "disk"),
+            (&*self.threads, "threads"),
             (&*self.network, "network"),
             (&*self.save, "save"),
         ] {
@@ -402,7 +408,16 @@ impl EditPage {
             let mut all: Vec<_> = say::keeps(now).into_iter().map(|k| (say::keep(&k), Some(k))).collect();
             all.push((t!("Keep all versions").into(), None));
             let chosen = when_told(&page.me, |page: &Self, &to: &_| page.edit(Part::Keep, |d| d.profile.keep = to));
-            page.keep.open(all, Some(&now), Vec::new(), move |to| chosen(&to));
+            let own = when(&page.me, move |page: &Self| {
+                let (Some(app), me) = (page.app.upgrade(), page.me.clone()) else { return };
+                keep::ask(&app, now.unwrap_or(say::USUAL), false, move |keep| {
+                    if let Some(page) = me.upgrade() {
+                        page.edit(Part::Keep, |d| d.profile.keep = Some(keep));
+                    }
+                });
+            });
+            page.keep
+                .open(all, Some(&now), vec![MenuItem::new(t!("Custom..."), Icon::None, own)], move |to| chosen(&to));
         }));
         self.fold.on_click(when(me, |page: &Self| {
             let on = !page.speed.visible();
@@ -422,6 +437,16 @@ impl EditPage {
         };
         rank(|page| &page.cpu, |p| &mut p.cpu);
         rank(|page| &page.disk, |p| &mut p.disk);
+        self.threads.on_open.set(when(me, |page: &Self| {
+            let now = page.draft.borrow().profile.threads;
+            let all = say::threads_to_choose(platform::load().processors, now);
+            let all = all.into_iter().map(|n| (say::threads(n), n)).collect();
+            let chosen = when_told(&page.me, |page: &Self, &to: &u32| {
+                page.draft.borrow_mut().profile.threads = to;
+                page.changed(None);
+            });
+            page.threads.open(all, Some(&now), Vec::new(), move |to| chosen(&to));
+        }));
         self.network.on_open.set(when(me, |page: &Self| {
             let now = page.draft.borrow().profile.most_mb;
             let mut all = vec![0, 2, 5, 10, 25, 50, 100];
@@ -646,6 +671,7 @@ impl EditPage {
         });
         self.cpu.set(say::rank(p.cpu));
         self.disk.set(say::rank(p.disk));
+        self.threads.set(say::threads(p.threads));
         self.network.set(say::network(p.most_mb));
         self.network_line.show(d.to_server);
 
