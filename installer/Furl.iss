@@ -351,11 +351,15 @@ begin
   end
   else if FileExists(BackupBefore) then
   begin
-    // the box was cleared
-    BackupStopped := False;
-    AskBackup(BackupBefore, '--remove');
-    RemoveBackup(BackupBefore);
-    DeleteFile(ExpandConstant('{autoprograms}\Furl Backup.lnk'));
+    // The box was cleared. As long as Windows still has one of the services, the program stays, and goes on at the end.
+    if AskBackup(BackupBefore, '--remove') = 0 then
+    begin
+      BackupStopped := False;
+      RemoveBackup(BackupBefore);
+      DeleteFile(ExpandConstant('{autoprograms}\Furl Backup.lnk'));
+    end
+    else
+      SuppressibleMsgBox('Furl is installed, but Windows couldn''t remove Furl Backup, so your backups go on. To remove Furl Backup, restart your PC, run Setup again and clear its box.', mbError, MB_OK, IDOK);
   end;
 end;
 #endif
