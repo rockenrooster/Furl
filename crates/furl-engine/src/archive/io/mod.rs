@@ -20,7 +20,9 @@ use linux as system;
 #[cfg(windows)]
 use windows as system;
 
-pub use elsewhere::{Around, How, is_elsewhere, lies_in, mount, pretend_elsewhere, server_of, unmount};
+pub use elsewhere::{
+    Around, How, ask_for, asked_by, is_elsewhere, lies_in, mount, pretend_elsewhere, server_of, unmount,
+};
 pub use names::{lower, lower_wide, numbered, wildcard_match};
 pub use refused::{
     BadDisk, NOTHING, Refused, cannot_be_changed, is_about_refused, nothing_was_changed, pretend_bad, repair,

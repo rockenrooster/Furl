@@ -127,8 +127,9 @@ fn open_with(path: &Path, stop: &StopToken, open: impl FnOnce() -> Res<Box<dyn A
         if stop.stopped() {
             return Err(Fault::Cancelled);
         }
-        let archive = open()?;
-        if stop.stopped() { Err(Fault::Cancelled) } else { Ok(archive) }
+        // whoever reads something on the way does not always say for whom
+        let archive = io::ask_for(stop, open);
+        if stop.stopped() { Err(Fault::Cancelled) } else { archive }
     };
     attempt(open).map_err(|e| e.into_error(path))
 }

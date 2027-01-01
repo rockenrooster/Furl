@@ -1062,6 +1062,45 @@ fn images_in_a_damaged_archive() {
     println!("{lost:?} of {} files", files.len());
     assert!(lost.iter().filter(|n| **n <= 6).count() > 12, "{lost:?} of {} files", files.len());
 }
+/// A file that is made while somebody reads it, such as an image in an archive at the highest level, can take seconds for a single answer. Whoever cancels does not wait for that.
+#[test]
+fn cancelling_while_something_is_made() {
+    use furl_engine::archive::io::{MadeUp, asked_by, mount, unmount};
+    use std::time::{Duration, Instant};
+    /// Needs a quarter of a minute for everything, unless nobody wants it any more.
+    struct Slow;
+    impl MadeUp for Slow {
+        fn size(&self) -> u64 {
+            1 << 20
+        }
+        fn read_at(&self, _: u64, to: &mut [u8]) -> Result<usize> {
+            let (stop, when) = (asked_by(), Instant::now());
+            while !stop.cancelled() && when.elapsed() < Duration::from_secs(15) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            to.fill(0);
+            Err(Error::new(if stop.cancelled() { Errc::Cancelled } else { Errc::Corrupt }, "", ""))
+        }
+        fn is_still(&self) -> bool {
+            true
+        }
+    }
+    let s = Scratch::new("slow");
+    for name in ["a.img", "a.zip", "a.zpaq"] {
+        let (path, stop) = (s.join(name), never());
+        mount(&path, std::sync::Arc::new(Slow));
+        std::thread::scope(|scope| {
+            let start = Instant::now();
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                stop.stop();
+            });
+            fails(open(&path, "", &stop), Errc::Cancelled, name);
+            assert!(start.elapsed() < Duration::from_secs(10), "{name}: {:?}", start.elapsed());
+        });
+        unmount(&path);
+    }
+}
 /// Whatever somebody wants of a file in an archive is what the file has there, wherever that lies and however little it is.
 #[test]
 fn any_place_of_a_file_in_an_archive() {

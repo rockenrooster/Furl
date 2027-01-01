@@ -64,7 +64,7 @@ impl Inside {
     }
     /// No part of a file has a checksum of its own, but every block of the archive has one.
     fn restore(&self, from: u64, size: u64) -> Res<Arc<Part>> {
-        let (memory, stop) = (Memory::new(size as usize), StopToken::new());
+        let (memory, stop) = (Memory::new(size as usize), io::asked_by().without_pauses());
         let status = Status::new(Phase::Extracting, &stop);
         let job = Job { pool: &self.pool, stop: &stop, bytes_done: &status.bytes_done };
         let part = Item { start: self.item.start + from, size, ..Default::default() };

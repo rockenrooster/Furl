@@ -3,7 +3,7 @@ use core::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::archive::io::{File, Readable, Refused, allow_many_files};
+use crate::archive::io::{File, Readable, Refused, allow_many_files, asked_by};
 use crate::archive::program::{archive_behind, sections};
 use crate::base::Res;
 use crate::base::heap::Roomy;
@@ -59,7 +59,7 @@ impl Readable for Volumes {
         Ok(self.size())
     }
     fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
-        Until(self, &StopToken::new()).read_at(offset, to)
+        Until(self, &asked_by()).read_at(offset, to)
     }
 }
 /// The same for a job that somebody may stop: a disk can take its time.

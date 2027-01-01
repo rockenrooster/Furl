@@ -203,7 +203,12 @@ impl StopToken {
     }
     /// Whether somebody has called `stop()`. Answers at once.
     pub fn cancelled(&self) -> bool {
-        self.0.wish.load(Ordering::Acquire) & STOP != 0
+        self.0.wish.load(Ordering::Acquire) & STOP != 0 || self.0.of.as_ref().is_some_and(Self::cancelled)
+    }
+    /// For a part of the job that goes on while it is paused, because others may wait for that as well. It only ends if the job is cancelled.
+    pub(crate) fn without_pauses(&self) -> Self {
+        let wish = AtomicU32::new(LOOK_THERE);
+        Self(Arc::new(Signal { wish, of: Some(self.clone()), ..Default::default() }))
     }
     /// The job stands still within a fifth of a second. It keeps its memory and its open files, and its clock stops.
     pub fn pause(&self) {
@@ -245,11 +250,15 @@ impl StopToken {
 }
 const STOP: u32 = 1;
 const PAUSE: u32 = 2;
+/// The job that it belongs to knows.
+const LOOK_THERE: u32 = 4;
 /// What all clones of a token share.
 #[derive(Default, Debug)]
 pub(crate) struct Signal {
     /// `STOP`, `PAUSE`, or 0 as nearly always: threads look at it in the middle of their work.
     wish: AtomicU32,
+    /// See `without_pauses`.
+    of: Option<StopToken>,
     pauses: Mutex<Pauses>,
     changed: Condvar,
 }
@@ -282,6 +291,9 @@ impl Signal {
     }
     #[cold]
     fn wait(&self) -> bool {
+        if let Some(job) = &self.of {
+            return job.cancelled();
+        }
         let mut pauses = lock(&self.pauses);
         loop {
             match self.wish.load(Ordering::Acquire) {
@@ -1081,6 +1093,17 @@ mod tests {
         assert_eq!(so_far(), over);
     }
 
+    /// What others may wait for as well goes on during a pause, and ends with the job.
+    #[test]
+    fn without_pauses() {
+        let job = StopToken::new();
+        let part = job.without_pauses();
+        assert!(!part.stopped() && !part.cancelled());
+        job.pause();
+        assert!(!part.stopped() && !part.cancelled());
+        job.stop();
+        assert!(part.stopped() && part.cancelled() && part.clone().stopped());
+    }
     #[test]
     fn names_tell_the_format() {
         for (name, format) in [

@@ -4,6 +4,7 @@
 //! is all that an archive with versions needs. Nothing else that a system does for a file works there: it is never mapped, has no date and no other names, and no other file can take its place.
 //!
 //! This PC cannot keep anybody over there from changing the file. That is up to whoever mounts it, see `MadeUp`.
+use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -13,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use super::{File, IN_USE, MadeUp, error_of, is_refusal};
 use crate::base::pool::lock;
 use crate::base::{heap, memory};
-use crate::{Errc, Error, Result};
+use crate::{Errc, Error, Result, StopToken};
 
 /// What somebody wants to do with a file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -24,6 +25,23 @@ pub enum How {
     /// The same, and nobody else may have it open.
     Alone,
 }
+thread_local!(static ASKS: RefCell<Option<StopToken>> = const { RefCell::new(None) });
+/// Reads something for a job. What is made up can take its time, and hears by `asked_by()` when nobody wants it any more.
+pub fn ask_for<R>(stop: &StopToken, read: impl FnOnce() -> R) -> R {
+    struct Before(Option<StopToken>);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            ASKS.replace(self.0.take());
+        }
+    }
+    let _before = Before(ASKS.replace(Some(stop.clone())));
+    read()
+}
+/// The job that this thread reads for at the moment. One that nobody ever cancels if it is not known.
+pub fn asked_by() -> StopToken {
+    ASKS.with_borrow(|stop| stop.clone().unwrap_or_default())
+}
+
 /// Who has a file open. On a disk the system sees to that.
 #[derive(Default)]
 struct Users {

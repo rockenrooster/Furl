@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use super::elsewhere::ask_for;
 use super::{File, is_refusal};
 use crate::base::heap::{self, Roomy};
 use crate::base::pool::lock;
@@ -275,7 +276,9 @@ impl Refused {
             return Err(e.clone().into());
         }
         let began = clock(file);
-        match file.read(at, to, self.together) {
+        let mut read = || file.read(at, to, self.together);
+        match if file.is_made_up() { ask_for(stop, read) } else { read() } {
+            Err(_) if stop.cancelled() => Err(Fault::Cancelled),
             Ok(n) => {
                 self.has_read(at);
                 if n != 0 {
