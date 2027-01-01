@@ -1327,7 +1327,7 @@ fn sectors_that_cannot_be_read() {
     let mut c = Content::new("zpaq-sectors");
     let mut j = Journal { block: 12_000, ..Default::default() };
     let all = many_versions(&mut j, 3, &mut c);
-    let original = j.bytes;
+    let (original, blocks) = (j.bytes, j.blocks);
     side_by_side(original.len().div_ceil(SECTOR), |n| {
         let path = s.fresh().join("a.zpaq");
         let place = n * SECTOR..((n + 1) * SECTOR).min(original.len());
@@ -1347,7 +1347,14 @@ fn sectors_that_cannot_be_read() {
             let there = match open_with(&path, "") {
                 Ok(a) => {
                     let (there, complaint) = salvage(&s, &*a);
-                    assert!(complaint || n != 0 && a.check().is_err(), "{what}: nobody hears of it");
+                    let hit = blocks.iter().enumerate().filter(|(_, b)| b.1.start < place.end && place.start < b.1.end);
+                    let hit: Vec<(usize, char)> = hit.map(|(i, b)| (i, b.0.into())).collect();
+                    let (files, versions) = (all[all.len() - 1].len(), a.info().versions.len());
+                    let about = format!(
+                        "refused: {is_refused}, blocks {hit:?}, {} of {files} files, {versions} versions",
+                        there.len()
+                    );
+                    assert!(complaint || n != 0 && a.check().is_err(), "{what}: nobody hears of it, {about}");
                     assert!(!a.check().is_ok_and(|r| r.disk_fails), "{what}");
                     there
                 }
