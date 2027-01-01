@@ -150,6 +150,10 @@ pub trait Host {
     fn set_explorer(&self, _: ExplorerWish) -> bool {
         false
     }
+    /// Opens this program once more with other rights, which Windows asks for. False if somebody has said no.
+    fn open_as_administrator(&self, _arguments: &str) -> bool {
+        false
+    }
     /// That is for everybody who uses this PC, so Windows asks for permission.
     fn explorer_is_shared(&self) -> bool {
         false

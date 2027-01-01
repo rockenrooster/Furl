@@ -75,7 +75,7 @@ pub fn or_error<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
 
 /// In another thread, or in this one if there is no memory for another: a window that does not answer for a moment is better than one
 /// that waits for ever.
-fn elsewhere(
+pub fn elsewhere(
     work: impl FnOnce() + Send + 'static, start: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
 ) {
     let work = Arc::new(Mutex::new(Some(work)));

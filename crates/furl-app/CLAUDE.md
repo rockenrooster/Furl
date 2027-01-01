@@ -9,9 +9,12 @@ behaves; read section 7 before you write a text that people see.
 | `src/core` | `app.rs` holds the state; jobs, settings, drafts of new archives |
 | `src/views` | the screens |
 | `src/ui` | a small widget toolkit of its own; `src/gfx` draws, with Direct2D and DirectComposition |
-| `src/shell` | what concerns Windows: the window, Explorer, drag and drop, screen readers, moving away from an old copy |
+| `src/shell` | what concerns Windows: the window (`window.rs` for every program, `furl_window.rs` for Furl), Explorer, drag and drop, screen readers, moving away from an old copy |
 | `src/update` | the updater |
 | `src/dev` | tools for work on the app: the fake engine, the stage, self-tests, pictures |
+
+The window of Furl Backup is made of the same parts ([its guide](../furl-backup-app/src/window/CLAUDE.md)). What is `pub` in `lib.rs` is for that: `base`, `gfx`, `ui`, a part of `core` and `shell`, and with the feature `dev` the tools. What a program is for its window says the
+trait `Program` in `shell/window.rs`. Nothing about Furl itself belongs into these parts.
 
 Views know the window only as a `Host` (`ui/host.rs`): `shell/window.rs` is the real one, `dev/stage.rs` that of tests and pictures. All of this lives in one thread; calls of the
 engine have threads of their own (`core/job.rs`, `worker.rs`) and report to it. A mistake inside leaves a line in `%LOCALAPPDATA%\Furl\crash.log`.

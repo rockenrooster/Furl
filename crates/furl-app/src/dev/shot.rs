@@ -1,23 +1,17 @@
-//! ```text
-//! FurlApp.exe --shot <scene|start of scenes|all> <out.png|folder> [--theme dark|light|contrast] [--compact] [--language zh-CN] [--scale 1.5]
-//! `--cut` names every text that had no room for all of it.
-//!             [--size 1080x720] [--state hover:tag,press:tag,focus:tag,...] [--warp] [--open file.furl]
-//!             [--film 30]      so many pictures instead of one, a thirtieth of a second apart, to judge how something moves
-//! ```
-//! The scene "file" shows the archive given with `--open`, whichever engine is linked. Most others need the fake one.
+//! Every state of Furl, for pictures: `FurlApp.exe --shot ...`, see pictures.rs. Besides the scenes there are "lab" (rolls and icons at every size) and "file", which shows the archive given with
+//! `--open`, whichever engine is linked. Most others need the fake one.
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use furl_engine::*;
 
+use super::pictures::{self, Options, shoot};
 use super::pretend_updates::PretendUpdates;
-use super::say;
-use super::stage::{Setup, Stage};
+use super::stage::Stage;
 use crate::base::format;
 use crate::base::geom::*;
 use crate::base::kinds::Kind;
-use crate::base::words::Language;
 use crate::core::app::Wishes;
 use crate::core::archive_model::simplify;
 use crate::core::job::{Existing, JobKind, JobPlan, Work};
@@ -25,7 +19,6 @@ use crate::core::scan::ScanTotals;
 use crate::core::settings::Recent;
 use crate::gfx::app_icon::{draw_app_icon, draw_document_icon};
 use crate::gfx::canvas::{Canvas, translation};
-use crate::gfx::density;
 use crate::gfx::device::{Gfx, Image, render_offscreen};
 use crate::gfx::icons::Icon;
 use crate::gfx::image::{save_ico, save_png};
@@ -186,7 +179,7 @@ fn offer(s: &Stage, several: bool) {
         ));
         news.notes.push(notes("9.0.1", &["Fixed: the level in the settings was not used."]));
     }
-    s.updates.tell(news);
+    s.more.updates.tell(news);
     s.advance(0.5);
 }
 fn open_update(s: &Stage, several: bool) {
@@ -198,7 +191,7 @@ fn open_update(s: &Stage, several: bool) {
 /// "Update now" in the banner, and what comes of it.
 fn update_now(s: &Stage, stage: Step, progress: f64, message: &str) {
     s.click("banner-update");
-    s.updates.stage(stage, progress, message);
+    s.more.updates.stage(stage, progress, message);
     s.advance(0.4);
 }
 
@@ -919,7 +912,7 @@ const SCENES: &[(&str, Scene)] = &[
     ("settings-current", |s| {
         home(s);
         s.app.show_settings();
-        s.updates.stage(Step::Current, 0.0, "");
+        s.more.updates.stage(Step::Current, 0.0, "");
         s.advance(0.6);
     }),
     ("settings-update", |s| {
@@ -932,7 +925,7 @@ const SCENES: &[(&str, Scene)] = &[
         home(s);
         s.app.show_settings();
         let why = "GitHub did not answer. Check the connection to the internet and try again.";
-        s.updates.stage(Step::Failed, 0.0, why);
+        s.more.updates.stage(Step::Failed, 0.0, why);
         s.advance(0.6);
     }),
     ("update-banner", |s| {
@@ -967,7 +960,7 @@ const SCENES: &[(&str, Scene)] = &[
         update_now(s, Step::Failed, 0.0, "The connection was interrupted.");
     }),
     ("update-banner-by-hand", |s| {
-        s.updates.from_installer.set(false);
+        s.more.updates.from_installer.set(false);
         home(s);
         offer(s, false);
     }),
@@ -985,7 +978,7 @@ const SCENES: &[(&str, Scene)] = &[
         let mut news = PretendUpdates::news();
         news.notes.clear();
         home(s);
-        s.updates.tell(news);
+        s.more.updates.tell(news);
         s.advance(0.5);
         s.click("banner-news");
         s.advance(0.6);
@@ -1001,13 +994,13 @@ const SCENES: &[(&str, Scene)] = &[
     ("update-loading", |s| {
         open_update(s, false);
         s.click("update-now");
-        s.updates.stage(Step::Downloading, 0.42, "");
+        s.more.updates.stage(Step::Downloading, 0.42, "");
         s.advance(0.4);
     }),
     ("update-installing", |s| {
         open_update(s, false);
         s.click("update-now");
-        s.updates.stage(Step::Ready, 1.0, "");
+        s.more.updates.stage(Step::Ready, 1.0, "");
         s.advance(0.4);
     }),
     ("update-failed", |s| {
@@ -1015,18 +1008,18 @@ const SCENES: &[(&str, Scene)] = &[
         s.click("update-now");
         s.advance(0.3);
         let why = "The download stopped halfway. Check the connection and try again.";
-        s.updates.stage(Step::Failed, 0.0, why);
+        s.more.updates.stage(Step::Failed, 0.0, why);
         s.advance(0.4);
     }),
     ("update-other-window", |s| {
         s.host.others.set(true);
         open_update(s, false);
         s.click("update-now");
-        s.updates.stage(Step::Ready, 1.0, "");
+        s.more.updates.stage(Step::Ready, 1.0, "");
         s.advance(0.6);
     }),
     ("update-by-hand", |s| {
-        s.updates.from_installer.set(false);
+        s.more.updates.from_installer.set(false);
         open_update(s, false);
     }),
     ("update-while-busy", |s| {
@@ -1266,49 +1259,6 @@ fn draw_lab(c: &Canvas) {
     }
 }
 
-#[derive(Clone, Default)]
-struct Options {
-    setup: Setup,
-    state: String,
-    both: bool,
-    cut: bool,
-    film: usize,
-}
-fn apply_state(s: &Stage, state: &str) {
-    for one in state.split(',').filter(|one| !one.is_empty()) {
-        let (verb, what) = one.split_once(':').unwrap_or((one, ""));
-        match verb {
-            "hover" => s.hover(what),
-            "press" => s.press(what),
-            "focus" => s.focus(what),
-            "click" => s.click(what),
-            "key" => _ = s.key(what.parse().unwrap_or(0)),
-            "wait" => s.advance(what.parse().unwrap_or(0.0)),
-            "type" => s.type_in(what),
-            _ => say(&format!("nobody knows how to {verb}")),
-        }
-        s.advance(0.3);
-    }
-}
-fn shoot(scene: impl Fn(&Stage), options: &Options, out: &Path) -> bool {
-    let Some(stage) = Stage::new(options.setup) else { return false };
-    scene(&stage);
-    apply_state(&stage, &options.state);
-    #[cfg(feature = "mock")]
-    if options.cut {
-        stage.text.cut_off.borrow().iter().for_each(|text| say(&format!("{}: {text}", out.display())));
-    }
-    let save = |out: &Path| stage.render().is_some_and(|image| save_png(&image, out).is_ok());
-    if options.film == 0 {
-        return save(out);
-    }
-    let name = out.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    (0..options.film).all(|i| {
-        let saved = save(&out.with_file_name(format!("{name}-{i:03}.png")));
-        stage.advance(1.0 / 30.0);
-        saved
-    })
-}
 fn shoot_lab(options: &Options, out: &Path) -> bool {
     let (Ok(gfx), Ok(text)) = (Gfx::new(options.setup.software), TextEngine::new()) else { return false };
     let (scale, theme) = (options.setup.scale, if options.setup.dark { &DARK } else { &LIGHT });
@@ -1323,77 +1273,12 @@ fn shoot_lab(options: &Options, out: &Path) -> bool {
 }
 
 pub fn run(arguments: &[String]) -> i32 {
-    let [wanted, out, more @ ..] = arguments else {
-        SCENES.iter().for_each(|s| say(s.0));
-        return 2;
-    };
-    let mut options = Options { both: true, ..Default::default() };
-    let mut file = String::new();
-    let mut more = more.iter();
-    while let Some(name) = more.next() {
-        let mut value = || more.next().cloned().unwrap_or_default();
-        match &name[..] {
-            "--theme" => {
-                let theme = value();
-                options.setup.dark = theme != "light";
-                options.setup.contrast = theme == "contrast";
-                options.both = false;
-            }
-            "--scale" => options.setup.scale = value().parse().unwrap_or(1.0),
-            "--compact" => options.setup.compact = true,
-            "--language" => options.setup.language = Language::of_code(&value()),
-            "--cut" => options.cut = true,
-            "--film" => options.film = value().parse().unwrap_or(30),
-            "--state" => options.state = value(),
-            "--open" => file = value(),
-            "--warp" => options.setup.software = true,
-            "--size" => {
-                let numbers: Vec<f32> = value().split('x').filter_map(|v| v.parse().ok()).collect();
-                if let [w, h] = numbers[..] {
-                    options.setup.size = size(w, h);
-                }
-            }
-            _ => say(&format!("nobody knows what {name} is")),
-        }
-    }
-    // as many pixels as in the normal look
-    let by = options.setup.scale / density::scale(options.setup.scale, options.setup.compact);
-    options.setup.size = size(options.setup.size.w * by, options.setup.size.h * by);
-    let (out, code) = (Path::new(out), |ok: bool| i32::from(!ok));
-    if wanted == "lab" {
-        return code(shoot_lab(&options, out));
-    }
-    if wanted == "file" {
-        return code(shoot(|s| open(s, &file), &options, out));
-    }
-    if out.extension().is_some() {
-        let Some(scene) = SCENES.iter().find(|s| s.0 == wanted) else {
-            say("There is no such scene.");
-            return 2;
-        };
-        return code(shoot(scene.1, &options, out));
-    }
-    // A folder: every scene whose name starts with what was asked for, in one or both themes.
-    _ = std::fs::create_dir_all(out);
-    let (mut done, mut failed) = (0, 0);
-    for (name, scene) in SCENES.iter().filter(|s| wanted == "all" || s.0.starts_with(wanted)) {
-        for dark in [true, false] {
-            if !options.both && dark != options.setup.dark {
-                continue;
-            }
-            let mut one = options.clone();
-            one.setup.dark = dark;
-            let scale = options.setup.scale;
-            let suffix = if scale == 1.0 { String::new() } else { format!("@{scale}") };
-            let theme = if dark { "dark" } else { "light" };
-            let look = if options.setup.compact { "-compact" } else { "" };
-            let ok = shoot(scene, &one, &out.join(format!("{name}-{theme}{look}{suffix}.png")));
-            done += 1;
-            failed += i32::from(!ok);
-        }
-    }
-    say(&format!("{done} pictures, {failed} failed"));
-    code(failed == 0)
+    let make = Stage::new;
+    pictures::run(arguments, SCENES, make, |wanted, options, file, out| match wanted {
+        "lab" => Some(shoot_lab(options, out)),
+        "file" => Some(shoot(make, |s| open(s, file), options, out)),
+        _ => None,
+    })
 }
 
 pub fn write_icons(arguments: &[String]) -> i32 {

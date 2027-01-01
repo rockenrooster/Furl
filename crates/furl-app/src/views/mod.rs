@@ -9,7 +9,6 @@ pub mod job_view;
 pub mod meter;
 pub mod opening_view;
 pub mod settings_sheet;
-pub mod title_bar;
 pub mod unfurl_view;
 pub mod update_banner;
 pub mod update_sheet;

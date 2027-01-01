@@ -38,6 +38,10 @@ impl Report {
         say(&format!("  {}  {}", if ok { "ok  " } else { "FAIL" }, what.as_ref()));
         ok
     }
+    /// Passed and failed.
+    pub fn counts(&self) -> (u32, u32) {
+        (self.passed.get(), self.failed.get())
+    }
     pub fn note(&self, text: impl AsRef<str>) {
         say(&format!("        {}", text.as_ref()));
     }
@@ -63,7 +67,7 @@ pub fn run(arguments: &[String]) -> i32 {
         "million" | "idling" if has("--brief") => false,
         _ => wanted(name),
     });
-    let (passed, failed) = (r.passed.get(), r.failed.get());
+    let (passed, failed) = r.counts();
     say(&format!("\n{passed} passed, {failed} failed, {:.0} s", start.elapsed().as_secs_f64()));
     i32::from(failed != 0)
 }

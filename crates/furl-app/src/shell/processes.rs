@@ -9,7 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PWSTR};
 
-use super::window::CLASS;
+use super::furl_window::CLASS;
 
 struct Owned(HANDLE);
 impl Drop for Owned {

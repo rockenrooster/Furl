@@ -2,20 +2,23 @@
 //! real window off screen.
 //!
 //! ```text
-//! FurlApp.exe --shot ...          see shot.rs
+//! FurlApp.exe --shot ...          see pictures.rs
 //! FurlApp.exe --write-icons <folder>
 //! FurlApp.exe --selftest ...      see selftest.rs
 //! FurlApp.exe --photo ...
 //! FurlApp.exe --first-picture ARCHIVE         how many ms after the start its contents can be seen
 //! FurlApp.exe --monkey [SECONDS] [SEED]        see monkey.rs, with `mock`
 //! ```
+pub mod drive;
 #[cfg(feature = "mock")]
-pub mod mock_engine;
+mod furl_monkey;
 #[cfg(feature = "mock")]
-mod monkey;
-pub mod pretend_updates;
+pub(crate) mod mock_engine;
+pub mod monkey;
+pub mod pictures;
+pub(crate) mod pretend_updates;
 pub mod selftest;
-pub mod shot;
+mod shot;
 pub mod stage;
 #[cfg(feature = "mock")]
 mod staged_tests;
@@ -41,7 +44,7 @@ pub fn run(verb: &str, arguments: &[String]) -> Option<i32> {
         "--photo" => Some(selftest::photo(arguments)),
         "--first-picture" => Some(selftest::first_picture(arguments)),
         #[cfg(feature = "mock")]
-        "--monkey" => Some(monkey::run(arguments)),
+        "--monkey" => Some(monkey::run(arguments, furl_monkey::one)),
         _ => None,
     }
 }

@@ -354,6 +354,17 @@ impl Widget for Switch {
 
 // ---- Checkbox
 
+/// The square of a checkbox. `on`, `hover` and `press`: 0 to 1.
+pub fn draw_check(c: &Canvas, square: Rect, on: f32, hover: f32, press: f32) {
+    use Tok::*;
+    let off = c[Surface1].mix(c[Surface3], hover).mix(c[Text3], 0.55 * press);
+    c.fill(square, off.mix(c[Accent].mix(c[AccentHover], hover).mix(c[AccentPressed], press), on), 4.0);
+    c.stroke(square, c[Text3].mix(c[Text1], hover).mix(c[Accent], on), 4.0);
+    if on > 0.0 {
+        c.icon_sized(square, Icon::Check, c[OnAccent].alpha(on), 12.0);
+    }
+}
+
 pub struct Checkbox {
     base: Base,
     control: Control,
@@ -413,12 +424,7 @@ impl Widget for Checkbox {
         let _dim = c.layer(dim(self), self.rect().inset(-6.0));
         let mut r = self.rect();
         let square = r.cut_left(18.0, 10.0).middle(18.0, 18.0);
-        let off = c[Surface1].mix(c[Surface3], hover).mix(c[Text3], 0.55 * press);
-        c.fill(square, off.mix(c[Accent].mix(c[AccentHover], hover).mix(c[AccentPressed], press), on), 4.0);
-        c.stroke(square, c[Text3].mix(c[Text1], hover).mix(c[Accent], on), 4.0);
-        if on > 0.0 {
-            c.icon_sized(square, Icon::Check, c[OnAccent].alpha(on), 12.0);
-        }
+        draw_check(c, square, on, hover, press);
         c.text(r, &self.text, Type::Row, c[Text1]);
         let ring = self.control.ring(c);
         if ring > 0.0 {

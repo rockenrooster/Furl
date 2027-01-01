@@ -1,20 +1,17 @@
-//! The strip at the top: back, roll, name of the archive, update, settings, caption buttons.
+//! The strip at the top: back, a sign, the name of what is open, update, settings, caption buttons. What the first ones do is up to the program.
 use std::cell::{Cell, RefCell};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
-use super::update_sheet::available_text;
+use super::controls::{Button, Look};
+use super::host::Command;
+use super::ui::Frame;
+use super::widget::*;
 use crate::base::geom::*;
 use crate::base::words;
-use crate::core::app::App;
 use crate::gfx::canvas::Canvas;
 use crate::gfx::icons::Icon;
-use crate::gfx::roll::{Roll, brand_bands};
 use crate::gfx::text::Type;
 use crate::gfx::theme::Tok;
-use crate::ui::controls::{Button, Look};
-use crate::ui::host::Command;
-use crate::ui::ui::Frame;
-use crate::ui::widget::*;
 
 /// What a point in the title bar means to Windows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -86,14 +83,15 @@ impl Widget for CaptionButton {
 
 pub struct TitleBar {
     base: Base,
-    app: Weak<App>,
-    back: Rc<Button>,
+    pub back: Rc<Button>,
     /// Only there when there is something to be had, and the banner does not say so.
-    update: Rc<Button>,
-    settings: Rc<Button>,
+    pub update: Rc<Button>,
+    pub settings: Rc<Button>,
     minimize: Rc<CaptionButton>,
     maximize: Rc<CaptionButton>,
     close: Rc<CaptionButton>,
+    /// Draws what stands in front of the name.
+    sign: fn(&Canvas, Rect),
     title: RefCell<String>,
     icon: Cell<Rect>,
     text: Cell<Rect>,
@@ -102,17 +100,17 @@ pub struct TitleBar {
 impl TitleBar {
     pub const HEIGHT: f32 = 44.0;
 
-    pub fn new(app: &Weak<App>) -> Rc<Self> {
-        let bar = Rc::new_cyclic(|me: &Weak<Self>| Self {
+    pub fn new(name: &str, sign: fn(&Canvas, Rect)) -> Rc<Self> {
+        let bar = Rc::new_cyclic(|me| Self {
             base: Base::new(me),
-            app: app.clone(),
             back: Button::new("", Icon::Back, Look::Ghost),
             update: Button::new(t!("Update"), Icon::None, Look::Accent),
             settings: Button::new("", Icon::Settings, Look::Ghost),
             minimize: CaptionButton::new(CaptionPart::Minimize, "Minimise"),
             maximize: CaptionButton::new(CaptionPart::Maximize, "Maximise"),
             close: CaptionButton::new(CaptionPart::Close, "Close"),
-            title: RefCell::new("Furl".into()),
+            sign,
+            title: RefCell::new(name.into()),
             icon: Cell::default(),
             text: Cell::default(),
             small: Cell::default(),
@@ -121,9 +119,6 @@ impl TitleBar {
             bar.add(button.clone()).set_tag(tag);
         }
         bar.speak();
-        bar.back.on_click(when(app, |app: &App| app.go_back()));
-        bar.update.on_click(when(app, |app: &App| app.show_update()));
-        bar.settings.on_click(when(app, |app: &App| app.show_settings()));
         bar.back.show(false);
         bar.update.show(false);
         for (button, tag, command) in [
@@ -132,7 +127,8 @@ impl TitleBar {
             (&bar.close, "close", Command::Close),
         ] {
             bar.add(button.clone()).set_tag(tag);
-            button.control.on_click.set(when(app, move |app: &App| app.host().window_command(command)));
+            let me = Rc::downgrade(button);
+            button.control.on_click.set(when(&me, move |b: &CaptionButton| b.ui().host().window_command(command)));
         }
         bar
     }
@@ -151,15 +147,18 @@ impl TitleBar {
         self.maximize.show(false);
     }
     /// After the view has changed.
-    pub fn refresh(&self) {
-        let Some(app) = self.app.upgrade() else { return };
-        let view = app.view();
-        let title = view.as_ref().map_or("Furl".into(), |v| v.title());
-        let name = view.as_ref().map_or(title.clone(), |v| v.window_title());
-        self.back.show(!self.small.get() && view.is_some_and(|v| v.has_back()));
-        app.host().set_title(&if name == "Furl" { name } else { format!("{name} - Furl") });
+    pub fn show_title(&self, title: String, has_back: bool) {
+        self.back.show(!self.small.get() && has_back);
         *self.title.borrow_mut() = title;
         self.relayout();
+    }
+    /// None: there is nothing to be had, or the banner says so.
+    pub fn offer_update(&self, what: Option<String>) {
+        let what = what.filter(|_| !self.small.get());
+        self.update.show(what.is_some());
+        if let Some(what) = what {
+            self.update.set_tooltip(what);
+        }
     }
     pub fn set_maximized(&self, on: bool) {
         if self.maximize.maximized.replace(on) != on {
@@ -219,17 +218,10 @@ impl Widget for TitleBar {
         self.text.set(r);
     }
     fn paint(&self, c: &Canvas) {
-        Roll::fitted(20.0, c.scale).draw_still(c, self.icon.get(), &brand_bands(c.theme), 0.0);
+        (self.sign)(c, self.icon.get());
         let (r, ink) = (self.text.get(), c[if self.ui().active() { Tok::Text1 } else { Tok::Text3 }]);
         c.text(r, &c.text_engine.fit_middle(&self.title.borrow(), Type::Row, r.w), Type::Row, ink);
         self.paint_children(c);
-    }
-    fn updates_changed(&self) {
-        let Some(app) = self.app.upgrade() else { return };
-        self.update.show(app.update_offered() && !app.banner_wanted() && !self.small.get());
-        if self.update.visible() {
-            self.update.set_tooltip(available_text(app.update_status().latest));
-        }
     }
     fn role(&self) -> Role {
         Role::TitleBar

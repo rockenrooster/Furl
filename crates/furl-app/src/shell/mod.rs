@@ -1,12 +1,13 @@
 //! Windows around the app: its window, Explorer, drag and drop, screen readers.
-pub mod accessibility;
-pub mod drag_drop;
-pub mod explorer;
-pub mod old_copy;
-pub mod package;
+pub(crate) mod accessibility;
+pub(crate) mod drag_drop;
+pub(crate) mod explorer;
+pub(crate) mod furl_window;
+pub(crate) mod old_copy;
+pub(crate) mod package;
 pub mod platform;
-pub mod processes;
-pub mod selection;
+pub(crate) mod processes;
+pub(crate) mod selection;
 pub mod window;
 
 /// Without a console of its own the test program would have Windows open a window for every console program that a test starts. Only the app itself has none, see `main.rs`.

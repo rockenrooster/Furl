@@ -50,6 +50,12 @@ pub fn spoken() -> Language {
 
 type Table = HashMap<&'static str, &'static str>;
 const CHINESE: &str = include_str!("../../languages/zh-CN.txt");
+/// The texts that only another program has, which is made of the same parts.
+static MORE_CHINESE: OnceLock<&'static str> = OnceLock::new();
+/// To be called before anything is said.
+pub fn also_speaks(chinese: &'static str) {
+    _ = MORE_CHINESE.set(chinese);
+}
 
 /// Two lines and an empty one: the English text and the other one.
 fn read(file: &'static str) -> Table {
@@ -67,7 +73,13 @@ fn unescaped(line: &'static str) -> &'static str {
 /// None for English, which needs none.
 fn table() -> Option<&'static Table> {
     static TABLE: OnceLock<Table> = OnceLock::new();
-    (!EXTRACTOR && spoken() == Language::Chinese).then(|| TABLE.get_or_init(|| read(CHINESE)))
+    (!EXTRACTOR && spoken() == Language::Chinese).then(|| {
+        TABLE.get_or_init(|| {
+            let mut table = read(CHINESE);
+            table.extend(MORE_CHINESE.get().map(|more| read(more)).unwrap_or_default());
+            table
+        })
+    })
 }
 
 /// None if it stays English.
@@ -167,6 +179,45 @@ fn itself(e: &Error) -> String {
     of_any(&english)
 }
 
+/// All texts that stand in the sources in this folder, each once. For tests of what has no translation.
+pub fn texts_in(folder: &std::path::Path) -> Vec<String> {
+    fn sources(folder: &std::path::Path, all: &mut String) {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            match entry.path() {
+                path if ["dev", "dev.rs", "words.rs"].iter().any(|name| path.ends_with(name)) => {}
+                path if path.is_dir() => sources(&path, all),
+                path if path.extension().is_some_and(|x| x == "rs") => {
+                    *all += &std::fs::read_to_string(path).unwrap_or_default();
+                }
+                _ => {}
+            }
+        }
+    }
+    let (mut all, mut texts) = (String::new(), Vec::new());
+    sources(folder, &mut all);
+    for call in ["t!(", "with_keys("] {
+        for (at, _) in all.match_indices(call) {
+            // not `format!(`
+            let own = !all[..at].ends_with(|c: char| c.is_alphanumeric());
+            let text = all[at + call.len()..].trim_start().strip_prefix('"');
+            let Some(text) = text.filter(|_| own) else { continue };
+            let mut end = 0;
+            while text.as_bytes()[end] != b'"' {
+                end += if text.as_bytes()[end] == b'\\' { 2 } else { 1 };
+            }
+            // a line that goes on after a backslash
+            let mut lines = text[..end].split("\\\n");
+            let first = lines.next().unwrap_or_default().to_string();
+            let text = lines.fold(first, |text, line| text + line.trim_start());
+            let text = text.replace("\\\"", "\"").replace("\\\\", "\\");
+            if !texts.contains(&text) {
+                texts.push(text);
+            }
+        }
+    }
+    texts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,43 +279,9 @@ mod tests {
     /// Whoever writes a new text need not know Chinese: it stays English. `cargo test -p furl-app missing -- --nocapture` lists those.
     #[test]
     fn missing() {
-        fn sources(folder: &std::path::Path, all: &mut String) {
-            for entry in std::fs::read_dir(folder).unwrap().flatten() {
-                match entry.path() {
-                    path if path.ends_with("dev") || path.ends_with("words.rs") => {}
-                    path if path.is_dir() => sources(&path, all),
-                    path if path.extension().is_some_and(|x| x == "rs") => {
-                        *all += &std::fs::read_to_string(path).unwrap()
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let mut all = String::new();
-        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
-        let (table, mut texts, mut missing) = (read(CHINESE), 0, Vec::new());
-        for call in ["t!(", "with_keys("] {
-            for (at, _) in all.match_indices(call) {
-                // not `format!(`
-                let own = !all[..at].ends_with(|c: char| c.is_alphanumeric());
-                let text = all[at + call.len()..].trim_start().strip_prefix('"');
-                let Some(text) = text.filter(|_| own) else { continue };
-                let mut end = 0;
-                while text.as_bytes()[end] != b'"' {
-                    end += if text.as_bytes()[end] == b'\\' { 2 } else { 1 };
-                }
-                // a line that goes on after a backslash
-                let mut lines = text[..end].split("\\\n");
-                let first = lines.next().unwrap().to_string();
-                let text = lines.fold(first, |text, line| text + line.trim_start());
-                let text = text.replace("\\\"", "\"").replace("\\\\", "\\");
-                texts += 1;
-                if !table.contains_key(&text[..]) && !missing.contains(&text) {
-                    missing.push(text);
-                }
-            }
-        }
-        println!("{} of {texts} texts have no translation: {missing:#?}", missing.len());
-        assert!(texts > 300 && missing.len() * 10 < texts, "too much of it is English");
+        let texts = texts_in(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+        let missing: Vec<&String> = texts.iter().filter(|text| !read(CHINESE).contains_key(&text[..])).collect();
+        println!("{} of {} texts have no translation: {missing:#?}", missing.len(), texts.len());
+        assert!(texts.len() > 300 && missing.len() * 10 < texts.len(), "too much of it is English");
     }
 }

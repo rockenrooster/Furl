@@ -64,6 +64,14 @@ impl Icon {
     pub const Speed: Icon = Icon(0xEC4A);
     pub const History: Icon = Icon(0xE81C);
     pub const Link: Icon = Icon(0xE71B);
+    pub const Pc: Icon = Icon(0xE977);
+    pub const Drive: Icon = Icon(0xEDA2);
+    pub const Usb: Icon = Icon(0xE88E);
+    pub const NetworkDrive: Icon = Icon(0xE8CE);
+    pub const Server: Icon = Icon(0xE839);
+    pub const Pause: Icon = Icon(0xE769);
+    pub const Shield: Icon = Icon(0xEA18);
+    pub const Play: Icon = Icon(0xE768);
 
     pub fn of(kind: Kind) -> Icon {
         match kind {

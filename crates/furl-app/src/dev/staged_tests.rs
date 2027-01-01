@@ -2668,29 +2668,13 @@ fn labels(r: &Report) {
         let window = size(760.0 * if compact { density::NARROWEST } else { 1.0 }, 520.0);
         let s = Stage::new(Setup { scale, compact, language, size: window, ..Default::default() }).unwrap();
         let (seen, cut) = (RefCell::new(BTreeSet::new()), RefCell::new(BTreeSet::new()));
-        let fits = |text: String, r: Rect, wanted: f32| {
-            if wanted > r.w + 0.5 || r.x < 0.0 || r.right() > window.w {
-                cut.borrow_mut().insert(text.clone());
-            }
-            seen.borrow_mut().insert(text);
-        };
-        fn walk(w: &Rc<dyn Widget>, fits: &dyn Fn(String, Rect, f32)) {
-            if !w.visible() {
-                return;
-            }
-            if let Some(button) = w.as_a::<Button>().filter(|b| !b.text().is_empty()) {
-                fits(button.text(), button.rect(), button.measure(0.0).w);
-            }
-            if w.as_a::<Menu>().is_some() {
-                w.items().map(|i| w.item(i)).for_each(|item| fits(item.name, item.rect, 0.0));
-            }
-            w.children().iter().for_each(|child| walk(child, fits));
-        }
         let look = || {
-            s.draw();
-            s.app.ui.layout_now();
-            let frame = s.app.ui.frame().map(|f| f as Rc<dyn Widget>);
-            [s.app.ui.view(), s.app.ui.strip(), frame, top(&s)].iter().flatten().for_each(|w| walk(w, &fits));
+            for (text, fits) in s.labels() {
+                if !fits {
+                    cut.borrow_mut().insert(text.clone());
+                }
+                seen.borrow_mut().insert(text);
+            }
         };
         let job = |start: &dyn Fn()| {
             start();
@@ -2734,7 +2718,7 @@ fn labels(r: &Report) {
             s.advance(0.3);
             look();
         };
-        s.updates.tell(PretendUpdates::news());
+        s.more.updates.tell(PretendUpdates::news());
         wait_and_look();
         // By keyboard, which scrolls to it first.
         s.focus("get-update");
@@ -2742,11 +2726,11 @@ fn labels(r: &Report) {
         wait_and_look();
         s.click("update-now");
         wait_and_look();
-        s.updates.stage(Step::Failed, 0.0, "");
+        s.more.updates.stage(Step::Failed, 0.0, "");
         wait_and_look();
         s.key(key::ESCAPE);
         s.advance(0.3);
-        s.updates.from_installer.set(false);
+        s.more.updates.from_installer.set(false);
         s.focus("get-update");
         s.key(key::ENTER);
         wait_and_look();
@@ -2755,14 +2739,14 @@ fn labels(r: &Report) {
             s.key(key::ESCAPE);
             s.key(key::ESCAPE);
             s.app.put_update_off();
-            s.updates.from_installer.set(installed);
+            s.more.updates.from_installer.set(installed);
             s.app.forget_later();
             s.app.show_home();
             wait_and_look();
         }
         s.click("banner-update");
         wait_and_look();
-        s.updates.stage(Step::Failed, 0.0, "");
+        s.more.updates.stage(Step::Failed, 0.0, "");
         wait_and_look();
         let (seen, cut) = (seen.borrow(), cut.borrow());
         if !cut.is_empty() {
@@ -2936,9 +2920,9 @@ fn updates(r: &Report) {
     let line = |s: &Stage| s.find("update-progress").unwrap().label();
     let offer = "Windows will ask for permission. Furl will restart after the update.";
     let version = PretendUpdates::news().latest;
-    let checks = |s: &Stage| s.updates.checks.get();
+    let checks = |s: &Stage| s.more.updates.checks.get();
     let tell = |s: &Stage, stage: Step, progress: f64, message: &str| {
-        s.updates.stage(stage, progress, message);
+        s.more.updates.stage(stage, progress, message);
         s.advance(0.3);
     };
     let click = |s: &Stage, tag: &str| {
@@ -3012,12 +2996,12 @@ fn updates(r: &Report) {
     }
     {
         let s = stage();
-        let downloads = || s.updates.downloads.get();
-        let installs = || s.updates.installs.get();
+        let downloads = || s.more.updates.downloads.get();
+        let installs = || s.more.updates.installs.get();
         s.app.show_home();
         s.app.put_update_off();
         s.focus("open");
-        s.updates.tell(PretendUpdates::news());
+        s.more.updates.tell(PretendUpdates::news());
         s.advance(0.3);
         let button = s.find("update").unwrap();
         let reachable = s.app.ui.tab_order().iter().any(|w| w.is(&*button));
@@ -3052,7 +3036,7 @@ fn updates(r: &Report) {
         r.check(s.find("update-progress").unwrap().value() == "42%", "the sheet shows how far it is");
         escape(&s);
         r.check(
-            s.updates.cancels.get() == 1
+            s.more.updates.cancels.get() == 1
                 && s.app.ui.modal()
                 && text_of(&s, "update-now") == "Update now"
                 && enabled(&s, "update-now"),
@@ -3060,7 +3044,7 @@ fn updates(r: &Report) {
         );
 
         click(&s, "update-now");
-        s.updates.deaf.set(true);
+        s.more.updates.deaf.set(true);
         click(&s, "update-later");
         let waits = !enabled(&s, "update-now") && line(&s) == "Stopping the download...";
         tell(&s, Step::Available, 0.0, "");
@@ -3074,7 +3058,7 @@ fn updates(r: &Report) {
             downloads() == asked + 1 && text_of(&s, "update-now") == "Update now" && !s.app.updating(),
             "a download that does not begin is not waited for",
         );
-        s.updates.deaf.set(false);
+        s.more.updates.deaf.set(false);
 
         click(&s, "update-now");
         tell(&s, Step::Failed, 0.0, "The connection was interrupted.");
@@ -3097,7 +3081,7 @@ fn updates(r: &Report) {
         s.focus("get-update");
         s.key(key::ENTER);
         s.advance(0.4);
-        s.updates.starts.set(false);
+        s.more.updates.starts.set(false);
         click(&s, "update-now");
         tell(&s, Step::Ready, 1.0, "");
         r.check(
@@ -3107,7 +3091,7 @@ fn updates(r: &Report) {
             "an installer that does not start is told in the same way, and Furl stays open",
         );
 
-        s.updates.starts.set(true);
+        s.more.updates.starts.set(true);
         s.host.others.set(true);
         click(&s, "update-now");
         tell(&s, Step::Ready, 1.0, "");
@@ -3144,7 +3128,7 @@ fn updates(r: &Report) {
             news.notes.push(VersionNotes { version, items: vec!["One thing.".into(), "Another thing.".into()] });
         }
         s.app.show_home();
-        s.updates.tell(news);
+        s.more.updates.tell(news);
         s.advance(0.5);
         click(&s, "banner-news");
         fn list(w: &Rc<dyn Widget>) -> Option<Rc<dyn Widget>> {
@@ -3166,7 +3150,7 @@ fn updates(r: &Report) {
             down < start
                 && page < down - 100.0
                 && (press(key::UP) - start).abs() < 1.0
-                && s.updates.downloads.get() == 0,
+                && s.more.updates.downloads.get() == 0,
             "long notes can be read with the arrow and page keys",
         );
     }
@@ -3191,7 +3175,7 @@ fn updates(r: &Report) {
         s.key(key::ENTER);
         s.advance(0.1);
         r.check(checks(&s) == 1, "one look at a time");
-        s.updates.tell(doubtful.clone());
+        s.more.updates.tell(doubtful.clone());
         s.advance(0.2);
         r.check(
             !shows(&s, "update")
@@ -3203,7 +3187,7 @@ fn updates(r: &Report) {
         );
         tell(&s, Step::Current, 0.0, "");
         r.check(state() == "Furl is up to date" && shows(&s, "check-updates"), "Furl is up to date");
-        s.updates.tell(PretendUpdates::news());
+        s.more.updates.tell(PretendUpdates::news());
         s.advance(0.2);
         r.check(
             shows(&s, "get-update") && !shows(&s, "check-updates") && has_focus(&s, "get-update"),
@@ -3220,9 +3204,9 @@ fn updates(r: &Report) {
     }
     {
         let s = stage();
-        s.updates.from_installer.set(false);
+        s.more.updates.from_installer.set(false);
         s.app.show_home();
-        s.updates.tell(PretendUpdates::news());
+        s.more.updates.tell(PretendUpdates::news());
         s.advance(0.5);
         click(&s, "banner-news");
         let told = line(&s).starts_with("This copy of Furl can't update automatically");
@@ -3230,15 +3214,15 @@ fn updates(r: &Report) {
         click(&s, "update-now");
         r.check(
             told && offered
-                && *s.host.page.borrow() == s.updates.page()
+                && *s.host.page.borrow() == s.more.updates.page()
                 && !s.app.ui.modal()
-                && s.updates.downloads.get() == 0,
+                && s.more.updates.downloads.get() == 0,
             "a copy that cannot replace itself opens the download page instead",
         );
     }
     {
         let s = stage();
-        s.updates.tell(PretendUpdates::news());
+        s.more.updates.tell(PretendUpdates::news());
         s.app.show_create(Vec::new());
         create_view(&s).add_ready("D:\\x\\Harbour", true, Default::default());
         {
@@ -3257,7 +3241,7 @@ fn updates(r: &Report) {
         let off = !button.enabled() && button.tooltip() == wait && line(&s) == wait;
         click(&s, "update-now");
         r.check(
-            s.app.working() && busy && off && s.updates.downloads.get() == 0 && s.app.ui.modal(),
+            s.app.working() && busy && off && s.more.updates.downloads.get() == 0 && s.app.ui.modal(),
             "during a job the sheet says why it has to wait",
         );
         s.app.cancel_job();
@@ -3292,7 +3276,7 @@ fn update_banner(r: &Report) {
         s.app.ui.view().unwrap().rect()
     };
     let told = |s: &Stage| {
-        s.updates.tell(news());
+        s.more.updates.tell(news());
         s.advance(0.5);
     };
     let click = |s: &Stage, tag: &str| {
@@ -3306,7 +3290,7 @@ fn update_banner(r: &Report) {
         s.focus("open");
         s.advance(8.0); // the ribbon on the start page lies still
         let (before, order) = (view(&s), s.app.ui.tab_order().len());
-        s.updates.tell(news());
+        s.more.updates.tell(news());
         // It takes its room step by step, and the view gives it exactly that.
         let (mut last, mut steps) = (before.y, 0);
         let mut smooth = true;
@@ -3363,7 +3347,7 @@ fn update_banner(r: &Report) {
         open(&s, "D:\\Backups\\Harbour.furl");
         let list = archive(&s).list().rect();
         s.hover_at(point(300.0, 300.0));
-        s.updates.tell(news());
+        s.more.updates.tell(news());
         for i in 0..40 {
             s.advance(0.1);
             s.hover_at(point(300.0 + (i % 2) as f32 * 3.0, 300.0));
@@ -3384,7 +3368,7 @@ fn update_banner(r: &Report) {
         let s = stage();
         open(&s, "D:\\Backups\\Harbour.furl");
         s.focus("files");
-        s.updates.tell(news());
+        s.more.updates.tell(news());
         for _ in 0..12 {
             s.key(key::DOWN);
             s.advance(0.3);
@@ -3408,11 +3392,11 @@ fn update_banner(r: &Report) {
         s.focus("banner-update");
         s.key(key::ENTER);
         s.advance(0.1);
-        s.updates.stage(Step::Downloading, 0.42, "");
+        s.more.updates.stage(Step::Downloading, 0.42, "");
         let high = s.app.ui.strip().unwrap().rect();
         s.advance(0.2);
         r.check(
-            s.updates.downloads.get() == 1
+            s.more.updates.downloads.get() == 1
                 && line() == "Downloading... 42%"
                 && *said.borrow() == "Downloading"
                 && !s.app.ui.modal()
@@ -3425,14 +3409,14 @@ fn update_banner(r: &Report) {
         s.key(key::ENTER);
         s.advance(0.2);
         r.check(
-            s.updates.cancels.get() == 1
+            s.more.updates.cancels.get() == 1
                 && there(&s)
                 && has_focus(&s, "banner-later")
                 && line().starts_with("Windows will"),
             "\"Cancel\" stops it and leaves the banner",
         );
         click(&s, "banner-update");
-        s.updates.stage(Step::Failed, 0.0, "The connection was interrupted.");
+        s.more.updates.stage(Step::Failed, 0.0, "The connection was interrupted.");
         s.advance(0.2);
         r.check(
             text_of(&s, "banner-update") == "Try again"
@@ -3442,18 +3426,21 @@ fn update_banner(r: &Report) {
         );
         click(&s, "banner-update");
         s.host.others.set(true);
-        s.updates.stage(Step::Ready, 1.0, "");
+        s.more.updates.stage(Step::Ready, 1.0, "");
         s.advance(0.2);
-        let waits = line().starts_with("Another Furl window") && s.updates.installs.get() == 0;
+        let waits = line().starts_with("Another Furl window") && s.more.updates.installs.get() == 0;
         s.host.others.set(false);
         click(&s, "banner-update");
         let reopen = s.app.settings.borrow().reopen.clone();
         r.check(
-            waits && s.updates.installs.get() == 1 && s.updates.downloads.get() == 3 && line() == "Installing...",
+            waits
+                && s.more.updates.installs.get() == 1
+                && s.more.updates.downloads.get() == 3
+                && line() == "Installing...",
             "it waits for other windows, and then installs without a second download",
         );
         r.check(reopen == Some(session_path(&s)), "the archive that is open is remembered for afterwards");
-        s.updates.stage(Step::Ready, 1.0, "The update was not installed.");
+        s.more.updates.stage(Step::Ready, 1.0, "The update was not installed.");
         s.advance(0.2);
         r.check(
             line() == "The update was not installed." && text_of(&s, "banner-update") == "Try again",
@@ -3549,17 +3536,17 @@ fn update_banner(r: &Report) {
     {
         // the narrowest window, and a copy that cannot replace itself
         let s = Stage::new(Setup { size: size(760.0, 520.0), ..Default::default() }).unwrap();
-        s.updates.from_installer.set(false);
+        s.more.updates.from_installer.set(false);
         s.app.show_home();
         told(&s);
         let page = text_of(&s, "banner-update") == "Open download page";
         click(&s, "banner-update");
         r.check(
-            page && *s.host.page.borrow() == s.updates.page() && !there(&s) && s.updates.downloads.get() == 0,
+            page && *s.host.page.borrow() == s.more.updates.page() && !there(&s) && s.more.updates.downloads.get() == 0,
             "a copy that cannot replace itself opens the download page",
         );
     }
 }
 fn checks_of(s: &Stage) -> u32 {
-    s.updates.checks.get()
+    s.more.updates.checks.get()
 }

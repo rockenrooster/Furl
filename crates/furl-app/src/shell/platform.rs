@@ -289,6 +289,21 @@ pub fn uses_animations() -> bool {
 /// Runs this program with other rights, which Windows asks for, until it is done. False when it was not allowed to, or has not
 /// been able to do its work.
 pub fn run_as_administrator(owner: HWND, arguments: &str) -> bool {
+    let Some(process) = start_with_rights(owner, arguments, SW_HIDE) else { return false };
+    unsafe {
+        let mut code = u32::MAX;
+        let ended = WaitForSingleObject(process, 60_000) == WAIT_OBJECT_0;
+        let known = ended && GetExitCodeProcess(process, &mut code).is_ok();
+        _ = CloseHandle(process);
+        known && code == 0
+    }
+}
+/// The same with a window, and nobody waits for it. False if somebody has said no.
+pub fn open_as_administrator(owner: HWND, arguments: &str) -> bool {
+    let process = start_with_rights(owner, arguments, SW_SHOWNORMAL);
+    process.map(|process| unsafe { CloseHandle(process) }).is_some()
+}
+fn start_with_rights(owner: HWND, arguments: &str, show: SHOW_WINDOW_CMD) -> Option<HANDLE> {
     let (program, arguments) = (HSTRING::from(own_path().as_path()), HSTRING::from(arguments));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -297,19 +312,11 @@ pub fn run_as_administrator(owner: HWND, arguments: &str) -> bool {
         lpVerb: w!("runas"),
         lpFile: PCWSTR(program.as_ptr()),
         lpParameters: PCWSTR(arguments.as_ptr()),
-        nShow: SW_HIDE.0,
+        nShow: show.0,
         ..Default::default()
     };
-    unsafe {
-        if ShellExecuteExW(&mut info).is_err() || info.hProcess.is_invalid() {
-            return false;
-        }
-        let mut code = u32::MAX;
-        let ended = WaitForSingleObject(info.hProcess, 60_000) == WAIT_OBJECT_0;
-        let known = ended && GetExitCodeProcess(info.hProcess, &mut code).is_ok();
-        _ = CloseHandle(info.hProcess);
-        known && code == 0
-    }
+    let started = unsafe { ShellExecuteExW(&mut info) }.is_ok() && !info.hProcess.is_invalid();
+    started.then_some(info.hProcess)
 }
 
 /// What this program takes of the PC, as the Task Manager counts it: without files that are only mapped, which can be

@@ -20,12 +20,12 @@ use crate::gfx::text::Type;
 use crate::gfx::theme::Tok;
 use crate::ui::controls::{Button, Checkbox, Look};
 use crate::ui::dialog::Dialog;
+use crate::ui::file_list::FileList;
 use crate::ui::list::List;
 use crate::ui::scroll::ScrollView;
 use crate::ui::text_field::TextField;
 use crate::ui::ui::Ui;
 use crate::ui::widget::*;
-use crate::views::job_view::FileList;
 
 /// Returns the id of the dialog.
 pub fn confirm(

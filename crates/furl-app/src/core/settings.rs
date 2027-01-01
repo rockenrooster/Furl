@@ -17,6 +17,7 @@ use super::archive_model::{Column, Sort};
 use crate::base::kinds::Kind;
 use crate::base::words::Language;
 use crate::gfx::roll::Stripe;
+use crate::gfx::theme::{DARK, LIGHT, SystemColors, Theme, high_contrast};
 use crate::shell::explorer::{OldRecord, RegistryValue};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -29,6 +30,16 @@ pub enum ThemeChoice {
 const THEMES: [&str; 3] = ["system", "light", "dark"];
 impl ThemeChoice {
     pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    /// If Windows is dark or not, and has a contrast theme or not.
+    pub fn theme(self, dark: bool, contrast: bool) -> Theme {
+        match self {
+            _ if contrast => high_contrast(&SystemColors::read()),
+            Self::System if dark => DARK.clone(),
+            Self::System | Self::Light => LIGHT.clone(),
+            Self::Dark => DARK.clone(),
+        }
+    }
 }
 /// Ultra is chosen for a single archive and never kept.
 const LEVELS: [&str; 4] = ["store", "fast", "balanced", "maximum"];

@@ -162,7 +162,7 @@ pub struct TextEngine {
     glyphs: RefCell<HashMap<Icon, u16>>,
     frame: Cell<u64>,
     /// What had to end in an ellipsis, for tests.
-    #[cfg(feature = "mock")]
+    #[cfg(feature = "dev")]
     pub cut_off: RefCell<std::collections::BTreeSet<String>>,
 }
 pub const UNLIMITED: f32 = 1e6;
@@ -208,7 +208,7 @@ impl TextEngine {
                 cache: RefCell::default(),
                 glyphs: RefCell::default(),
                 frame: Cell::new(1),
-                #[cfg(feature = "mock")]
+                #[cfg(feature = "dev")]
                 cut_off: RefCell::default(),
                 factory,
             })
@@ -324,7 +324,7 @@ impl TextEngine {
             layout.GetMetrics(&mut m)?;
             let (mut line, mut count) = ([DWRITE_LINE_METRICS::default()], 0);
             _ = layout.GetLineMetrics(Some(&mut line), &mut count); // there may be more of them
-            #[cfg(feature = "mock")]
+            #[cfg(feature = "dev")]
             if line[0].isTrimmed.as_bool() {
                 self.cut_off.borrow_mut().insert(text.into());
             }

@@ -1,4 +1,4 @@
-//! The app without a window: same views, same drawing code, its own clock. Screenshots are taken here.
+//! A program without a window: same views, same drawing code, its own clock. Screenshots are taken here.
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -15,10 +15,13 @@ use crate::core::worker::Inbox;
 use crate::gfx::canvas::Canvas;
 use crate::gfx::device::{Gfx, Image, draw_offscreen, render_offscreen};
 use crate::gfx::text::TextEngine;
-use crate::gfx::theme::{Color, SystemColors, Tok, high_contrast};
+use crate::gfx::theme::{Color, DARK, LIGHT, SystemColors, Theme, Tok, high_contrast};
 use crate::shell::explorer::{self, ExplorerWish, RegistryStore};
 use crate::shell::selection::Selection;
+use crate::shell::window::Program;
+use crate::ui::controls::Button;
 use crate::ui::host::{AskExplorer, DragOut, Host, Load, Post, TaskbarState};
+use crate::ui::menu::Menu;
 use crate::ui::widget::*;
 
 type Work = Box<dyn FnOnce() + Send>;
@@ -246,41 +249,70 @@ impl Default for Setup {
         }
     }
 }
-pub struct Stage {
+impl Setup {
+    pub fn settings(&self) -> Settings {
+        let theme = if self.dark { ThemeChoice::Dark } else { ThemeChoice::Light };
+        Settings { theme, compact: self.compact, language: Some(self.language), ..Default::default() }
+    }
+    pub fn theme(&self) -> Theme {
+        let [window, text, highlight, on_highlight, face, gray] =
+            [0x000000, 0xFFFFFF, 0xD6B4FD, 0x2B2B2B, 0x000000, 0xA6A6A6].map(Color::hex);
+        match (self.contrast, self.dark) {
+            (true, _) => high_contrast(&SystemColors { window, text, highlight, on_highlight, face, gray }),
+            (false, true) => DARK.clone(),
+            (false, false) => LIGHT.clone(),
+        }
+    }
+}
+/// With Furl in it.
+pub type Stage = StageOf<App, FurlOnStage>;
+pub struct StageOf<A: Program, More = ()> {
+    /// What else this program needs here. The first to go, as long as all the rest is there.
+    pub more: More,
     pub host: Rc<StageHost>,
     pub gfx: Gfx,
     pub text: Rc<TextEngine>,
-    pub app: Rc<App>,
-    pub updates: Rc<PretendUpdates>,
+    pub app: Rc<A>,
     setup: Cell<Setup>,
+}
+pub struct FurlOnStage {
+    pub updates: Rc<PretendUpdates>,
+    app: Rc<App>,
     _news: Inbox<()>,
+}
+impl Drop for FurlOnStage {
+    fn drop(&mut self) {
+        self.app.close();
+    }
 }
 impl Stage {
     pub fn new(setup: Setup) -> Option<Self> {
+        Self::with(setup, |host, text| {
+            let weak: Weak<dyn Host> = Rc::downgrade(host) as _;
+            let app = App::new(&weak, text.clone(), setup.settings(), None);
+            let changed = when(&Rc::downgrade(&app), App::updates_changed);
+            let news = Inbox::new(move |()| changed());
+            let told = news.sender(&**host);
+            let updates = PretendUpdates::new(Box::new(move || told.send(())), false);
+            app.set_updates(Some(updates.clone()));
+            app.apply_theme();
+            app.use_theme(setup.theme());
+            (app.clone(), FurlOnStage { updates, app, _news: news })
+        })
+    }
+}
+impl<A: Program, More> StageOf<A, More> {
+    pub fn with(setup: Setup, make: impl FnOnce(&Rc<StageHost>, &Rc<TextEngine>) -> (Rc<A>, More)) -> Option<Self> {
         let (gfx, text) = (Gfx::new(setup.software).ok()?, Rc::new(TextEngine::new().ok()?));
         gfx.ensure().ok()?;
         let host = Rc::new(StageHost::default());
-        let weak: Weak<dyn Host> = Rc::downgrade(&host) as _;
-        let theme = if setup.dark { ThemeChoice::Dark } else { ThemeChoice::Light };
-        let settings = Settings { theme, compact: setup.compact, language: Some(setup.language), ..Default::default() };
-        let app = App::new(&weak, text.clone(), settings, None);
-        let changed = when(&Rc::downgrade(&app), App::updates_changed);
-        let news = Inbox::new(move |()| changed());
-        let told = news.sender(&*host);
-        let updates = PretendUpdates::new(Box::new(move || told.send(())), false);
-        app.set_updates(Some(updates.clone()));
-        app.apply_theme();
-        if setup.contrast {
-            let [window, text, highlight, on_highlight, face, gray] =
-                [0x000000, 0xFFFFFF, 0xD6B4FD, 0x2B2B2B, 0x000000, 0xA6A6A6].map(Color::hex);
-            app.use_theme(high_contrast(&SystemColors { window, text, highlight, on_highlight, face, gray }));
-        }
-        app.ui.resize(setup.size, app.scale_on(setup.scale));
-        Some(Self { host, gfx, text, app, updates, setup: Cell::new(setup), _news: news })
+        let (app, more) = make(&host, &text);
+        app.ui().resize(setup.size, app.scale_on(setup.scale));
+        Some(Self { host, gfx, text, app, setup: Cell::new(setup), more })
     }
     pub fn resize(&self, size: Size) {
         self.setup.set(Setup { size, ..self.setup.get() });
-        self.app.ui.resize(size, self.scale());
+        self.app.ui().resize(size, self.scale());
     }
     pub fn size(&self) -> Size {
         self.setup.get().size
@@ -290,8 +322,8 @@ impl Stage {
     }
     /// As the real window does it: it stays as large as it is, and the small one fits itself around its contents.
     fn rescale(&self) {
-        let (now, by) = (self.size(), self.app.ui.scale() / self.scale());
-        self.resize(if self.app.is_small() { self.app.small_size() } else { size(now.w * by, now.h * by) });
+        let (now, by) = (self.size(), self.app.ui().scale() / self.scale());
+        self.resize(self.app.fixed_size().unwrap_or(size(now.w * by, now.h * by)));
     }
 
     /// A frame that nobody looks at.
@@ -312,7 +344,7 @@ impl Stage {
         let (theme, scale) = (self.app.theme(), self.scale());
         let Ok(c) = Canvas::new(&self.gfx, &self.text, &theme, scale, self.host.time.get()) else { return };
         unsafe { c.dc().Clear(Some(&c[Tok::Bg].d2d())) };
-        self.app.ui.paint(&c);
+        self.app.ui().paint(&c);
         if c.frame_wanted() {
             self.host.dirty.set(true);
         }
@@ -330,7 +362,7 @@ impl Stage {
             }
             if host.wake.get() <= host.time.get() {
                 host.wake.set(f64::INFINITY);
-                self.app.ui.on_wake();
+                self.app.ui().on_wake();
             }
             if host.dirty.get() {
                 self.draw();
@@ -351,12 +383,39 @@ impl Stage {
         }
     }
 
+    // ---- looking
+
+    /// What stands on buttons and in menus now, and whether there is room for it inside the window.
+    pub fn labels(&self) -> Vec<(String, bool)> {
+        fn walk(w: &Rc<dyn Widget>, fits: &mut dyn FnMut(String, Rect, f32)) {
+            if !w.visible() {
+                return;
+            }
+            if let Some(button) = w.as_a::<Button>().filter(|b| !b.text().is_empty()) {
+                fits(button.text(), button.rect(), button.measure(0.0).w);
+            }
+            if w.as_a::<Menu>().is_some() {
+                w.items().map(|i| w.item(i)).for_each(|item| fits(item.name, item.rect, 0.0));
+            }
+            w.children().iter().for_each(|child| walk(child, fits));
+        }
+        self.draw();
+        let (ui, mut all) = (self.app.ui(), Vec::new());
+        ui.layout_now();
+        let (top, frame) = (ui.top().map(|o| o as Rc<dyn Widget>), ui.frame().map(|f| f as Rc<dyn Widget>));
+        let wide = ui.size().w;
+        for root in [ui.view(), ui.strip(), frame, top].iter().flatten() {
+            walk(root, &mut |text, r, wanted| all.push((text, wanted <= r.w + 0.5 && r.x >= 0.0 && r.right() <= wide)));
+        }
+        all
+    }
+
     // ---- doing things
 
     /// Complains when it is not there.
     pub fn find(&self, tag: &str) -> Option<Rc<dyn Widget>> {
-        self.app.ui.layout_now();
-        let found = self.app.ui.find(tag);
+        self.app.ui().layout_now();
+        let found = self.app.ui().find(tag);
         if found.is_none() {
             say(&format!("no widget is called {tag}"));
         }
@@ -366,7 +425,7 @@ impl Stage {
         self.find(tag).map_or_else(Rect::default, |w| w.rect())
     }
     pub fn hover_at(&self, at: Point) {
-        self.app.ui.mouse_move(&MouseEvent { at, ..Default::default() });
+        self.app.ui().mouse_move(&MouseEvent { at, ..Default::default() });
     }
     pub fn hover(&self, tag: &str) {
         self.hover_at(self.rect_of(tag).centre());
@@ -374,7 +433,7 @@ impl Stage {
     /// And hold.
     pub fn press_at(&self, at: Point) {
         self.hover_at(at);
-        self.app.ui.mouse_down(&MouseEvent { at, ..Default::default() });
+        self.app.ui().mouse_down(&MouseEvent { at, ..Default::default() });
     }
     pub fn press(&self, tag: &str) {
         self.press_at(self.rect_of(tag).centre());
@@ -391,34 +450,29 @@ impl Stage {
         self.hover_at(at);
         for i in 1..=clicks {
             let e = MouseEvent { at, mods, clicks: i, right: false };
-            self.app.ui.mouse_down(&e);
-            self.app.ui.mouse_up(&e);
+            self.app.ui().mouse_down(&e);
+            self.app.ui().mouse_up(&e);
         }
     }
     pub fn right_click_at(&self, at: Point) {
         self.hover_at(at);
         let e = MouseEvent { at, right: true, ..Default::default() };
-        self.app.ui.mouse_down(&e);
-        self.app.ui.mouse_up(&e);
+        self.app.ui().mouse_down(&e);
+        self.app.ui().mouse_up(&e);
     }
     /// As if tabbed to.
     pub fn focus(&self, tag: &str) {
         if let Some(w) = self.find(tag) {
-            self.app.ui.focus(Some(&w), true);
+            self.app.ui().focus(Some(&w), true);
         }
     }
     pub fn key(&self, vk: u16) -> bool {
-        self.app.ui.key_down(&KeyEvent::plain(vk))
+        self.app.ui().key_down(&KeyEvent::plain(vk))
     }
     pub fn key_with(&self, vk: u16, mods: Mods) -> bool {
-        self.app.ui.key_down(&KeyEvent::with(vk, mods))
+        self.app.ui().key_down(&KeyEvent::with(vk, mods))
     }
     pub fn type_in(&self, text: &str) {
-        text.chars().for_each(|c| self.app.ui.character(c));
-    }
-}
-impl Drop for Stage {
-    fn drop(&mut self) {
-        self.app.close();
+        text.chars().for_each(|c| self.app.ui().character(c));
     }
 }

@@ -27,15 +27,16 @@ use crate::base::words::{self, Language};
 use crate::gfx::canvas::Canvas;
 use crate::gfx::density;
 use crate::gfx::icons::Icon;
-use crate::gfx::roll::Stripe;
+use crate::gfx::roll::{Roll, Stripe, brand_bands};
 use crate::gfx::text::TextEngine;
-use crate::gfx::theme::{DARK, LIGHT, SystemColors, Theme, Tok, high_contrast};
+use crate::gfx::theme::{DARK, Theme, Tok};
 use crate::shell::selection::{Others, Selection};
 use crate::ui::anim::{Fade, MENU, Moves};
 use crate::ui::controls::Look;
 use crate::ui::dialog::Dialog;
 use crate::ui::host::{DragOut, Host, TaskbarState};
 use crate::ui::list::List;
+use crate::ui::title_bar::TitleBar;
 use crate::ui::ui::{Overlay, OverlayKind, OverlayState, Ui};
 use crate::ui::widget::*;
 use crate::update::{Stage, UpdateStatus, Updates, Version};
@@ -47,10 +48,9 @@ use crate::views::home_view::{HomeView, RecentList};
 use crate::views::job_view::JobView;
 use crate::views::opening_view::OpeningView;
 use crate::views::settings_sheet::settings_sheet;
-use crate::views::title_bar::TitleBar;
 use crate::views::unfurl_view::{UnfurlView, suggested_folder};
 use crate::views::update_banner::UpdateBanner;
-use crate::views::update_sheet::UpdateSheet;
+use crate::views::update_sheet::{UpdateSheet, available_text};
 use crate::views::{DragFiles, View};
 use crate::{EXTRACTOR, engine};
 
@@ -269,7 +269,9 @@ impl App {
             save_order: Cell::default(),
             theme: RefCell::new(Rc::new(DARK.clone())),
             system: Cell::new((true, false)),
-            title_bar: TitleBar::new(me),
+            title_bar: TitleBar::new("Furl", |c, r| {
+                Roll::fitted(20.0, c.scale).draw_still(c, r, &brand_bands(c.theme), 0.0);
+            }),
             view: RefCell::default(),
             draft: RefCell::default(),
             session: RefCell::default(),
@@ -312,7 +314,11 @@ impl App {
             banner: RefCell::default(),
             update_later: Cell::default(),
         });
-        app.ui.set_frame(app.title_bar.clone(), TitleBar::HEIGHT);
+        let bar = &app.title_bar;
+        bar.back.on_click(when(&app.me, Self::go_back));
+        bar.update.on_click(when(&app.me, Self::show_update));
+        bar.settings.on_click(when(&app.me, Self::show_settings));
+        app.ui.set_frame(bar.clone(), TitleBar::HEIGHT);
         let me = app.me.clone();
         app.ui.set_accelerator(move |e| me.upgrade().is_some_and(|app| app.accelerator(e)));
         let me = app.me.clone();
@@ -366,17 +372,8 @@ impl App {
     }
     /// After the setting has changed.
     pub fn apply_theme(&self) {
-        let (system_dark, contrast) = self.system.get();
-        let dark = match self.settings.borrow().theme {
-            ThemeChoice::System => system_dark,
-            ThemeChoice::Light => false,
-            ThemeChoice::Dark => true,
-        };
-        self.use_theme(match (contrast, dark) {
-            (true, _) => high_contrast(&SystemColors::read()),
-            (false, true) => DARK.clone(),
-            (false, false) => LIGHT.clone(),
-        });
+        let ((dark, contrast), choice) = (self.system.get(), self.settings.borrow().theme);
+        self.use_theme(choice.theme(dark, contrast));
         self.host().theme_changed(self.theme().dark);
     }
     /// Pixels for one unit of the layout, on a monitor that wants so many of them for everything: 1.5 at 150%.
@@ -434,7 +431,7 @@ impl App {
         {
             self.put_view(CreateView::new(&me)); // all that somebody has typed is in the draft
         }
-        self.title_bar.refresh();
+        self.refresh_title();
         self.ui.relayout();
         // The sheet with the settings as well, but its switch is still at work.
         let me = self.me.clone();
@@ -466,12 +463,20 @@ impl App {
         }
         self.ui.set_view(next.clone());
         let old = self.view.replace(Some(next.clone()));
-        self.title_bar.refresh();
+        self.refresh_title();
         next.shown();
         drop(old);
         if self.update_offered() {
             self.place_banner(true);
         }
+    }
+    /// After the view has changed, or what it says about itself.
+    fn refresh_title(&self) {
+        let view = self.view();
+        let title = view.as_ref().map_or("Furl".into(), |v| v.title());
+        let name = view.as_ref().map_or(title.clone(), |v| v.window_title());
+        self.host().set_title(&if name == "Furl" { name } else { format!("{name} - Furl") });
+        self.title_bar.show_title(title, view.is_some_and(|v| v.has_back()));
     }
     pub fn show_home(&self) {
         if EXTRACTOR {
@@ -744,7 +749,7 @@ impl App {
         match self.view_as::<ArchiveView>().filter(|v| v.shows(&session)) {
             Some(view) => {
                 view.model_ready();
-                self.title_bar.refresh();
+                self.refresh_title();
             }
             None => self.show_archive(),
         }
@@ -1048,7 +1053,7 @@ impl App {
             shown.done(&result);
             self.ui.announce(&shown.outcome());
         }
-        self.title_bar.refresh();
+        self.refresh_title();
         let seconds = result.as_ref().map_or(LONG_JOB + 1.0, |s| s.seconds);
         if seconds > LONG_JOB && !host.in_foreground() {
             host.attention();
@@ -1588,7 +1593,8 @@ impl App {
                 self.ui.after(HANDS_REST / 4.0, self.banner_timer, again);
             }
         }
-        self.title_bar.updates_changed();
+        let elsewhere = self.update_offered() && !self.banner_wanted();
+        self.title_bar.offer_update(elsewhere.then(|| available_text(self.update_status().latest)));
     }
     #[cfg(feature = "mock")]
     pub fn forget_later(&self) {

@@ -1,10 +1,10 @@
 //! What the app knows and does, whatever it looks like.
-pub mod app;
-pub mod archive_model;
-pub mod draft;
-pub mod job;
-pub mod names;
-pub mod scan;
+pub(crate) mod app;
+pub(crate) mod archive_model;
+pub(crate) mod draft;
+pub(crate) mod job;
+pub(crate) mod names;
+pub(crate) mod scan;
 pub mod settings;
-pub mod usage;
+pub(crate) mod usage;
 pub mod worker;

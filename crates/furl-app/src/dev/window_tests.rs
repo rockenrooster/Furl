@@ -15,16 +15,16 @@ use windows::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThread
 use windows::Win32::System::StationsAndDesktops::*;
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_RBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentThread, GetPriorityClass, GetProcessTimes, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+    GetCurrentProcess, GetCurrentThread, GetPriorityClass, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
     PROCESS_CREATION_FLAGS, SetPriorityClass,
 };
-use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, BSTR, w};
 
+use super::drive::*;
 use super::pretend_updates::PretendUpdates;
 use super::selftest::{Report, photograph};
 use crate::base::format;
@@ -109,7 +109,8 @@ pub fn run<'a>(r: &'a Report, software: bool, wanted: &dyn Fn(&str) -> bool) {
         return;
     }
     let t = Test::new(r, options);
-    if r.check(t.window.is_some(), "the window opens") {
+    r.check(t.is_some(), "the window opens");
+    if let Some(t) = t {
         tests.iter().for_each(|test| (test.1)(&t));
     }
 }
@@ -122,74 +123,43 @@ fn pretended(changed: Changed) -> Rc<dyn Updates> {
     updates
 }
 
-fn at_pixel(p: POINT) -> LPARAM {
-    LPARAM(((p.y & 0xFFFF) << 16 | (p.x & 0xFFFF)) as isize)
-}
-fn rect_of_window(window: HWND) -> RECT {
-    let mut r = RECT::default();
-    _ = unsafe { GetWindowRect(window, &mut r) };
-    r
-}
-fn cpu_seconds() -> f64 {
-    let (mut created, mut ended, mut kernel, mut user) = Default::default();
-    _ = unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut ended, &mut kernel, &mut user) };
-    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)) as f64;
-    (ticks(kernel) + ticks(user)) / 1e7
-}
 fn name_of(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
-/// Posted after input, to see when that has been handled.
-const MARK: u32 = WM_APP + 77;
 struct Test<'a> {
-    r: &'a Report,
-    window: Option<Rc<Window>>,
+    drive: Drive<'a, App>,
     updates: Rc<PretendUpdates>,
     settings: PathBuf,
-    /// The longest time that the window was deaf, in seconds, and to which message.
-    longest: Cell<(f64, u32)>,
-    marks_sent: Cell<usize>,
-    marks_seen: Cell<usize>,
-    /// Windows was told that the program is over.
-    ended: Cell<bool>,
+}
+impl<'a> std::ops::Deref for Test<'a> {
+    type Target = Drive<'a, App>;
+    fn deref(&self) -> &Self::Target {
+        &self.drive
+    }
 }
 impl Drop for Test<'_> {
     fn drop(&mut self) {
-        if let Some(window) = self.window.take() {
-            window.app().close();
-        }
+        self.app().close();
         _ = std::fs::remove_file(&self.settings);
     }
 }
 impl<'a> Test<'a> {
-    fn new(r: &'a Report, options: Options) -> Self {
+    fn new(r: &'a Report, options: Options) -> Option<Self> {
         let settings = std::env::temp_dir().join(format!("furl-selftest-{}.json", std::process::id()));
         _ = std::fs::remove_file(&settings);
         let (file, updates) = (Some(settings.clone()), Some(pretended as fn(Changed) -> Rc<dyn Updates>));
         let window = Window::create(Options { test: true, settings: file, updates, ..options });
         let updates = MADE.take().unwrap_or_else(|| PretendUpdates::new(Box::new(|| {}), false));
-        let (longest, marks_sent, marks_seen, ended) = Default::default();
-        let test = Self { r, window, updates, settings, longest, marks_sent, marks_seen, ended };
-        if test.window.is_some() {
-            test.app().run_command_line(&[]);
-            test.window().show(SW_SHOWNOACTIVATE);
-            test.pause(0.3);
-        }
-        test
+        let test = Self { drive: Drive::new(r, window?), updates, settings };
+        test.app().run_command_line(&[]);
+        test.window().show(SW_SHOWNOACTIVATE);
+        test.pause(0.3);
+        Some(test)
     }
 
     // ---- driving
 
-    fn window(&self) -> &Rc<Window> {
-        self.window.as_ref().unwrap()
-    }
-    fn app(&self) -> &Rc<App> {
-        self.window().app()
-    }
-    fn hwnd(&self) -> HWND {
-        self.window().handle()
-    }
     fn view<V: View>(&self) -> Option<Rc<V>> {
         self.app().view_as()
     }
@@ -205,124 +175,10 @@ impl<'a> Test<'a> {
     fn folder(&self) -> String {
         self.session(|s| s.folder.borrow().clone()).unwrap_or_default()
     }
-    fn modal(&self) -> bool {
-        self.app().ui.modal()
-    }
     fn working(&self) -> bool {
         self.app().working()
     }
-    fn find(&self, tag: &str) -> Rc<dyn Widget> {
-        self.app().ui.layout_now();
-        self.app().ui.find(tag).unwrap_or_else(|| panic!("no widget is called {tag}"))
-    }
-    fn has(&self, tag: &str) -> bool {
-        self.app().ui.find(tag).is_some()
-    }
 
-    fn post(&self, message: u32, w: usize, l: LPARAM) {
-        _ = unsafe { PostMessageW(Some(self.hwnd()), message, WPARAM(w), l) };
-    }
-    fn send(&self, message: u32, w: usize, l: LPARAM) -> isize {
-        unsafe { SendMessageW(self.hwnd(), message, Some(WPARAM(w)), Some(l)) }.0
-    }
-    /// Handles messages for a while, noting the longest time the window was deaf.
-    fn pause(&self, seconds: f64) {
-        self.until(seconds, || false);
-    }
-    fn until(&self, at_most: f64, done: impl Fn() -> bool) -> bool {
-        let end = Instant::now() + Duration::from_secs_f64(at_most);
-        while !done() {
-            let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return false;
-            }
-            let wait = (left.as_millis() as u32 + 1).min(50);
-            unsafe { MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
-            let mut m = MSG::default();
-            while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
-                let before = Instant::now();
-                unsafe {
-                    _ = TranslateMessage(&m);
-                    DispatchMessageW(&m);
-                }
-                let took = before.elapsed().as_secs_f64();
-                if took > self.longest.get().0 {
-                    self.longest.set((took, m.message));
-                }
-                match m.message {
-                    MARK => self.marks_seen.set(m.wParam.0),
-                    WM_QUIT => self.ended.set(true),
-                    _ => {}
-                }
-                if done() {
-                    return true;
-                }
-                if Instant::now() >= end {
-                    return false; // an animation keeps the queue from ever being empty
-                }
-            }
-        }
-        true
-    }
-    /// Returns once everything posted so far has been handled, however busy the machine is.
-    fn settle(&self) {
-        let want = self.marks_sent.get() + 1;
-        self.marks_sent.set(want);
-        self.post(MARK, want, LPARAM(0));
-        self.until(10.0, || self.marks_seen.get() >= want);
-    }
-    fn to_pixels(&self, p: Point) -> POINT {
-        let s = self.app().ui.scale();
-        POINT { x: (p.x * s).round() as i32, y: (p.y * s).round() as i32 }
-    }
-    fn pixels(&self, p: Point) -> LPARAM {
-        at_pixel(self.to_pixels(p))
-    }
-    fn on_screen(&self, p: Point) -> LPARAM {
-        let mut at = self.to_pixels(p);
-        _ = unsafe { ClientToScreen(self.hwnd(), &mut at) };
-        at_pixel(at)
-    }
-    fn click_times(&self, p: Point, times: u32) {
-        let at = self.pixels(p);
-        self.post(WM_MOUSEMOVE, 0, at);
-        for _ in 0..times {
-            self.post(WM_LBUTTONDOWN, MK_LBUTTON.0 as usize, at);
-            self.post(WM_LBUTTONUP, 0, at);
-        }
-        self.settle();
-        if times > 1 {
-            // or the next click would count on
-            std::thread::sleep(Duration::from_millis(unsafe { GetDoubleClickTime() }.into()));
-        }
-    }
-    fn click_at(&self, p: Point) {
-        self.click_times(p, 1);
-    }
-    fn click(&self, tag: &str) -> bool {
-        self.app().ui.layout_now();
-        match self.app().ui.find(tag).filter(|w| w.visible() && w.enabled()) {
-            Some(w) => self.click_at(w.rect().centre()),
-            None => return self.r.check(false, format!("there is a {tag} to click")),
-        }
-        true
-    }
-    /// Without Ctrl, Shift and Alt, whatever somebody holds at this moment who works on this PC: a new program begins with that.
-    fn key(&self, vk: u16) {
-        _ = unsafe { SetKeyboardState(&[0; 256]) };
-        self.post(WM_KEYDOWN, vk.into(), LPARAM(1));
-        self.post(WM_KEYUP, vk.into(), LPARAM(0xC000_0001));
-        self.settle();
-    }
-    /// Posted messages carry no Ctrl or Alt state, so combinations go to the tree directly.
-    fn chord(&self, vk: u16, mods: Mods) {
-        self.app().ui.key_down(&crate::ui::widget::KeyEvent::with(vk, mods));
-        self.settle();
-    }
-    fn type_in(&self, text: &str) {
-        text.encode_utf16().for_each(|c| self.post(WM_CHAR, c.into(), LPARAM(1)));
-        self.settle();
-    }
     fn open_within(&self, path: impl AsRef<Path>, at_most: f64) -> Option<Rc<ArchiveView>> {
         let path = path.as_ref();
         self.app().open_archive(path);
@@ -348,14 +204,6 @@ impl<'a> Test<'a> {
     }
     fn row(&self, i: usize) -> Point {
         self.row_at(i, 60.0)
-    }
-    /// Presses a caption button the way the mouse does: down outside the client area, up with the mouse captured.
-    fn press_caption(&self, tag: &str, code: u32) {
-        let p = self.find(tag).rect().centre();
-        self.post(WM_NCMOUSEMOVE, code as usize, self.on_screen(p));
-        self.post(WM_NCLBUTTONDOWN, code as usize, self.on_screen(p));
-        self.post(WM_LBUTTONUP, 0, self.pixels(p));
-        self.settle();
     }
     /// Waits for the result of the job. Returns its headline.
     fn finished(&self, at_most: f64) -> String {
@@ -1036,10 +884,6 @@ impl<'a> Test<'a> {
         r.check(self.model().entries_of(&[last]).len() == 1, "a file stands for one entry");
     }
 
-    fn set_size(&self, w: i32, h: i32) {
-        let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
-        _ = unsafe { SetWindowPos(self.hwnd(), None, 0, 0, w, h, flags) };
-    }
     fn resizing(&self) {
         let (r, app) = (self.r, self.app());
         r.section("Resizing");
@@ -1478,67 +1322,6 @@ impl<'a> Test<'a> {
 
     // ---- what a screen reader sees, from another thread
 
-    fn look(&self, with: impl FnOnce(&IUIAutomation, &IUIAutomationElement) + Send + 'static) -> bool {
-        let window = self.hwnd().0 as isize;
-        let client = std::thread::spawn(move || unsafe {
-            if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
-                return;
-            }
-            let automation: windows::core::Result<IUIAutomation> =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER);
-            if let Ok(automation) = automation
-                && let Ok(element) = automation.ElementFromHandle(HWND(window as _))
-            {
-                with(&automation, &element);
-            }
-            CoUninitialize();
-        });
-        self.until(30.0, || client.is_finished())
-    }
-    fn everything(&self) -> Vec<Seen> {
-        let all: std::sync::Arc<std::sync::Mutex<Vec<Seen>>> = Default::default();
-        let out = all.clone();
-        self.look(move |automation, element| unsafe {
-            let read = || -> windows::core::Result<Vec<Seen>> {
-                let found = element.FindAll(TreeScope_Descendants, &automation.CreateTrueCondition()?)?;
-                (0..found.Length()?)
-                    .map(|i| {
-                        let e = found.GetElement(i)?;
-                        Ok(Seen {
-                            name: String::from_utf16_lossy(&e.CurrentName()?),
-                            help: String::from_utf16_lossy(&e.CurrentHelpText()?),
-                            kind: e.CurrentControlType()?,
-                            enabled: e.CurrentIsEnabled()?.as_bool(),
-                            focused: e.CurrentHasKeyboardFocus()?.as_bool(),
-                            rect: e.CurrentBoundingRectangle()?,
-                        })
-                    })
-                    .collect()
-            };
-            *out.lock().unwrap() = read().unwrap_or_default();
-        });
-        std::mem::take(&mut *all.lock().unwrap())
-    }
-    /// Finds an element and does something with it. Whether that worked.
-    fn with_element(
-        &self, property: UIA_PROPERTY_ID, value: &str,
-        act: impl FnOnce(&IUIAutomationElement) -> windows::core::Result<()> + Send + 'static,
-    ) -> bool {
-        let (done, value) = (std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), value.to_string());
-        let tell = done.clone();
-        self.look(move |automation, element| unsafe {
-            let try_it = || -> windows::core::Result<()> {
-                let condition = automation.CreatePropertyCondition(property, &VARIANT::from(value.as_str()))?;
-                act(&element.FindFirst(TreeScope_Descendants, &condition)?)
-            };
-            let done = try_it();
-            if let Err(e) = &done {
-                super::say(&format!("        {value}: {e}"));
-            }
-            tell.store(done.is_ok(), std::sync::atomic::Ordering::Release);
-        });
-        done.load(std::sync::atomic::Ordering::Acquire)
-    }
     fn accessibility(&self) {
         let (r, app) = (self.r, self.app());
         r.section("Screen readers");
@@ -2037,16 +1820,6 @@ impl<'a> Test<'a> {
         self.pause(0.3);
         _ = std::fs::remove_dir_all(&base); // ours alone: its name has the number of this process
     }
-}
-
-#[derive(Clone, Debug)]
-struct Seen {
-    name: String,
-    help: String,
-    kind: UIA_CONTROLTYPE_ID,
-    enabled: bool,
-    focused: bool,
-    rect: RECT,
 }
 
 fn wait_for(window: &Window, at_most: f64, done: impl Fn() -> bool) -> bool {

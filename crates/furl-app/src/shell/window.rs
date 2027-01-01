@@ -1,8 +1,6 @@
-//! The one real window: custom frame, input, frames on demand, and everything `Host` promises.
+//! The one real window: custom frame, input, frames on demand, and everything `Host` promises. What is in it is a `Program`: Furl (`furl_window.rs`), or Furl Backup.
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
-use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -16,9 +14,10 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Ole::{RegisterDragDrop, RevokeDragDrop};
+use windows::Win32::System::Ole::RevokeDragDrop;
 use windows::Win32::System::Threading::{
-    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST,
+    GetCurrentThread, GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW, SetThreadPriority,
+    THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST,
 };
 use windows::Win32::UI::Accessibility::UiaRootObjectId;
 use windows::Win32::UI::Controls::*;
@@ -27,35 +26,35 @@ use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::Touch::*;
 use windows::Win32::UI::Shell::*;
+pub use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
+pub use windows::core::{PCWSTR, w};
 
 use super::accessibility::Accessibility;
-use super::drag_drop::{DropCalls, drop_target, run_drag};
+use super::drag_drop::run_drag;
 use super::explorer::{self, ExplorerWish, Software};
-use super::old_copy;
 use super::platform;
 use super::selection::{selection_in, window_in_front};
 use crate::EXTRACTOR;
 use crate::base::geom::*;
-use crate::base::words::Language;
 use crate::core::app::App;
-use crate::core::job::wait_for_all;
-use crate::core::settings::{Settings, ThemeChoice};
+use crate::core::settings::{Settings, ThemeChoice, WindowPlace};
 use crate::core::worker::Inbox;
 use crate::gfx::canvas::Canvas;
 use crate::gfx::density;
 use crate::gfx::device::{Gfx, Handed, WindowSurface, render_offscreen};
 use crate::gfx::text::{TextEngine, Type};
-use crate::gfx::theme::Tok;
+use crate::gfx::theme::{Theme, Tok};
 use crate::ui::anim::enable_motion;
 use crate::ui::controls::{DRAG_LABEL_HEIGHT, DRAG_LABEL_ROOM, draw_drag_label};
 use crate::ui::host::{AskExplorer, Command, DragOut, Host, Load, Post, TaskbarState};
-use crate::ui::widget::{Cursor, KeyEvent, Mods, MouseEvent, Role, WheelEvent, key, when, when_told};
+use crate::ui::title_bar::{CaptionPart, TitleBar};
+use crate::ui::ui::Ui;
+use crate::ui::widget::{Cursor, KeyEvent, Mods, MouseEvent, Role, WheelEvent, when, when_told};
 use crate::update::Updates;
-use crate::update::installer::{ENTRY, is_installed_copy};
+use crate::update::installer::is_installed_copy;
 use crate::update::updates::Changed;
-use crate::views::title_bar::CaptionPart;
 
 const POSTED: u32 = WM_APP + 1;
 /// The small window may need another size.
@@ -71,7 +70,6 @@ const RESIZE_BAND: f32 = 6.0;
 const CONTENTS_PATIENCE: Duration = Duration::from_millis(60);
 /// Where tests put their windows.
 const AWAY: i32 = -20000;
-pub const CLASS: PCWSTR = if EXTRACTOR { w!("FurlExtractorWindow") } else { w!("FurlWindow") };
 
 fn border(dpi: u32) -> i32 {
     unsafe { GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) }
@@ -97,10 +95,99 @@ fn low(l: LPARAM) -> i32 {
 fn high(l: LPARAM) -> i32 {
     i32::from((l.0 >> 16) as i16)
 }
-/// All windows of Furl on this desktop, but for one.
-fn others(but: HWND) -> impl Iterator<Item = HWND> {
-    let next = |after: Option<HWND>| unsafe { FindWindowExW(None, after, CLASS, None) }.ok();
+/// All windows of this kind on this desktop, but for one.
+fn others(class: PCWSTR, but: HWND) -> impl Iterator<Item = HWND> {
+    let next = move |after: Option<HWND>| unsafe { FindWindowExW(None, after, class, None) }.ok();
     std::iter::successors(next(None), move |&w| next(Some(w))).filter(move |&w| w != but)
+}
+/// Where it is as long as nobody maximises it, and whether somebody has.
+fn place_of(window: HWND) -> Option<WindowPlace> {
+    let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    unsafe { GetWindowPlacement(window, &mut place) }.ok()?;
+    // rcNormalPosition is relative to the work area; the difference matters with a taskbar on the left or top.
+    let monitor = monitor_info(unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) });
+    let r = &place.rcNormalPosition;
+    Some(WindowPlace {
+        x: r.left + monitor.rcWork.left - monitor.rcMonitor.left,
+        y: r.top + monitor.rcWork.top - monitor.rcMonitor.top,
+        w: width(r),
+        h: height(r),
+        maximized: unsafe { IsZoomed(window) }.as_bool(),
+    })
+}
+
+/// The same for one that another one is to cover, also where somebody has put it at the edge of the screen.
+fn seen_place_of(window: HWND) -> Option<WindowPlace> {
+    let (place, mut r) = (place_of(window)?, RECT::default());
+    if place.maximized || unsafe { IsIconic(window).as_bool() || GetWindowRect(window, &mut r).is_err() } {
+        return Some(place);
+    }
+    Some(WindowPlace { x: r.left, y: r.top, w: width(&r), h: height(&r), ..place })
+}
+fn is_one_of(window: HWND, class: PCWSTR) -> bool {
+    let mut name = [0; 64];
+    let length = unsafe { GetClassNameW(window, &mut name) } as usize;
+    length != 0 && name[..length] == *unsafe { class.as_wide() }
+}
+
+/// What can be in a window: Furl, or Furl Backup. The window knows nothing else about it.
+pub trait Program: Sized + 'static {
+    /// The window class. Windows of one program find each other by it.
+    const CLASS: PCWSTR;
+    const NAME: PCWSTR;
+
+    /// For a window that is there, but that nobody sees yet.
+    fn open(window: &WindowOf<Self>) -> Rc<Self>;
+    /// It is in its window now.
+    fn opened(self: &Rc<Self>, _: &WindowOf<Self>) {}
+    fn ui(&self) -> &Rc<Ui>;
+    fn title_bar(&self) -> &TitleBar;
+    fn theme(&self) -> Rc<Theme>;
+    /// What Windows uses now.
+    fn system_theme(&self, dark: bool, contrast: bool);
+    /// Pixels for one unit of the layout, on a monitor that wants so many of them for everything: 1.5 at 150%.
+    fn scale_on(&self, monitor: f32) -> f32;
+    /// Somebody has chosen that for all windows, in another one.
+    fn use_look(&self, _: ThemeChoice, _compact: bool) {}
+
+    /// Where its window was the last time.
+    fn place(&self) -> WindowPlace {
+        WindowPlace::default()
+    }
+    /// The window is about to go. None: where that was does not matter.
+    fn remember(&self, _: Option<WindowPlace>) {}
+    /// It takes the place of this window, which goes as soon as there is something to see.
+    fn instead_of(&self) -> Option<HWND> {
+        None
+    }
+    /// If it is as large as its contents, and nobody can change that.
+    fn fixed_size(&self) -> Option<Size> {
+        None
+    }
+    /// What should be in the first picture will be there within moments.
+    fn is_opening(&self) -> bool {
+        false
+    }
+    /// Nobody has to look for news while it is minimized.
+    fn seen(&self, _: bool) {}
+
+    /// The buttons at the side of a mouse.
+    fn back(&self);
+    fn forward(&self) {}
+    /// What another program has sent. Whether that was for this one.
+    fn take(&self, _: &COPYDATASTRUCT) -> bool {
+        false
+    }
+    /// A job is at work.
+    fn working(&self) -> bool {
+        false
+    }
+    /// False when it has asked first.
+    fn may_close(&self) -> bool {
+        true
+    }
+    /// Windows is about to end, and gives it some seconds.
+    fn end(&self) {}
 }
 
 /// Makes what looks for new versions of Furl.
@@ -166,14 +253,16 @@ struct Clicks {
     at: (i32, i32),
 }
 
-pub struct Window {
-    me: Weak<Window>,
-    options: Options,
+/// That of Furl itself.
+pub type Window = WindowOf<App>;
+pub struct WindowOf<A: Program> {
+    pub(super) me: Weak<WindowOf<A>>,
+    pub(super) options: Options,
     hwnd: Cell<HWND>,
     gfx: Gfx,
     text: Rc<TextEngine>,
     surface: RefCell<WindowSurface>,
-    app: OnceCell<Rc<App>>,
+    app: OnceCell<Rc<A>>,
     started: Instant,
     scale: Cell<f32>,
     refresh_rate: Cell<u32>,
@@ -199,7 +288,7 @@ pub struct Window {
     /// A job is at work.
     goes_on: Cell<bool>,
     accessibility: RefCell<Option<Rc<Accessibility>>>,
-    news: OnceCell<Inbox<()>>,
+    pub(super) news: OnceCell<Inbox<()>>,
     /// For the driver of the graphics card, which comes after the first picture.
     card: OnceCell<Inbox<Handed>>,
     // to look at
@@ -212,7 +301,7 @@ pub struct Window {
     usual_frame: Cell<f64>,
 }
 
-impl Window {
+impl<A: Program> WindowOf<A> {
     /// Still hidden: give the app something to show first. None when Windows does not play along.
     pub fn create(options: Options) -> Option<Rc<Self>> {
         let (gfx, text) = (Gfx::quick(options.software).ok()?, Rc::new(TextEngine::new().ok()?));
@@ -261,10 +350,10 @@ impl Window {
             let icon = |size| LoadIconMetric(Some(instance), PCWSTR(1 as _), size).unwrap_or_default();
             let class = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
-                lpfnWndProc: Some(procedure),
+                lpfnWndProc: Some(procedure::<A>),
                 hInstance: instance,
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                lpszClassName: CLASS,
+                lpszClassName: A::CLASS,
                 hIcon: icon(LIM_LARGE),
                 hIconSm: icon(LIM_SMALL),
                 ..Default::default()
@@ -278,8 +367,8 @@ impl Window {
             let me = Some((self as *const Self).cast());
             let made = CreateWindowExW(
                 extra,
-                CLASS,
-                w!("Furl"),
+                A::CLASS,
+                A::NAME,
                 WS_OVERLAPPEDWINDOW,
                 x,
                 y,
@@ -295,87 +384,23 @@ impl Window {
             }
         }
         self.read_scale();
-        let host: Weak<dyn Host> = self.me.clone();
-        let mut settings = if EXTRACTOR { Settings::default() } else { Settings::load(o.settings.as_deref()) };
-        if o.test {
-            settings.language = Some(Language::English); // whatever this Windows speaks
-        }
-        let old = settings.old_records.iter().any(|r| !r.is_empty());
-        if !o.test && !EXTRACTOR && old && explorer::are_free(&settings.old_records, &platform::own_path()) {
-            self.renew_explorer(&mut settings);
-        }
-        // For everybody the installer does that.
-        if !o.test
-            && !EXTRACTOR
-            && !is_installed_copy()
-            && explorer::renew(&mut self.software(false), &platform::own_path())
-        {
-            explorer::notify();
-        }
-        if !o.test && !EXTRACTOR && is_installed_copy() {
-            old_copy::leave_quietly(ENTRY);
-        }
-        let app = App::new(&host, self.text.clone(), settings, o.settings.clone());
+        let app = A::open(self);
         _ = self.app.set(app.clone());
         self.read_scale(); // now it is known which look that is for
         self.read_system_settings();
         self.apply_backdrop();
-        if let Some(make) = o.updates {
-            let inbox = Inbox::new(self.told(|app, ()| app.updates_changed()));
-            let news = inbox.sender(self);
-            _ = self.news.set(inbox);
-            app.set_updates(Some(make(Box::new(move || news.send(())))));
-        }
+        app.opened(self);
 
-        if !EXTRACTOR {
-            self.take_drops();
-        }
-
-        app.ui.on_structure.set(when(&self.me, |w: &Self| {
+        let ui = app.ui();
+        ui.on_structure.set(when(&self.me, |w: &Self| {
             if w.fixed.get().is_some() {
                 _ = unsafe { PostMessageW(Some(w.hwnd.get()), FIT, WPARAM(0), LPARAM(0)) };
             }
             w.listener(|a| a.view_changed());
         }));
-        app.ui.on_focus.set(when(&self.me, |w: &Self| w.listener(|a| a.focus_moved())));
-        app.ui.on_message.set_with(when_told(&self.me, |w: &Self, text: &str| w.listener(|a| a.announce(text))));
+        ui.on_focus.set(when(&self.me, |w: &Self| w.listener(|a| a.focus_moved())));
+        ui.on_message.set_with(when_told(&self.me, |w: &Self, text: &str| w.listener(|a| a.announce(text))));
         true
-    }
-    fn told<T: 'static>(&self, f: impl Fn(&App, T) + 'static) -> impl Fn(T) + 'static {
-        self.with_app((), move |app, value| f(app, value))
-    }
-    fn with_app<T: 'static, R: Copy + 'static>(
-        &self, otherwise: R, f: impl Fn(&Rc<App>, T) -> R + 'static,
-    ) -> impl Fn(T) -> R + 'static {
-        let me = self.me.clone();
-        move |value| match me.upgrade().and_then(|w| w.app.get().cloned()) {
-            Some(app) => f(&app, value),
-            None => otherwise,
-        }
-    }
-    fn take_drops(&self) {
-        let calls = DropCalls {
-            enter: Box::new(self.with_app(true, |app, files| app.drag_over(files))),
-            over: {
-                let me = self.me.clone();
-                Box::new(move |at| {
-                    if let Some((window, app)) = me.upgrade().and_then(|w| Some((w.clone(), w.app.get()?.clone()))) {
-                        app.drag_move(window.screen_to_dips(at));
-                    }
-                })
-            },
-            leave: Box::new(when(&self.me, |w: &Self| w.app().drag_leave())),
-            // The source waits until the drop returns; do the work after that.
-            drop: Box::new(self.with_app((), move |app, files| {
-                let me = Rc::downgrade(app);
-                app.ui.after(0.0, app.drop_timer(), move || {
-                    if let Some(app) = me.upgrade() {
-                        app.drop_files(files);
-                    }
-                });
-            })),
-        };
-        _ = unsafe { RegisterDragDrop(self.hwnd.get(), &drop_target(self.hwnd.get(), calls)) };
     }
     /// Whoever reads the screen, if there is somebody.
     fn listener(&self, f: impl FnOnce(&Accessibility)) {
@@ -384,32 +409,32 @@ impl Window {
             f(&listener);
         }
     }
-    fn software(&self, of_everybody: bool) -> Software {
+    pub(super) fn software(&self, of_everybody: bool) -> Software {
         let all = if of_everybody { Software::of_everybody() } else { Software::of_user() };
         all.below(self.options.below.as_deref())
     }
-    /// Versions up to 1.1 have written to the registry in another way, and only for the user.
-    fn renew_explorer(&self, settings: &mut Settings) {
-        let mut store = self.software(false);
-        let wish = explorer::take_over(&mut store, &mut settings.old_records);
-        // For everybody the installer has done that.
-        if !is_installed_copy() {
-            explorer::apply(&mut store, wish, &platform::own_path());
-        }
-        explorer::notify();
-        if let Some(file) = &self.options.settings {
-            settings.save(file);
-        }
-    }
 
-    pub fn app(&self) -> &Rc<App> {
+    pub fn app(&self) -> &Rc<A> {
         self.app.get().expect("the app is there as long as the window")
+    }
+    /// While the window is being made, messages come before there is one.
+    pub(super) fn app_if_there(&self) -> Option<Rc<A>> {
+        self.app.get().cloned()
     }
     pub fn handle(&self) -> HWND {
         self.hwnd.get()
     }
     pub fn gfx(&self) -> &Gfx {
         &self.gfx
+    }
+    pub fn text(&self) -> &Rc<TextEngine> {
+        &self.text
+    }
+    pub fn as_host(&self) -> Weak<dyn Host> {
+        self.me.clone()
+    }
+    pub fn options(&self) -> &Options {
+        &self.options
     }
     /// Messages from other instances.
     pub fn files_arrived(&self) -> u32 {
@@ -481,19 +506,28 @@ impl Window {
         let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
         _ = unsafe { SetWindowPos(self.hwnd.get(), None, r.left, r.top, width(r), height(r), flags) };
     }
+    /// As whoever has started this program wants it: a shortcut can ask for a window that is minimized or maximized.
+    pub fn show_as_started(&self) {
+        let mut start = STARTUPINFOW::default();
+        unsafe { GetStartupInfoW(&mut start) };
+        let is_told = start.dwFlags.contains(STARTF_USESHOWWINDOW);
+        self.show(if is_told { SHOW_WINDOW_CMD(start.wShowWindow.into()) } else { SW_SHOWDEFAULT });
+    }
     /// Where it was last time, or in the middle.
     pub fn show(&self, mut how: SHOW_WINDOW_CMD) {
         self.wait_for_contents();
         let (hwnd, app) = (self.hwnd.get(), self.app());
-        let saved = app.settings.borrow().window;
-        let small = app.is_small();
-        if small {
+        let first = app.instead_of().filter(|&first| is_one_of(first, A::CLASS));
+        let saved = first.and_then(seen_place_of).unwrap_or_else(|| app.place());
+        let small = app.fixed_size();
+        if let Some(size) = small {
             unsafe {
                 let style = GetWindowLongPtrW(hwnd, GWL_STYLE) & !(WS_MAXIMIZEBOX.0 as isize);
                 SetWindowLongPtrW(hwnd, GWL_STYLE, style);
             }
-            self.fixed.set(Some(self.outer(app.small_size())));
+            self.fixed.set(Some(self.outer(size)));
         }
+        let small = small.is_some();
         let centred = |monitor: HMONITOR, size: SIZE| {
             let work = monitor_info(monitor).rcWork;
             let (w, h) = (size.cx.min(width(&work)), size.cy.min(height(&work)));
@@ -525,8 +559,8 @@ impl Window {
             let grip = self.px(200.0);
             let mut left = want.left.max(work.left - w + grip).min(work.right - grip);
             let mut top = want.top.min(work.bottom - self.px(120.0)).max(work.top);
-            // Not exactly on top of another window of ours.
-            for other in others(hwnd) {
+            // Not exactly on top of another window of ours, unless it takes the place of that one.
+            for other in others(A::CLASS, hwnd).filter(|_| first.is_none()) {
                 let mut r = RECT::default();
                 let there = unsafe { IsWindowVisible(other).as_bool() && GetWindowRect(other, &mut r).is_ok() };
                 if there && (r.left - left).abs() < 8 && (r.top - top).abs() < 8 {
@@ -544,7 +578,7 @@ impl Window {
         if small {
             self.fit();
         }
-        app.ui.resize(self.client_dips(), self.scale.get());
+        app.ui().resize(self.client_dips(), self.scale.get());
         self.read_refresh_rate();
         if self.options.test {
             how = SW_SHOWNOACTIVATE;
@@ -558,6 +592,9 @@ impl Window {
             }
         }
         _ = unsafe { ShowWindow(hwnd, how) };
+        if let Some(first) = first {
+            _ = unsafe { PostMessageW(Some(first), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
         self.fetch_card();
     }
     /// An archive that is being opened is nearly always there within moments, sooner than Windows shows a picture. Then the first one has it already, instead of nothing.
@@ -604,13 +641,13 @@ impl Window {
         } else if unsafe { !IsZoomed(self.hwnd.get()).as_bool() && GetWindowRect(self.hwnd.get(), &mut r).is_ok() } {
             self.move_to(&r); // Windows asks for the least size
         }
-        self.app().ui.resize(self.client_dips(), self.scale.get());
+        self.app().ui().resize(self.client_dips(), self.scale.get());
         self.invalidate();
     }
     /// Makes a small window as large as it has to be, around the same middle.
     fn fit(&self) {
         let (Some(now), Some(app)) = (self.fixed.get(), self.app.get()) else { return };
-        let size = self.outer(app.small_size());
+        let Some(size) = app.fixed_size().map(|size| self.outer(size)) else { return };
         if size == now {
             return;
         }
@@ -629,23 +666,10 @@ impl Window {
         self.move_to(&RECT { left, top, right: left + size.cx, bottom: top + size.cy });
     }
     fn save_place(&self) {
-        let (hwnd, app) = (self.hwnd.get(), self.app());
-        let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-        if self.options.test {
-            return;
+        if !self.options.test {
+            let place = if self.fixed.get().is_none() { place_of(self.hwnd.get()) } else { None };
+            self.app().remember(place);
         }
-        if self.fixed.get().is_none() && unsafe { GetWindowPlacement(hwnd, &mut place) }.is_ok() {
-            // rcNormalPosition is relative to the work area; the difference matters with a taskbar on the left or top.
-            let monitor = monitor_info(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) });
-            let r = &place.rcNormalPosition;
-            let mut settings = app.settings.borrow_mut();
-            settings.window.x = r.left + monitor.rcWork.left - monitor.rcMonitor.left;
-            settings.window.y = r.top + monitor.rcWork.top - monitor.rcMonitor.top;
-            settings.window.w = width(r);
-            settings.window.h = height(r);
-            settings.window.maximized = unsafe { IsZoomed(hwnd) }.as_bool();
-        }
-        app.flush_settings();
     }
 
     // ---- frames
@@ -704,7 +728,7 @@ impl Window {
             dc.SetTransform(&crate::gfx::canvas::translation(0.0, 0.0));
             // Over Mica the background colour is only a tint.
             dc.Clear(Some(&canvas[Tok::Bg].alpha(if self.mica.get() { 0.78 } else { 1.0 }).d2d()));
-            app.ui.paint(&canvas);
+            app.ui().paint(&canvas);
             dc.EndDraw(None, None)
         };
         self.drawn_size.set(client);
@@ -792,9 +816,10 @@ impl Window {
             }
             WM_ERASEBKGND => YES,
             WM_SIZE => {
+                app.into_iter().for_each(|app| app.seen(w.0 as u32 != SIZE_MINIMIZED));
                 if let Some(app) = app.filter(|_| w.0 as u32 != SIZE_MINIMIZED) {
                     app.title_bar().set_maximized(w.0 as u32 == SIZE_MAXIMIZED);
-                    app.ui.resize(self.client_dips(), self.scale.get());
+                    app.ui().resize(self.client_dips(), self.scale.get());
                     // Windows also says so when it shows the window, whose picture is ready by then
                     if self.drawn_size.get() == self.client() {
                         self.invalidate();
@@ -818,21 +843,21 @@ impl Window {
                 self.scale.set(self.scale_at((w.0 & 0xFFFF) as u32));
                 let mut r = unsafe { *(l.0 as *const RECT) };
                 if let Some(app) = app {
-                    if self.fixed.get().is_some() {
-                        let size = self.outer(app.small_size());
+                    if let Some(size) = app.fixed_size().filter(|_| self.fixed.get().is_some()) {
+                        let size = self.outer(size);
                         self.fixed.set(Some(size));
                         r.right = r.left + size.cx;
                         r.bottom = r.top + size.cy;
                     }
                     self.move_to(&r);
-                    app.ui.resize(self.client_dips(), self.scale.get());
+                    app.ui().resize(self.client_dips(), self.scale.get());
                 }
                 self.invalidate();
                 DONE
             }
             WM_ACTIVATE => {
                 if let Some(app) = app {
-                    app.ui.window_active((w.0 & 0xFFFF) as u32 != WA_INACTIVE);
+                    app.ui().window_active((w.0 & 0xFFFF) as u32 != WA_INACTIVE);
                 }
                 None // Windows gives us the keyboard in its default handling
             }
@@ -869,21 +894,14 @@ impl Window {
                 DONE
             }
             WM_COPYDATA => {
-                // Another instance, started by Explorer for the next file of the same selection.
-                let data = unsafe { &*(l.0 as *const COPYDATASTRUCT) };
-                if EXTRACTOR || data.dwData != 1 || data.lpData.is_null() || data.cbData > 1 << 20 {
+                if !app?.take(unsafe { &*(l.0 as *const COPYDATASTRUCT) }) {
                     return DONE;
-                }
-                let text = unsafe { std::slice::from_raw_parts(data.lpData.cast::<u16>(), data.cbData as usize / 2) };
-                let paths = text.split(|&c| c == u16::from(b'\n')).filter(|path| !path.is_empty());
-                if !app?.add_paths_late(paths.map(|path| OsString::from_wide(path).into()).collect()) {
-                    return DONE; // whoever has brought them opens a window of their own
                 }
                 self.files_arrived.set(self.files_arrived.get() + 1);
                 YES
             }
             WM_GETOBJECT if l.0 as i32 == UiaRootObjectId => {
-                let ui = &app?.ui;
+                let ui = app?.ui();
                 // Somebody is listening: from now on they are told what happens.
                 let made = || Accessibility::new(hwnd, ui);
                 let listener = self.accessibility.borrow_mut().get_or_insert_with(made).clone();
@@ -906,9 +924,7 @@ impl Window {
                     Some(_) if l.0 as u32 & ENDSESSION_CLOSEAPP != 0 => self.close_window(), // saves as well
                     Some(app) => {
                         self.save_place();
-                        // The program ends as soon as this returns. A job must not leave behind what it has begun.
-                        app.cancel_job();
-                        wait_for_all(Duration::from_secs(4)); // Windows itself waits for five
+                        app.end(); // the program ends as soon as this returns
                     }
                     None => {}
                 }
@@ -939,7 +955,7 @@ impl Window {
         _ = unsafe { KillTimer(Some(self.hwnd.get()), WAKE_TIMER) };
         self.wake.set(None);
         if let Some(app) = self.app.get() {
-            app.ui.on_wake();
+            app.ui().on_wake();
         }
     }
 
@@ -1045,7 +1061,7 @@ impl Window {
                 DONE
             }
             WM_NCMOUSEMOVE => {
-                let ui = &self.app.get()?.ui;
+                let ui = self.app.get()?.ui();
                 if !self.tracking_frame.get() {
                     self.tracking_frame.set(self.track(TME_LEAVE | TME_NONCLIENT));
                 }
@@ -1055,12 +1071,12 @@ impl Window {
             WM_NCMOUSELEAVE => {
                 self.tracking_frame.set(false);
                 if let Some(app) = self.app.get().filter(|_| !self.tracking.get()) {
-                    app.ui.mouse_leave();
+                    app.ui().mouse_leave();
                 }
                 None
             }
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
-                let ui = &self.app.get()?.ui;
+                let ui = self.app.get()?.ui();
                 if on_button {
                     ui.mouse_down(&mouse());
                     return DONE;
@@ -1086,14 +1102,14 @@ impl Window {
 
     // ---- input
 
-    fn screen_to_dips(&self, mut p: POINT) -> Point {
+    pub(super) fn screen_to_dips(&self, mut p: POINT) -> Point {
         _ = unsafe { ScreenToClient(self.hwnd.get(), &mut p) };
         point(p.x as f32 / self.scale.get(), p.y as f32 / self.scale.get())
     }
     fn input_message(&self, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         const DONE: Option<LRESULT> = Some(LRESULT(0));
         let app = self.app.get()?;
-        let (ui, hwnd) = (&app.ui, self.hwnd.get());
+        let (ui, hwnd) = (app.ui(), self.hwnd.get());
         let mouse = |right| MouseEvent {
             at: point(low(l) as f32 / self.scale.get(), high(l) as f32 / self.scale.get()),
             mods: current_mods(),
@@ -1137,13 +1153,10 @@ impl Window {
                 DONE
             }
             WM_XBUTTONUP => {
-                if (w.0 >> 16) as u16 != XBUTTON1 {
-                    app.go_forward();
-                } else if !ui.modal()
-                    && let Some(view) = app.view()
-                    && !view.shortcut(&KeyEvent::with(key::LEFT, Mods::ALT))
-                {
-                    app.go_back();
+                if (w.0 >> 16) as u16 == XBUTTON1 {
+                    app.back()
+                } else {
+                    app.forward()
                 }
                 Some(LRESULT(1))
             }
@@ -1250,17 +1263,17 @@ impl Window {
     }
 }
 
-unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+unsafe extern "system" fn procedure<A: Program>(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let otherwise = || unsafe { DefWindowProcW(hwnd, message, w, l) };
     let window = unsafe {
         if message == WM_NCCREATE {
-            let window = (*(l.0 as *const CREATESTRUCTW)).lpCreateParams.cast::<Window>();
+            let window = (*(l.0 as *const CREATESTRUCTW)).lpCreateParams.cast::<WindowOf<A>>();
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, window as isize);
             let window = &*window;
             window.hwnd.set(hwnd);
             window.mailbox.window.store(hwnd.0 as isize, Ordering::Release);
         }
-        (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Window).as_ref()
+        (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowOf<A>).as_ref()
     };
     // stays alive until the message is dealt with
     let Some(window) = window.and_then(|w| w.me.upgrade()) else { return otherwise() };
@@ -1268,7 +1281,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
     let answer = catch_unwind(AssertUnwindSafe(|| window.message(message, w, l)));
     answer.unwrap_or(None).unwrap_or_else(otherwise)
 }
-impl Drop for Window {
+impl<A: Program> Drop for WindowOf<A> {
     fn drop(&mut self) {
         let hwnd = self.hwnd.take();
         if !hwnd.is_invalid() {
@@ -1281,7 +1294,7 @@ impl Drop for Window {
     }
 }
 
-impl Host for Window {
+impl<A: Program> Host for WindowOf<A> {
     fn now(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
     }
@@ -1356,7 +1369,7 @@ impl Host for Window {
             return;
         }
         let what = WPARAM((theme as usize) << 1 | usize::from(compact));
-        for other in others(self.hwnd.get()) {
+        for other in others(A::CLASS, self.hwnd.get()) {
             _ = unsafe { PostMessageW(Some(other), self.look, what, LPARAM(self.family())) };
         }
     }
@@ -1475,7 +1488,7 @@ impl Host for Window {
         }
     }
     fn others_busy(&self) -> bool {
-        others(self.hwnd.get()).any(|other| !unsafe { GetPropW(other, self.busy_mark()) }.0.is_null())
+        others(A::CLASS, self.hwnd.get()).any(|other| !unsafe { GetPropW(other, self.busy_mark()) }.0.is_null())
     }
     fn drag_out(&self, drag: DragOut) {
         if EXTRACTOR {
@@ -1496,7 +1509,7 @@ impl Host for Window {
             }
         });
         run_drag(drag, picture.ok().as_ref(), POINT { x: self.px(14.0), y: self.px(18.0) });
-        self.app().ui.mouse_capture_lost();
+        self.app().ui().mouse_capture_lost();
     }
     fn run_until(&self, done: &dyn Fn() -> bool) {
         let mut m = MSG::default();
@@ -1533,6 +1546,9 @@ impl Host for Window {
         let done = explorer::apply(&mut self.software(false), wish, &platform::own_path());
         explorer::notify();
         done
+    }
+    fn open_as_administrator(&self, arguments: &str) -> bool {
+        !self.options.test && !EXTRACTOR && platform::open_as_administrator(self.hwnd.get(), arguments)
     }
     fn explorer_is_shared(&self) -> bool {
         !self.options.test && is_installed_copy()

@@ -1,16 +1,17 @@
-//! Entry point: the command line, and handing files to a window that is already collecting them. `main.rs` makes the program of it.
+//! Entry point: the command line, and handing files to a window that is already collecting them. `main.rs` makes the program of it. What is public in here is for Furl Backup, whose window is made of the
+//! same parts (`crates/furl-backup-app`).
 // Some of it is only there for the tools in dev/; with them the compiler knows best what nobody needs.
 #![cfg_attr(not(feature = "mock"), allow(dead_code))]
 #[macro_use]
-mod base;
-mod core;
+pub mod base;
+pub mod core;
 #[cfg(feature = "dev")]
-mod dev;
+pub mod dev;
 mod engine;
 mod extractor;
-mod gfx;
-mod shell;
-mod ui;
+pub mod gfx;
+pub mod shell;
+pub mod ui;
 #[cfg_attr(feature = "mock", allow(dead_code))]
 mod update;
 mod views;
@@ -34,11 +35,12 @@ use windows::core::{HSTRING, PCWSTR, w};
 use crate::core::job::wait_for_all;
 use crate::core::settings::{Settings, local_folder};
 use crate::shell::explorer::{self, ExplorerWish, Software};
+use crate::shell::furl_window::CLASS;
 use crate::shell::old_copy;
 use crate::shell::package;
 use crate::shell::platform::own_path;
 use crate::shell::processes::{ask_to_close, running};
-use crate::shell::window::{CLASS, Options, Window};
+use crate::shell::window::{Options, Window};
 use crate::ui::widget::next_id;
 use crate::update::Updates;
 use crate::update::installer::ENTRY;
@@ -153,8 +155,8 @@ fn take(arguments: &mut Vec<OsString>, name: &str) -> Option<OsString> {
 }
 
 /// What goes wrong inside the program is written down beside the settings, for somebody who wants to report it.
-fn keep_crash_log() {
-    std::panic::set_hook(Box::new(|info| {
+pub fn keep_crash_log(program: &'static str) {
+    std::panic::set_hook(Box::new(move |info| {
         let Some(folder) = local_folder() else { return };
         let file = folder.join("crash.log");
         let long = file.metadata().is_ok_and(|m| m.len() > 256 << 10);
@@ -163,7 +165,7 @@ fn keep_crash_log() {
         if let Ok(mut log) = options.create(true).append(!long).write(true).truncate(long).open(file) {
             let thread = std::thread::current();
             let name = thread.name().unwrap_or("").to_string();
-            _ = writeln!(log, "Furl {}, thread \"{name}\": {info}", furl_engine::VERSION);
+            _ = writeln!(log, "{program} {}, thread \"{name}\": {info}", furl_engine::VERSION);
         }
     }));
 }
@@ -267,7 +269,7 @@ fn run() -> i32 {
     if let Some(code) = for_everybody(&verb, more, settings.as_deref(), below.as_deref()) {
         return code;
     }
-    keep_crash_log();
+    keep_crash_log("Furl");
 
     let mut collector = None;
     if matches!(&verb[..], "--create" | "--create-here") && arguments.len() > 1 {
@@ -281,16 +283,9 @@ fn run() -> i32 {
     _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
     let options =
         Options { software: warp.is_some(), settings, below, updates: Some(make_updates), ..Default::default() };
-    let Some(window) = Window::create(options) else {
-        let text = w!("Furl could not open its window. Restart Windows and try again.");
-        unsafe { MessageBoxW(None, text, w!("Furl"), MB_ICONERROR) };
-        return 1;
-    };
+    let Some(window) = Window::create(options) else { return could_not_open("Furl") };
     window.app().run_command_line(&arguments);
-    let mut start = STARTUPINFOW::default();
-    unsafe { GetStartupInfoW(&mut start) };
-    let how = if start.dwFlags.contains(STARTF_USESHOWWINDOW) { start.wShowWindow.into() } else { SW_SHOWDEFAULT.0 };
-    window.show(SHOW_WINDOW_CMD(how));
+    window.show_as_started();
     window.app().look_for_updates();
     if let Some(collector) = collector {
         collect(&window, collector, verb == "--create-here");
@@ -310,12 +305,24 @@ pub fn main() -> ! {
         // the same for libraries that are only loaded later, see resources.rs
         _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
     }
+    start("Furl", if EXTRACTOR { extractor::run } else { run })
+}
+/// Runs what has a window, and ends the process with what comes of that.
+pub fn start(name: &str, run: impl FnOnce() -> i32) -> ! {
     if let Err(e) = unsafe { OleInitialize(None) } {
-        let text = HSTRING::from(format!("Furl cannot start: {}", e.message()));
-        unsafe { MessageBoxW(None, &text, w!("Furl"), MB_ICONERROR) };
+        complain(name, &format!("{name} cannot start: {}", e.message()));
         std::process::exit(1);
     }
-    let code = if EXTRACTOR { extractor::run() } else { run() };
+    let code = run();
     unsafe { OleUninitialize() };
     std::process::exit(code);
+}
+/// What the program ends with then.
+pub fn could_not_open(name: &str) -> i32 {
+    complain(name, &format!("{name} could not open its window. Restart Windows and try again."));
+    1
+}
+/// Without a window of our own.
+fn complain(name: &str, text: &str) {
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(name), MB_ICONERROR) };
 }
