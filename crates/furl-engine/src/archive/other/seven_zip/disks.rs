@@ -1,11 +1,13 @@
 //! Virtual disks and images of drives. The library opens one layer at a time: the file that holds a disk, the table of its partitions, and the files on each of them. Here all of that becomes one archive, with a folder for every
 //! partition.
 //!
-//! The streams of one layer share the place where the one below reads, and each of them believes that nobody else moves it. So every partition gets layers of its own, all the way down to the file.
+//! The streams of one layer share the place where the one below reads, and each of them believes that nobody else moves it. So every drive gets layers of its own, all the way down to the file. What nobody can look into is only copied, one after the other,
+//! and shares the first ones: each set of layers can take hundreds of megabytes for its tables.
 use core::ops::Range;
 
 use super::*;
 use crate::archive::attributes::{HIDDEN, SYSTEM};
+use crate::base::memory::available;
 
 /// What `disks` needs to know about the file.
 pub(super) struct Disk<'a> {
@@ -101,7 +103,11 @@ impl Disk<'_> {
         }
         let mut found = Vec::new();
         let mut taken: Vec<Range<u64>> = Vec::new();
+        let enough = available() / 2;
         for i in 0..table.count()? {
+            if stop.stopped() {
+                return Err(Fault::Cancelled);
+            }
             let (path, said) = (table.text(i, PATH), table.text(i, FILE_SYSTEM));
             // what lies between the partitions has no ending
             let is_free = kind.holds == Holds::Partitions && !path.contains('.');
@@ -115,15 +121,16 @@ impl Disk<'_> {
             });
             let is_apart = place.is_none_or(|place| {
                 let is_apart = taken.iter().all(|other| place.end <= other.start || other.end <= place.start);
-                taken.push(place);
+                taken.add(place);
                 is_apart
             });
-            // or the file has changed in the meantime
-            let Some((mut layers, _)) = self.layers()? else { return Err(Fault::Damaged) };
-            let content = self.content(layers.last().unwrap(), i)?;
-            let says = content.as_ref().and_then(|c| name_of_unreadable(&c.1));
-            let inner = content.filter(|_| is_apart).map_or(Ok(None), |c| self.look_into(c, Kind::is_volume))?;
-            let label = inner.as_ref().map(|(layer, _)| layer.text_of_all(VOLUME_NAME)).unwrap_or_default();
+            let head = self.content(table, i)?.map(|(_, head)| head);
+            let says = head.as_deref().and_then(name_of_unreadable);
+            let is_volume = |head: &Vec<u8>| KINDS.iter().any(|k| k.is_volume() && k.is(head, &[]));
+            let volume = if is_apart && head.as_ref().is_some_and(is_volume) { self.volume(i, enough)? } else { None };
+            let label =
+                volume.as_ref().and_then(|(layers, _)| layers.last()).map(|layer| layer.text_of_all(VOLUME_NAME));
+            let label = label.unwrap_or_default();
             let name = [label.trim(), name_of(&path)].into_iter().find(|x| !x.is_empty()).unwrap_or("");
             // what it is for, unless it is one of those that Windows makes for people, or the library knows only its number
             let is_for = if said == "Windows BDP" || said.contains('-') { "" } else { &said };
@@ -133,23 +140,18 @@ impl Disk<'_> {
                 None if name.is_empty() => is_for.to_string(),
                 None => name.to_string(),
             };
-            let volume = inner.map(|(layer, its)| {
-                layers.push(layer);
-                its
-            });
-            found.push((i, name.replace(['/', '\\'], "_"), layers, volume));
+            found.add((i, name.replace(['/', '\\'], "_"), volume));
         }
         // those of Macs have tables and gaps in them that nobody wants to see beside the files
-        if matches!(kind.name, "DMG" | "APM") && found.iter().any(|x| x.3.is_some()) {
-            found.retain(|x| x.3.is_some());
+        if matches!(kind.name, "DMG" | "APM") && found.iter().any(|x| x.2.is_some()) {
+            found.retain(|x| x.2.is_some());
         }
         let is_alone = found.len() == 1;
-        for (i, name, layers, volume) in found {
+        let mut images = Vec::new();
+        for (i, name, volume) in found {
             let name = format!("{} {name}", i + 1).trim_end().to_string();
-            let Some(kind) = volume else {
-                let size = layers.last().unwrap().property(i, SIZE).number();
-                parts.add(Part { first: items.len() as u32, numbers: vec![i], layers });
-                items.add(Item { name: format!("{name}.img"), size, ..Item::default() });
+            let Some((layers, kind)) = volume else {
+                images.add((i, name));
                 continue;
             };
             if !is_alone {
@@ -159,7 +161,27 @@ impl Disk<'_> {
             let folder = if is_alone { String::new() } else { format!("{name}/") };
             Part::of_volume(layers, kind, &folder, &mut items, stop)?.into_iter().for_each(|part| parts.add(part));
         }
+        if !images.is_empty() {
+            let first = items.len() as u32;
+            for (i, name) in &images {
+                let size = table.property(*i, SIZE).number();
+                items.add(Item { name: format!("{name}.img"), size, ..Item::default() });
+            }
+            parts.add(Part { first, numbers: heap::gather(images.iter().map(|x| x.0)), layers });
+        }
         Ok(Some((items, parts)))
+    }
+    /// The layers down to the files of a partition, and what kind of drive that is. None if the library cannot open it after all. `enough`: so much memory has to be left, as an image of less than a megabyte can ask for many gigabytes.
+    fn volume(&self, partition: u32, enough: u64) -> Res<Option<(Vec<Layer>, &'static Kind)>> {
+        if available() < enough {
+            return Err(Fault::NoMemory);
+        }
+        // or the file has changed in the meantime
+        let Some((mut layers, _)) = self.layers()? else { return Err(Fault::Damaged) };
+        let Some(content) = self.content(layers.last().unwrap(), partition)? else { return Ok(None) };
+        let Some((files, kind)) = self.look_into(content, Kind::is_volume)? else { return Ok(None) };
+        layers.push(files);
+        Ok(Some((layers, kind)))
     }
 }
 /// What Windows calls the partition that it keeps for itself. There is never anything in it.

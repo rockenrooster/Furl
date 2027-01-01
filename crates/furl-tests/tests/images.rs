@@ -707,6 +707,60 @@ fn partitions_in_the_same_place() {
     assert_eq!(names, ["1 FURL", "1 FURL/a.txt", "2 FURL", "2 FURL/a.txt", "3.img"]);
     assert!(good(a.whole(4), "the third one") == fat, "it can be had all the same");
 }
+/// Partitions that nobody can look into lie between others, and there can be thousands of them. Each is what stands in its place, and nobody waits for them.
+#[test]
+fn many_partitions() {
+    if !with_7zip() {
+        return;
+    }
+    use furl_engine::archive::io::{MadeUp, mount, unmount};
+    use std::sync::Arc;
+    let (s, mut c) = (Scratch::new("many-partitions"), Content::new("many-partitions"));
+    let fat = fat_of(&with_lines(&[("a.txt", 5000)]));
+    let noise: Vec<Vec<u8>> = (0..90).map(|_| c.make(Kind::Random, 1024)).collect();
+    let parts: Vec<_> = (0..noise.len())
+        .map(|i| disks::partition(disks::LINUX, "x", if i % 30 == 7 { &fat } else { &noise[i] }))
+        .collect();
+    let mut want = Files::new();
+    for (i, noise) in noise.iter().enumerate() {
+        match i % 30 {
+            7 => want.extend(below(&format!("{} FURL", i + 1), with_lines(&[("a.txt", 5000)]))),
+            _ => _ = want.insert(format!("{} x.img", i + 1), noise.clone()),
+        }
+    }
+    for name in ["disk.img", "packed.qcow2"] {
+        let disk = disks::gpt(&parts, 512);
+        save(s.join(name), if name == "disk.img" { disk } else { disks::virtual_disk(name, &disk) });
+        expect_at(&s, &s.join(name), &want, &[], name);
+    }
+    // Whoever opens the disk anew for each of them has its tables in memory as often, and they can take hundreds of megabytes.
+    struct Counted(Vec<u8>);
+    impl MadeUp for Counted {
+        fn size(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
+            let there = &self.0[self.0.len().min(offset as usize)..];
+            let n = there.len().min(to.len());
+            to[..n].copy_from_slice(&there[..n]);
+            Ok(n)
+        }
+        fn is_still(&self) -> bool {
+            true
+        }
+    }
+    const MANY: usize = 4000;
+    let mut disk = vec![0; 8 << 20];
+    let all: Vec<_> = (0..MANY).map(|i| (disks::LINUX, "", (3000 + 2 * i) * 512, 1024)).collect();
+    disks::gpt_around(&mut disk, &all, 512);
+    let (path, disk) = (s.join("many.img"), Arc::new(Counted(disk)));
+    mount(&path, disk.clone());
+    let a = good(open_with(&path, ""), "many");
+    let users = Arc::strong_count(&disk);
+    assert!(a.entries().len() == MANY && users < 20, "{} partitions, open {users} times", a.entries().len());
+    drop(a);
+    unmount(&path);
+}
 /// What lies in an archive in an archive never replaces the one around both, whatever somebody has answered.
 #[test]
 fn the_archive_around_it_stays() {

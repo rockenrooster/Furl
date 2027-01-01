@@ -64,16 +64,18 @@ pub fn gpt(parts: &[Partition], sector: usize) -> Bytes {
 }
 /// Writes a GPT onto a disk for partitions that are there already: what each is for, its name, where it begins and how large it is, in bytes.
 pub fn gpt_around(disk: &mut [u8], parts: &[(Purpose, &str, usize, usize)], sector: usize) {
-    let (of_table, last) = ((128 * 128) / sector, disk.len() / sector - 1);
+    // there is room for 128 as a rule
+    let most = parts.len().max(128).next_multiple_of(sector / 128);
+    let (of_table, last) = ((most * 128) / sector, disk.len() / sector - 1);
     put(disk, 446, [0, 0, 2, 0, 0xee, 0xff, 0xff, 0xff, 1, 0, 0, 0]);
     put(disk, 458, (last as u32).to_le_bytes());
     put(disk, 510, [0x55, 0xaa]);
-    let mut table = vec![0; 128 * 128];
+    let mut table = vec![0; most * 128];
     for (i, (purpose, name, begin, size)) in parts.iter().enumerate() {
         let (first, count) = (begin / sector, size.div_ceil(sector));
         let at = i * 128;
         put(&mut table, at, purpose.0);
-        put(&mut table, at + 16, [i as u8 + 1; 16]);
+        put(&mut table, at + 16, [(i as u8).wrapping_add(1); 16]);
         put(&mut table, at + 32, (first as u64).to_le_bytes());
         put(&mut table, at + 40, ((first + count - 1) as u64).to_le_bytes());
         name.encode_utf16().enumerate().for_each(|(k, c)| put(&mut table, at + 56 + 2 * k, c.to_le_bytes()));
@@ -86,7 +88,7 @@ pub fn gpt_around(disk: &mut [u8], parts: &[(Purpose, &str, usize, usize)], sect
             put(&mut head, at, (n as u64).to_le_bytes());
         }
         put(&mut head, 56, [0x77; 16]);
-        put(&mut head, 80, 128u32.to_le_bytes());
+        put(&mut head, 80, (most as u32).to_le_bytes());
         put(&mut head, 84, 128u32.to_le_bytes());
         put(&mut head, 88, crc32(0, &table).to_le_bytes());
         let crc = crc32(0, &head);
