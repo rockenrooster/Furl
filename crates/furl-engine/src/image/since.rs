@@ -42,6 +42,8 @@ const MOST_DOUBT: u64 = MB / 4;
 const PAGE: usize = 4096;
 
 /// Since when nobody can have a file open any more that was changed before.
+// only a drive in use says more than that, and nobody but Windows has one here
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Closed {
     /// Nobody uses this volume.
