@@ -44,6 +44,8 @@ const MOST_ASKED: usize = 1 << 20;
 const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// So long does a window wait if all ends are in use.
 const FOR_A_TURN: Duration = Duration::from_secs(10);
+/// For an answer of the service that keeps the backups of other PCs. It looks into all their folders for that.
+const LONGEST_ANSWER: Duration = Duration::from_secs(60);
 /// So many can be connected at a time.
 const MOST: u32 = 16;
 
@@ -121,7 +123,7 @@ pub fn stop_listening(name: &str, stop: &AtomicBool) {
 }
 fn welcome(there: OwnedHandle, desk: &impl Desk) -> io::Result<()> {
     let mut there = File::from(there);
-    let asked = in_time(|| receive(&mut there, MOST_ASKED))?;
+    let asked = in_time(PATIENCE, || receive(&mut there, MOST_ASKED))?;
     let (is_administrator, who) = who_is_there(&there)?;
     let answer = match (asked.get("look"), said::command(&asked["act"])) {
         (Some(_), _) if is_administrator => said::view_to_json(&desk.look(true)),
@@ -132,10 +134,10 @@ fn welcome(there: OwnedHandle, desk: &impl Desk) -> io::Result<()> {
         (None, Some(command)) => said::answer_to_json(&desk.act(command, &who)),
         (None, None) => return Err(ErrorKind::InvalidData.into()),
     };
-    in_time(|| send(&mut there, &answer).and_then(|()| there.sync_all())) // until he has read it
+    in_time(PATIENCE, || send(&mut there, &answer).and_then(|()| there.sync_all())) // until he has read it
 }
 /// Ends what this thread reads or writes if that takes too long.
-fn in_time<T>(act: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+fn in_time<T>(patience: Duration, act: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     let me = unsafe {
         let (mut me, process) = (null_mut(), windows_sys::Win32::System::Threading::GetCurrentProcess());
         if DuplicateHandle(process, GetCurrentThread(), process, &mut me, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
@@ -143,7 +145,7 @@ fn in_time<T>(act: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         }
         OwnedHandle::from_raw_handle(me)
     };
-    let (done, until) = (AtomicBool::new(false), Instant::now() + PATIENCE);
+    let (done, until) = (AtomicBool::new(false), Instant::now() + patience);
     std::thread::scope(|scope| {
         let watch = scope.spawn(|| {
             while !done.load(Ordering::Acquire) {
@@ -245,6 +247,8 @@ pub struct Pipe {
     name: String,
     /// Who must have made it. Nobody in tests, as there it is whoever runs them.
     owner: Option<Owner>,
+    /// None: the window can wait, as some things take minutes and it doesn't stand still meanwhile.
+    patience: Option<Duration>,
 }
 enum Owner {
     /// The system or an administrator.
@@ -255,11 +259,11 @@ enum Owner {
 impl Pipe {
     /// To the service of this PC.
     pub fn to_service() -> Self {
-        Self { name: NAME.into(), owner: Some(Owner::Administrators) }
+        Self { name: NAME.into(), owner: Some(Owner::Administrators), patience: None }
     }
-    /// From that one to the service that keeps the backups of other PCs. `account`: whose pipe that has to be.
+    /// From that one to the service that keeps the backups of other PCs. `account`: whose pipe that has to be. All that comes from the network goes there, so if somebody has taken it over, or it hangs, the backups of this PC go on.
     pub fn to_server(account: Vec<u8>) -> Self {
-        Self { name: SERVER.into(), owner: Some(Owner::One(account)) }
+        Self { name: SERVER.into(), owner: Some(Owner::One(account)), patience: Some(LONGEST_ANSWER) }
     }
     fn ask(&self, what: &Value) -> io::Result<Value> {
         let mut there = enter(&self.name)?;
@@ -268,8 +272,11 @@ impl Pipe {
         {
             return Err(ErrorKind::PermissionDenied.into());
         }
-        send(&mut there, what)?;
-        receive(&mut there, MOST_ANSWER)
+        let mut talk = || send(&mut there, what).and_then(|()| receive(&mut there, MOST_ANSWER));
+        match self.patience {
+            Some(patience) => in_time(patience, talk),
+            None => talk(),
+        }
     }
 }
 /// Whether the pipe belongs to somebody. Nobody can make one that belongs to others.
@@ -338,7 +345,7 @@ mod tests {
         }
     }
     fn to(name: &str) -> Pipe {
-        Pipe { name: name.into(), owner: None }
+        Pipe { name: name.into(), owner: None, patience: None }
     }
     fn with_pipe(name: &str, act: impl FnOnce(&str, &Pretended)) {
         let name = format!(r"\\.\pipe\furl-test-{name}-{}", std::process::id());
@@ -437,11 +444,21 @@ mod tests {
         with_pipe("pretended", |name, _| {
             let may_change = to(name).look().unwrap().may_change;
             // the pipes of an administrator belong to all of them
-            assert_eq!(Pipe { name: name.into(), owner: Some(Owner::Administrators) }.look().is_some(), may_change);
+            let of = |owner| Pipe { owner: Some(owner), ..to(name) };
+            assert_eq!(of(Owner::Administrators).look().is_some(), may_change);
             // nor is it one of everybody (S-1-1-0)
             let everybody = vec![1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
-            assert!(Pipe { name: name.into(), owner: Some(Owner::One(everybody)) }.look().is_none());
+            assert!(of(Owner::One(everybody)).look().is_none());
         });
+    }
+    /// The service that keeps the backups of other PCs hears what comes from the network. Whatever becomes of it, this PC goes on with its own.
+    #[test]
+    fn one_that_never_answers() {
+        let name = format!(r"\\.\pipe\furl-test-never-{}", std::process::id());
+        let _silent = make(&name, true).unwrap();
+        let began = Instant::now();
+        assert!(Pipe { patience: Some(Duration::from_millis(200)), ..to(&name) }.look().is_none());
+        assert!(began.elapsed() < Duration::from_secs(20));
     }
     /// Another program was there first and calls its pipe like that: the service says so and doesn't join it.
     #[test]
