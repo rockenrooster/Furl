@@ -176,6 +176,8 @@ mod tests {
             let took = began.elapsed();
             assert!(took >= Duration::from_millis(390) && took < Duration::from_secs(4), "{took:?}");
             assert_eq!(all.is_empty(), !says_something);
+            // Windows can be early by less than a millisecond
+            std::thread::sleep(socket.until.unwrap().saturating_duration_since(Instant::now()));
             assert!(socket.write(b"x").is_err() && socket.read(&mut [0]).is_err(), "it stays like that");
             // somebody else has all the time that there is
             socket.trust(None).unwrap();

@@ -32,15 +32,16 @@ pub enum Role {
 
 struct Credentials(SecHandle);
 impl Credentials {
-    fn new(me: Option<&Identity>, role: Role, versions: u32) -> io::Result<Self> {
+    fn new(me: Option<&Identity>, role: Role, versions: u32, reconnects: bool) -> io::Result<Self> {
         let mut certificate = me.map_or(null_mut(), |me| me.context().cast_mut());
         let mut versions = TLS_PARAMETERS { grbitDisabledProtocols: !versions, ..Default::default() };
         let (usage, flags) = match role {
             // or Windows would refuse every certificate that nobody has signed, and could send another one of ours
             Role::Pc => (SECPKG_CRED_OUTBOUND, SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_DEFAULT_CREDS),
             // Nobody is taken for a user of this PC because of his certificate, and every connection begins from the beginning.
-            Role::Server => (SECPKG_CRED_INBOUND, SCH_CRED_NO_SYSTEM_MAPPER | SCH_CRED_DISABLE_RECONNECTS),
+            Role::Server => (SECPKG_CRED_INBOUND, SCH_CRED_NO_SYSTEM_MAPPER),
         };
+        let flags = flags | if role == Role::Server && !reconnects { SCH_CRED_DISABLE_RECONNECTS } else { 0 };
         let how = SCH_CREDENTIALS {
             dwVersion: SCH_CREDENTIALS_VERSION,
             cCreds: me.is_some().into(),
@@ -111,8 +112,6 @@ pub struct Tls<S> {
     closed: Range<usize>,
     /// ... and which part of it is readable and has not been fetched.
     open: Range<usize>,
-    /// The other side has said that nothing else will come.
-    is_over: bool,
     /// Memory for what goes out.
     out: Vec<u8>,
     sizes: SecPkgContext_StreamSizes,
@@ -123,18 +122,18 @@ pub struct Tls<S> {
 unsafe impl<S: Send> Send for Tls<S> {}
 impl<S: Read + Write> Tls<S> {
     pub fn new(socket: S, me: &Identity, role: Role) -> io::Result<Self> {
-        Self::with(socket, Some(me), role, TLS_1_2 | TLS_1_3)
+        Self::with(socket, Some(me), role, TLS_1_2 | TLS_1_3, false)
     }
-    fn with(socket: S, me: Option<&Identity>, role: Role, versions: u32) -> io::Result<Self> {
+    /// `reconnects`: whether the server tells the PC how to come back without another handshake. Only for tests.
+    fn with(socket: S, me: Option<&Identity>, role: Role, versions: u32, reconnects: bool) -> io::Result<Self> {
         let mut x = Self {
             socket,
             role,
             context: Context(None),
-            credentials: Credentials::new(me, role, versions)?,
+            credentials: Credentials::new(me, role, versions, reconnects)?,
             came: Vec::new(),
             closed: 0..0,
             open: 0..0,
-            is_over: false,
             out: Vec::new(),
             sizes: Default::default(),
             version: 0,
@@ -272,7 +271,6 @@ impl<S: Read + Write> Tls<S> {
         let is_for_windows = status == SEC_I_RENEGOTIATE && self.version & TLS_1_3 != 0;
         match status {
             SEC_E_INCOMPLETE_MESSAGE => return Ok(false),
-            SEC_I_CONTEXT_EXPIRED => self.is_over = true,
             _ if is_for_windows => {}
             status => check(status)?,
         }
@@ -298,7 +296,7 @@ impl<S: Read + Write> Read for Tls<S> {
     /// 0 if the connection has ended. Every message says how long it is, so whoever reads one notices if that was too early.
     fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
         while self.open.is_empty() && !to.is_empty() {
-            if self.is_over || !self.open_next()? && self.fill()? == 0 {
+            if !self.open_next()? && self.fill()? == 0 {
                 return Ok(0);
             }
         }
@@ -378,8 +376,8 @@ pub(crate) mod tests {
     fn shake_hands(pc: Option<&Identity>, server: &Identity, versions: [u32; 2]) -> Ends {
         let (here, there) = sockets();
         std::thread::scope(|scope| {
-            let other = scope.spawn(|| Tls::with(there, Some(server), Role::Server, versions[1]));
-            let one = Tls::with(here, pc, Role::Pc, versions[0]);
+            let other = scope.spawn(|| Tls::with(there, Some(server), Role::Server, versions[1], false));
+            let one = Tls::with(here, pc, Role::Pc, versions[0], false);
             // with TLS 1.3 the server can still say no after that, and hears nothing else if this side goes away
             (one, other.join().unwrap())
         })
@@ -442,6 +440,32 @@ pub(crate) mod tests {
             assert!(other.is_err());
             // TLS 1.3 only lets the other side know afterwards
             assert!(one.is_err() || one.unwrap().read(&mut [0; 10]).map_or(true, |n| n == 0));
+        }
+    }
+
+    /// With TLS 1.3 something can come after the handshake that is for Windows alone. From our server that is another key after many gigabytes, see below. Others say at once how the PC could come back, and that goes the same way.
+    #[test]
+    fn what_comes_after_the_handshake() {
+        let (pc, server) = (Somebody::new("after-pc"), Somebody::new("after-server"));
+        for versions in [TLS_1_2, TLS_1_2 | TLS_1_3] {
+            let (here, there) = sockets();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let mut tls = Tls::with(there, Some(&server), Role::Server, versions, true).unwrap();
+                    let mut some = [0; 5];
+                    for _ in 0..3 {
+                        tls.read_exact(&mut some).unwrap();
+                        tls.write_all(&some).unwrap();
+                    }
+                });
+                let mut tls = Tls::with(here, Some(&pc), Role::Pc, versions, false).unwrap();
+                for said in [b"first", b"again", b"third"] {
+                    let mut heard = [0; 5];
+                    tls.write_all(said).unwrap();
+                    tls.read_exact(&mut heard).unwrap_or_else(|e| panic!("TLS {}: {e}", tls.version()));
+                    assert_eq!(heard, *said);
+                }
+            });
         }
     }
 
@@ -620,7 +644,7 @@ pub(crate) mod tests {
             for from_pc in [true, false] {
                 let (here, there) = sockets();
                 let hello = |x: TcpStream, me: &Identity, role| {
-                    let mut tls = Tls::with(Collects(x, Vec::new()), Some(me), role, version).unwrap();
+                    let mut tls = Tls::with(Collects(x, Vec::new()), Some(me), role, version, false).unwrap();
                     tls.socket().flush().unwrap();
                     tls
                 };
