@@ -98,6 +98,10 @@ pub fn skipped(n: u32) -> String {
     format::plural(n.into(), "file skipped", "files skipped")
 }
 
+pub fn unfollowed(n: u32) -> String {
+    format::plural(n.into(), "link wasn't followed", "links weren't followed")
+}
+
 /// "Drive C: and everything Windows needs to start"
 pub fn what(what: &What, drives: &[Drive]) -> String {
     let join = |all: &[String]| match all {

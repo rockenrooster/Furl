@@ -439,7 +439,7 @@ One card for each backup: a sign for what it is, its name, what goes where ("Dri
 | none for days | No backup for 4 days (yellow), or "No backup yet" (red) if there never was one | why |
 | paused | Paused | Last backup on December 20, 88 GB |
 
-A reason that is too long for the right end has the full width below. Skipped files are a quiet button on the card, "3 files skipped", which opens a list with the reasons. The line at the bottom leads to "Backups of other PCs", with a warning sign if something is wrong there,
+A reason that is too long for the right end has the full width below. Skipped files are a quiet button on the card, "3 files skipped", which opens a list with the reasons. Links that lead out of the backup have a quiet line of their own at the bottom of the card, "3 links weren't followed", which opens the same kind of list. The line at the bottom leads to "Backups of other PCs", with a warning sign if something is wrong there,
 and says which backup comes next. Before a backup is removed, people hear that the backup files stay, and where.
 
 Without any backup the page has one sentence and the button `New backup`. If the service doesn't answer there is never an empty list, which would look like that, but "The backup service isn't answering" and `Try again`. It goes back by itself as soon as there is an answer. What

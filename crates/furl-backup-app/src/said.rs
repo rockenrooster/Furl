@@ -68,7 +68,7 @@ fn state(v: &Value) -> Option<State> {
 fn backup_to_json(x: &Backup) -> Value {
     json!({
         "profile": x.profile.to_json(), "state": state_to_json(&x.state), "lastGood": x.last_good, "versions": x.versions, "size": x.size, "next": x.next, "skipped": x.skipped,
-        "unread": x.unread, "archive": x.archive,
+        "unread": x.unread, "links": x.links, "unfollowed": x.unfollowed, "archive": x.archive,
     })
 }
 fn backup(v: &Value) -> Option<Backup> {
@@ -81,6 +81,8 @@ fn backup(v: &Value) -> Option<Backup> {
         next: maybe(v, "next", Value::as_u64)?,
         skipped: list(&v["skipped"], pair)?,
         unread: small(&v["unread"])?,
+        links: list(&v["links"], pair)?,
+        unfollowed: small(&v["unfollowed"])?,
         archive: maybe(v, "archive", text)?,
     })
 }
@@ -297,6 +299,8 @@ pub(crate) mod tests {
             next: some,
             skipped: vec![("C:\\ä.txt".into(), "in use".into())],
             unread: 5000,
+            links: vec![("C:\\ö".into(), "D:\\ö".into())],
+            unfollowed: 3,
             archive: some.map(|_| "E:\\a.furl".into()),
         };
         let warnings = [

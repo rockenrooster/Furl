@@ -72,8 +72,10 @@ pub struct Report {
     pub skipped_count: u32,
     /// Drives without a shadow copy.
     pub without_copy: Vec<String>,
-    /// Links that nobody followed.
-    pub links: Vec<String>,
+    /// Links that nobody followed, and where they lead.
+    pub links: Vec<(String, String)>,
+    /// Not all of them either, and this is how many there were.
+    pub links_count: u32,
     pub forgotten: u32,
     /// Why no old version was deleted although it was time.
     pub kept_all: Option<String>,
@@ -81,6 +83,7 @@ pub struct Report {
 impl Report {
     fn of(done: Done) -> Self {
         let shown = |path: &Path| path.to_string_lossy().into_owned();
+        let links: Vec<_> = done.links.iter().filter(|x| !is_of_windows(&x.path)).collect();
         let why = |why: KeptAll| match why {
             KeptAll::Unread(path) => {
                 format!("{} couldn't be read, so an older version may be the last good one.", shown(&path))
@@ -95,14 +98,15 @@ impl Report {
             skipped_count: done.skipped.len() as u32,
             skipped: done.skipped.iter().take(MOST_NAMED).map(|x| (shown(&x.path), x.reason.to_string())).collect(),
             without_copy: done.without_copy.iter().map(|x| shown(x)).collect(),
-            links: done.links.iter().take(MOST_NAMED).map(|x| shown(&x.path)).collect(),
+            links: links.iter().take(MOST_NAMED).map(|x| (shown(&x.path), shown(&x.to))).collect(),
+            links_count: links.len() as u32,
             forgotten: done.forgotten as u32,
             kept_all: done.kept_all.map(why),
         }
     }
     pub(crate) fn to_json(&self) -> Value {
         json!({
-            "version": self.version, "size": self.size, "versions": self.versions, "skipped": self.skipped, "skippedCount": self.skipped_count, "withoutCopy": self.without_copy, "links": self.links,
+            "version": self.version, "size": self.size, "versions": self.versions, "skipped": self.skipped, "skippedCount": self.skipped_count, "withoutCopy": self.without_copy, "links": self.links, "linksCount": self.links_count,
             "forgotten": self.forgotten, "keptAll": self.kept_all,
         })
     }
@@ -111,18 +115,31 @@ impl Report {
         let text = |v: &Value| v.as_str().map(String::from);
         let texts = |name: &str| v[name].as_array()?.iter().map(text).collect::<Option<Vec<_>>>();
         let pair = |v: &Value| Some((text(v.get(0)?)?, text(v.get(1)?)?));
+        let pairs = |name: &str| v[name].as_array()?.iter().map(pair).collect::<Option<Vec<_>>>();
         Some(Self {
             version: number("version")?,
             size: v["size"].as_u64()?,
             versions: if v.get("versions")?.is_null() { None } else { Some(number("versions")?) },
-            skipped: v["skipped"].as_array()?.iter().map(pair).collect::<Option<_>>()?,
+            skipped: pairs("skipped")?,
             skipped_count: number("skippedCount")?,
             without_copy: texts("withoutCopy")?,
-            links: texts("links")?,
+            links: pairs("links")?,
+            links_count: number("linksCount")?,
             forgotten: number("forgotten")?,
             kept_all: if v.get("keptAll")?.is_null() { None } else { Some(text(&v["keptAll"])?) },
         })
     }
+}
+/// Windows has some links in the folders of every PC, such as "C:\Users\All Users", so that very old programs still find what they look for. They are hidden, and nobody misses anything there.
+#[cfg(windows)]
+fn is_of_windows(link: &Path) -> bool {
+    const HIDDEN_AND_SYSTEM: u32 = 2 | 4;
+    let facts = std::fs::symlink_metadata(link);
+    facts.is_ok_and(|x| std::os::windows::fs::MetadataExt::file_attributes(&x) & HIDDEN_AND_SYSTEM == HIDDEN_AND_SYSTEM)
+}
+#[cfg(not(windows))]
+fn is_of_windows(_: &Path) -> bool {
+    false
 }
 /// What has become of it.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -282,6 +299,16 @@ mod tests {
     use super::*;
     use crate::profile::{Target, What};
 
+    /// Those that Windows has made itself are on every PC, and nobody misses anything there.
+    #[cfg(windows)]
+    #[test]
+    fn links_of_windows() {
+        let all = PathBuf::from(std::env::var("SystemDrive").unwrap() + "\\Users\\All Users");
+        assert!(is_of_windows(&all) && !is_of_windows(&std::env::temp_dir()) && !is_of_windows(Path::new("?")));
+        let link = |path: &Path| furl_engine::LinkOutside { path: path.into(), to: "D:\\x".into() };
+        let report = Report::of(Done { links: vec![link(&all), link(Path::new("a"))], ..Done::default() });
+        assert_eq!((report.links, report.links_count), (vec![("a".to_string(), "D:\\x".to_string())], 1));
+    }
     #[test]
     fn what_is_said_arrives() {
         let what = What::Files(vec!["a \"b\"\n".into()]);
@@ -301,7 +328,8 @@ mod tests {
             skipped: vec![("a".into(), "in use".into())],
             skipped_count: 5000,
             without_copy: vec!["D:\\".into()],
-            links: vec!["l".into()],
+            links: vec![("l".into(), "D:\\x".into())],
+            links_count: 7,
             forgotten: 2,
             kept_all: Some("why".into()),
         };

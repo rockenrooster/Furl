@@ -47,6 +47,9 @@ pub struct Backup {
     /// Files that could not be read the last time, and why. `unread` is how many there were.
     pub skipped: Vec<(String, String)>,
     pub unread: u32,
+    /// Links that lead out of what is backed up, and where to. Nobody follows them, so that is not in the backup. `unfollowed` is how many there were.
+    pub links: Vec<(String, String)>,
+    pub unfollowed: u32,
     /// The archive, for "Open". None if it is on a server that can't be reached.
     pub archive: Option<String>,
 }

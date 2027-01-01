@@ -34,6 +34,7 @@ struct Shown {
     status: Status,
     icon: Icon,
     unread: u32,
+    unfollowed: u32,
 }
 #[derive(Clone, Copy, Default)]
 struct Places {
@@ -47,6 +48,8 @@ struct Places {
     line: Rect,
     /// The line has all of the width, as it is too long for the right end.
     is_below: bool,
+    /// The links that nobody followed, in a line of their own.
+    links: Rect,
     track: Rect,
 }
 /// What the large button does.
@@ -66,6 +69,7 @@ pub struct Card {
     pub open: Rc<Button>,
     pub more: Rc<Button>,
     pub skipped: Rc<Button>,
+    pub links: Rc<Button>,
     places: Cell<Places>,
 }
 impl Card {
@@ -80,16 +84,23 @@ impl Card {
             open: Button::plain(t!("Open")),
             more: Button::new("", Icon::More, Look::Plain),
             skipped: Button::new("", Icon::Warning, Look::Ghost),
+            links: Button::new("", Icon::None, Look::Ghost),
             places: Cell::default(),
         });
         let me = &card.me;
-        for (button, tag) in
-            [(&card.skipped, "skipped"), (&card.main, "main"), (&card.open, "open"), (&card.more, "more")]
-        {
+        for (button, tag) in [
+            (&card.skipped, "skipped"),
+            (&card.main, "main"),
+            (&card.open, "open"),
+            (&card.more, "more"),
+            (&card.links, "links"),
+        ] {
             card.add(button.clone()).set_tag(tag);
         }
         card.skipped.on_click(when(me, Self::show_skipped));
         card.skipped.set_quiet(true);
+        card.links.on_click(when(me, Self::show_links));
+        card.links.set_quiet(true);
         card.main.on_click(when(me, Self::do_main));
         card.open.on_click(when(me, Self::open_archive));
         card.more.on_click(when(me, Self::open_menu));
@@ -109,6 +120,7 @@ impl Card {
             status: say::status(b),
             icon: say::icon(&b.profile.what, &b.profile.target),
             unread: if matches!(b.state, State::Good) { b.unread } else { 0 },
+            unfollowed: if matches!(b.state, State::Good) { b.unfollowed } else { 0 },
         }
     }
     fn what_main_does(&self) -> Main {
@@ -144,6 +156,8 @@ impl Card {
         self.more.set_label(t!("More for {}", words.name));
         self.skipped.show(words.unread > 0);
         self.skipped.set_text(say::skipped(words.unread));
+        self.links.show(words.unfollowed > 0);
+        self.links.set_text(say::unfollowed(words.unfollowed));
         let before = self.shown.replace(words);
         if *self.shown.borrow() != before {
             self.relayout();
@@ -236,12 +250,30 @@ impl Card {
         } else {
             t!("These files couldn't be read this time. If they were backed up before, the last saved version is still in the backup. Furl Backup tries them again the next time.").into()
         };
+        let secret = t!(
+            "These files couldn't be read this time. If they were backed up before, the last saved version is still in the backup. Some of them may belong to other people, so you need administrator rights to see which ones they are."
+        );
+        self.show_list(&say::skipped(unread as u32), &text, secret, t!("Skipped files"), all);
+    }
+    fn show_links(&self) {
+        let (all, count) = (self.backup.borrow().links.clone(), self.backup.borrow().unfollowed);
+        let text = t!(
+            "These links lead to other places, so what is there isn't in this backup. To save it as well, add those places to the backup."
+        );
+        let secret = t!(
+            "These links lead to other places, so what is there isn't in this backup. You need administrator rights to see which ones they are."
+        );
+        let all = all.into_iter().map(|(link, to)| (link, t!("Leads to {}", to))).collect();
+        self.show_list(&say::unfollowed(count), text, secret, t!("Links that weren't followed"), all);
+    }
+    /// `secret`: instead of the text, for those who don't get to see the list.
+    fn show_list(&self, title: &str, text: &str, secret: &str, name: &'static str, all: Vec<(String, String)>) {
         let may_see = self.app.upgrade().and_then(|app| app.view()).is_some_and(|view| view.may_change);
-        let dialog = Dialog::new(say::skipped(unread as u32), text, if all.is_empty() { Dialog::WIDTH } else { 680.0 });
+        let dialog = Dialog::new(title, text, if all.is_empty() { Dialog::WIDTH } else { 680.0 });
         if !all.is_empty() {
-            dialog.set_body(Skipped::new(all));
+            dialog.set_body(Listed::new(name, all));
         } else if !may_see {
-            dialog.set_message(t!("These files couldn't be read this time. If they were backed up before, the last saved version is still in the backup. Some of them may belong to other people, so you need administrator rights to see which ones they are."));
+            dialog.set_message(secret);
             dialog
                 .add_button(t!("Continue as administrator"), Look::Plain, when(&self.app, App::take_rights))
                 .set_tag("rights");
@@ -299,6 +331,11 @@ impl Card {
             p.line = rect(left.x, r.y + 8.0, w, h);
             r.y += 8.0 + h;
         }
+        if shown.unfollowed > 0 {
+            // its words are in line with everything above
+            p.links = rect(left.x - 10.0, r.y + 4.0, self.links.measure(0.0).w, row + 6.0);
+            r.y = p.links.bottom() - 2.0;
+        }
         if matches!(self.backup.borrow().state, State::Running { .. }) {
             p.track = rect(r.x, r.y + 12.0, r.w, 4.0);
             r.y += 16.0;
@@ -337,6 +374,9 @@ impl Widget for Card {
                 w,
                 ui.text().line_height(Type::Row).ceil() + 6.0,
             ));
+        }
+        if self.links.visible() {
+            self.links.place(p.links);
         }
         self.places.set(p);
     }
@@ -400,19 +440,18 @@ impl Widget for Card {
 }
 
 /// The list in a dialog, as high as it has to be, up to ten lines.
-struct Skipped {
+struct Listed {
     base: Base,
     list: Rc<FileList>,
 }
-impl Skipped {
-    fn new(all: Vec<(String, String)>) -> Rc<Self> {
-        let body =
-            Rc::new_cyclic(|me| Self { base: Base::new(me), list: FileList::new(t!("Skipped files"), false, all) });
+impl Listed {
+    fn new(name: &'static str, all: Vec<(String, String)>) -> Rc<Self> {
+        let body = Rc::new_cyclic(|me| Self { base: Base::new(me), list: FileList::new(name, false, all) });
         body.add(body.list.clone());
         body
     }
 }
-impl Widget for Skipped {
+impl Widget for Listed {
     fn base(&self) -> &Base {
         &self.base
     }

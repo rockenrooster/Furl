@@ -56,6 +56,7 @@ impl Backend for Pretended {
         if !view.may_change {
             // as the service does it: these can be names of other people's files, and the code is for administrators
             view.backups.iter_mut().for_each(|b| b.skipped.clear());
+            view.backups.iter_mut().for_each(|b| b.links.clear());
             view.keeps.iter_mut().for_each(|k| k.code = None);
         }
         Some(view)
@@ -161,6 +162,8 @@ fn one(profile: Profile, state: State) -> Backup {
         next: Some(at(-1, 21, 0)),
         skipped: Vec::new(),
         unread: 0,
+        links: Vec::new(),
+        unfollowed: 0,
         archive: None,
     }
 }
@@ -269,6 +272,10 @@ pub fn many(n: u32) -> View {
         b.next = b.next.filter(|_| !paused);
         b.unread = unread;
         b.skipped = (0..unread.min(100)).map(skipped).collect();
+        if id % 10 == 2 {
+            b.links = ["Pictures", "Music", "Old projects"].map(link).to_vec();
+            b.unfollowed = 3;
+        }
         b
     });
     View {
@@ -291,6 +298,9 @@ pub fn many(n: u32) -> View {
         keeps: None,
         may_change: true,
     }
+}
+fn link(name: &str) -> (String, String) {
+    (format!(r"C:\Users\Mara\Documents\{name}"), format!(r"D:\{name}"))
 }
 fn skipped(i: u32) -> (String, String) {
     let why = ["Another program is using this file.", "You don't have permission to read this file."];

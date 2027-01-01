@@ -542,6 +542,21 @@ Once a month, this PC tests all backups. Last test: {}, everything OK.
 {} files skipped
 跳过了 {} 个文件
 
+{} links weren't followed
+有 {} 个链接未跟随
+
+These links lead to other places, so what is there isn't in this backup. To save it as well, add those places to the backup.
+这些链接指向其他位置，因此那里的内容不在此备份中。如果也要保存它们，请将这些位置添加到备份中。
+
+These links lead to other places, so what is there isn't in this backup. You need administrator rights to see which ones they are.
+这些链接指向其他位置，因此那里的内容不在此备份中。需要管理员权限才能查看具体是哪些链接。
+
+Leads to {}
+指向 {}
+
+Links that weren't followed
+未跟随的链接
+
 {} newest versions
 最新的 {} 个版本
 

@@ -169,6 +169,16 @@ const SCENES: &[(&str, fn(&Stage))] = &[
         s.click("skipped");
         s.advance(0.5);
     }),
+    ("links", |s| {
+        show(s, only(|b| b.profile.id == 2));
+        s.click("links");
+        s.advance(0.5);
+    }),
+    ("links-may-only-look", |s| {
+        show(s, readonly(only(|b| b.profile.id == 2)));
+        s.click("links");
+        s.advance(0.5);
+    }),
     ("refused", |s| {
         *s.more.refuses.lock().unwrap() = Some("Another backup is being removed. Try again in a moment.".into());
         s.click("main");

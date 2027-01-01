@@ -336,6 +336,14 @@ fn commands(r: &Report) {
     t.key(key::ENTER);
     t.pause(0.3);
     r.check(t.dialog().starts_with("214 files skipped|"), "skipped files can be seen");
+    t.key(key::ESCAPE);
+    t.pause(0.3);
+    let card = t.card(1);
+    t.app().ui().focus(Some(&card.links.this()), true);
+    t.pause(0.5);
+    t.key(key::ENTER);
+    t.pause(0.3);
+    r.check(t.dialog().starts_with("3 links weren't followed|"), "and so can links");
 }
 
 fn new(r: &Report) {
@@ -719,6 +727,13 @@ fn rights(r: &Report) {
         said.starts_with("214 files skipped|") && said.contains("administrator rights to see"),
         "the number of skipped files, and why not which",
     );
+    t.key(key::ESCAPE);
+    t.pause(0.3);
+    t.app().ui().focus(Some(&t.card(1).links.this()), true);
+    t.key(key::ENTER);
+    t.pause(0.3);
+    let said = t.dialog();
+    r.check(said.starts_with("3 links weren't followed|") && said.contains("rights to see"), "the same for links");
     t.key(key::ESCAPE);
     t.pause(0.3);
     t.go(Place::Others);

@@ -525,6 +525,8 @@ fn backup(x: &service::State, now: u64) -> Backup {
         next: if *paused { None } else { past.next(often, now, &local_date) },
         skipped: report.map(|x| x.skipped.clone()).unwrap_or_default(),
         unread: report.map_or(0, |x| x.skipped_count),
+        links: report.map(|x| x.links.clone()).unwrap_or_default(),
+        unfollowed: report.map_or(0, |x| x.links_count),
         archive: archive.map(|x| x.to_string_lossy().into_owned()),
     }
 }
