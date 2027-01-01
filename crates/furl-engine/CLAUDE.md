@@ -109,6 +109,16 @@ name the drives, or not say whether it can copy one, there is no image, and if i
   it is made once, in `Image::of`. One that is not still, like a whole disk in use, is read once.
 - **The map of a volume only says what is free if its log is finished** (`journal::map_is_complete`). Windows writes into the log that a file has got a cluster, and into the map only later. So of a volume that nobody has closed, such as that of a virtual PC that was switched off, all clusters are in the image, and all are
   written to a drive. What Windows has copied is always complete (`Disk::is_copy`).
+- **The next image only reads what may have changed** (`since.rs`, `image_since`). What is taken over by mistake is a damaged backup that nobody notices, so whatever isn't certain is read. The head of `since.rs` has the rule. Whoever changes it adds a case to its tests in which the contents change and only that one sign tells. Why it is like that:
+  - What the entries in the table of files are compared without: their place in the log and the marks at the ends of sectors, because these also change when other files do, and the time of the last reading, because Windows would otherwise have files read only because somebody has opened them.
+  - A file has to have been closed when the version before was made (`CLOSE`). NTFS makes one entry for the first change and none for those that follow, also if a file is mapped and its handle was closed long ago.
+  - Files of the system, `System Volume Information` and `$Extend` are never certain: what Windows keeps for shadow copies is written past the file system, and some of it before NTFS runs.
+  - Folders and other metadata change without an entry. If that is no more than a quarter of a megabyte, it is read, and its digest counts. Otherwise all of that megabyte is read.
+  - When Windows started comes from its own clock. If somebody has set that since then, older entries don't count as closed.
+  - Everything comes from the shadow copy, the journal too. With two copies and 2,371 files changed in ten ways, none was missed, so nobody reads the journal of the drive itself.
+  - What writes to the drive past NTFS leaves no trace. Only `Since::Check` finds that, and whether Windows was shut down properly the caller has to know.
+  - The archive doesn't know anything of this. `MadeUp::as_before` tells the `Writer` which megabytes it can copy, and `Older::unread` only takes those whose blocks aren't damaged. There are zeros in memory then, so nothing may be stored from there (`lay_over` in `writer.rs`).
+  - An image that can't be read to its end is an error and no new version, as Windows can give up a shadow copy at any moment.
 - No test and no fuzzer opens a real drive or partition. Volumes for tests are files; `crates/furl-tests/tests/images/make.py` makes them on Linux, and says itself which
   clusters are in use. `tools/image-test.ps1` tries the rest with a virtual disk of its own, and `tools/boot-test.ps1` starts virtual PCs from images.
 - Only `restore()` writes to a drive, for `furl restore` and the USB stick of Furl Backup, see below. What comes out of an archive otherwise is a file.

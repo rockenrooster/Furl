@@ -220,6 +220,8 @@ pub struct NewPart {
     pub at: FilePart,
     /// Stretches of it that nobody has read, see `Older::unread`. There is nothing but zeros in memory.
     pub unread: Vec<Repeat>,
+    /// Large pieces end at every multiple of this in the file, if nowhere else. For a file of which only some megabytes are read, each of them has to have pieces of its own: one that begins in front of it would not be found.
+    pub step: u64,
     /// Its older self in the stream, if there was one: beginning and size.
     pub older: Option<(u64, u64)>,
     /// If this is the whole file: its size and checksum.
@@ -377,6 +379,7 @@ impl<'a> Older<'a> {
     pub fn unread(
         &self, at: &FilePart, held: u64, older: (u64, u64), ask: impl Fn(u64) -> Option<u64>, hands: Hands,
     ) -> Res<Vec<Repeat>> {
+        let _span = trace::span("(unread)");
         /// Of so many copies a megabyte may consist. With more of them it is read, because each takes its place in the index.
         const MOST: usize = 64;
         let (groups, leaf) = (self.groups(), HASH_LEAF as u64);
@@ -593,6 +596,7 @@ impl<'a> Older<'a> {
         let parts: Vec<NewPart> = heap::gather(streams.iter().map(|at| NewPart {
             at: *at,
             unread: Vec::new(),
+            step: STEP,
             older: None,
             whole: None,
             ends: true,
@@ -617,7 +621,7 @@ impl<'a> Older<'a> {
         for p in parts.iter().filter(|p| p.at.size >= LEAST) {
             for (mut at, end) in beside(&p.unread, p.at.offset, p.at.offset + p.at.size) {
                 while at < end {
-                    let n = (STEP - (p.at.file_offset + at - p.at.offset) % STEP).min(end - at);
+                    let n = (p.step - (p.at.file_offset + at - p.at.offset) % p.step).min(end - at);
                     slices.add((at, n));
                     at += n;
                 }

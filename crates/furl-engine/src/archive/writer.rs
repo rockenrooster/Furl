@@ -1625,7 +1625,14 @@ impl Reading<'_> {
                 (f.size, hash_combine(&leaves, f.size))
             });
             let mine = unread.iter().filter(|c| f.offset <= c.to && c.end() <= f.offset + f.size);
-            NewPart { at: *f, unread: heap::gather(mine.copied()), older: s.found.older, whole, ends }
+            NewPart {
+                at: *f,
+                unread: heap::gather(mine.copied()),
+                step: if s.found.made.is_some() { LEAF } else { STEP },
+                older: s.found.older,
+                whole,
+                ends,
+            }
         }))
     }
     /// If the archive keeps versions: what it has of these files already.

@@ -15,15 +15,15 @@ const NOT_NEEDED: [&str; 3] = ["pagefile.sys", "hiberfil.sys", "swapfile.sys"];
 pub const TABLE: u64 = 0;
 pub const MIRROR: u64 = 1;
 pub const LOG: u64 = 2;
-const ABOUT: u64 = 3;
-const TOP: u64 = 5;
+pub const ABOUT: u64 = 3;
+pub const TOP: u64 = 5;
 pub const BITMAP: u64 = 6;
 pub const BAD: u64 = 8;
 // kinds of attributes
 pub const LIST: u32 = 0x20;
-const NAME: u32 = 0x30;
+pub const NAME: u32 = 0x30;
 const LABEL: u32 = 0x60;
-const VERSION: u32 = 0x70;
+pub const VERSION: u32 = 0x70;
 pub const DATA: u32 = 0x80;
 const INDEX_ROOT: u32 = 0x90;
 const INDEX_BLOCKS: u32 = 0xA0;
@@ -634,7 +634,7 @@ impl Ntfs {
     }
 }
 /// Of a name as entries of files and of folders have it.
-fn name_of(value: &[u8]) -> Res<String> {
+pub fn name_of(value: &[u8]) -> Res<String> {
     let length = usize::from(*value.get(64).ok_or(Fault::Damaged)?);
     let text = value.get(66..66 + 2 * length).ok_or(Fault::Damaged)?;
     let units = text.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
