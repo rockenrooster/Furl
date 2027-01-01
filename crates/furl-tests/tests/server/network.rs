@@ -1,7 +1,7 @@
 //! The same through the network, with TLS, but never further than this PC: 127.0.0.1, and a port that is free.
 use std::net::{SocketAddr, TcpListener, TcpStream};
 
-use furl_backup::{connect, listen, pair};
+use furl_backup::{connect, listen, pair, visit};
 
 use super::*;
 
@@ -91,6 +91,21 @@ fn two_pcs_and_a_server() {
     assert_eq!(good(pair(address, &pc.identity, &code, "another name"), "the code"), *known);
     assert!(!server.is_inviting() && server.pcs().unwrap().len() == 2);
     assert_eq!(good(connect(address, &pc.identity, known), "connect").list().unwrap().len(), 1);
+    // The first PC is lost. Another one reads its backups, with a code for exactly that, and nothing of the second PC.
+    let lost = server.who_is(&pc.identity.fingerprint()).unwrap().unwrap();
+    let stick = Somebody::new("stick");
+    let its = good(visit(address, &stick.identity, &server.invite_reader(&lost).unwrap()), "the code for reading");
+    assert_eq!(its, me.identity.fingerprint());
+    assert_eq!(server.news(), [News::Reader { folder: root.join("one") }]);
+    let connect_stick = || good(connect(address, &stick.identity, &its), "connect");
+    assert_eq!(connect_stick().list().unwrap().len(), 1);
+    let (path, to) = (s.join("of the lost one.furl"), s.fresh());
+    mount(&path, Arc::new(good(connect_stick().open("Files"), "open")));
+    let a = good(open_version(&path, "", 2, &never()), "open a version");
+    assert!(good(a.extract_all(&to), "restore").skipped.is_empty());
+    drop(a);
+    unmount(&path);
+    assert!(files_in(&to).len() > 3 && connect_stick().begin("Files").is_err_and(|e| e.detail.contains("only read")));
     // Another server at that address, or somebody who pretends: this PC says nothing to it.
     let another = Somebody::new("another");
     let elsewhere = listens(&Server::new(&s.fresh()), &another);

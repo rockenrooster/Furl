@@ -110,6 +110,8 @@ pub struct Keeps {
     pub pcs: Vec<Pc>,
     /// The code to type on another PC, and for how many seconds it still works.
     pub code: Option<(String, u32)>,
+    /// The code is for restoring this PC, as in `Pc::fingerprint`, and not for connecting a new one.
+    pub code_for: Option<String>,
     /// A PC is connected and has a backup open.
     pub is_busy: bool,
     /// The newest Furl that one of the PCs has, like `furl_engine::VERSION_NUMBER`, or 0.
@@ -125,6 +127,8 @@ pub struct Pc {
     pub size: u64,
     /// When its last version came, by the clock of the server.
     pub last: Option<u64>,
+    /// Somebody has typed a code from here and can read its backups, to restore the PC.
+    pub is_read: bool,
     /// What its owner has to look at, in words for people.
     pub warning: Option<Warning>,
 }
@@ -192,6 +196,14 @@ pub enum Command {
     /// A new code for another PC.
     Invite,
     StopInviting,
+    /// A code with which somebody can read the backups of this PC and nothing else: its drive is broken, or the PC is gone.
+    Restore {
+        fingerprint: String,
+    },
+    /// Nobody reads them any more but the PC itself.
+    EndReading {
+        fingerprint: String,
+    },
     /// The server doesn't know this PC any more. Its backups stay.
     Forget {
         fingerprint: String,

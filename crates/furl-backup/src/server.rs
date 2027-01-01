@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use furl_engine::archive::io::{IN_USE, error_of, key_of_path, numbered};
@@ -33,6 +33,8 @@ pub struct Pc {
     pub fingerprint: Fingerprint,
     /// Its backups are in there. The folder is called like the PC, with a number if there was one of this name already.
     pub folder: PathBuf,
+    /// It isn't the PC that has made them, but somebody who may read them, see `Server::invite_reader`.
+    pub only_reads: bool,
 }
 /// A backup of a PC, for the owner of the server.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -54,6 +56,16 @@ pub enum News {
     Stuck { archive: PathBuf },
     /// A PC wanted to add more than its limit allows, so its backups don't go on. The owner can raise the limit, or take versions out.
     Full { folder: PathBuf },
+    /// Somebody has typed the code with which he can read the backups in this folder.
+    Reader { folder: PathBuf },
+}
+
+/// So long can somebody come back who reads the backups of a PC that is gone. Nobody writes that down, so it is also over when the server starts anew.
+const READERS_STAY: Duration = Duration::from_secs(24 * 60 * 60);
+struct Reader {
+    folder: PathBuf,
+    /// Gets later whenever he comes or goes.
+    until: Instant,
 }
 
 /// Somebody who is connected.
@@ -84,6 +96,7 @@ pub struct Server {
     news: Mutex<Vec<News>>,
     /// How many bytes each PC may have here, see `set_limits`.
     limits: Mutex<Limits>,
+    readers: Mutex<HashMap<Fingerprint, Reader>>,
     about: Mutex<Option<About>>,
     /// See `newest`.
     newest: AtomicU32,
@@ -110,6 +123,7 @@ impl Server {
             somebody_has_left: Condvar::new(),
             news: Mutex::default(),
             limits: Mutex::default(),
+            readers: Mutex::default(),
             about: Mutex::default(),
             newest: AtomicU32::new(0),
         })
@@ -126,17 +140,56 @@ impl Server {
     /// Doesn't know this PC any more, and ends its connections. Its backups stay. If it comes back with a new code it gets another folder.
     pub fn forget(&self, fingerprint: &Fingerprint) -> Result {
         for pc in self.pcs()?.iter().filter(|x| x.fingerprint == *fingerprint) {
+            self.end_reading(&pc.folder);
             let path = pc.folder.join(FINGERPRINT);
             fs::remove_file(&path).map_err(|e| error_of(e.raw_os_error().unwrap_or(0) as u32, &path))?;
         }
+        self.end_connections_of(fingerprint);
+        Ok(())
+    }
+    fn end_connections_of(&self, fingerprint: &Fingerprint) {
         let guests = lock(&self.guests);
         guests.all.iter().filter(|x| x.who.as_ref() == Some(fingerprint)).for_each(|x| (x.hang_up)());
-        Ok(())
+    }
+    /// The folders of the PCs whose backups somebody can read just now who has typed a code for that.
+    pub fn readers(&self) -> Vec<PathBuf> {
+        let mut all: Vec<PathBuf> = self.those_who_read().values().map(|x| x.folder.clone()).collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+    /// Nobody reads in this folder any more but the PC itself.
+    pub fn end_reading(&self, folder: &Path) {
+        let mut gone = Vec::new();
+        self.those_who_read().retain(|who, x| {
+            let stays = x.folder != folder;
+            if !stays {
+                gone.push(*who);
+            }
+            stays
+        });
+        gone.iter().for_each(|who| self.end_connections_of(who));
+    }
+    /// Without those whose time is over.
+    fn those_who_read(&self) -> MutexGuard<'_, HashMap<Fingerprint, Reader>> {
+        let mut all = lock(&self.readers);
+        let there: Vec<Fingerprint> = lock(&self.guests).all.iter().filter_map(|x| x.who).collect();
+        all.retain(|who, x| Instant::now() < x.until || there.contains(who));
+        all
+    }
+    pub(crate) fn add_reader(&self, who: &Fingerprint, folder: PathBuf) {
+        self.tell(News::Reader { folder: folder.clone() });
+        self.those_who_read().insert(*who, Reader { folder, until: Instant::now() + READERS_STAY });
     }
     /// An error if that can't be said at the moment. Whoever isn't known has to be connected anew, and nobody should be asked to do that for nothing.
     pub fn who_is(&self, fingerprint: &Fingerprint) -> Result<Option<Pc>> {
         let (pcs, unread) = self.look()?;
+        let reader = |x: &mut Reader| {
+            x.until = Instant::now() + READERS_STAY;
+            Pc { fingerprint: *fingerprint, folder: x.folder.clone(), only_reads: true }
+        };
         let pc = pcs.into_iter().find(|pc| pc.fingerprint == *fingerprint);
+        let pc = pc.or_else(|| self.those_who_read().get_mut(fingerprint).map(reader));
         if pc.is_none() { unread.map_or(Ok(None), Err) } else { Ok(pc) }
     }
     /// The same, and what is wrong if there is a PC whose fingerprint can't be read.
@@ -149,7 +202,7 @@ impl Server {
             match fs::read(&path) {
                 Ok(text) => {
                     let fingerprint = from_text(&String::from_utf8_lossy(&text));
-                    all.extend(fingerprint.map(|fingerprint| Pc { fingerprint, folder }));
+                    all.extend(fingerprint.map(|fingerprint| Pc { fingerprint, folder, only_reads: false }));
                 }
                 Err(e) if path.exists() => unread = Some(failed(e, &path)),
                 Err(_) => {} // a folder of something else
@@ -160,7 +213,7 @@ impl Server {
     }
     /// Knows this PC from now on.
     pub(crate) fn add(&self, pc: &Fingerprint, name: &str) -> Res {
-        if self.who_is(pc)?.is_some() {
+        if self.who_is(pc)?.is_some_and(|x| !x.only_reads) {
             return Ok(()); // it has forgotten the server, or never heard its answer
         }
         for number in 1.. {
@@ -351,7 +404,12 @@ impl Visit {
 }
 impl Drop for Visit {
     fn drop(&mut self) {
-        self.change(|guests, at| guests.all.swap_remove(at));
+        let gone = self.change(|guests, at| guests.all.swap_remove(at));
+        if let Some(who) = gone.who
+            && let Some(x) = lock(&self.server.readers).get_mut(&who)
+        {
+            x.until = Instant::now() + READERS_STAY;
+        }
         self.server.somebody_has_left.notify_all();
     }
 }
@@ -377,6 +435,30 @@ mod tests {
         assert!(more[0].is_from(&[1; 32]) && enter().is_some());
         drop(more);
         assert!(lock(&server.guests).all.is_empty());
+    }
+
+    /// Whoever reads the backups of a PC that is gone can come back for a day, and is not sent away as long as he is there.
+    #[test]
+    fn how_long_somebody_can_read() {
+        let root = std::env::temp_dir().join(format!("furl-readers-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let (server, folder) = (Server::new(&root), root.join("Laptop"));
+        let knows = || server.who_is(&[1; 32]).unwrap().is_some_and(|pc| pc.only_reads && pc.folder == folder);
+        let late = || lock(&server.readers).get_mut(&[1; 32]).unwrap().until = Instant::now();
+        server.add_reader(&[1; 32], folder.clone());
+        assert!(knows() && server.readers() == [folder.clone()]);
+        let left = lock(&server.readers)[&[1; 32]].until - Instant::now();
+        assert!(left <= READERS_STAY && left > READERS_STAY - Duration::from_secs(60));
+        let visit = server.enter(|| {}).unwrap();
+        assert!(visit.is_from(&[1; 32]));
+        late();
+        assert!(knows(), "he is still there");
+        late();
+        drop(visit);
+        assert!(knows(), "he was there a moment ago");
+        late();
+        assert!(!knows() && server.readers().is_empty() && lock(&server.readers).is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

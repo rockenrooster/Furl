@@ -76,7 +76,8 @@ impl Settings {
 
 #[derive(Default)]
 struct Seen {
-    code: Option<(String, Instant)>,
+    /// Until when it works, and for whose backups if it is not for a new PC.
+    code: Option<(String, Instant, Option<String>)>,
     /// Backups of which nothing is deleted until the owner says that this version is fine.
     held: BTreeMap<String, (u32, Strange)>,
     /// Backups that somebody has to look at, and why.
@@ -224,6 +225,8 @@ impl Host {
             let (archive, why) = match news {
                 // with the last try the code is gone, and the window shows that
                 News::WrongCode { .. } => continue,
+                // and this one shows it as long as it goes on
+                News::Reader { .. } => continue,
                 News::Full { folder } => {
                     seen.full.insert(folder, time);
                     continue;
@@ -332,13 +335,14 @@ impl Host {
         backups.iter().find_map(untidy)
     }
     fn keeps(&self) -> Keeps {
-        let (now, all) = (time(), self.pcs());
+        let (now, all, readers) = (time(), self.pcs(), self.server.readers());
         let pc = |(pc, backups): &(KnownPc, Vec<Held>)| Pc {
             name: pc.folder.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             fingerprint: to_text(&pc.fingerprint),
             backups: backups.len() as u32,
             size: backups.iter().map(|x| x.size).sum(),
             last: backups.iter().filter_map(|x| x.last).max(),
+            is_read: readers.contains(&pc.folder),
             warning: self.warning(pc, backups, now),
         };
         let pcs: Vec<Pc> = all.iter().map(pc).collect();
@@ -363,7 +367,8 @@ impl Host {
             keep: settings.keep,
             limit: settings.limit,
             pcs,
-            code: code.map(|(code, until)| (code, until.saturating_duration_since(Instant::now()).as_secs() as u32)),
+            code_for: code.as_ref().and_then(|x| x.2.clone()),
+            code: code.map(|(code, until, _)| (code, until.saturating_duration_since(Instant::now()).as_secs() as u32)),
             tested,
             is_busy: self.server.is_busy(),
             newest: self.server.newest(),
@@ -392,7 +397,18 @@ impl Host {
     }
     fn invite(&self) -> Result<(), String> {
         let code = self.server.invite().map_err(|e| e.to_string())?;
-        lock(&self.seen).code = Some((code.to_string(), Instant::now() + CODE_LASTS));
+        lock(&self.seen).code = Some((code.to_string(), Instant::now() + CODE_LASTS, None));
+        Ok(())
+    }
+    /// The PC itself, or why not.
+    fn pc(&self, fingerprint: &str) -> Result<KnownPc, String> {
+        let all = self.server.pcs().map_err(|e| e.to_string())?;
+        let found = all.into_iter().find(|x| to_text(&x.fingerprint) == fingerprint);
+        found.ok_or_else(|| "This PC isn't there any more.".into())
+    }
+    fn restore(&self, fingerprint: String) -> Result<(), String> {
+        let code = self.server.invite_reader(&self.pc(&fingerprint)?).map_err(|e| e.to_string())?;
+        lock(&self.seen).code = Some((code.to_string(), Instant::now() + CODE_LASTS, Some(fingerprint)));
         Ok(())
     }
     fn set_rule(&self, keep: Keep, limit: u64) -> Result<(), String> {
@@ -422,6 +438,8 @@ impl Desk for Host {
                 Some(fingerprint) => self.server.forget(&fingerprint).map_err(|e| e.to_string()),
                 None => Err("This PC isn't there any more.".into()),
             },
+            Command::Restore { fingerprint } => self.restore(fingerprint),
+            Command::EndReading { fingerprint } => self.pc(&fingerprint).map(|pc| self.server.end_reading(&pc.folder)),
             Command::Confirm { fingerprint, backup, version } => self.confirm(&fingerprint, &backup, version),
             _ => Err("The backup server can't do that.".into()),
         };

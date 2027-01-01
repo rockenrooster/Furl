@@ -232,6 +232,18 @@ pub fn pc_about(pc: &Pc) -> String {
 }
 /// How it is, and if something is wrong: what that means and what to do.
 pub fn pc_status(pc: &Pc) -> (String, Tok, String) {
+    if !pc.is_read {
+        return pc_backups(pc);
+    }
+    // whoever hasn't done that himself has to see it, whatever else there is to say
+    let reading = t!(
+        "Somebody has typed a code from here and can read the backups of {} until tomorrow. If you didn't want that, choose \"Stop restoring\" in its menu.",
+        pc.name
+    );
+    let about = if pc.warning.is_some() { format!("{reading} {}", pc_backups(pc).2) } else { reading };
+    (t!("Being restored").into(), Tok::Warn, about)
+}
+fn pc_backups(pc: &Pc) -> (String, Tok, String) {
     let Some(warning) = &pc.warning else {
         return match pc.last {
             Some(at) => (backed_up(at), Tok::Good, String::new()),

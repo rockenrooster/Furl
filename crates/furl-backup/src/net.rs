@@ -137,6 +137,13 @@ pub fn pair(to: SocketAddr, me: &Identity, code: &Code, name: &str) -> Result<Fi
     Link::new(tls)?.pair(code, name, &me.fingerprint(), &server)?;
     Ok(server)
 }
+/// The same to read the backups of a PC that is gone, with the code that the server shows for that.
+pub fn visit(to: SocketAddr, me: &Identity, code: &Code) -> Result<Fingerprint> {
+    let tls = dial(to, me)?;
+    let server = *tls.peer();
+    Link::new(tls)?.visit(code, &me.fingerprint(), &server)?;
+    Ok(server)
+}
 
 #[cfg(test)]
 mod tests {

@@ -34,11 +34,11 @@ pub use far::{Backup, Far, LOST, Link};
 pub use identity::Identity;
 pub use kept::{Kept, newest, pages_of};
 #[cfg(windows)]
-pub use net::{connect, listen, pair};
+pub use net::{connect, listen, pair, visit};
 pub use pairing::Code;
 pub use serve::{MOST_BACKUPS, is_a_name, meet, serve};
 pub use server::{About, Alone, FINGERPRINT, Held, News, Pc, Server, Visit};
-pub use tidy::{Strange, Tidied};
+pub use tidy::{Strange, Tidied, strange};
 #[cfg(windows)]
 pub use tls::{Role, Tls};
 pub use wire::{Ask, HEAD, Hello, MOST_DATA, MOST_NAME, Message, PC_TOO_OLD, PROTOCOL, Said};

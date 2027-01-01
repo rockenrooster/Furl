@@ -4,6 +4,7 @@
 //! **What if somebody is in between?** What either side says is made of the code and of both certificates, as it sees them (`proofs`). Whoever is in between has other certificates, so he cannot hand on what he hears. He can only find out
 //! the code from it, by trying one after the other, and has to be done while the connection waits. There are a million million codes, and every try takes as long as a password does, about a second.
 use std::fmt;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use furl_engine::Result;
@@ -11,7 +12,7 @@ use furl_engine::base::Res;
 use furl_engine::base::pool::lock;
 use furl_engine::base::system::crypto::{random, stretch};
 
-use crate::{Fingerprint, News, Server, is_a_name, no};
+use crate::{Fingerprint, News, Pc, Server, is_a_name, no};
 
 /// 32 letters and digits that nobody takes for each other, so each stands for five bits.
 const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -60,14 +61,24 @@ pub(crate) fn is_same(a: &[u8], b: &[u8]) -> bool {
 /// A code that the server shows.
 pub(crate) struct Invitation {
     code: Code,
+    /// The PC whose backups somebody may read with it, by its folder. None: it is for a new PC.
+    reads: Option<PathBuf>,
     until: Instant,
     tries: u32,
 }
 impl Server {
     /// A new code for one PC. The one before doesn't work any more.
     pub fn invite(&self) -> Result<Code> {
+        self.show_code(None)
+    }
+    /// A code with which somebody can read the backups of this PC, and nothing else, see `readers`. For whoever has lost the PC, and its key with it: nobody can prove any more that it is the same one, so the owner of the server decides.
+    pub fn invite_reader(&self, pc: &Pc) -> Result<Code> {
+        self.show_code(Some(pc.folder.clone()))
+    }
+    fn show_code(&self, reads: Option<PathBuf>) -> Result<Code> {
         let code = Code::new().map_err(|e| e.into_error(&self.folder))?;
-        *lock(&self.invitation) = Some(Invitation { code: code.clone(), until: Instant::now() + LASTS, tries: 0 });
+        let until = Instant::now() + LASTS;
+        *lock(&self.invitation) = Some(Invitation { code: code.clone(), reads, until, tries: 0 });
         Ok(code)
     }
     pub fn stop_inviting(&self) {
@@ -82,6 +93,21 @@ impl Server {
         if !is_a_name(name) {
             return Err(no("The backup server can't use the name of this PC."));
         }
+        let (proof, reads) = self.use_code(pc, own, said, false)?;
+        debug_assert!(reads.is_none());
+        self.add(pc, name)?;
+        Ok(proof)
+    }
+    /// Somebody wants to read the backups of the PC that the code is for.
+    pub(crate) fn let_read(&self, who: &Fingerprint, own: &Fingerprint, said: &[u8]) -> Res<[u8; PROOF]> {
+        let (proof, reads) = self.use_code(who, own, said, true)?;
+        self.add_reader(who, reads.expect("it is for that"));
+        Ok(proof)
+    }
+    /// The proof of the server, and whose backups the code is for, if it is right and for what somebody wants.
+    fn use_code(
+        &self, pc: &Fingerprint, own: &Fingerprint, said: &[u8], to_read: bool,
+    ) -> Res<([u8; PROOF], Option<PathBuf>)> {
         let expired = || no("This code doesn't work any more. Let the backup server show a new one.");
         let (code, left) = {
             let mut invitation = lock(&self.invitation);
@@ -96,9 +122,17 @@ impl Server {
             return Err(no("This isn't the code that the backup server shows."));
         }
         // it works once, also if two have typed it at the same time
-        lock(&self.invitation).take_if(|x| x.code == code).ok_or_else(expired)?;
-        self.add(pc, name)?;
-        Ok(of_server)
+        let mut invitation = lock(&self.invitation);
+        let mine = invitation.as_ref().filter(|x| x.code == code).ok_or_else(expired)?;
+        if mine.reads.is_some() != to_read {
+            // whoever hears that knows the code anyway
+            return Err(no(if to_read {
+                "This code connects a new PC. To restore a PC, choose \"Restore this PC\" on the backup server."
+            } else {
+                "This code is for restoring a PC. To connect a new PC, use the code under \"Add a PC\" on the backup server."
+            }));
+        }
+        Ok((of_server, invitation.take().and_then(|x| x.reads)))
     }
 }
 impl Invitation {

@@ -4,7 +4,7 @@ This page is for people who want to check how old backups stay safe, or who want
 
 ## In short
 
-- **A PC can list its own backups, read them, and add a version.** There's no request to delete, overwrite or rename anything, so nobody can send one.
+- **A PC can list its own backups, read them, and add a version.** To restore a PC that's gone, somebody can read its backups with a code from the server's owner, and nothing else. There's no request to delete, overwrite or rename anything, so nobody can send one.
 - **The server checks every new version before it counts.** If an earlier version is missing or different, the server refuses the new one, and the backup stays as it was.
 - **Both sides know exactly who they're talking to.** You type a code once, and from then on each remembers the other's certificate.
 
@@ -24,6 +24,14 @@ TCP on port 47820 and TLS 1.3 or 1.2, as Windows provides it. Each side makes a 
 3. The PC sends the first 16 bytes and its name. If they're right, the server remembers the PC and answers with the other 16. If those are right, the PC remembers the server.
 
 Someone in between has other certificates, so what they hear from one side is worth nothing on the other. They'd have to find the code from it, out of a million million, while the PC waits for an answer. It gives up after 30 seconds. Every wrong code is reported to whoever looks after the server.
+
+### Reading the backups of a PC that is gone
+
+If a PC is broken or stolen, its key is gone too. So that you can still restore it, the server's owner can choose "Restore this PC" in the menu of that PC. The server then shows a code of the same kind, and whoever types it can read the backups of this one PC.
+
+- It works like the code for a new PC: once, for 10 minutes and 5 tries, with the same proof on both sides. Neither code works in place of the other.
+- Whoever has typed it can list, open and read, and the server refuses everything else.
+- The server only keeps it in memory: for 24 hours after the last connection, and never longer than until it restarts. The owner sees that somebody can read there, and can end it at any time with "Stop restoring".
 
 ### Finding the server
 
@@ -58,6 +66,7 @@ After that, the PC asks and the server answers, one thing at a time. Every messa
 | 7 | add | the end so far (8 bytes) and up to 1 MB of data | nothing |
 | 8 | let it count | a page of 4096 bytes, as [the format](FORMAT.md#versioned-archives) describes it | the new end |
 | 9 | about the server | nothing | how much this PC can still save there (8 bytes), and how many versions the server keeps: the last ones, then one each for so many days, weeks, months and years (4 bytes each) |
+| 10 | read the backups of a PC that is gone, with the code for that | the 16 bytes | the other 16 bytes |
 
 An answer has kind 0 if all went well. Any other kind is a no, followed by a sentence for people: 2 not there, 3 already there, 4 in use, 5 disk full, 6 bad sector, 7 damaged, and 1 for everything else, such as a version that's against the rules.
 
@@ -122,6 +131,7 @@ Every PC has a folder of its own, and no request leads out of it.
 - **They can spoil the backups that come later**, for example by saying that a file hasn't changed when it has. So once the PC is clean again, start a new backup.
 - **They may have copied the PC's key.** Windows doesn't hand it out, but with administrator rights there are ways around that. Then they can go on reading and adding from another PC on your network. So once the PC is clean again, delete its `fingerprint.txt` on the server, and connect it with a new key and a new code. Its old backups stay on the server, and nobody can reach them over the network any more.
 - **They can use up the space that this PC has on the server.** The owner can set a limit for each PC. At the limit, the server takes nothing more from that PC, deletes nothing, and tells its owner. Without a limit, a hacked PC can fill the whole disk, and then there's no room for the backups of other PCs.
+- **Whoever gets a code for restoring a PC can read all its backups**, and could keep a copy. So only give it to somebody who may see everything on that PC.
 - **Someone who has taken over the server can do anything.** The backups on it aren't encrypted by Furl, and the server refuses archives with a password, because it couldn't check them.
 - **Someone who uses the PC with the backups, even without administrator rights, may be able to move the folder away.** They can't read, change or delete what's in the folder that you've chosen, as Furl Backup locks it. But if it lies in a folder that everyone can change, they can rename that one while no PC is connected, and put another one in its place. The server notices that after its next start at the latest. It doesn't keep the folder open all the time, because you couldn't safely remove the drive then. So choose a folder at the top of the drive, as Furl Backup does if you choose a whole drive.
 - **Someone on your network can use up the tries for a code.** The server shows that it happened, and you ask it for a new code.

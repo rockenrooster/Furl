@@ -172,9 +172,11 @@ pub fn served_as(folder: &Path) -> Fingerprint {
     let parts = [0, 1, 2, 3].map(|i| hash_leaf(name.as_bytes(), i).to_le_bytes());
     parts.concat().try_into().expect("32 bytes")
 }
-pub fn serve_for(server: &Arc<Server>, mut end: End, folder: &Path) -> JoinHandle<io::Result<()>> {
+pub fn serve_for(server: &Arc<Server>, end: End, folder: &Path) -> JoinHandle<io::Result<()>> {
+    serve_this(server, end, Pc { fingerprint: served_as(folder), folder: folder.to_path_buf(), only_reads: false })
+}
+fn serve_this(server: &Arc<Server>, mut end: End, pc: Pc) -> JoinHandle<io::Result<()>> {
     let visit = server.enter(end.hang_up()).expect("there is room for one more");
-    let pc = Pc { fingerprint: served_as(folder), folder: folder.to_path_buf() };
     assert!(visit.is_from(&pc.fingerprint));
     spawn(move || as_the_server(|| serve(&mut end, &visit, &pc, &[8; 32])))
 }
@@ -319,6 +321,11 @@ impl Rogue {
     pub fn at(server: &Arc<Server>, folder: &Path) -> Self {
         let (here, there) = line();
         Self::on(here, serve_for(server, there, folder))
+    }
+    /// Somebody whom the server knows, as what it knows him.
+    pub fn who_is(server: &Arc<Server>, pc: Pc) -> Self {
+        let (here, there) = line();
+        Self::on(here, serve_this(server, there, pc))
     }
     fn on(mut here: End, server: JoinHandle<io::Result<()>>) -> Self {
         Hello::send(&mut here).unwrap();

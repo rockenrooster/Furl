@@ -644,6 +644,16 @@ fn others(r: &Report) {
     );
     t.do_it("stop-inviting");
     r.check(t.told() == [Command::StopInviting] && t.has_visible("invite"), "that can be taken back");
+    t.find("pc-more").reveal(t.find("pc-more").rect());
+    t.pause(0.3);
+    t.choose("pc-more", "Restore this PC");
+    let told = t.told();
+    r.check(
+        matches!(&told[..], [Command::Restore { .. }]) && t.says("R 4 W N - 8 T C H") && t.says("and nothing else"),
+        "a code to restore a PC says whose backups it opens",
+    );
+    t.do_it("stop-inviting");
+    r.check(t.told() == [Command::StopInviting] && t.says("Add a PC"), "and that can be taken back as well");
     let limit = t.choose("limit", "1.0 TB") && t.choose("keep", "30 days");
     let (keep, old) = (
         Keep { days: 30, weeks: 12, months: 24, years: 10, ..Default::default() },

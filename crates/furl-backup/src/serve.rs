@@ -87,7 +87,11 @@ impl Session<'_> {
     }
     /// Does what it is asked to, and adds to the answer what there is to say.
     fn answer(&mut self, ask: Ask, body: &[u8], answer: &mut Message) -> Res {
+        if self.pc.only_reads && !matches!(ask, Ask::List | Ask::Open | Ask::Read) {
+            return Err(no("This PC can only read the backups here."));
+        }
         match ask {
+            Ask::Visit => return Err(no("The backup server knows this PC already.")),
             // it has forgotten the server, or never heard its answer the first time
             Ask::Pair => answer.add(&pair(self.visit, &self.pc.fingerprint, self.own, body)?),
             Ask::List => {
@@ -215,6 +219,7 @@ pub fn meet(
     let done = match Ask::of(kind) {
         _ if !is_certain => Err(no("The backup server can't read which PCs it knows. Check its disk.")),
         Some(Ask::Pair) => attempt(|| pair(visit, pc, own, asked.body())).map(|proof| answer.add(&proof)),
+        Some(Ask::Visit) => attempt(|| visit.server().let_read(pc, own, asked.body())).map(|proof| answer.add(&proof)),
         _ => Err(no("The backup server doesn't know this PC. Connect it again with a new code.")),
     };
     if let Err(why) = done {
@@ -225,7 +230,9 @@ pub fn meet(
 /// Answers a PC that the server knows until it ends the connection, or until that breaks. In its folder are its backups, and nothing of any other. `own`: the certificate of this server.
 pub fn serve(line: &mut (impl Read + Write), visit: &Visit, pc: &Pc, own: &Fingerprint) -> io::Result<()> {
     let (hello, is_understood) = greet(line)?;
-    visit.server().has_met(hello.program);
+    if !pc.only_reads {
+        visit.server().has_met(hello.program);
+    }
     if !is_understood {
         return Ok(());
     }

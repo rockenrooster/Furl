@@ -66,7 +66,7 @@ fn for_everybody(mut view: View, who: &str) -> View {
         x.profile.owner = 0;
     }
     if let Some(keeps) = &mut view.keeps {
-        keeps.code = None;
+        (keeps.code, keeps.code_for) = (None, None);
         for pc in &mut keeps.pcs {
             // that names a file
             if let Some(Warning::Damaged { why, .. }) = &mut pc.warning {
@@ -455,6 +455,13 @@ mod tests {
             assert!(all.len() >= MOST as usize - 1, "{}", all.len());
             assert!(to(name).look().is_some());
         });
+    }
+    /// Starting a backup is for everybody. Whatever is added to the commands later isn't, unless somebody has thought about it.
+    #[test]
+    fn what_needs_rights() {
+        for command in crate::said::tests::commands() {
+            assert_eq!(needs_rights(&command), !matches!(command, Command::BackUpNow { .. }), "{command:?}");
+        }
     }
     #[test]
     fn what_everybody_sees() {

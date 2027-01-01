@@ -130,8 +130,17 @@ impl Backend for Pretended {
                 view.keeps = folder.map(|folder| Keeps { folder, pcs: vec![], code: None, tested: None, ..attic() });
             }
             Command::SetRule { keep, limit } => view.keeps.iter_mut().for_each(|k| (k.keep, k.limit) = (keep, limit)),
-            Command::Invite => view.keeps.iter_mut().for_each(|k| k.code = Some(("K7QF-2MXR".into(), 600))),
-            Command::StopInviting => view.keeps.iter_mut().for_each(|k| k.code = None),
+            Command::Invite => {
+                view.keeps.iter_mut().for_each(|k| (k.code, k.code_for) = (Some(("K7QF-2MXR".into(), 600)), None))
+            }
+            Command::StopInviting => view.keeps.iter_mut().for_each(|k| (k.code, k.code_for) = (None, None)),
+            Command::Restore { fingerprint } => view.keeps.iter_mut().for_each(|k| {
+                (k.code, k.code_for) = (Some(("R4WN-8TCH".into(), 600)), Some(fingerprint.clone()));
+            }),
+            Command::EndReading { fingerprint } => {
+                let pcs = view.keeps.iter_mut().flat_map(|k| &mut k.pcs);
+                pcs.filter(|pc| pc.fingerprint == fingerprint).for_each(|pc| pc.is_read = false);
+            }
             Command::Forget { fingerprint } => {
                 view.keeps.iter_mut().for_each(|k| k.pcs.retain(|pc| pc.fingerprint != fingerprint));
             }
@@ -317,6 +326,7 @@ fn attic() -> Keeps {
         backups,
         size,
         last: Some(last),
+        is_read: false,
         warning,
     };
     Keeps {
@@ -332,6 +342,7 @@ fn attic() -> Keeps {
             pc("Workshop", 1, 180 * GB, at(6, 21, 0), Some(Warning::Missing { days: 6 })),
         ],
         code: Some(("K7QF-2MXR".into(), 581)),
+        code_for: None,
         is_busy: false,
         newest: 0,
         tested: Some((at(17, 3, 0), 0)),
@@ -377,6 +388,7 @@ pub fn keeps_others_with_trouble() -> View {
         Pc { backups: 0, size: 0, last: None, ..of("New PC", None) },
     ];
     keeps.pcs.extend(more);
+    keeps.pcs[0].is_read = true;
     keeps.problem =
         Some("Windows has closed the door for other PCs. Allow Furl Backup in the Windows firewall.".into());
     (keeps.code, keeps.limit, keeps.tested) = (None, 500 * GB, Some((at(3, 3, 0), 1)));

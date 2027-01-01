@@ -315,7 +315,7 @@ impl Backend for Server2 {
         let there = self.0.lock().unwrap();
         let folder = there.folder.as_ref()?.to_string_lossy().into_owned();
         let (name, warning) = ("Laptop".into(), there.warning.clone());
-        let pc = Pc { name, fingerprint: "ab".into(), backups: 1, size: 1, last: None, warning };
+        let pc = Pc { name, fingerprint: "ab".into(), backups: 1, size: 1, last: None, is_read: false, warning };
         Some(View { keeps: Some(Keeps { folder, pcs: vec![pc], ..Default::default() }), ..Default::default() })
     }
     fn act(&self, command: Command) -> Answer {

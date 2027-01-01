@@ -119,8 +119,15 @@ impl Link {
                 "",
             ));
         }
+        self.prove(Ask::Pair, name, code, pc, server)
+    }
+    /// The same for somebody who only wants to read the backups of a PC that is gone. He has no name, as nothing is made for him.
+    pub fn visit(&mut self, code: &Code, pc: &Fingerprint, server: &Fingerprint) -> Result {
+        self.prove(Ask::Visit, "", code, pc, server)
+    }
+    fn prove(&mut self, ask: Ask, name: &str, code: &Code, pc: &Fingerprint, server: &Fingerprint) -> Result {
         let [ours, theirs] = proofs(code, pc, server).map_err(|e| e.into_error(Path::new("")))?;
-        let said = self.ask(Ask::Pair, &[&ours, name.as_bytes()], PROOF)?;
+        let said = self.ask(ask, &[&ours, name.as_bytes()], PROOF)?;
         if is_same(said, &theirs) {
             return Ok(());
         }

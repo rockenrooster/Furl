@@ -171,7 +171,25 @@ impl PcLine {
                 app.tell_service(0, forget, t!("The PC wasn't removed"));
             });
         });
-        let entries = vec![MenuItem::new(t!("Remove this PC"), Icon::Delete, forget).danger()];
+        let send = |command: fn(String) -> Command, failed: &'static str| {
+            when(&self.me, move |line: &Self| {
+                let (pc, Some(app)) = (line.pc.borrow().fingerprint.clone(), line.app.upgrade()) else { return };
+                app.tell_service(0, command(pc), failed);
+            })
+        };
+        let restore = match self.pc.borrow().is_read {
+            true => MenuItem::new(
+                t!("Stop restoring"),
+                Icon::None,
+                send(|fingerprint| Command::EndReading { fingerprint }, t!("That didn't work")),
+            ),
+            false => MenuItem::new(
+                t!("Restore this PC"),
+                Icon::None,
+                send(|fingerprint| Command::Restore { fingerprint }, t!("There is no code")),
+            ),
+        };
+        let entries = vec![restore, MenuItem::new(t!("Remove this PC"), Icon::Delete, forget).danger()];
         open_menu_under(&self.ui(), self.more.rect(), entries, 0);
     }
     fn plan(&self, r: Rect) -> f32 {
@@ -480,8 +498,15 @@ impl Content {
     fn set(&self, app: &Weak<App>, keeps: &Keeps, pc: &str, may_change: bool) {
         self.problem.set(keeps.problem.as_deref());
         let has_code = keeps.code.is_some();
+        let restored = keeps.code_for.as_ref().and_then(|x| keeps.pcs.iter().find(|pc| pc.fingerprint == *x));
+        self.invite_title
+            .set(restored.map_or_else(|| t!("Add a PC").to_string(), |pc| t!("Restore {}", pc.name)), Tok::Text1);
         self.invite_about.set(
             match (has_code, may_change) {
+                (true, _) if let Some(pc) = restored => t!(
+                    "Start the PC from the USB stick, choose \"On a backup server\" and type this code. With it, somebody can read all files in the backups of {}, and nothing else.",
+                    pc.name
+                ),
                 (true, _) => t!("Open Furl Backup on the other PC, choose \"{}\" and type this code:", pc),
                 (false, true) => {
                     t!("The other PC needs a code from here, so that nobody else can use your space.").into()

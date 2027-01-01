@@ -1563,7 +1563,7 @@ fn the_right_code() {
     assert!(server.is_inviting());
     pair(1, &code, "Laptop").unwrap();
     assert!(!server.is_inviting());
-    assert_eq!(server.pcs().unwrap(), [Pc { fingerprint: [1; 32], folder: s.join("Laptop") }]);
+    assert_eq!(server.pcs().unwrap(), [Pc { fingerprint: [1; 32], folder: s.join("Laptop"), only_reads: false }]);
     assert!(pair(2, &code, "Another").is_err_and(|e| e.detail.contains(NO_CODE)), "it works once");
     // a new code takes the place of the one before, and somebody can change his mind
     let (old, new) = (server.invite().unwrap(), server.invite().unwrap());
@@ -1575,6 +1575,89 @@ fn the_right_code() {
     assert_eq!(server.pcs().unwrap().len(), 2);
     assert_eq!(server.news(), [News::WrongCode { left: 4 }], "but for the old code, nobody has guessed");
 }
+/// A PC is gone, and its key with it. The owner of the server shows a code for its backups, and somebody reads them. He sees those of no other PC, can't change anything, and leaves nothing behind.
+#[test]
+fn somebody_reads_what_a_lost_pc_has_saved() {
+    let s = Scratch::new("lost-pc");
+    let root = s.join("root");
+    fs::create_dir_all(&root).unwrap();
+    let server = Server::new(&root);
+    for (n, name) in [(1, "Laptop"), (2, "Desktop")] {
+        pair_with(&server, [n; 32], OWN, &server.invite().unwrap(), name).unwrap();
+        let mut c = Content::new(name);
+        some_files(&s.join(name), &mut c, 3, 50_000);
+        good(keep_there(&root.join(name), if n == 1 { "Documents" } else { "Secret" }, &s.join(name)), name);
+    }
+    let all = || files_in(&root);
+    let (before, laptop) = (all(), server.who_is(&[1; 32]).unwrap().unwrap());
+    let visit_with = |n: u8, code: &Code| {
+        let (here, met) = meet_with(&server, [n; 32], OWN);
+        let r = Link::new(here).unwrap().visit(code, &[n; 32], &OWN);
+        _ = met.join().unwrap();
+        r.map_err(|e| e.detail)
+    };
+    // no code opens what the other one is for, and whoever has mixed them up can still use it for the right thing
+    let code = server.invite().unwrap();
+    assert!(visit_with(7, &code).unwrap_err().contains("connects a new PC") && server.is_inviting());
+    let code = server.invite_reader(&laptop).unwrap();
+    let e = pair_with(&server, [7; 32], OWN, &code, "Thief").unwrap_err().detail;
+    assert!(e.contains("is for restoring a PC") && server.is_inviting(), "{e}");
+    assert!(server.who_is(&[7; 32]).unwrap().is_none() && server.readers().is_empty() && server.news().is_empty());
+    let wrong = Code::typed(if code.to_string() == "AAAA-AAAA" { "BBBB-BBBB" } else { "AAAA-AAAA" }).unwrap();
+    assert!(visit_with(7, &wrong).unwrap_err().contains("isn't the code"));
+    assert_eq!(server.news(), [News::WrongCode { left: 3 }], "the try for something else has counted as well");
+
+    visit_with(7, &code).unwrap();
+    assert!(visit_with(8, &code).unwrap_err().contains(NO_CODE), "it works once");
+    assert_eq!(server.news(), [News::Reader { folder: laptop.folder.clone() }]);
+    assert_eq!(server.readers(), std::slice::from_ref(&laptop.folder));
+    let reader = server.who_is(&[7; 32]).unwrap().unwrap();
+    assert!(reader.only_reads && reader.folder == laptop.folder && server.pcs().unwrap().len() == 2);
+    let mut rogue = Rogue::who_is(&server, reader.clone());
+    let list = rogue.try_to(Ask::List, b"").unwrap();
+    let text = String::from_utf8_lossy(&list).into_owned();
+    assert!(text.contains("Documents") && !text.contains("Secret"), "{text:?}");
+    for name in ["Secret", "../Desktop/Secret", "..\\Desktop\\Secret"] {
+        assert!(rogue.try_to(Ask::Open, name.as_bytes()).is_err(), "{name}");
+    }
+    let bytes = load(laptop.folder.join("Documents.furl"));
+    assert_eq!(rogue.try_to(Ask::Open, b"Documents").unwrap(), (bytes.len() as u64).to_le_bytes());
+    let some = [&100u64.to_le_bytes()[..], &5000u32.to_le_bytes()].concat();
+    assert!(rogue.try_to(Ask::Read, &some).unwrap() == bytes[100..5100]);
+    // everything else, also with what would be right for the PC itself, and with a file open
+    for ask in Ask::ALL.into_iter().filter(|x| !matches!(x, Ask::List | Ask::Open | Ask::Read)) {
+        for body in [&b""[..], b"Documents", b"New one", &[0; 16], &[0; PAGE]] {
+            if body.len() <= ask.most() {
+                let e = rogue.try_to(ask, body).unwrap_err();
+                assert!(e.contains("can only read"), "{ask:?}: {e}");
+            }
+        }
+    }
+    drop(rogue);
+    assert!(all() == before, "he has left something behind");
+
+    // the PC itself goes on as if nobody was there, also if it has been found again
+    assert!(!server.who_is(&[1; 32]).unwrap().unwrap().only_reads);
+    // the owner of the server ends it, while somebody is connected
+    let mut rogue = Rogue::who_is(&server, reader.clone());
+    assert!(rogue.try_to(Ask::List, b"").is_ok());
+    server.end_reading(&root.join("Desktop"));
+    assert!(rogue.try_to(Ask::List, b"").is_ok() && server.readers().len() == 1, "that was another one");
+    server.end_reading(&laptop.folder);
+    assert!(rogue.try_to(Ask::List, b"").is_err() && server.who_is(&[7; 32]).unwrap().is_none());
+    drop(rogue);
+    // nobody writes it down, so it is also over when the server starts anew
+    visit_with(7, &server.invite_reader(&laptop).unwrap()).unwrap();
+    assert!(Server::new(&root).who_is(&[7; 32]).unwrap().is_none());
+    // somebody who reads can become a PC of his own, which has nothing to do with the other one
+    pair_with(&server, [7; 32], OWN, &server.invite().unwrap(), "New laptop").unwrap();
+    let new = server.who_is(&[7; 32]).unwrap().unwrap();
+    assert!(!new.only_reads && new.folder == root.join("New laptop"));
+    visit_with(6, &server.invite_reader(&laptop).unwrap()).unwrap();
+    server.forget(&laptop.fingerprint).unwrap();
+    assert!(server.who_is(&[6; 32]).unwrap().is_none() && server.readers().is_empty());
+}
+
 /// What the PCs are called on the server.
 #[test]
 fn names_of_pcs() {

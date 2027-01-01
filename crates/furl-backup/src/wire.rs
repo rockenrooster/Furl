@@ -103,10 +103,22 @@ pub enum Ask {
     Commit,
     /// How much room there is for this PC, and which old versions the server keeps.
     About,
+    /// To read the backups of a PC that is gone, and nothing else: a proof that somebody has typed the code for that.
+    Visit,
 }
 impl Ask {
-    pub const ALL: [Self; 9] =
-        [Self::Pair, Self::List, Self::Open, Self::Begin, Self::New, Self::Read, Self::Add, Self::Commit, Self::About];
+    pub const ALL: [Self; 10] = [
+        Self::Pair,
+        Self::List,
+        Self::Open,
+        Self::Begin,
+        Self::New,
+        Self::Read,
+        Self::Add,
+        Self::Commit,
+        Self::About,
+        Self::Visit,
+    ];
     pub fn of(kind: u8) -> Option<Self> {
         Self::ALL.into_iter().find(|x| *x as u8 == kind)
     }
@@ -114,6 +126,7 @@ impl Ask {
     pub fn most(self) -> usize {
         match self {
             Self::Pair => PROOF + MOST_NAME,
+            Self::Visit => PROOF,
             Self::List | Self::About => 0,
             Self::Open | Self::Begin | Self::New => MOST_NAME,
             Self::Read => 8 + 4,

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use furl_backup::{Ask, MOST_DATA, Server, meet, pages_of};
+use furl_backup::{Ask, MOST_DATA, Pc, Server, meet, pages_of};
 use furl_engine::archive::ledger::{FIRST_DATA, Ledger, PAGE, Sheet};
 use furl_engine::base::hash::hash_leaf;
 use furl_engine::base::memory;
@@ -191,14 +191,19 @@ impl Stage {
         );
     }
 
+    fn reader(&self) -> Rogue {
+        let pc = Pc { fingerprint: [5; 32], folder: self.pc.clone(), only_reads: true };
+        Rogue::who_is(&Server::new(self.pc.parent().unwrap()), pc)
+    }
     /// Requests in any order from two connections, most of which make no sense.
     fn any_requests(&self, base: &Base, rng: &mut Rng) {
         let parcel = base.honest.put_together();
-        let mut taken = false;
+        let (mut taken, only_reads) = (false, rng.one_in(3));
         let mut both: Vec<Option<Rogue>> = vec![None, None];
         for _ in 0..1 + rng.below(25) {
             let who = rng.below(2);
-            let rogue = both[who].get_or_insert_with(|| Rogue::new(&self.pc));
+            // now and then it is somebody who may only read
+            let rogue = both[who].get_or_insert_with(|| if only_reads { self.reader() } else { Rogue::new(&self.pc) });
             let end = [base.before.len() as u64, parcel.ledger.end][usize::from(taken)];
             let at = |rng: &mut Rng| if rng.one_in(2) { end } else { odd_number(end, rng) };
             let what = rng.below(12);
@@ -225,6 +230,7 @@ impl Stage {
                     // all of a version, in the right order, if this one may add to it
                     let all = rogue.try_to(Ask::Begin, b"Files").and_then(|_| rogue.add(parcel.from, &parcel.data));
                     let done = all.and_then(|()| rogue.try_to(Ask::Commit, &parcel.page()));
+                    check(!only_reads || done.is_err(), "somebody has added to a backup who may only read");
                     taken |= done.is_ok();
                     continue;
                 }

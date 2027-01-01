@@ -39,7 +39,7 @@ pub enum Strange {
 /// Of all that is in a version so much can be new, and nobody wonders: a quarter. What somebody has encrypted is new as a whole, and can't be made smaller.
 const USUAL: u64 = 4;
 /// What these numbers say comes from the PC, so this is about programs that encrypt or delete files there. Whoever knows Furl and has taken over the PC can lie.
-fn strange(x: &Version, before: &Version) -> Option<Strange> {
+pub fn strange(x: &Version, before: &Version) -> Option<Strange> {
     if x.added > x.bytes / USUAL {
         Some(Strange::MuchIsNew)
     } else if x.files < before.files.div_ceil(2) {

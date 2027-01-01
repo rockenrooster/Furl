@@ -379,6 +379,8 @@ impl Desk for Office {
             | Command::Invite
             | Command::StopInviting
             | Command::Forget { .. }
+            | Command::Restore { .. }
+            | Command::EndReading { .. }
             | Command::Confirm { .. } => {
                 let kept = self.kept.as_ref().map(lock).filter(|x| x.folder.is_some());
                 return kept.map_or_else(|| Answer::No(NO_SERVER.into()), |x| x.neighbour.act(command));
