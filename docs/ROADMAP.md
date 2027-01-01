@@ -91,6 +91,7 @@ Still to come, these first:
 - [x] Open virtual disks (VHDX, VMDK, QCOW2, VDI) and images of drives (NTFS, FAT, ext4) and get files out of them. A complete Windows 11 takes 3 seconds
 - [x] The same for an image that lies in a `.furl` archive, without extracting it first: `furl x backup.furl/C.vhdx Users/Anna/letter.docx`. It takes 4 seconds with a complete Windows 11 packed at Balanced. So far only the command line tool can do it
 - [ ] Files in such images that Windows has compressed in its own way (XPRESS and LZX, as `compact /exe` does it). Furl names them today. In a fresh Windows 11 they are about 500 of 150,000
+- [ ] Open ISO files that use UDF, such as those of Windows and most DVDs. Today Furl only shows a note that is in them
 - [ ] More codecs in 7z archives: Zstandard works since 1.6. Brotli, LZ4, LZ5, Lizard and Density are not known yet
 - [ ] [#13](https://github.com/rockenrooster/Furl/issues/13): somebody who speaks Chinese reads the translation, also the texts that changed in 1.7
 - [ ] A full editing pass of [the development guide](DEVELOPMENT.md). [How Furl works](HOW-IT-WORKS.md) and [the format](FORMAT.md) are done
