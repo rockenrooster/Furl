@@ -9,7 +9,7 @@ use furl_engine::{DriveInfo, Errc, ProgressFn, RestoreInfo, RestoreOptions, Stop
 use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, GetVolumeInformationW};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use crate::rescue::{Ask, Disk, Failure, Found, Helper, Visit, Wish, disks_in, is_the_stick, look_in};
+use crate::rescue::{Ask, Disk, Failure, Found, Helper, Opened, Visit, Wish, disks_in, is_the_stick, look_in};
 use crate::{bitlocker, find, shares, window};
 
 /// How the stick starts this program.
@@ -34,8 +34,15 @@ fn lock<T>(x: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[derive(Default)]
 struct Stick {
-    /// The server whose backups are in the list. It goes when something else is opened.
-    visit: Mutex<Option<Visit>>,
+    /// The server that somebody has typed a code for. It stays until there is another one, so that nobody needs a new code after something has gone wrong.
+    visit: Mutex<Option<Arc<Visit>>>,
+}
+impl Stick {
+    /// So that this archive can be read, for as long as the result is there.
+    fn open(&self, archive: &Path, stop: &StopToken) -> furl_engine::Result<Opened> {
+        let visit = lock(&self.visit).clone().filter(|x| x.has(archive));
+        visit.map_or_else(|| Ok(Opened::here(archive)), |visit| visit.open(archive, stop))
+    }
 }
 /// "E:\" and so on, without the drive that the recovery environment itself lies on, which is only in memory.
 fn roots() -> Vec<PathBuf> {
@@ -59,7 +66,6 @@ fn put(found: &mut Found, place: &str) {
 }
 impl Helper for Stick {
     fn on_drives(&self, stop: &StopToken) -> Found {
-        lock(&self.visit).take();
         let mut all = Found::default();
         for root in roots().into_iter().filter(|root| !is_the_stick(root)) {
             if bitlocker::is_locked(&root) {
@@ -70,6 +76,11 @@ impl Helper for Stick {
             put(&mut found, &called(&root));
             all.backups.append(&mut found.backups);
             all.unreadable.append(&mut found.unreadable);
+        }
+        // somebody has typed a code for these, and they are as good as before
+        if let Some(visit) = &*lock(&self.visit) {
+            all.backups.extend_from_slice(&visit.found.backups);
+            all.unreadable.extend_from_slice(&visit.found.unreadable);
         }
         all.sort();
         all
@@ -96,17 +107,20 @@ impl Helper for Stick {
         Ok(found)
     }
     fn on_server(&self, address: &str, code: &str) -> Result<Found, String> {
-        let visit = Visit::new(address, code, &StopToken::new())?;
-        let mut found = visit.found.clone();
-        put(&mut found, address.split(':').next().unwrap_or(address));
-        *lock(&self.visit) = Some(visit);
+        let mut visit = Visit::new(address, code, &StopToken::new())?;
+        put(&mut visit.found, address.rsplit_once(':').map_or(address, |(host, _)| host));
+        let found = visit.found.clone();
+        *lock(&self.visit) = Some(Arc::new(visit));
         Ok(found)
     }
     fn disks(&self, archive: &Path, version: u32) -> Result<Vec<Disk>, String> {
-        disks_in(archive, version, &StopToken::new()).map_err(|e| e.to_string())
+        let stop = StopToken::new();
+        let there = self.open(archive, &stop).map_err(|e| e.to_string())?;
+        disks_in(&there.path, version, &stop).map_err(|e| e.to_string())
     }
     fn drives(&self, archive: &Path) -> Result<Vec<DriveInfo>, String> {
-        let mut all = drives(archive).map_err(|e| e.to_string())?;
+        let there = self.open(archive, &StopToken::new()).map_err(|e| e.to_string())?;
+        let mut all = drives(&there.path).map_err(|e| e.to_string())?;
         for (path, label) in all.iter_mut().flat_map(|d| &mut d.volumes) {
             if !path.is_empty() && bitlocker::is_locked(Path::new(path)) {
                 *label = LOCKED.into();
@@ -119,7 +133,7 @@ impl Helper for Stick {
     fn restore(
         &self, wish: &Wish, ask: Ask<'_>, progress: ProgressFn<'_>, stop: &StopToken,
     ) -> Result<RestoreInfo, Failure> {
-        let image = wish.archive.join(&wish.disk.file);
+        let there = self.open(&wish.archive, stop)?;
         // First only how it would be: the engine keeps a question for as long as it likes, and this one has to be answered by somebody who sits in front of the window.
         let seen: Arc<Mutex<Option<RestoreInfo>>> = Arc::default();
         let its = seen.clone();
@@ -128,25 +142,34 @@ impl Helper for Stick {
             false
         });
         let options = RestoreOptions { version: Some(wish.version), confirm: look, ..Default::default() };
-        let said = restore(&image, &wish.drive, &options, None, stop);
+        let said = restore(&there.path.join(&wish.disk.file), &wish.drive, &options, None, stop);
+        // somebody may think about it for an hour, and no server has to wait for that
+        drop(there);
         let Some(plan) = lock(&seen).take() else {
             return Err(said.err().map_or_else(|| "Nobody was asked.".into(), Failure::from));
         };
         if !ask(&plan) {
             return Err("Cancelled.".into());
         }
+        let there = self.open(&wish.archive, stop).map_err(|e| {
+            let Failure { why, is_damaged } = e.into();
+            Failure { why: format!("{why} Nothing on this drive has changed."), is_damaged }
+        })?;
         // only if it is still exactly what somebody has agreed to
         let agreed = plan.clone();
         let confirm =
             Arc::new(move |now: &RestoreInfo| (&now.drive, &now.partitions) == (&agreed.drive, &agreed.partitions));
         let options = RestoreOptions { confirm, ..options };
-        restore(&image, &wish.drive, &options, Some(progress), stop).map_err(|e| {
+        restore(&there.path.join(&wish.disk.file), &wish.drive, &options, Some(progress), stop).map_err(|e| {
             let has_changed = e.code == Errc::Cancelled && e.detail.is_empty() && !stop.stopped();
             match has_changed {
                 true => "The drives of this PC have changed in the meantime. Nothing was deleted. Try again.".into(),
                 false => e.into(),
             }
         })
+    }
+    fn is_trying_again(&self) -> bool {
+        lock(&self.visit).as_ref().is_some_and(|x| x.is_trying_again())
     }
     fn restart(&self) {
         // the recovery environment restarts the PC when its program ends, if this does not work
