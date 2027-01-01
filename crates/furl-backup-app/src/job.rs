@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use furl_engine::{Errc, Error, Progress, StopToken, set_priority, stay_awake};
+use furl_engine::{Errc, Error, Progress, Rank, StopToken, set_priority, stay_awake};
 use serde_json::{Value, json};
 
 use crate::network::Way;
@@ -168,6 +168,8 @@ pub fn work(input: impl BufRead + Send + 'static, mut output: impl Write + Send)
         );
         return;
     };
+    // before anybody can stop it, as that sets another one
+    set_priority(order.profile.cpu, order.profile.disk);
     let its_stop = stop.clone();
     // it waits for ever, and goes with the process
     std::thread::spawn(move || {
@@ -175,10 +177,11 @@ pub fn work(input: impl BufRead + Send + 'static, mut output: impl Write + Send)
         // a word, or the end because the service is gone
         let _ = lock(&input).read_line(&mut line);
         its_stop.stop();
+        // Somebody waits for the end now, maybe Windows itself. At the lowest priority that took 45 seconds while other programs wanted all processors.
+        set_priority(Rank::Normal, Rank::Normal);
     });
     #[cfg(windows)]
     order.profile.paths().for_each(crate::shares::enter);
-    set_priority(order.profile.cpu, order.profile.disk);
     stay_awake(true);
     let output = Mutex::new((output, None::<Instant>));
     let tell = |p: &Progress| {

@@ -31,5 +31,5 @@ From the schedule to the disk:
 - No password and no key ever goes into a file, a command line or a message. Windows keeps them.
 - What can't be read isn't written over, and what isn't understood isn't guessed: profiles, settings of the server, and every message between window and service.
 - A backup that is gone is never begun anew without a word. That would look as if all was well.
-- Nothing disturbs: lowest priority by default, no message as long as all is well, and each problem is told once.
+- Nothing disturbs: lowest priority by default, no message as long as all is well, and each problem is told once. Only a backup that has been stopped ends at normal priority, as somebody waits for it.
 - Tests stay away from real drives, services, the firewall, saved passwords and the network. `office::Around` is there for that. Services and the firewall are only tried in a virtual PC: `tools/backup-test.ps1`.

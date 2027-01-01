@@ -2,11 +2,12 @@
 #![cfg(windows)]
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use furl_backup_app::job::{End, Job, Order};
 use furl_backup_app::profile::{Profile, Target, What};
-use furl_engine::{StopToken, open};
+use furl_engine::{Rank, StopToken, open};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_FurlBackup");
 
@@ -46,15 +47,30 @@ impl Drop for Room {
 fn start(order: &Order) -> Job {
     Job::start(PROGRAM.as_ref(), order).unwrap()
 }
+#[track_caller]
 fn wait(job: &mut Job) -> End {
     let began = Instant::now();
     loop {
         if let Some(end) = job.end() {
             return end;
         }
-        assert!(began.elapsed() < Duration::from_secs(120), "it never ends");
+        assert!(began.elapsed() < Duration::from_secs(120), "it never ends: {:?}", job.progress());
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+/// As if a game ran beside it that takes all processors. A backup at the lowest priority gets next to nothing then.
+fn busy<T>(f: impl FnOnce() -> T) -> T {
+    let (over, began) = (AtomicBool::new(false), Instant::now());
+    // one that hangs has to end as well
+    let goes_on = || !over.load(Ordering::Relaxed) && began.elapsed() < Duration::from_secs(60);
+    std::thread::scope(|all| {
+        for _ in 0..std::thread::available_parallelism().unwrap().get() {
+            all.spawn(|| while goes_on() {});
+        }
+        let x = f();
+        over.store(true, Ordering::Relaxed);
+        x
+    })
 }
 fn versions(archive: &Path) -> usize {
     open(archive, "", &StopToken::new()).unwrap().info().versions.len()
@@ -77,7 +93,7 @@ fn from_beginning_to_end() {
     assert!(matches!(&end, End::Failed(why) if why.contains("isn't there any more")), "{end:?}");
 }
 
-/// Somebody stops it, or the service goes away: the archive has all that was in it before, and nothing half done.
+/// Somebody stops it, or the service goes away: the archive has all that was in it before, and nothing half done. That is over soon, also on a busy PC.
 #[test]
 fn one_that_is_stopped() {
     let room = Room::new("stopped");
@@ -89,16 +105,23 @@ fn one_that_is_stopped() {
         let mut job = start(&order);
         let began = Instant::now();
         while job.progress().0 == 0 {
-            assert!(began.elapsed() < Duration::from_secs(60) && job.end().is_none(), "it says nothing");
+            assert!(began.elapsed() < Duration::from_secs(120) && job.end().is_none(), "it says nothing");
+            std::thread::sleep(Duration::from_millis(1));
         }
-        if goes_away {
-            drop(job);
-        } else {
-            job.stop();
-            assert_eq!(wait(&mut job), End::Stopped);
-        }
+        let began = Instant::now();
+        busy(|| {
+            if goes_away {
+                drop(job);
+            } else {
+                job.stop();
+                assert_eq!(wait(&mut job), End::Stopped);
+            }
+        });
+        assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
         assert_eq!(versions(&order.archive), 1);
     }
+    // this one is about what comes out, and other tests may keep the PC busy for long
+    (order.profile.cpu, order.profile.disk) = (Rank::Normal, Rank::Normal);
     let End::Good(report) = wait(&mut start(&order)) else { panic!("not good") };
     assert_eq!((report.version, versions(&order.archive)), (2, 2));
 }
