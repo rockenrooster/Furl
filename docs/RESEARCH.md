@@ -1066,7 +1066,7 @@ nothing wrong with the emptied log, nor with the one that was kept. So a volume 
 | `$Repair` (`$Corrupt`, `$Verify`) | what `chkdsk` still has to repair. A volume with errors about clusters keeps its size anyway |
 | `$Bitmap:$SRAT`, the storage reserve of Windows 11 | says how much is reserved, not where. But see "Room that Windows sets aside" |
 | Restore points | see below |
-| List of systems to start (BCD) | finds disk and partition by their numbers with GPT, and by the first byte of the partition with MBR. So nothing in front of the volume that gives the room moves. With MBR, Furl refuses if another Windows would have to, also one in an extended partition |
+| List of systems to start (BCD) | finds disk and partition by their numbers with GPT, and by the first byte of the partition with MBR. So nothing in front of the volume that gives the room moves. With MBR, Furl refuses if another Windows would have to, also one in an extended partition. If BitLocker has locked a partition, nobody can see whether there is a Windows on it, so it doesn't move either |
 | First sector of the marked partition of an MBR disk | has been told where its partition begins. It may not move either |
 | Drive letters | go by the number of the partition with GPT. With MBR they go by its first byte, so `furl restore` says that they may change for partitions that had to move. We know that from how Windows stores them, and haven't tried it |
 

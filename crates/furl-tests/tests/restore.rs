@@ -652,10 +652,13 @@ fn what_starts_a_pc_stays() {
     let m = MB as usize;
     let (a, b) = (large.len().div_ceil(m), windows.len().div_ceil(m));
     let noise = c.any(2 * m);
+    let mut locked = noise.clone();
+    locked[3..11].copy_from_slice(b"-FVE-FS-");
     let image = s.join("disk.img");
     // C:, and behind it an extended partition with two others in it, or one that is marked
     for (what, second, is_marked) in [
         ("a Windows in an extended partition", &windows, false),
+        ("nobody can see whether there is a Windows, because BitLocker has locked it", &locked, false),
         ("nothing that starts", &noise, false),
         ("a marked partition of another kind", &noise, true),
     ] {

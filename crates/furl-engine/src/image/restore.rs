@@ -232,7 +232,10 @@ fn rearrange(
         for part in all.iter().filter(|p| (parts[i].at..parts[i].at + parts[i].size).contains(&p.at)) {
             let (volume, mut boot) = (part_of(old, *part), [0; 512]);
             volume.read(0, &mut boot)?;
-            // whoever cannot say it for certain says yes
+            // whoever cannot say it for certain says yes, and nobody can look into what BitLocker has locked
+            if &boot[3..11] == b"-FVE-FS-" {
+                why = why.or(Some("a Windows that may be on it"));
+            }
             if Ntfs::is_one(&boot) && Ntfs::open(volume).and_then(|v| v.starts_a_pc()).unwrap_or(true) {
                 why = Some("the Windows on it");
             }
