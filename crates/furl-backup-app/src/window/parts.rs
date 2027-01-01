@@ -16,6 +16,7 @@ use furl_app::ui::menu::{MenuItem, open_menu_under};
 use furl_app::ui::widget::*;
 
 use super::app::App;
+use crate::model::Update;
 
 const RADIUS: f32 = 6.0;
 /// Of things that cannot be used right now.
@@ -163,6 +164,86 @@ impl Widget for Problem {
         let first = c.text_engine.line_height(Type::Row);
         c.icon(rect(card.x + 14.0, card.y + 11.0, 16.0, first), Icon::Error, c[Tok::Bad]);
         self.paint_children(c);
+    }
+}
+
+/// There is a newer Furl. In the same place, if nothing is wrong.
+pub struct NewVersion {
+    base: Base,
+    head: Rc<Words>,
+    line: Rc<Words>,
+    main: Rc<Button>,
+    later: Rc<Button>,
+}
+impl NewVersion {
+    /// Left and right of it, and above.
+    const AROUND: (f32, f32) = (24.0, 4.0);
+
+    pub fn new(app: &Weak<App>, update: &Update, may_change: bool) -> Rc<Self> {
+        let head = Words::new(t!("Furl {} is available", update.version), Type::RowStrong, Tok::Text1);
+        let (line, tone) = match &update.why {
+            _ if update.is_coming => {
+                (t!("It will be installed as soon as no backup is running and Furl is closed.").into(), Tok::Text2)
+            }
+            Some(why) => (furl_app::base::words::of_any(why), Tok::Bad),
+            None if !may_change => (t!("To install it, continue as administrator.").into(), Tok::Text2),
+            None => (t!("It also updates Furl Backup. Your backups and settings stay.").into(), Tok::Text2),
+        };
+        let line = Words::new(line, Type::Row.wrapped(), tone);
+        let (main, later) = (Button::new(t!("Update now"), Icon::None, Look::Accent), Button::plain(t!("Later")));
+        main.on_click(when(app, App::update_now));
+        later.on_click(when(app, App::put_update_off));
+        // the page has a button for more rights already
+        main.show(!update.is_coming && may_change);
+        later.show(!update.is_coming);
+        let strip = Rc::new_cyclic(|me| Self { base: Base::new(me), head, line, main, later });
+        strip.add(strip.head.clone());
+        strip.add(strip.line.clone());
+        strip.add(strip.main.clone()).set_tag("update");
+        strip.add(strip.later.clone()).set_tag("later");
+        strip
+    }
+    /// So much do the buttons take.
+    fn buttons(&self) -> f32 {
+        let all = [&self.main, &self.later].into_iter().filter(|x| x.visible());
+        all.map(|x| x.measure(0.0).w + 8.0).sum()
+    }
+    fn card(&self) -> Rect {
+        let mut r = self.rect().inset_by(Self::AROUND.0, 0.0);
+        r.cut_top(Self::AROUND.1, 0.0);
+        r
+    }
+}
+impl Widget for NewVersion {
+    fn base(&self) -> &Base {
+        &self.base
+    }
+    fn measure(&self, max_width: f32) -> Size {
+        let inside = max_width - 2.0 * Self::AROUND.0 - 56.0 - self.buttons();
+        let words = self.head.measure(inside).h + self.line.measure(inside).h;
+        size(max_width, words.max(34.0) + 22.0 + Self::AROUND.1)
+    }
+    fn layout(&self) {
+        let mut r = self.card().inset_by(14.0, 11.0);
+        r.cut_left(16.0, 12.0);
+        for button in [&self.later, &self.main].into_iter().filter(|x| x.visible()) {
+            let wanted = button.measure(0.0);
+            button.place(r.cut_right(wanted.w, 8.0).middle(wanted.w, wanted.h));
+        }
+        let (head, line) = (self.head.measure(r.w).h, self.line.measure(r.w).h);
+        let mut r = r.middle(r.w, head + line);
+        self.head.place(r.cut_top(head, 0.0));
+        self.line.place(r);
+    }
+    fn paint(&self, c: &Canvas) {
+        let card = self.card();
+        c.fill(card, c[Tok::Surface1], 8.0);
+        c.stroke(card, c[Tok::Accent].alpha(0.6), 8.0);
+        c.circle(point(card.x + 20.0, card.y + card.h / 2.0), 4.0, c[Tok::Accent]);
+        self.paint_children(c);
+    }
+    fn role(&self) -> Role {
+        Role::Group
     }
 }
 

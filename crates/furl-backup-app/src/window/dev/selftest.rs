@@ -21,7 +21,7 @@ use furl_app::ui::widget::{Mods, Role, Widget, WidgetExt, key};
 use furl_engine::{Keep, Rank};
 
 use super::{SCENES, stage};
-use crate::model::{Command, State, View};
+use crate::model::{Command, State, Update, View};
 use crate::profile::{Target, What};
 use crate::when::Often;
 use crate::window::app::{App, Place};
@@ -184,11 +184,36 @@ fn basics(r: &Report) {
     t.click("settings");
     t.pause(0.2);
     t.key(key::DOWN);
+    t.key(key::DOWN);
     t.key(key::ENTER);
     t.pause(0.3);
     r.check(t.dialog().starts_with("Furl Backup 1."), "the menu has About, with the version");
     t.key(key::ESCAPE);
     t.pause(0.3);
+    let newer = Update { version: "1.9.0".into(), is_coming: false, why: None };
+    t.news(|v| v.update = Some(newer.clone()));
+    r.check(t.says("Furl 1.9.0 is available") && t.has_visible("update"), "a newer version stands above the page");
+    t.news(|v| v.problem = Some("Nothing works.".into()));
+    r.check(!t.has_visible("update") && t.says("Nothing works."), "but what is wrong comes first");
+    t.news(|v| v.problem = None);
+    t.click("update");
+    t.pause(0.5);
+    r.check(
+        t.says("as soon as no backup is running") && !t.has_visible("update"),
+        "it comes when there is time for it",
+    );
+    t.news(|v| v.update = Some(newer.clone()));
+    t.pause(0.3);
+    t.click("later");
+    t.pause(0.3);
+    r.check(!t.says("1.9.0"), "or later");
+    t.news(|v| v.update = Some(Update { version: "1.9.1".into(), ..newer.clone() }));
+    r.check(t.says("Furl 1.9.1 is available"), "and the next one is news again");
+    t.news(|v| v.update = None);
+    t.told();
+    r.check(t.choose("settings", "Install updates automatically"), "the menu has a switch for updates");
+    t.answered();
+    r.check(t.told() == [Command::UpdateItself { on: true }], "which is off until somebody wants that");
     let (before, card) = (t.card(0).id(), t.card(0));
     t.app().ui().focus(Some(&card.open.this()), true);
     t.news(|v| {

@@ -31,11 +31,11 @@ use furl_app::ui::widget::*;
 use super::backups::BackupsPage;
 use super::edit::EditPage;
 use super::others::OthersPage;
-use super::parts::Problem;
+use super::parts::{NewVersion, Problem};
 use super::say;
 use super::sign_in;
 use super::silent::SilentPage;
-use crate::model::{Answer, Backend, Command, View};
+use crate::model::{Answer, Backend, Command, Update, View};
 use crate::profile::Profile;
 use crate::when::MINUTE;
 
@@ -60,6 +60,15 @@ pub trait Page: Widget {
     }
 }
 
+#[derive(Clone, Default, PartialEq)]
+enum Strip {
+    #[default]
+    Nothing,
+    Problem(String),
+    /// And whether whoever has opened the window may install it.
+    Update(Update, bool),
+}
+
 type Then = Box<dyn FnOnce(&Rc<App>, Answer)>;
 pub struct App {
     me: Weak<App>,
@@ -78,6 +87,10 @@ pub struct App {
     view: RefCell<Option<Rc<View>>>,
     has_answered: Cell<bool>,
     for_news: RefCell<Vec<Box<dyn FnOnce(Option<&View>)>>>,
+    /// What lies between title bar and page.
+    strip: RefCell<Strip>,
+    /// The version that somebody wants to hear of later. That lasts until the window is opened again.
+    put_off: RefCell<String>,
     /// The minute of the last news.
     shown_at: Cell<u64>,
     looker: LatestWorker,
@@ -123,6 +136,8 @@ impl App {
             view: RefCell::default(),
             has_answered: Cell::default(),
             for_news: RefCell::default(),
+            strip: RefCell::default(),
+            put_off: RefCell::default(),
             shown_at: Cell::default(),
             looker: LatestWorker::default(),
             look_again: Cell::default(),
@@ -195,18 +210,9 @@ impl App {
         let minute = furl_app::base::format::now() / MINUTE;
         let mut is_news = !self.has_answered.replace(true) | (self.shown_at.replace(minute) != minute);
         if self.view.borrow().as_deref() != view.as_ref() {
-            let problem = |view: Option<&View>| view.and_then(|v| v.problem.clone());
-            let (before, now) = (problem(self.view.borrow().as_deref()), problem(view.as_ref()));
             *self.view.borrow_mut() = view.map(Rc::new);
             is_news = true;
-            match now {
-                Some(now) if before.as_ref() != Some(&now) => {
-                    self.ui.show_strip(Problem::new(&now));
-                    self.ui.announce(&now);
-                }
-                None if before.is_some() => self.ui.hide_strip(),
-                _ => {}
-            }
+            self.show_strip();
         }
         if self.look_again.take() {
             self.look();
@@ -229,6 +235,41 @@ impl App {
         if is_news || is_silent {
             self.tell_page();
         }
+    }
+    /// What is wrong with everything comes first, and then a newer version.
+    fn show_strip(&self) {
+        let view = self.view();
+        let now = match view.as_deref() {
+            Some(View { problem: Some(problem), .. }) => Strip::Problem(problem.clone()),
+            Some(View { update: Some(update), may_change, .. }) if update.version != *self.put_off.borrow() => {
+                Strip::Update(update.clone(), *may_change)
+            }
+            _ => Strip::Nothing,
+        };
+        if *self.strip.borrow() == now {
+            return;
+        }
+        match &now {
+            Strip::Nothing => self.ui.hide_strip(),
+            Strip::Problem(problem) => {
+                self.ui.show_strip(Problem::new(problem));
+                self.ui.announce(problem);
+            }
+            Strip::Update(update, may_change) => {
+                self.ui.show_strip(NewVersion::new(&self.me, update, *may_change));
+                self.ui.announce(&t!("Furl {} is available", update.version));
+            }
+        }
+        *self.strip.borrow_mut() = now;
+    }
+    pub fn update_now(&self) {
+        self.tell_service(0, Command::UpdateNow, "Furl couldn't be updated");
+    }
+    pub fn put_update_off(&self) {
+        if let Some(update) = self.view().and_then(|x| x.update.clone()) {
+            *self.put_off.borrow_mut() = update.version;
+        }
+        self.show_strip();
     }
     /// What is known already.
     fn tell_page(&self) {
@@ -414,8 +455,17 @@ impl App {
         true
     }
     fn open_menu(&self) {
-        let about = MenuItem::new(t!("About"), Icon::Info, when(&self.me, Self::show_about));
-        open_menu_under(&self.ui, self.title_bar.settings.rect(), vec![about], 0);
+        let mut entries = Vec::new();
+        if let Some(view) = self.view() {
+            let on = view.updates_itself;
+            let switch =
+                move |app: &App| app.tell_service(0, Command::UpdateItself { on: !on }, "That couldn't be changed");
+            let icon = if on { Icon::Check } else { Icon::None };
+            let item = MenuItem::new(t!("Install updates automatically"), icon, when(&self.me, switch));
+            entries.push(item.enabled(view.may_change).help(if on { t!("On") } else { t!("Off") }));
+        }
+        entries.push(MenuItem::new(t!("About"), Icon::Info, when(&self.me, Self::show_about)));
+        open_menu_under(&self.ui, self.title_bar.settings.rect(), entries, 0);
     }
     pub fn show_about(&self) {
         let title = format!("{} {}", say::NAME, env!("CARGO_PKG_VERSION"));

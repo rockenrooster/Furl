@@ -1,10 +1,10 @@
 # Tries Furl Backup with a real Windows: both services, who may do what, backups of files and of a whole drive, a server, a shared folder, crashes, a restart, and taking it all away again. In a virtual PC,
 # see virtual-pc.ps1, because it changes Windows, and a second one that shares a folder. Needs an elevated PowerShell 7, Hyper-V, 8 GB of memory and 15 GB on the disk. Takes about 15 minutes.
 #
-#   tools\backup-test.ps1 -Iso WINDOWS.iso -Programs target\quick
+#   tools\backup-test.ps1 -Iso WINDOWS.iso -Programs target\quick [-Setup dist\Furl-Setup.exe -Before Furl-Setup-1.7.2.exe]
 #
-# Programs: a folder with FurlBackup.exe and furl.exe. Base: where the disk with the finished Windows stays. Log: for pictures of the screen.
-param([Parameter(Mandatory)][string]$Iso, [int]$Index = 1, [Parameter(Mandatory)][string]$Programs, [string]$Base = "$env:TEMP\furl-vm", [string]$Work = "$env:TEMP\furl-backup-test", [string]$Log = $Work)
+# Programs: a folder with FurlBackup.exe and furl.exe. Setup: also tries the installer, first as an update of the one in Before. Base: where the disk with the finished Windows stays. Log: for pictures of the screen.
+param([Parameter(Mandatory)][string]$Iso, [int]$Index = 1, [Parameter(Mandatory)][string]$Programs, [string]$Setup, [string]$Before, [string]$Base = "$env:TEMP\furl-vm", [string]$Work = "$env:TEMP\furl-backup-test", [string]$Log = $Work)
 . "$PSScriptRoot\virtual-pc.ps1"
 Assert-HyperV
 
@@ -235,6 +235,47 @@ $after = {
     "$script:wrong"
 }
 
+$installer = {
+    'the installer'
+    $app, $folder, $icon = 'C:\Program Files\Furl\FurlBackup.exe', 'C:\Program Files\Furl', 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Furl Backup.lnk'
+    function Install([string]$File, [string[]]$More) {
+        $p = Start-Process $File (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=C:\furl\setup.log') + $More) -PassThru -Wait
+        $p.ExitCode
+    }
+    function Get-State { "$(Test-Path $app), $((Get-Service FurlBackup -ErrorAction SilentlyContinue).Status), $(Test-Path $icon)" }
+    $there, $gone = 'True, Running, True', 'False, , False'
+    $x = Install C:\furl\before.exe
+    Say ($x -eq 0 -and (Test-Path "$folder\furl.exe") -and (Get-State) -eq $gone) "the Furl from before: $x"
+    $x = Install C:\furl\setup.exe
+    Say ($x -eq 0 -and (Get-State) -eq $gone) "an update brings nobody Furl Backup who has not asked for it: $x, $(Get-State)"
+    $x = Install C:\furl\setup.exe '/TASKS="backup"'
+    Say ($x -eq 0 -and (Get-State) -eq $there) "with the box it is there: $x, $(Get-State)"
+    Say (Wait-For 60 { @((Look).backups).Count -eq 4 }) "with the settings from before: $(@((Look).backups).Count)"
+    Say (Wait-For 150 { (Look).keeps.pcs.Count -eq 1 }) 'and the server'
+    $version, $before = (Look).updatesItself, (Get-CimInstance Win32_Service -Filter "Name='FurlBackup'").ProcessId
+    Say ($version -eq $false) 'nothing is installed without being asked for'
+    # as the service does it, and in the middle of a backup
+    $id = Get-Number 'Drive'; Act @{ do = 'back up'; id = $id } | Out-Null
+    Say (Wait-For 60 { (Get-Backup $id).state.done -gt 0 }) 'a backup is going on'
+    $x = Install C:\furl\setup.exe
+    $now = (Get-CimInstance Win32_Service -Filter "Name='FurlBackup'").ProcessId
+    Say ($x -eq 0 -and (Get-State) -eq $there -and $now -ne $before) "an update: $x, $(Get-State)"
+    Say (!(Get-Process FurlApp -ErrorAction SilentlyContinue)) 'no window comes up'
+    Say (Wait-For 60 { @((Look).backups).Count -eq 4 }) 'all backups are still known'
+    & "$folder\furl.exe" t (Get-Backup $id).archive -q
+    Say ($LASTEXITCODE -eq 0) 'the archive whose backup broke off is good'
+    Say (($x = Save-Now $id 1500) -eq 'good') "and it goes on: $x"
+    $x = Install C:\furl\setup.exe '/TASKS=""'
+    Say ($x -eq 0 -and (Get-State) -eq $gone -and !(Get-Service FurlBackup* ) -and (Test-Path "$folder\furl.exe")) "without the box it goes, and Furl stays: $x, $(Get-State)"
+    Say ((Test-Path "E:\Backups\$env:COMPUTERNAME\Work.furl") -and (Test-Path 'C:\ProgramData\Furl Backup\profiles.json')) 'and so do backups and settings'
+    Install C:\furl\setup.exe '/TASKS="backup"' | Out-Null
+    Start-Process "$folder\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+    Say (Wait-For 60 { !(Test-Path "$folder\furl.exe") }) 'uninstalled'
+    Say ((Get-State) -eq $gone -and !(Get-Service FurlBackup*) -and !(Get-NetFirewallRule -DisplayName 'Furl Backup Server' -ErrorAction SilentlyContinue)) "nothing of Furl Backup is left in Windows: $(Get-State)"
+    Say (Test-Path "E:\Furl Backups\$env:COMPUTERNAME\There.furl") 'but the backups'
+    "$script:wrong"
+}
+
 # ---- out here
 
 $net, $wrong, $clock = $null, 0, [Diagnostics.Stopwatch]::StartNew()
@@ -282,6 +323,11 @@ try {
     Invoke-There $crash
     Restart-There
     Invoke-There $after
+    if ($Setup) {
+        Copy-Item $Setup C:\furl\setup.exe -ToSession $script:there
+        Copy-Item $Before C:\furl\before.exe -ToSession $script:there
+        Invoke-There $installer
+    }
 } catch {
     try { Save-Screen "$Log\when it broke off.png" } catch { }
     Write-Host "  WRONG   $_"; $wrong++

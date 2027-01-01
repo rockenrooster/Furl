@@ -20,7 +20,7 @@ use furl_app::ui::widget::key;
 
 use super::app::{App, Place};
 use super::pretended::{self, Pretended};
-use crate::model::{Backend, View};
+use crate::model::{Backend, Update, View};
 use crate::profile::{Target, What};
 
 pub type Stage = StageOf<App, Arc<Pretended>>;
@@ -99,6 +99,9 @@ fn only(f: impl Fn(&crate::model::Backup) -> bool) -> View {
 }
 
 const PROBLEM: &str = "The settings of Furl Backup can't be read, so nothing is backed up at the moment. A newer version of Furl Backup may have written them. Install that version again.";
+fn newer(is_coming: bool, why: Option<&str>) -> Update {
+    Update { version: "1.9.0".into(), is_coming, why: why.map(Into::into) }
+}
 const SCENES: &[(&str, fn(&Stage))] = &[
     ("backups", |s| s.advance(0.5)),
     ("backups-first-moment", |s| {
@@ -113,6 +116,15 @@ const SCENES: &[(&str, fn(&Stage))] = &[
     }),
     ("problem-others", |s| {
         others(s, View { problem: Some(PROBLEM.into()), ..pretended::keeps_others() });
+    }),
+    ("update", |s| show(s, View { update: Some(newer(false, None)), ..pretended::usual_view() })),
+    ("update-may-only-look", |s| {
+        show(s, View { update: Some(newer(false, None)), may_change: false, ..pretended::usual_view() });
+    }),
+    ("update-coming", |s| show(s, View { update: Some(newer(true, None)), ..pretended::usual_view() })),
+    ("update-failed", |s| {
+        let why = "Furl couldn't verify the downloaded update.";
+        show(s, View { update: Some(newer(false, Some(why))), ..pretended::usual_view() });
     }),
     ("backups-states", |s| show(s, only(|b| b.profile.id <= 5))),
     ("backups-states-more", |s| show(s, only(|b| (6..=10).contains(&b.profile.id)))),

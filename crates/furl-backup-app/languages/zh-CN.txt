@@ -622,3 +622,27 @@ The backup can't be in a folder that it contains. Choose another folder.
 
 Choose a server for the backup.
 请选择备份服务器。
+
+It will be installed as soon as no backup is running and Furl is closed.
+没有备份在运行且 Furl 已关闭时，就会安装更新。
+
+It also updates Furl Backup. Your backups and settings stay.
+Furl Backup 也会一起更新。您的备份和设置会保留。
+
+Furl couldn't be updated
+无法更新 Furl
+
+That couldn't be changed
+无法更改此设置
+
+Install updates automatically
+自动安装更新
+
+On
+开
+
+Off
+关
+
+To install it, continue as administrator.
+若要安装，请以管理员身份继续。
