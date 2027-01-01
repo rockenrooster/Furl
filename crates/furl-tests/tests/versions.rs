@@ -1761,7 +1761,11 @@ fn contents_in_a_damaged_place() {
                 let is_told = r.skipped.iter().all(|x| x.reason.detail.contains("in the new version as well"));
                 assert!(is_told && r.skipped.len() == usize::from(r.stale.is_some()), "{what}: {:?}", r.skipped);
                 assert!(!is_intact(2), "{what}: somebody has looked after all");
-                good(drop_versions(&archive, &[1], &o), &what);
+                // it goes, or nothing happens: that is so if what stays would have to be packed again, and nobody can read it
+                let gone = drop_versions(&archive, &[1], &o);
+                assert!(gone.as_ref().err().is_none_or(|e| e.code == Errc::Corrupt), "{what}: {gone:?}");
+                let there = good(open_with(&archive, password), &what).info().versions.len();
+                assert_eq!(there, if gone.is_ok() { 1 } else { 2 }, "{what}");
                 // what is left of the file is what the older version had left of it
                 let a = good(open_at(&archive, 2, password), &what);
                 let to = s.fresh();
@@ -4919,7 +4923,7 @@ fn what_never_was_there_is_not_named() {
     let back = |path: &Path| fs::rename(s.join("away"), path).unwrap();
     let told = |more: &Input| {
         save(&archive, &before);
-        let r = shot(&[&known[..], &[more.clone()]].concat());
+        let r = shot(&[&known[..], std::slice::from_ref(more)].concat());
         (r.skipped.iter().map(|x| x.path.clone()).collect::<Vec<_>>(), r.kept)
     };
     away(&work);
