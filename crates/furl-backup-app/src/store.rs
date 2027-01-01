@@ -89,10 +89,10 @@ impl Store {
         let all: Vec<Value> = all.values().map(Way::to_json).collect();
         Ok(write(&self.ways(), &format!("{:#}\n", json!({ "servers": all })))?)
     }
-    /// If it cannot be read nobody knows how the backups went. Then all of them are due, and an archive that is there is recognised by what its versions say.
-    pub fn load_past(&self, now: u64) -> io::Result<Keeper> {
+    /// If it can't be read, or is gone, nobody knows how the backups went. Then all of them are due, and an archive that is there is recognised by what its versions say. But none is begun anew.
+    pub fn load_past(&self, profiles: &[Profile], now: u64) -> io::Result<Keeper> {
         let all = read(&self.past())?.and_then(|text| Keeper::read(&text, now));
-        Ok(all.unwrap_or_default())
+        Ok(all.unwrap_or_else(|| Keeper::forgotten(profiles, now)))
     }
     pub fn save_past(&self, keeper: &Keeper) -> io::Result<()> {
         write(&self.past(), &keeper.write())
@@ -158,7 +158,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("furl-backup-store-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let store = Store::new(&folder);
-        assert!(store.load_profiles().unwrap().is_empty() && store.load_past(7).unwrap().past(1).is_none());
+        assert!(store.load_profiles().unwrap().is_empty() && store.load_past(&[], 7).unwrap().past(1).is_none());
         let what = What::Files(vec![r"C:\Users".into()]);
         let all = vec![Profile::new(1, 5, "Daily", what, Target::Folder(r"E:\".into()))];
         store.save_profiles(&all).unwrap();
@@ -173,7 +173,7 @@ mod tests {
         store.save_last(&last).unwrap();
         assert_eq!(store.load_last(), last);
         // it was running, so it has failed
-        assert_eq!(store.load_past(2000).unwrap().past(1).unwrap().failed_at, 2000);
+        assert_eq!(store.load_past(&all, 2000).unwrap().past(1).unwrap().failed_at, 2000);
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 3, "nothing else stays");
         // whatever nobody understands stays as it is
         for bad in [&b"{ \"version\": 2, \"profiles\": [] }"[..], b"", b"\xff\xfe", b"{}"] {
@@ -185,13 +185,14 @@ mod tests {
             fs::write(store.past(), bad).unwrap();
             fs::write(store.last(), bad).unwrap();
             assert!(store.load_last().is_empty());
-            assert!(store.load_past(3).unwrap().past(1).is_none());
+            let past = store.load_past(&all, 3).unwrap();
+            assert!(past.past(1).is_some_and(|x| x.is_forgotten && x.good.is_none() && x.began.is_none()));
             store.save_past(&keeper).unwrap();
         }
         // a half-written one from before is in nobody's way
         fs::write(store.past().with_extension("new"), "half").unwrap();
         store.save_past(&keeper).unwrap();
-        assert!(store.load_past(3).unwrap().past(1).is_some());
+        assert!(store.load_past(&all, 3).unwrap().past(1).is_some_and(|x| !x.is_forgotten));
         fs::remove_dir_all(&folder).unwrap();
         assert!(matches!(store.save_profiles(&all), Err(Trouble::Disk(_))));
     }

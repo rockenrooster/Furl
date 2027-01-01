@@ -56,17 +56,21 @@ pub struct Service {
     ways: BTreeMap<String, Way>,
     job: Option<(u32, Job)>,
     last: BTreeMap<u32, Last>,
+    /// At the last `tick`.
+    time: u64,
 }
 impl Service {
     /// An error if the profiles can't be read: then nothing is backed up, and nobody writes over them.
     pub fn new(store: Store, program: &Path, pc: &str, shadow_copies: bool, time: u64) -> Result<Self, StoreTrouble> {
-        let (profiles, keeper, ways) = (store.load_profiles()?, store.load_past(time)?, store.load_ways()?);
+        let (profiles, ways) = (store.load_profiles()?, store.load_ways()?);
+        let keeper = store.load_past(&profiles, time)?;
         let (program, pc, last) = (program.into(), pc.into(), store.load_last());
-        Ok(Self { store, program, pc, shadow_copies, profiles, keeper, ways, job: None, last })
+        Ok(Self { store, program, pc, shadow_copies, profiles, keeper, ways, job: None, last, time })
     }
 
     /// Returns what people should hear now. An error if the history can't be written. Then no backup begins, as nobody would know of it after the next start of the PC.
     pub fn tick(&mut self, now: Now, calendar: Calendar) -> io::Result<Vec<(u32, Trouble)>> {
+        self.time = now.time;
         if let Some((id, end)) = self.job.as_mut().and_then(|(id, job)| Some((*id, job.end()?))) {
             self.job = None;
             self.ended(id, end, now.time);
@@ -98,7 +102,7 @@ impl Service {
         let order = Order {
             archive: archive_in(&folder, &profile),
             way,
-            had_one: self.keeper.past(id).is_some_and(|x| x.good.is_some()),
+            had_one: self.keeper.past(id).is_some_and(|x| x.good.is_some() || x.is_forgotten),
             shadow_copy: self.shadow_copies,
             // all archives of this PC lie in the same folder there
             readers: self.shadow_copies.then(|| {
@@ -179,6 +183,10 @@ impl Service {
                 all.push(profile);
             }
         }
+        // First that there has been none of it so far. If nothing at all was written about a backup, nobody would know whether there was.
+        self.store.load_profiles()?;
+        self.keeper.follow(&all, self.time);
+        self.store.save_past(&self.keeper).map_err(StoreTrouble::Disk)?;
         self.store.save_profiles(&all)?;
         self.profiles = all;
         Ok(())

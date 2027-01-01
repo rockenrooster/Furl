@@ -139,6 +139,43 @@ fn a_history_that_nobody_can_write() {
     assert_eq!(room.versions("Daily"), 2);
 }
 
+/// Nobody knows any more whether there was a good backup. One that is there goes on, but none begins anew without a word: its drive may only be missing.
+#[test]
+fn a_history_that_is_lost() {
+    let room = Room::new("lost");
+    let history = room.0.join("settings/history.json");
+    let mut service = room.service(0);
+    service.set(room.profile(1, "Daily")).unwrap();
+    drop(service);
+    // one that was never made is no secret, as on a laptop that isn't plugged in
+    let mut service = room.service(0);
+    finish(&mut service, 0);
+    assert_eq!(room.versions("Daily"), 1);
+    for (n, text) in [None, Some("{"), Some("")].into_iter().enumerate() {
+        drop(service);
+        let _ = text.map_or_else(|| fs::remove_file(&history), |text| fs::write(&history, text));
+        service = room.service(HOUR);
+        finish(&mut service, HOUR);
+        assert_eq!(room.versions("Daily"), n + 2);
+    }
+    drop(service);
+    fs::write(&history, "").unwrap();
+    fs::rename(room.0.join("to"), room.0.join("away")).unwrap();
+    service = room.service(HOUR);
+    finish(&mut service, HOUR);
+    let gone =
+        |x: &Service| matches!(x.states()[0].last, Some(Last::Failed(why)) if why.contains("isn't there any more"));
+    assert!(gone(&service) && !room.0.join("to").exists());
+    // also after another start
+    drop(service);
+    service = room.service(DAY);
+    finish(&mut service, 2 * DAY);
+    assert!(gone(&service) && !room.0.join("to").exists());
+    fs::rename(room.0.join("away"), room.0.join("to")).unwrap();
+    finish(&mut service, 3 * DAY);
+    assert_eq!((room.versions("Daily"), matches!(service.states()[0].last, Some(Last::Good(_)))), (5, true));
+}
+
 #[test]
 fn changing_and_removing() {
     let room = Room::new("changes");

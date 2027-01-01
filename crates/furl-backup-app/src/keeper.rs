@@ -52,8 +52,15 @@ impl Keeper {
         self.running = Some(id);
         Some(id)
     }
+    /// For these there was something written down, and nobody can read it. All are due, and each adds a version if its archive is there.
+    pub fn forgotten(profiles: &[Profile], time: u64) -> Self {
+        let mut all = Self::default();
+        all.follow(profiles, time);
+        all.pasts.values_mut().for_each(|x| x.is_forgotten = true);
+        all
+    }
     /// Keeps up with profiles that people have made and removed.
-    fn follow(&mut self, profiles: &[Profile], time: u64) {
+    pub fn follow(&mut self, profiles: &[Profile], time: u64) {
         let is_there = |id: &u32| profiles.iter().any(|x| x.id == *id);
         self.pasts.retain(|id, _| is_there(id));
         self.told.retain(|id, _| is_there(id));
@@ -136,14 +143,13 @@ impl Keeper {
                 Trouble::Missing { since } => json!({ "since": since }),
             });
             json!({
-                "id": id, "made": x.made, "began": x.began, "tries": x.tries, "failed": x.failed, "failedAt": x.failed_at, "good": x.good, "told": told,
+                "id": id, "made": x.made, "began": x.began, "tries": x.tries, "failed": x.failed, "failedAt": x.failed_at, "good": x.good, "forgotten": x.is_forgotten, "told": told,
                 "running": self.running == Some(*id),
             })
         };
         format!("{:#}\n", json!({ "backups": self.pasts.iter().map(past).collect::<Vec<_>>() }))
     }
-    /// If it cannot be read nothing is lost but the memory of it: then all backups are due, and add a version. One that was running when the PC went off has failed. `had_one` of `run::back_up`
-    /// is about what is in here, so it is None if nobody knows.
+    /// None if it can't be read. One that was running when the PC went off has failed.
     pub fn read(file: &str, time: u64) -> Option<Self> {
         let v: Value = serde_json::from_str(file).ok()?;
         let mut all = Self::default();
@@ -160,6 +166,7 @@ impl Keeper {
                 failed: number("failed")?.try_into().ok()?,
                 failed_at: number("failedAt")?,
                 good: maybe(x.get("good")?)?,
+                is_forgotten: x["forgotten"].as_bool()?,
             };
             match x.get("told")? {
                 Value::Null => {}
@@ -418,7 +425,7 @@ mod tests {
         let text = k.write();
         assert!((0..text.trim_end().len()).all(|n| Keeper::read(&text[..n], START).is_none()));
         let good: Value = serde_json::from_str(&text).unwrap();
-        for name in ["id", "made", "began", "tries", "failed", "failedAt", "good", "told", "running"] {
+        for name in ["id", "made", "began", "tries", "failed", "failedAt", "good", "forgotten", "told", "running"] {
             for other in [None, Some(json!(-1)), Some(json!([]))] {
                 let mut v = good.clone();
                 let one = v["backups"][0].as_object_mut().unwrap();

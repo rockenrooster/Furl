@@ -62,6 +62,8 @@ pub struct Past {
     pub failed_at: u64,
     /// When the newest one began that is complete.
     pub good: Option<u64>,
+    /// What was written down about it is gone. So there may have been a good one, and nobody begins anew without a word.
+    pub is_forgotten: bool,
 }
 impl Past {
     pub fn is_due(&self, often: &Often, now: u64, calendar: Calendar) -> bool {
@@ -102,7 +104,7 @@ impl Past {
         }
     }
     pub fn succeed(&mut self) {
-        (self.good, self.tries, self.failed) = (self.began, 0, 0);
+        (self.good, self.tries, self.failed, self.is_forgotten) = (self.began, 0, 0, false);
     }
     /// It broke off, or could not even begin. So does one that was still going on when the PC went off.
     pub fn fail(&mut self, now: u64) {
@@ -371,7 +373,15 @@ mod tests {
             // each one begins and fails, so there is always one that is not due
             let hears = |good: Option<u64>, hours: u64| {
                 let now = monday + hours * HOUR;
-                let past = Past { made: monday, good, began: Some(now), tries: 1, failed: 1, failed_at: now };
+                let past = Past {
+                    made: monday,
+                    good,
+                    began: Some(now),
+                    tries: 1,
+                    failed: 1,
+                    failed_at: now,
+                    ..Past::default()
+                };
                 past.trouble(&often, false, true, now, &plain)
             };
             for good in [Some(monday), None] {
