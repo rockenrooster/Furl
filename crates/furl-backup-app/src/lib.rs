@@ -3,6 +3,7 @@ pub mod job;
 pub mod keeper;
 pub mod profile;
 pub mod run;
+pub mod service;
 pub mod store;
 pub mod when;
 
