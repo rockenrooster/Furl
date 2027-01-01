@@ -1157,6 +1157,18 @@ Furl Backup makes a stick that starts a PC which has lost its drive. It's made o
 - Microsoft's image for discs comes in two kinds. The usual one waits five seconds for a key and then fails, so the ISO file uses `efisys_noprompt.bin`.
 - A USB drive in a storage pool has no volumes that Windows would show. For a list that only looks at volumes, it's empty. So making a stick asks the same function as a restore which drives have to stay as they are.
 
+**Why the window isn't drawn with a swap chain there**
+
+The window on the stick ended by itself after about five minutes, and the PC restarted in the middle of a restore. At first it looked like too little memory, or like a PC on which nobody presses a key, but a log on the stick showed 2 of 4 GB in use and keys every 40 seconds. Windows' own error report had the answer: `dxgi.dll` of Windows 11 (10.0.26100.1) had damaged its own stack (error c0000409). Nothing in our calls goes against the documentation.
+
+| How the picture got into the window, in the recovery environment of Windows 11 | A picture every 20 ms | A picture every 250 ms, as during a restore |
+|---|---:|---:|
+| Swap chain for the window | ended after 35 s and about 1,000 pictures | ended after 265 s and about 1,000 pictures |
+| Drawn in memory, copied with GDI | 600 s and 18,900 pictures, still fine | 1,020 s and 3,900 pictures, still fine |
+| Processor time with GDI | 10% of one core | 1.8% of one core (swap chain: 1.7%) |
+
+So it's the number of pictures that counts, not the time. GDI costs next to nothing more, also if it always copies the whole window.
+
 ## Tables of numbers
 
 Measured numbers hardly ever repeat, so neither LZ nor sorting has anything to work with. A catalogue of stars (`sao` in Silesia, 259,000 records of 28 bytes) took 4.24 MB at `-3`. But it is not noise: all positions are multiples of a millisecond of time or a hundredth of an arc second, converted to radians. Coded as such multiples,
