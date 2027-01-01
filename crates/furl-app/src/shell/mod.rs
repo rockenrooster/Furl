@@ -3,6 +3,7 @@ pub(crate) mod accessibility;
 pub(crate) mod drag_drop;
 pub(crate) mod explorer;
 pub(crate) mod furl_window;
+pub mod notice;
 pub(crate) mod old_copy;
 pub(crate) mod package;
 pub mod platform;

@@ -1,6 +1,6 @@
 //! A word from the service to whoever is signed in. A service has no desktop, so it starts this program once more in the name of that person, and only for as long as the message is there.
 //!
-//! Windows shows it at the edge of the screen, and keeps it for later if somebody plays, gives a talk, or doesn't want to be disturbed.
+//! Windows shows it at the edge of the screen, and keeps it for later: for somebody who plays, gives a talk, or is away for a while.
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -117,8 +117,18 @@ fn tell_session(session: u32, text: &str) -> io::Result<()> {
 
 // ---- in the name of whoever is signed in
 
-/// Shows it until somebody has clicked it, or Windows has taken it away.
+/// So that people find it later as well, in the notification centre. If Windows doesn't want that, beside the clock.
 pub fn show(text: &str) -> io::Result<()> {
+    let icon = std::env::current_exe().map(|x| x.with_file_name("Furl.png")).ok();
+    if furl_app::shell::notice::show("Furl.Backup", "Furl Backup", icon.as_deref(), "Furl Backup", text).is_ok() {
+        // Windows takes it over within a moment, and a program that is gone by then is none for it
+        std::thread::sleep(Duration::from_secs(5));
+        return Ok(());
+    }
+    show_beside_the_clock(text)
+}
+/// Shows it until somebody has clicked it, or Windows has taken it away.
+fn show_beside_the_clock(text: &str) -> io::Result<()> {
     unsafe {
         let (module, class) = (GetModuleHandleW(null()), w!("Furl Backup message"));
         let kind =
