@@ -208,7 +208,7 @@ fn sticks_to_json(x: &Sticks) -> Value {
     let step = |x: StickStep| STEPS.iter().find(|s| s.0 == x).map(|s| s.1);
     json!({
         "making": x.making.map(|(x, share)| (step(x), share)), "isTooOld": x.is_too_old, "last": x.last.as_ref().map(|x| json!({ "failed": x.as_ref().err() })),
-        "made": x.made.iter().map(|x| json!({ "made": x.made, "reads": x.reads })).collect::<Vec<_>>(), "seen": x.seen.iter().map(seen_to_json).collect::<Vec<_>>(),
+        "made": x.made.iter().map(|x| json!({ "made": x.made, "reads": x.reads })).collect::<Vec<_>>(),
     })
 }
 fn sticks(v: &Value) -> Option<Sticks> {
@@ -218,7 +218,6 @@ fn sticks(v: &Value) -> Option<Sticks> {
         last: maybe(v, "last", |v| Some(maybe(v, "failed", text)?.map_or(Ok(()), Err)))?,
         made: list(&v["made"], |v| Some(Stick { made: v["made"].as_u64()?, reads: small(&v["reads"])? }))?,
         is_too_old: v["isTooOld"].as_bool()?,
-        seen: list(&v["seen"], seen)?,
     })
 }
 fn usb_to_json(x: &UsbDrive) -> Value {
@@ -255,7 +254,7 @@ pub fn command_to_json(x: &Command) -> Value {
         Command::UpdateNow => json!({ "do": "update now" }),
         Command::UpdateItself { on } => json!({ "do": "update itself", "on": on }),
         Command::FindUsb => json!({ "do": "find usb" }),
-        Command::MakeStick { to: StickTo::Usb(x) } => json!({ "do": "make stick", "usb": usb_to_json(x) }),
+        Command::MakeStick { to: StickTo::Usb(x) } => json!({ "do": "make stick", "usb": seen_to_json(x) }),
         Command::MakeStick { to: StickTo::Iso(path) } => json!({ "do": "make stick", "iso": path }),
         Command::StopStick => json!({ "do": "stop stick" }),
         Command::ForgetStick { made } => json!({ "do": "forget stick", "made": made }),
@@ -289,7 +288,7 @@ pub fn command(v: &Value) -> Option<Command> {
         "find usb" => Command::FindUsb,
         "make stick" => Command::MakeStick {
             to: match v.get("usb") {
-                Some(x) => StickTo::Usb(usb(x)?),
+                Some(x) => StickTo::Usb(seen(x)?),
                 None => StickTo::Iso(text(&v["iso"])?),
             },
         },
@@ -318,7 +317,7 @@ pub fn answer_to_json(x: &Answer) -> Value {
         Answer::Done => json!("done"),
         Answer::No(why) => json!({ "no": why }),
         Answer::Found(all) => json!({ "found": all }),
-        Answer::Usb(all) => json!({ "usb": all.iter().map(usb_to_json).collect::<Vec<_>>() }),
+        Answer::Usb(all) => json!({ "usb": all.iter().map(seen_to_json).collect::<Vec<_>>() }),
         Answer::SignIn { pc } => json!({ "signIn": pc }),
     }
 }
@@ -330,7 +329,7 @@ pub fn answer(v: &Value) -> Option<Answer> {
     } else if v.get("signIn").is_some() {
         Answer::SignIn { pc: text(&v["signIn"])? }
     } else if v.get("usb").is_some() {
-        Answer::Usb(list(&v["usb"], usb)?)
+        Answer::Usb(list(&v["usb"], seen)?)
     } else {
         Answer::Found(list(&v["found"], pair)?)
     })
@@ -427,13 +426,15 @@ pub(crate) mod tests {
                 last: Some(Err("no room".into())),
                 made: vec![Stick { made: 9, reads: 6 }],
                 is_too_old: true,
-                seen: vec![
-                    Seen { drive: usb_drive(), backups: vec!["Garage (Daily)".into()], unsure: Some("x".into()) },
-                    Seen { drive: usb_drive(), backups: Vec::new(), unsure: None },
-                ],
             },
             may_change: true,
         }
+    }
+    fn seen_drives() -> Vec<Seen> {
+        vec![
+            Seen { drive: usb_drive(), backups: vec!["Garage (Daily)".into()], unsure: Some("x".into()) },
+            Seen { drive: usb_drive(), backups: Vec::new(), unsure: None },
+        ]
     }
     fn usb_drive() -> UsbDrive {
         let volumes = vec!["E: (Fotos)".into(), String::new()];
@@ -453,7 +454,7 @@ pub(crate) mod tests {
             Command::Stop { id: 2 },
             Command::FindServers,
             Command::FindUsb,
-            Command::MakeStick { to: StickTo::Usb(usb_drive()) },
+            Command::MakeStick { to: StickTo::Usb(seen_drives().remove(0)) },
             Command::MakeStick { to: StickTo::Iso(r"D:\ä.iso".into()) },
             Command::StopStick,
             Command::ForgetStick { made: 1 << 60 },
@@ -489,7 +490,7 @@ pub(crate) mod tests {
             Answer::No("why".into()),
             Answer::Found(vec![("a".into(), "b".into())]),
             Answer::SignIn { pc: "c".into() },
-            Answer::Usb(vec![usb_drive()]),
+            Answer::Usb(seen_drives()),
         ] {
             assert_eq!(answer(&answer_to_json(&x)), Some(x));
         }

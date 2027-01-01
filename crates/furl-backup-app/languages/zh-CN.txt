@@ -923,8 +923,8 @@ If this PC doesn't start any more, or gets a new drive, start it from this stick
 A stick that you have made is too old for new backups. Make a new one, and remove the old one from the list.
 您制作的某个 U 盘过旧，无法读取新的备份。请制作新的 U 盘，并从列表中移除旧的。
 
-Looking for USB drives...
-正在查找 U 盘...
+Searching your USB drives for backups...
+正在您的 U 盘上查找备份...
 
 Plug in a USB drive with at least 2 GB.
 请插入容量至少为 2 GB 的 U 盘。
@@ -1062,3 +1062,9 @@ This is a dynamic disk, which can belong together with other drives.
 
 Windows is running from a virtual disk, and Furl can't tell whether that is on this drive. Delete the partitions on the drive first.
 Windows 正在从虚拟磁盘运行，Furl 无法确定该虚拟磁盘是否在此驱动器上。请先删除此驱动器上的分区。
+
+The backups of {} on this drive will be deleted as well.
+此驱动器上 {} 的备份也将被删除。
+
+On it now: {}. There are backups on it: {}
+现有内容：{}。其中有以下备份：{}

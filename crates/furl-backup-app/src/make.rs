@@ -167,10 +167,9 @@ fn shown(path: &str, label: &str) -> String {
 // ---- making it
 
 /// What the service does for the window, in a folder of its own.
-/// `told`: what somebody has seen of the USB drive before he agreed.
-pub fn for_service(to: &To, stays: &Stays, told: Option<&Seen>, report: Report, stop: &StopToken) -> Done {
+pub fn for_service(to: &To, stays: &Stays, report: Report, stop: &StopToken) -> Done {
     let program = std::env::current_exe().map_err(at("Furl Backup"))?;
-    make(to, stays, told, &room()?, &program, report, stop)
+    make(to, stays, &room()?, &program, report, stop)
 }
 fn room() -> Done<PathBuf> {
     Ok(crate::windows::settings_folder().map_err(|e| e.to_string())?.join("Stick"))
@@ -190,13 +189,11 @@ fn alone() -> MutexGuard<'static, ()> {
     ONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 /// `room`: a folder that only the system and administrators can write to. Whatever is left in there from the last time goes.
-pub fn make(
-    to: &To, stays: &Stays, told: Option<&Seen>, room: &Path, program: &Path, report: Report, stop: &StopToken,
-) -> Done {
+pub fn make(to: &To, stays: &Stays, room: &Path, program: &Path, report: Report, stop: &StopToken) -> Done {
     let _alone = alone();
     clear(room)?;
     fs::create_dir_all(room).map_err(at(room.display()))?;
-    let done = make_in(to, stays, told, room, program, report, stop);
+    let done = make_in(to, stays, room, program, report, stop);
     // if that doesn't work, the next one does it
     _ = clear(room);
     done
@@ -213,9 +210,7 @@ pub fn clear(room: &Path) -> Done {
         _ => Ok(()),
     }
 }
-fn make_in(
-    to: &To, stays: &Stays, told: Option<&Seen>, room: &Path, program: &Path, report: Report, stop: &StopToken,
-) -> Done {
+fn make_in(to: &To, stays: &Stays, room: &Path, program: &Path, report: Report, stop: &StopToken) -> Done {
     report(Step::Preparing, 0.0);
     let windows = windows_folder();
     let files = room.join("files");
@@ -243,10 +238,7 @@ fn make_in(
             iso::write(&files, &new, &windows, &|share| report(Step::Writing, share), stop)?;
             put(&new, path, &|share| report(Step::Comparing, share), stop)
         }
-        To::Usb(usb) => match told {
-            Some(told) if told.drive == *usb => onto(told, stays, &files, report, stop),
-            _ => Err("Choose the USB drive again.".into()),
-        },
+        To::Usb(told) => onto(told, stays, &files, report, stop),
     }
 }
 
@@ -440,7 +432,7 @@ fn boot_entry(store: &Path, loader: &str) -> Done {
 
 // ---- onto the drive
 
-/// From here on everything on the drive is gone. So it is looked at once more, right before.
+/// From here on everything on the drive is gone. So it is looked at once more, right before. `told`: what somebody has read before he agreed, and nothing else than that may go.
 fn onto(told: &Seen, stays: &Stays, files: &Path, report: Report, stop: &StopToken) -> Done {
     const CHANGED: &str =
         "This USB drive isn't there any more, or something on it has changed. Nothing was deleted. Choose it again.";

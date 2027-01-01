@@ -37,8 +37,6 @@ pub struct Sticks {
     pub made: Vec<Stick>,
     /// This Furl writes backups that one of them can't read.
     pub is_too_old: bool,
-    /// The drives of the last `Command::FindUsb`, and what has to be read before one of them is erased. `Command::MakeStick` only takes a drive as it is in here. Only administrators get to see it.
-    pub seen: Vec<Seen>,
 }
 /// Nothing in here says what it is on: nobody has to know that, and it is somebody's drive.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -79,7 +77,8 @@ pub struct Seen {
 }
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum StickTo {
-    Usb(UsbDrive),
+    /// With everything that somebody has read about it before he agreed. If there is anything else on it by then, nothing happens.
+    Usb(Seen),
     /// An ISO file, for a virtual PC or to put it on a drive with another program.
     Iso(String),
 }
@@ -232,7 +231,7 @@ pub enum Command {
     UpdateItself {
         on: bool,
     },
-    /// Which USB drives there are for a stick, which can take half a minute. They come as `Answer::Usb`, and by then `Sticks::seen` has the same ones with the backups that are on them. In the answer itself, one with backups on it is refused.
+    /// Which USB drives there are for a stick, and what is on them, which can take half a minute. They come as `Answer::Usb`.
     FindUsb,
     /// Everything on it goes, and somebody has read and confirmed that.
     MakeStick {
@@ -291,7 +290,7 @@ pub enum Answer {
     No(String),
     /// Names and addresses of servers.
     Found(Vec<(String, String)>),
-    Usb(Vec<UsbDrive>),
+    Usb(Vec<Seen>),
     /// Nothing was changed, because this PC doesn't let the service into its folder. It takes `Command::SignIn`, and then the same once more.
     SignIn {
         pc: String,

@@ -12,10 +12,10 @@ use furl_app::ui::dialog::Dialog;
 use furl_app::ui::widget::*;
 
 use super::app::{App, Page};
-use super::parts::{Line, Stack, Tick, Wide, Words, rights_button};
+use super::parts::{Line, Problem, Stack, Tick, Wide, Words, rights_button};
 use super::say;
 use super::sheet::{Goes, Sheet, as_sold};
-use crate::model::{Answer, Command, StickStep, StickTo, Sticks, UsbDrive, View};
+use crate::model::{Answer, Command, Seen, StickStep, StickTo, Sticks, UsbDrive, View};
 
 /// What the ISO file is called. The folder is up to people.
 const ISO: &str = "Furl Backup stick.iso";
@@ -25,8 +25,8 @@ pub struct StickPage {
     app: Weak<App>,
     sheet: Rc<Sheet>,
     sticks: RefCell<Option<(Sticks, bool)>>,
-    /// None: nobody has answered yet.
-    drives: RefCell<Option<Vec<UsbDrive>>>,
+    /// None: nobody has answered yet. An error is in words for people.
+    drives: RefCell<Option<Result<Vec<Seen>, String>>>,
     chosen: Cell<Option<usize>>,
     /// Somebody has read that it's done, and wants another one.
     is_read: Cell<bool>,
@@ -57,20 +57,19 @@ impl StickPage {
         let (Some(app), me) = (self.app.upgrade(), self.me()) else { return };
         self.drives.take();
         self.chosen.set(None);
-        app.act(Command::FindUsb, move |app, answer| {
+        app.act(Command::FindUsb, move |_, answer| {
             let Some(page) = me.upgrade() else { return };
-            *page.drives.borrow_mut() = Some(match answer {
-                Answer::Usb(all) => all,
-                Answer::No(why) => {
-                    app.say(t!("Windows doesn't say which drives there are"), &why);
-                    Vec::new()
-                }
-                _ => Vec::new(),
-            });
-            let drives = page.drives.borrow();
-            let mut usable = (0..).zip(drives.iter().flatten()).filter(|x| x.1.refused.is_none());
-            page.chosen.set(usable.next().map(|x| x.0).filter(|_| usable.next().is_none()));
-            drop(drives);
+            let found = match answer {
+                Answer::Usb(all) => Ok(all),
+                Answer::No(why) => Err(why),
+                _ => Ok(Vec::new()),
+            };
+            // One with backups on it, or of which nobody knows whether there are any, has to be chosen by somebody.
+            let mut usable = (0..).zip(found.iter().flatten()).filter(|x| x.1.drive.refused.is_none());
+            let only =
+                usable.next().filter(|x| usable.next().is_none() && x.1.backups.is_empty() && x.1.unsure.is_none());
+            page.chosen.set(only.map(|x| x.0));
+            *page.drives.borrow_mut() = Some(found);
             page.show();
         });
     }
@@ -88,7 +87,7 @@ impl StickPage {
             return self.show();
         }
         let drives = self.drives.borrow();
-        if let Some(drive) = self.chosen.get().and_then(|i| drives.as_ref()?.get(i)) {
+        if let Some(drive) = self.chosen.get().and_then(|i| drives.as_ref()?.as_ref().ok()?.get(i)) {
             self.ask_for(drive);
         }
     }
@@ -99,13 +98,21 @@ impl StickPage {
         }
     }
     /// The last time that anybody sees what is on it.
-    fn ask_for(&self, drive: &UsbDrive) {
-        let (Some(app), me, to) = (self.app.upgrade(), self.me(), drive.clone()) else { return };
+    fn ask_for(&self, seen: &Seen) {
+        let (Some(app), me, to) = (self.app.upgrade(), self.me(), seen.clone()) else { return };
+        let drive = &seen.drive;
         let dialog = Dialog::new(t!("Everything on this drive will be deleted"), "", 480.0);
         let body = Stack::new(12.0);
         let what = volumes(drive);
         let nothing = t!("Nothing that Windows knows");
         body.add(Goes::new(if what.is_empty() { nothing } else { &what }, &name_of(drive)));
+        if !seen.backups.is_empty() {
+            let problem = body.add(Problem::inside());
+            problem.set(Some(&t!("The backups of {} on this drive will be deleted as well.", seen.backups.join(", "))));
+        }
+        if let Some(why) = &seen.unsure {
+            body.add(Problem::inside()).set(Some(why));
+        }
         dialog.set_body(body);
         let make = move || {
             if let Some(page) = me.upgrade() {
@@ -161,11 +168,15 @@ impl StickPage {
             ));
         }
         let nothing = Vec::new();
-        for (i, drive) in drives.as_ref().unwrap_or(&nothing).iter().enumerate() {
+        for (i, seen) in drives.as_ref().and_then(|x| x.as_ref().ok()).unwrap_or(&nothing).iter().enumerate() {
+            let drive = &seen.drive;
             let on_it = volumes(drive);
             let about = match &drive.refused {
                 Some(why) => words::of_any(why),
                 None if on_it.is_empty() => t!("Empty, as far as Windows knows").into(),
+                None if !seen.backups.is_empty() => {
+                    t!("On it now: {}. There are backups on it: {}", on_it, seen.backups.join(", "))
+                }
                 None => t!("On it now: {}", on_it),
             };
             let tick = sheet.add_line(Tick::new(true, Icon::Usb, name_of(drive), about), "usb");
@@ -181,9 +192,10 @@ impl StickPage {
             sheet.more.add(rights_button(&self.app));
         } else {
             match &*drives {
-                None => sheet.add_text(t!("Looking for USB drives...")),
-                Some(all) if all.iter().all(|x| x.refused.is_some()) => {
-                    sheet.add_text(t!("Plug in a USB drive with at least 2 GB."))
+                None => sheet.add_text(t!("Searching your USB drives for backups...")),
+                Some(Err(why)) => sheet.add_problem(&words::of_any(why)),
+                Some(Ok(all)) if all.iter().all(|x| x.drive.refused.is_some()) => {
+                    sheet.add_text(t!("Plug in a USB drive with at least 2 GB."));
                 }
                 _ => {}
             }

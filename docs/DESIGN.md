@@ -460,8 +460,14 @@ A switch, the code for another PC in large letters, the space with the rule for 
 It offers `Look at it`, and `It's fine` asks once more, because old versions are deleted again after that. `OK, I've seen it` puts a damaged backup aside. "Restore this PC" in the menu of a PC shows a code for the USB stick in place of the one for a new PC, and says whose backups it opens; "Stop restoring" ends that. If no PC can save anything at all, a red frame above everything else says why.
 
 ### Making the USB stick
-"USB stick for emergencies" at the bottom of the first page leads there. The page says in two sentences what the stick is for, and shows the USB drives with what's on them now. None is chosen already if there are several, and the drive that the backups go to is never in the list. Before anything is deleted, a dialog shows what's on the
-drive, larger than its name. After that, one bar for three steps; the window can be closed meanwhile. When the stick is ready, the page says how to start a PC from it. `Save as an ISO file...` is for virtual PCs.
+"USB stick for emergencies" at the bottom of the first page leads there. The page says in two sentences what the stick is for, and shows the USB drives with what's on them now. Looking through large drives takes a moment, so it says "Searching your USB drives for backups..." meanwhile.
+
+- The drive that the backups go to is in the list, but can't be chosen, and the list says why.
+- A drive with backups on it says whose they are. Neither that one nor one that Furl couldn't look through is ever chosen already. Another one is, if it's the only drive.
+- Before anything is deleted, a dialog shows what's on the drive, larger than its name, and also which backups are on it, or why Furl couldn't look for them. If that has changed since the list was made, nothing is deleted, and the page shows the drives as they are now.
+- `Save as an ISO file...` is for virtual PCs. It works without a USB drive, and also while the list of drives can't be read.
+
+After that, one bar for three steps; the window can be closed meanwhile. When the stick is ready, the page says how to start a PC from it.
 
 Sticks that were made are in the same list, with their date. Furl Backup doesn't remember which drive it was. If one of them can't read today's backups, the page and the button on the first page say so, and Windows shows one message.
 

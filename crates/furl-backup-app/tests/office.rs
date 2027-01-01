@@ -87,11 +87,13 @@ const AROUND: Around = Around {
         ])
     },
     // onto "good" works, onto "bad" doesn't, and with "slow" it waits until somebody stops it
-    make_stick: |to, _, told, report, stop| {
-        let StickTo::Iso(path) = to else {
-            let told = told.ok_or("nobody has seen it")?;
-            assert!(told.drive.number != 2, "a mistake in there");
-            return Err(format!("{} and {:?}", told.backups.join(", "), told.unsure));
+    make_stick: |to, _, report, stop| {
+        let path = match to {
+            StickTo::Iso(path) => path,
+            StickTo::Usb(told) => {
+                assert!(told.drive.number != 2, "a mistake in there");
+                return Err(format!("{} and {:?}", told.backups.join(", "), told.unsure));
+            }
         };
         report(StickStep::Writing, 0.25);
         while path == "slow" && !stop.stopped() {
@@ -457,7 +459,7 @@ fn usb_sticks() {
     let set = Command::Set(Box::new(room.profile("Daily", Target::Folder(to.clone()))));
     assert_eq!(office.act(set, ""), Answer::Done);
     let Answer::Usb(drives) = office.act(Command::FindUsb, "") else { panic!() };
-    assert_eq!(drives[0].model, to.to_string_lossy(), "where the backups go is never offered");
+    assert_eq!(drives[0].drive.model, to.to_string_lossy(), "where the backups go is never offered");
     assert_eq!(office.act(Command::Remove { id: 1 }, ""), Answer::Done); // the rest is not about that
     let now = |time| Now { time, on_for: 1, on_battery: false, is_anybody_there: false };
 
@@ -476,8 +478,7 @@ fn usb_sticks() {
     assert!(!office.seen(1, true).is_nearly_idle, "no update in the middle of it");
     assert_eq!(office.act(Command::StopStick, ""), Answer::Done);
     wait();
-    let none = Sticks { seen: sticks().seen, ..Default::default() };
-    assert_eq!(sticks(), none, "whoever stops it knows why there is none");
+    assert_eq!(sticks(), Sticks::default(), "whoever stops it knows why there is none");
     assert!(office.seen(1, true).is_nearly_idle);
 
     assert_eq!(make("bad"), Answer::Done);
@@ -527,26 +528,22 @@ fn drives_for_a_stick() {
     let (office, to) = (begin(), room.0.join("Backups"));
     let set = Command::Set(Box::new(room.profile("Daily", Target::Folder(to.clone()))));
     assert_eq!(act(&office, set), Answer::Done);
-    let Answer::Usb(plain) = act(&office, Command::FindUsb) else { panic!() };
-    let all = office.look(true).sticks.seen;
+    let Answer::Usb(all) = act(&office, Command::FindUsb) else { panic!() };
     let owner = office.look(true).backups[0].profile.owner;
     assert_eq!((&all[0].drive.model[..], &all[0].drive.serial), (&to.to_string_lossy()[..], &format!("{owner:x}")));
     assert!(all[1].backups == ["Laptop (Daily)"] && all[2].unsure.is_some());
-    // A window that doesn't look at that offers none of these.
-    let why: Vec<Option<&str>> = plain.iter().map(|x| x.refused.as_deref()).collect();
-    assert_eq!(why, [None, Some("There are backups on this drive: Laptop (Daily)."), Some("It's locked.")]);
 
-    // whoever makes the stick hears what people have read, and of a drive that they haven't seen that nobody has
-    let make = |office: &Office, drive: &UsbDrive| {
+    // whoever makes the stick hears what people have read before they agreed, and not what somebody has found since then
+    let make = |office: &Office, drive: &Seen| {
         let done = act(office, Command::MakeStick { to: StickTo::Usb(drive.clone()) });
         while office.look(true).sticks.making.is_some() {
             std::thread::sleep(Duration::from_millis(5));
         }
         (done, office.look(true).sticks.last.and_then(Result::err).unwrap_or_default())
     };
-    assert_eq!(make(&office, &all[1].drive).1, "Laptop (Daily) and None");
-    assert!(make(&office, &all[2].drive).1.contains("It's locked"));
-    assert_eq!(make(&office, &UsbDrive { serial: "x".into(), ..all[1].drive.clone() }).1, "nobody has seen it");
+    assert_eq!(make(&office, &all[1]).1, "Laptop (Daily) and None");
+    assert!(make(&office, &all[2]).1.contains("It's locked"));
+    assert_eq!(make(&office, &Seen { backups: Vec::new(), ..all[1].clone() }).1, " and None");
 
     // Nobody can read which backups there are, or whether this PC keeps those of others. Then the drive that they are on would look like any other.
     for (file, text) in [("profiles.json", "{ \"version\": 99 }"), ("server.json", "{")] {
@@ -555,10 +552,15 @@ fn drives_for_a_stick() {
         let office = begin();
         let why = no(act(&office, Command::FindUsb));
         assert!(why.contains("can't tell which drives your backups are on") && why.len() > 100, "{file}: {why}");
-        for to in [StickTo::Usb(all[0].drive.clone()), StickTo::Iso("good".into())] {
-            no(act(&office, Command::MakeStick { to }));
+        no(act(&office, Command::MakeStick { to: StickTo::Usb(all[0].clone()) }));
+        let now = office.look(true).sticks;
+        assert!(now.making.is_none() && now.last.is_none(), "{file}: {now:?}");
+        // an ISO file erases nothing, and somebody with damaged settings may need it soon
+        assert_eq!(act(&office, Command::MakeStick { to: StickTo::Iso("good".into()) }), Answer::Done);
+        while office.look(true).sticks.making.is_some() {
+            std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(office.look(true).sticks, Sticks::default(), "{file}");
+        assert_eq!(office.look(true).sticks.last, Some(Ok(())), "{file}");
         match before {
             Ok(before) => fs::write(settings.join(file), before).unwrap(),
             Err(_) => fs::remove_file(settings.join(file)).unwrap(),

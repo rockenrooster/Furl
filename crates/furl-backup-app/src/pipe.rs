@@ -65,8 +65,6 @@ fn for_everybody(mut view: View, who: &str) -> View {
         x.links.clear();
         x.profile.owner = 0;
     }
-    // what others have on their drives
-    view.sticks.seen.clear();
     if let Some(keeps) = &mut view.keeps {
         (keeps.code, keeps.code_for) = (None, None);
         for pc in &mut keeps.pcs {

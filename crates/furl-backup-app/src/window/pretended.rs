@@ -199,7 +199,7 @@ fn drive(root: &str, label: &str, used: u64, size: u64) -> Drive {
 }
 
 /// The four of the first sketch.
-pub fn usb_drives() -> Vec<UsbDrive> {
+pub fn usb_drives() -> Vec<Seen> {
     let one = |number, model: &str, size, volumes: &[&str]| UsbDrive {
         number,
         model: model.into(),
@@ -208,7 +208,7 @@ pub fn usb_drives() -> Vec<UsbDrive> {
         volumes: volumes.iter().map(|x| x.to_string()).collect(),
         refused: None,
     };
-    vec![
+    let all = vec![
         one(4, "SanDisk Ultra", 32_000_000_000, &["F: (HOLIDAY)"]),
         one(5, "Kingston DataTraveler 3.0", 64_000_000_000, &[]),
         one(6, "Samsung PSSD T7", 2_000_000_000_000, &["G: (Photos)", "H:"]),
@@ -216,7 +216,10 @@ pub fn usb_drives() -> Vec<UsbDrive> {
             refused: Some("Your backups go to this drive.".into()),
             ..one(7, "WD Elements 25A3", 4_000_000_000_000, &["E: (Backups)"])
         },
-    ]
+    ];
+    let mut all: Vec<Seen> = all.into_iter().map(|drive| Seen { drive, backups: Vec::new(), unsure: None }).collect();
+    all[2].backups = vec!["Laptop (Daily)".into()];
+    all
 }
 pub fn usual_view() -> View {
     let whole = Backup {

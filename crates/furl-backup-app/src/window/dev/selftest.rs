@@ -729,6 +729,27 @@ fn usb_stick(r: &Report) {
     r.check(matches!(&t.told()[..], [Command::MakeStick { .. }, Command::StopStick]), "it can be stopped");
     t.news(|v| v.sticks.is_too_old = true);
     r.check(t.says("too old for new backups"), "says when one is too old");
+
+    // the third one has backups of another PC on it, which go as well
+    let t = Test::new(r, "A USB stick in the place of somebody's backups", pretended::usual_view());
+    t.do_it("stick");
+    r.check(t.says("There are backups on it: Laptop (Daily)"), "the list says so already");
+    let third = t.app().ui().tab_order().into_iter().filter(|w| w.tag() == "usb").nth(2).expect("the third one");
+    t.click_at(third.rect().centre());
+    t.pause(0.2);
+    t.do_it("next");
+    r.check(t.says("The backups of Laptop (Daily) on this drive will be deleted as well."), "and once more at the end");
+    t.told();
+    t.do_it("yes");
+    let agreed =
+        matches!(&t.told()[..], [Command::MakeStick { to: StickTo::Usb(x) }] if x.backups == ["Laptop (Daily)"]);
+    r.check(agreed, "the service hears what somebody has agreed to");
+
+    let t = Test::new(r, "A USB stick while the settings can't be read", pretended::usual_view());
+    *t.service.refuses.lock().unwrap() = Some("Furl Backup can't tell which drives your backups are on.".into());
+    t.do_it("stick");
+    r.check(t.says("can't tell which drives your backups are on") && !t.modal(), "says why there are no drives");
+    r.check(!t.find("next").enabled() && t.find("back-button").enabled(), "an ISO file is still possible");
 }
 
 fn silence(r: &Report) {

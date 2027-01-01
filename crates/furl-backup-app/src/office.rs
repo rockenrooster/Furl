@@ -17,7 +17,7 @@ use crate::keeper::Now;
 use crate::make::{Report, Stays};
 use crate::model::{
     Answer, Backend, Backup, Command, Drive, Keeps, Seen as SeenDrive, Server, State, Stick, StickStep, StickTo,
-    Sticks, Update, UsbDrive, View, Warning,
+    Sticks, Update, View, Warning,
 };
 use crate::network::{PORT, Way};
 use crate::pipe::Desk;
@@ -54,7 +54,7 @@ pub struct Around {
     pub sign_in: fn(&Path, &str, &str) -> Result<(), String>,
     /// See `make`.
     pub usb_drives: fn(&Stays) -> Result<Vec<SeenDrive>, String>,
-    pub make_stick: fn(&StickTo, &Stays, Option<&SeenDrive>, Report<'_>, &StopToken) -> Result<(), String>,
+    pub make_stick: fn(&StickTo, &Stays, Report<'_>, &StopToken) -> Result<(), String>,
 }
 impl Around {
     pub const REAL: Self = Self {
@@ -209,34 +209,16 @@ impl Office {
         folders.extend(own.keeps.clone());
         Ok(Stays { folders, own })
     }
-    /// A window that doesn't look at `Sticks::seen` couldn't tell people what else would go, so it gets a reason not to offer such a drive.
-    fn find_usb(&self) -> Result<Vec<UsbDrive>, String> {
-        lock(&self.bench).sticks.seen.clear();
-        let all = (self.around.usb_drives)(&self.stays()?)?;
-        lock(&self.bench).sticks.seen.clone_from(&all);
-        let plain = |x: SeenDrive| {
-            let why = match &x.backups[..] {
-                [] => x.unsure,
-                all => Some(format!("There are backups on this drive: {}.", all.join(", "))),
-            };
-            UsbDrive { refused: x.drive.refused.clone().or(why), ..x.drive }
-        };
-        Ok(all.into_iter().map(plain).collect())
-    }
-    /// In a thread of its own. The window sees from the `View` how it goes.
     fn make_stick(&self, to: StickTo) -> Answer {
-        let stays = match self.stays() {
-            Ok(stays) => stays,
-            Err(why) => return Answer::No(why),
+        let stays = match (self.stays(), &to) {
+            (Ok(stays), _) => stays,
+            // that erases nothing, and nobody needs a way back more than somebody whose settings are damaged
+            (Err(_), StickTo::Iso(_)) => Stays::default(),
+            (Err(why), StickTo::Usb(_)) => return Answer::No(why),
         };
         let stop = StopToken::new();
-        let told;
         {
             let mut bench = lock(&self.bench);
-            told = match &to {
-                StickTo::Usb(usb) => bench.sticks.seen.iter().find(|x| x.drive == *usb).cloned(),
-                StickTo::Iso(_) => None,
-            };
             if bench.sticks.making.is_some() {
                 return Answer::No("A USB stick is being made already.".into());
             }
@@ -247,7 +229,7 @@ impl Office {
         let (bench, make) = (self.bench.clone(), self.around.make_stick);
         let work = move || {
             let report = |step: StickStep, share: f64| lock(&bench).sticks.making = Some((step, share));
-            let done = std::panic::catch_unwind(AssertUnwindSafe(|| make(&to, &stays, told.as_ref(), &report, &stop)));
+            let done = std::panic::catch_unwind(AssertUnwindSafe(|| make(&to, &stays, &report, &stop)));
             let done = done.unwrap_or_else(|_| Err("Something unexpected went wrong in Furl Backup.".into()));
             let mut bench = lock(&bench);
             bench.sticks.making = None;
@@ -532,7 +514,10 @@ impl Desk for Office {
                 return Answer::Done;
             }
             Command::UpdateItself { on } => return self.update_itself(on),
-            Command::FindUsb => return self.find_usb().map_or_else(Answer::No, Answer::Usb),
+            Command::FindUsb => {
+                let all = self.stays().and_then(|stays| (self.around.usb_drives)(&stays));
+                return all.map_or_else(Answer::No, Answer::Usb);
+            }
             Command::MakeStick { to } => return self.make_stick(to),
             Command::StopStick => {
                 lock(&self.bench).stop.stop();
