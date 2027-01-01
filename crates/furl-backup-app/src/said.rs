@@ -111,7 +111,9 @@ fn drive(v: &Value) -> Option<Drive> {
 fn warning_to_json(x: &Warning) -> Value {
     match x {
         Warning::Missing { days } => json!({ "missing": days }),
-        Warning::Unusual { backup, version } => json!({ "unusual": backup, "version": version }),
+        Warning::Unusual { backup, version, archive } => {
+            json!({ "unusual": backup, "version": version, "archive": archive })
+        }
         Warning::Full => json!("full"),
         Warning::Damaged { backup, why } => json!({ "damaged": backup, "why": why }),
     }
@@ -122,7 +124,11 @@ fn warning(v: &Value) -> Option<Warning> {
     } else if v.get("missing").is_some() {
         Warning::Missing { days: small(&v["missing"])? }
     } else if v.get("unusual").is_some() {
-        Warning::Unusual { backup: text(&v["unusual"])?, version: small(&v["version"])? }
+        Warning::Unusual {
+            backup: text(&v["unusual"])?,
+            version: small(&v["version"])?,
+            archive: maybe(v, "archive", text)?,
+        }
     } else {
         Warning::Damaged { backup: text(&v["damaged"])?, why: text(&v["why"])? }
     })
@@ -284,7 +290,8 @@ pub(crate) mod tests {
         let warnings = [
             Warning::Full,
             Warning::Missing { days: 6 },
-            Warning::Unusual { backup: "a".into(), version: 9 },
+            Warning::Unusual { backup: "a".into(), version: 9, archive: None },
+            Warning::Unusual { backup: "a".into(), version: 9, archive: Some("F:\\a.furl".into()) },
             Warning::Damaged { backup: "b".into(), why: "c".into() },
         ];
         let pc = |warning: Option<Warning>| Pc {

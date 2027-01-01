@@ -314,7 +314,7 @@ fn backups_of_other_pcs() {
 
     // each thing is said once, until it is over
     assert!(one.watch_server().is_empty());
-    server.0.lock().unwrap().warning = Some(Warning::Unusual { backup: "Daily".into(), version: 3 });
+    server.0.lock().unwrap().warning = Some(Warning::Unusual { backup: "Daily".into(), version: 3, archive: None });
     let news = one.watch_server();
     assert!(news.len() == 1 && news[0].contains("ransomware") && news[0].contains("Laptop"), "{news:?}");
     assert!(one.watch_server().is_empty());

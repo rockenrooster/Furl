@@ -137,7 +137,11 @@ fn the_backups_of_another_pc() {
     (0..8).for_each(|i| room.noise(&format!("{i}"), 100 + i, 100_000));
     assert_eq!(back_up(&office), State::Good);
     host.look_after(start + 32 * DAY, &stop);
-    let held = Warning::Unusual { backup: "Daily".into(), version: 2 };
+    let held = Warning::Unusual {
+        backup: "Daily".into(),
+        version: 2,
+        archive: Some(archive.display().to_string().replace('/', "\\")),
+    };
     assert_eq!(keeps(&host).pcs[0].warning, Some(held.clone()));
     assert_eq!(versions(&archive), [1, 2]);
     let confirm = |version| {

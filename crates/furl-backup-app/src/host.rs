@@ -264,7 +264,7 @@ impl Host {
         // somebody may have encrypted the files on that PC
         let held = |x: &Held| {
             let version = *seen.held.get(&self.name_of(&x.archive))?;
-            Some(Warning::Unusual { backup: called(x), version })
+            Some(Warning::Unusual { backup: called(x), version, archive: Some(x.archive.display().to_string()) })
         };
         let damaged = |x: &Held| {
             let why = seen.damaged.get(&self.name_of(&x.archive))?.clone();

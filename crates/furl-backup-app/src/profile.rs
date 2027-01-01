@@ -24,6 +24,15 @@ pub enum Target {
 /// What they are called in the file.
 const RANKS: [(Rank, &str); 3] = [(Rank::Lowest, "lowest"), (Rank::Low, "low"), (Rank::Normal, "normal")];
 
+/// Where in a profile something is wrong.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Part {
+    Name,
+    What,
+    When,
+    Keep,
+    Target,
+}
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Profile {
     /// Never given to another one on this PC.
@@ -71,43 +80,54 @@ impl Profile {
     }
     /// What has to be changed before this can be used.
     pub fn problem(&self) -> Option<&'static str> {
+        self.mistake().map(|x| x.1)
+    }
+    /// The same, and where it is, for whoever shows the parts of a profile to people.
+    pub fn mistake(&self) -> Option<(Part, &'static str)> {
         let (sources, are_drives) = match &self.what {
             What::Drives(all) => (all, true),
             What::Files(all) => (all, false),
         };
         if !is_name(&self.name) || !is_name(&self.file) {
-            return Some("Give the backup a name that can also be the name of a file.");
+            return Some((Part::Name, "Give the backup a name that can also be the name of a file."));
         }
         if sources.is_empty() {
-            return Some("Choose what to back up.");
+            return Some((Part::What, "Choose what to back up."));
         }
         if !sources.iter().all(|x| is_whole(x)) || are_drives && !sources.iter().all(|x| is_drive(x)) {
-            return Some("One of the files, folders or drives has no complete path.");
+            return Some((Part::What, "One of the files, folders or drives has no complete path."));
         }
         match &self.often {
-            Often::Hours(0) => return Some("Choose how many hours to wait between two backups."),
-            Often::At { on, .. } if !on.contains(&true) => return Some("Choose at least one day of the week."),
-            Often::At { hour: 24.., .. } | Often::At { minute: 60.., .. } => return Some("Choose a time of day."),
+            Often::Hours(0) => {
+                return Some((Part::When, "Choose how many hours to wait between two backups."));
+            }
+            Often::At { on, .. } if !on.contains(&true) => {
+                return Some((Part::When, "Choose at least one day of the week."));
+            }
+            Often::At { hour: 24.., .. } | Often::At { minute: 60.., .. } => {
+                return Some((Part::When, "Choose a time of day."));
+            }
             _ => {}
         }
         // with nothing but zeros nobody knows what is meant
         if self.keep == Some(Keep::default()) {
-            return Some("Choose how many old versions to keep.");
+            return Some((Part::Keep, "Choose how many old versions to keep."));
         }
-        match &self.target {
+        let why = match &self.target {
             // or somebody would rely on it
-            Target::Folder(_) if self.most_mb != 0 => Some("A speed limit only works with a backup server."),
-            Target::Folder(to) if !is_whole(to) => Some("Choose a folder for the backup."),
+            Target::Folder(_) if self.most_mb != 0 => "A speed limit only works with a backup server.",
+            Target::Folder(to) if !is_whole(to) => "Choose a folder for the backup.",
             // it would be lost together with the drive, and go into the next backup as well
             Target::Folder(to) if are_drives && sources.iter().any(|x| is_below(to, x)) => {
-                Some("The backup can't be on a drive that it contains. Choose another drive.")
+                "The backup can't be on a drive that it contains. Choose another drive."
             }
             Target::Folder(to) if sources.iter().any(|x| is_below(to, x)) => {
-                Some("The backup can't be in a folder that it contains. Choose another folder.")
+                "The backup can't be in a folder that it contains. Choose another folder."
             }
-            Target::Server { fingerprint, .. } if fingerprint.is_empty() => Some("Choose a server for the backup."),
-            _ => None,
-        }
+            Target::Server { fingerprint, .. } if fingerprint.is_empty() => "Choose a server for the backup.",
+            _ => return None,
+        };
+        Some((Part::Target, why))
     }
 
     pub(crate) fn to_json(&self) -> Value {
