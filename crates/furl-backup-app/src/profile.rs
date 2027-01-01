@@ -42,7 +42,7 @@ pub struct Profile {
     pub exclude: Vec<String>,
     pub cpu: Rank,
     pub disk: Rank,
-    /// MB a second through the network, 0 for no limit.
+    /// MB a second to and from a server, 0 for no limit.
     pub most_mb: u32,
     /// Nothing happens by itself until somebody goes on.
     pub paused: bool,
@@ -92,6 +92,8 @@ impl Profile {
             return Some("Choose how many old versions to keep.");
         }
         match &self.target {
+            // or somebody would rely on it
+            Target::Folder(_) if self.most_mb != 0 => Some("A speed limit only works with a backup server."),
             Target::Folder(to) if !is_whole(to) => Some("Choose a folder for the backup."),
             // it would be lost together with the drive, and go into the next backup as well
             Target::Folder(to) if are_drives && sources.iter().any(|x| is_below(to, x)) => {
@@ -277,10 +279,11 @@ mod tests {
 
     fn some() -> Vec<Profile> {
         let server = Target::Server { fingerprint: "a1b2".into(), name: "Büro \"2\"".into() };
-        let drives = Profile::new(1, 0xabc, "Whole PC", What::Drives(vec![r"C:\".into()]), server);
+        let mut drives = Profile::new(1, 0xabc, "Whole PC", What::Drives(vec![r"C:\".into()]), server);
         let files = What::Files(vec![r"D:\Work".into(), r"\\PC\Photos\2026".into()]);
         let mut second = Profile::new(7, u128::MAX, "Arbeit.alt", files, Target::Folder(r"E:\Backups".into()));
-        (second.often, second.keep, second.paused, second.most_mb) = (Often::Hours(6), None, true, 40);
+        drives.most_mb = 40;
+        (second.often, second.keep, second.paused) = (Often::Hours(6), None, true);
         (second.cpu, second.disk) = (Rank::Low, Rank::Normal);
         second.exclude = vec!["*.tmp".into(), "node_modules".into()];
         vec![drives, second]
@@ -291,7 +294,9 @@ mod tests {
             assert_eq!(read(&write(&all)), Ok(all));
         }
         assert!(some().iter().all(|x| x.problem().is_none()));
-        let new = &some()[0];
+        let slow = Profile { most_mb: 40, ..some()[1].clone() };
+        assert!(slow.problem().is_some_and(|x| x.contains("speed limit")), "nobody would keep to it there");
+        let new = Profile::new(1, 2, "x", What::Files(vec![]), Target::Folder("".into()));
         assert_eq!((new.cpu, new.disk, new.most_mb), (Rank::Lowest, Rank::Lowest, 0), "unless people change it");
     }
     /// Whatever is missing, unknown or of another kind: nobody guesses, and nothing is left out in silence.

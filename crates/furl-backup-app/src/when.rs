@@ -31,7 +31,7 @@ impl Often {
         }
         let passed = now.saturating_sub(last);
         match self {
-            Self::Hours(n) => passed >= u64::from(*n).max(1) * HOUR,
+            Self::Hours(n) => passed >= u64::from(*n).max(1).saturating_mul(HOUR),
             Self::At { .. } => match (calendar(last), calendar(now)) {
                 (Some(last), Some(now)) => self.turn(now) > self.turn(last),
                 _ => passed >= DAY,
@@ -67,6 +67,27 @@ impl Past {
     pub fn is_due(&self, often: &Often, now: u64, calendar: Calendar) -> bool {
         let Some(began) = self.began else { return true };
         often.is_due_since(began, now, calendar) || self.is_time_to_try_again(now)
+    }
+    /// When it is due for the first time from now on. None if that is too far away for anybody to see.
+    pub fn next(&self, often: &Often, now: u64, calendar: Calendar) -> Option<u64> {
+        let is_due = |time| self.is_due(often, time, calendar);
+        if is_due(now) {
+            return Some(now);
+        }
+        // as soon as it is due it stays so
+        let (mut before, mut step) = (now, MINUTE);
+        let mut after = loop {
+            let time = now.checked_add(step).filter(|_| step < 10_000 * DAY)?;
+            if is_due(time) {
+                break time;
+            }
+            (before, step) = (time, 2 * step);
+        };
+        while after - before > 1 {
+            let middle = before + (after - before) / 2;
+            if is_due(middle) { after = middle } else { before = middle }
+        }
+        Some(after)
     }
     fn is_time_to_try_again(&self, now: u64) -> bool {
         let wait = self.tries.checked_sub(1).and_then(|i| TRY_AGAIN.get(i as usize));
@@ -135,6 +156,31 @@ mod tests {
     fn europe(time: u64) -> Option<[u16; 5]> {
         let is_summer = (at(2027, 3, 28, 1, 0)..at(2027, 10, 31, 1, 0)).contains(&time);
         plain(time + if is_summer { 2 * HOUR } else { HOUR })
+    }
+    #[test]
+    fn when_the_next_one_begins() {
+        let start = at(2027, 3, 25, 12, 0); // a Thursday
+        let only = |day: usize| Often::At { hour: 21, minute: 30, on: core::array::from_fn(|i| i == day) };
+        let past = Past { began: Some(start), good: Some(start), ..Default::default() };
+        for (often, calendar, expected) in [
+            (Often::Hours(6), plain as fn(u64) -> _, at(2027, 3, 25, 18, 0)),
+            (daily(21, 30), plain, at(2027, 3, 25, 21, 30)),
+            (daily(11, 0), plain, at(2027, 3, 26, 11, 0)),
+            (only(2), plain, at(2027, 3, 31, 21, 30)),
+            // on the wall it is later than in London, and on Sunday one hour more
+            (daily(21, 30), europe, at(2027, 3, 25, 20, 30)),
+            (only(6), europe, at(2027, 3, 28, 19, 30)),
+        ] {
+            let next = past.next(&often, start, &calendar).unwrap();
+            assert_eq!(next, expected, "{often:?}: {:?}", calendar(next));
+            assert_eq!(past.next(&often, start + 7 * MINUTE + 1, &calendar), Some(expected), "whenever somebody asks");
+        }
+        // one that has failed is tried again long before, and one that was never made is due at once
+        let failed = Past { tries: 1, failed: 1, failed_at: start, ..past.clone() };
+        assert_eq!(failed.next(&daily(21, 30), start, &plain), Some(start + 10 * MINUTE));
+        assert_eq!(Past::default().next(&daily(21, 30), start, &plain), Some(start));
+        let never = Often::Hours(u32::MAX);
+        assert!(past.next(&never, start, &plain).is_none() && !past.is_due(&never, start + 1000 * DAY, &plain));
     }
     const EVERY_DAY: [bool; 7] = [true; 7];
     fn daily(hour: u16, minute: u16) -> Often {

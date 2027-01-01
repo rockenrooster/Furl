@@ -3,6 +3,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use furl_engine::archive::ledger::{FIRST_DATA, PAGE};
 use furl_engine::base::pool::lock;
@@ -31,11 +32,34 @@ pub struct Backup {
     pub size: u64,
 }
 
+/// Keeps a connection below a speed that somebody has chosen.
+#[derive(Default)]
+struct Pace {
+    /// Bytes a second, 0 for no limit.
+    most: u64,
+    /// Until then all that has gone through already would have taken.
+    until: Option<Instant>,
+}
+impl Pace {
+    /// So many bytes have gone through by now.
+    fn count(&mut self, bytes: usize, now: Instant) {
+        if self.most != 0 {
+            // whoever was slow for a while doesn't get to be quicker for it later
+            let from = self.until.map_or(now, |until| until.max(now));
+            self.until = Some(from + Duration::from_secs_f64(bytes as f64 / self.most as f64));
+        }
+    }
+    fn left(&self, now: Instant) -> Duration {
+        self.until.map_or(Duration::ZERO, |until| until.saturating_duration_since(now))
+    }
+}
+
 /// A connection to the server, for one thing after the other.
 pub struct Link {
     /// Gone as soon as anything goes wrong with it: nobody knows then what the next bytes would be about.
     line: Option<Box<dyn Line>>,
     message: Message,
+    pace: Pace,
 }
 impl Link {
     /// Finds out whether the two understand each other.
@@ -44,13 +68,18 @@ impl Link {
         let hello = Hello::send(&mut line).and_then(|()| Hello::receive(&mut line));
         match Hello::obstacle(&Hello::OWN, &hello.map_err(|_| lost())?) {
             Some(why) => Err(Error::new(Errc::Unsupported, why, "")),
-            None => Ok(Self { line: Some(line), message: Message::default() }),
+            None => Ok(Self { line: Some(line), message: Message::default(), pace: Pace::default() }),
         }
+    }
+    /// From now on no more than so many bytes a second go through, both ways together. 0: as many as there can be.
+    pub fn limit(&mut self, bytes_a_second: u64) {
+        self.pace = Pace { most: bytes_a_second, until: None };
     }
     /// Asks for something, and waits for the answer. `most`: how many bytes that has at most.
     fn ask(&mut self, ask: Ask, parts: &[&[u8]], most: usize) -> Result<&[u8]> {
         // it only comes back if all has gone well, whatever happens in between
         let mut line = self.line.take().ok_or_else(lost)?;
+        std::thread::sleep(self.pace.left(Instant::now()));
         let mut talk = || {
             self.message.begin(ask as u8, ask.most())?;
             parts.iter().for_each(|part| self.message.add(part));
@@ -60,6 +89,8 @@ impl Link {
         };
         let said = talk().map_err(|_| lost())?;
         self.line = Some(line);
+        let sent: usize = parts.iter().map(|part| part.len()).sum();
+        self.pace.count(sent + self.message.body().len(), Instant::now());
         if said == Said::Done as u8 { Ok(self.message.body()) } else { Err(Said::error(said, self.message.body())) }
     }
     /// The same if the answer is a single number.
@@ -196,5 +227,28 @@ impl MadeUp for Far {
         }
         self.note(lock(&self.link).ask_number(Ask::Begin, self.name.as_bytes())?);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_faster_than_that() {
+        let (start, second) = (Instant::now(), Duration::from_secs(1));
+        let mut pace = Pace::default();
+        pace.count(usize::MAX, start);
+        assert!(pace.left(start).is_zero(), "without a limit nobody waits");
+        pace.most = 1000;
+        pace.count(500, start);
+        pace.count(1500, start);
+        assert_eq!(pace.left(start), 2 * second);
+        assert_eq!(pace.left(start + second), second);
+        // an hour in which nothing was sent counts for nothing
+        let later = start + 3600 * second;
+        assert!(pace.left(later).is_zero());
+        pace.count(3000, later);
+        assert_eq!(pace.left(later), 3 * second);
     }
 }

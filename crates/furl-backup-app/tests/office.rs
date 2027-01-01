@@ -1,0 +1,202 @@
+//! What the window gets to see of the real service, and what it can do there. No shadow copies and no real drives.
+#![cfg(windows)]
+use std::fs;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use furl_backup::{Identity, Server, listen};
+use furl_backup_app::keeper::Now;
+use furl_backup_app::model::{Answer, Command, Drive, State, View};
+use furl_backup_app::office::{Office, time};
+use furl_backup_app::pipe::Desk;
+use furl_backup_app::profile::{Profile, Target, What};
+use furl_backup_app::service::Service;
+use furl_backup_app::store::Store;
+use furl_engine::{StopToken, open};
+
+/// A folder that goes with this.
+struct Room(PathBuf);
+impl Room {
+    fn new(name: &str) -> Self {
+        let room = std::env::temp_dir().join(format!("furl-backup-office-{name}-{}", std::process::id()));
+        for folder in ["Work", "settings", "backups"] {
+            fs::create_dir_all(room.join(folder)).unwrap();
+        }
+        fs::write(room.join("Work/a.txt"), "text").unwrap();
+        Self(room)
+    }
+    fn office(&self) -> Office {
+        let program = Path::new(env!("CARGO_BIN_EXE_FurlBackup"));
+        Office::new(Service::new(Store::new(&self.0.join("settings")), program, "PC", false, time()), pretended)
+    }
+    fn profile(&self, name: &str, target: Target) -> Profile {
+        Profile::new(0, 0, name, What::Files(vec![self.0.join("Work")]), target)
+    }
+}
+impl Drop for Room {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn pretended() -> Vec<Drive> {
+    vec![Drive { root: "Q:\\".into(), label: "Data".into(), used: 1, size: 2, is_system: false, as_image: true }]
+}
+/// Until nothing is going on any more.
+fn finish(office: &Office) -> View {
+    let began = Instant::now();
+    loop {
+        office.tick(Now { time: time(), on_for: u64::MAX, on_battery: false }).unwrap();
+        let view = office.look(true);
+        if !view.backups.iter().any(|x| matches!(x.state, State::Running { .. } | State::Waiting)) {
+            return view;
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "it never ends");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+fn no(answer: Answer) -> String {
+    if let Answer::No(why) = answer { why } else { panic!("{answer:?}") }
+}
+
+#[test]
+fn a_backup_from_the_window() {
+    let room = Room::new("folder");
+    let office = room.office();
+    let view = office.look(true);
+    assert_eq!((view.pc.as_str(), view.drives, view.may_change), ("PC", pretended(), true));
+    assert!(view.backups.is_empty() && view.problem.is_none() && !office.look(false).may_change);
+
+    let to = room.0.join("backups");
+    // or the second one of the same day would take the place of the first
+    let daily = Profile { keep: None, ..room.profile("Daily", Target::Folder(to.clone())) };
+    assert_eq!(office.act(Command::Set(Box::new(daily.clone()))), Answer::Done);
+    let view = office.look(true);
+    let one = &view.backups[0];
+    assert_eq!((&one.state, one.last_good, &one.archive), (&State::New, None, &None));
+    assert!(one.profile.id == 1 && one.profile.owner != 0, "the service says whose it is");
+    // the same once more would be in the same place
+    assert!(no(office.act(Command::Set(Box::new(daily.clone())))).contains("another name") || view.backups.len() == 1);
+    assert!(no(office.act(Command::Set(Box::new(Profile { what: What::Files(vec![]), ..daily })))).contains("Choose"));
+
+    // in use, so it can't be read
+    let locked = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::write(room.0.join("Work/locked.txt"), "x").unwrap();
+        fs::OpenOptions::new().read(true).share_mode(0).open(room.0.join("Work/locked.txt")).unwrap()
+    };
+    let one = finish(&office).backups.remove(0);
+    assert_eq!((&one.state, one.versions, one.unread), (&State::Good, Some(1), 1), "{one:?}");
+    assert!(one.skipped[0].0.ends_with("locked.txt"), "{:?}", one.skipped);
+    assert!(one.next.unwrap() > time() && one.last_good.unwrap() <= time());
+    let archive = PathBuf::from(one.archive.as_ref().unwrap());
+    assert_eq!(one.size, Some(fs::metadata(&archive).unwrap().len()));
+    drop(locked);
+
+    // all of it is still there after the next start of the PC
+    drop(office);
+    let office = room.office();
+    assert_eq!(office.look(true).backups[0], one);
+    assert_eq!(office.act(Command::BackUpNow { id: 1 }), Answer::Done);
+    assert_eq!(office.look(true).backups[0].state, State::Waiting);
+    let mut one = finish(&office).backups.remove(0);
+    assert_eq!((&one.state, one.versions, one.unread), (&State::Good, Some(2), 0));
+    assert!(no(office.act(Command::BackUpNow { id: 2 })).contains("isn't there"));
+    assert_eq!(office.act(Command::Stop { id: 1 }), Answer::Done, "nothing is going on, and that's fine");
+
+    // another name, and nothing by itself; the archive stays the same
+    (one.profile.name, one.profile.paused) = ("Every day".into(), true);
+    assert_eq!(office.act(Command::Set(Box::new(one.profile.clone()))), Answer::Done);
+    let now = office.look(true).backups.remove(0);
+    assert_eq!((now.state, now.next, now.archive), (State::Paused, None, one.archive.clone()));
+    // it is gone, and nobody begins a new one without a word
+    fs::rename(&archive, room.0.join("away.furl")).unwrap();
+    office.act(Command::BackUpNow { id: 1 });
+    assert_eq!(finish(&office).backups[0].state, State::Paused);
+    assert!(!archive.exists());
+    one.profile.paused = false;
+    office.act(Command::Set(Box::new(one.profile)));
+    let state = office.look(true).backups.remove(0).state;
+    assert!(matches!(&state, State::Failed { why, .. } if why.contains("isn't there any more")), "{state:?}");
+
+    fs::rename(room.0.join("away.furl"), &archive).unwrap();
+    assert_eq!(office.act(Command::Remove { id: 1 }), Answer::Done);
+    assert!(finish(&office).backups.is_empty() && archive.exists(), "what there is stays");
+}
+
+#[test]
+fn settings_that_nobody_can_read() {
+    let room = Room::new("damaged");
+    fs::write(room.0.join("settings/profiles.json"), "{").unwrap();
+    let office = room.office();
+    let view = office.look(true);
+    assert!(view.problem.unwrap().contains("damaged") && view.may_change);
+    assert!(office.tick(Now { time: time(), on_for: u64::MAX, on_battery: false }).is_err());
+    for command in [Command::BackUpNow { id: 1 }, Command::Connect { address: "a".into(), code: "K7QF-2MXR".into() }] {
+        assert!(no(office.act(command)).contains("damaged"));
+    }
+    assert_eq!(fs::read(room.0.join("settings/profiles.json")).unwrap(), b"{");
+}
+
+#[test]
+fn connected_from_the_window() {
+    let room = Room::new("server");
+    let name = format!("furl-test-office-{}", std::process::id());
+    let me = Identity::make(&name).unwrap();
+    struct Key(String);
+    impl Drop for Key {
+        fn drop(&mut self) {
+            let _ = Identity::delete(&self.0);
+        }
+    }
+    let _key = Key(name);
+    let (server, door) = (Server::new(&room.0.join("backups")), TcpListener::bind("127.0.0.1:0").unwrap());
+    let address = door.local_addr().unwrap().to_string();
+    let its = server.clone();
+    std::thread::spawn(move || listen(&door, &Arc::new(me), &its));
+
+    let office = room.office();
+    let connect = |code: &str| office.act(Command::Connect { address: address.clone(), code: code.into() });
+    assert!(no(connect("K7QF")).contains("can't be the code"));
+    let code = server.invite().unwrap().to_string();
+    let wrong = if code.starts_with('A') { "BBBB-BBBB" } else { "AAAA-AAAA" };
+    no(connect(wrong));
+    assert!(office.look(true).servers.is_empty());
+    let nowhere = Command::Connect { address: "127.0.0.1:9".into(), code: code.clone() };
+    assert!(no(office.act(nowhere)).contains("can't reach"));
+    assert_eq!(connect(&code.to_lowercase()), Answer::Done);
+    let there = office.look(true).servers.remove(0);
+    assert_eq!(there.name, "127.0.0.1", "nobody has given it a name so far");
+    // once more, and it is still the same PC for the server
+    assert_eq!(connect(&server.invite().unwrap().to_string()), Answer::Done);
+    assert_eq!((office.look(true).servers.len(), server.pcs().unwrap().len()), (1, 1));
+
+    // through there at 1 MB a second, as somebody has chosen
+    let mut x = 1u64;
+    let noise = std::iter::repeat_with(|| {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (x >> 33) as u8
+    });
+    fs::write(room.0.join("Work/noise"), noise.take(3_000_000).collect::<Vec<u8>>()).unwrap();
+    let to = Target::Server { fingerprint: there.fingerprint.clone(), name: "Attic".into() };
+    let slow = Profile { most_mb: 1, ..room.profile("Daily", to) };
+    assert_eq!(office.act(Command::Set(Box::new(slow))), Answer::Done);
+    let began = Instant::now();
+    let view = finish(&office);
+    assert_eq!((&view.backups[0].state, view.backups[0].versions), (&State::Good, Some(1)), "{view:?}");
+    assert!(began.elapsed() >= Duration::from_secs(2), "{:?}", began.elapsed());
+    assert_eq!(view.servers[0].name, "Attic");
+    let archive = room.0.join("backups/PC/Daily.furl");
+    assert_eq!(open(&archive, "", &StopToken::new()).unwrap().info().versions.len(), 1);
+
+    // not as long as a backup needs it, and afterwards this PC is somebody else
+    let disconnect = || office.act(Command::Disconnect { fingerprint: there.fingerprint.clone() });
+    assert!(no(disconnect()).contains("still backups"));
+    office.act(Command::Remove { id: 1 });
+    assert_eq!(disconnect(), Answer::Done);
+    assert!(office.look(true).servers.is_empty());
+    assert_eq!(connect(&server.invite().unwrap().to_string()), Answer::Done);
+    assert_eq!(server.pcs().unwrap().len(), 2);
+    assert_eq!(disconnect(), Answer::Done, "or its key would stay on this PC");
+}

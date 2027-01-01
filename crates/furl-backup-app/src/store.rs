@@ -4,9 +4,11 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
+use crate::job::Report;
 use crate::keeper::Keeper;
 use crate::network::Way;
 use crate::profile::{self, Profile, Unreadable};
+use crate::service::Last;
 use serde_json::{Value, json};
 
 /// Where they are. Only administrators and the service may write there, or whoever can would decide what the service does with its rights.
@@ -67,6 +69,28 @@ impl Store {
     pub fn save_past(&self, keeper: &Keeper) -> io::Result<()> {
         write(&self.past(), &keeper.write())
     }
+    fn last(&self) -> PathBuf {
+        self.folder.join("reports.json")
+    }
+    /// How the last backups went. It is only there to be looked at, so nobody misses one that can't be read.
+    pub fn load_last(&self) -> BTreeMap<u32, Last> {
+        let one = |v: &Value| {
+            let last = match v["failed"].as_str() {
+                Some(why) => Last::Failed(why.into()),
+                None => Last::Good(Report::from_json(&v["good"])?),
+            };
+            Some((v["id"].as_u64()?.try_into().ok()?, last))
+        };
+        let all = read(&self.last()).ok().flatten().and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        all.and_then(|v| Some(v.as_array()?.iter().filter_map(one).collect())).unwrap_or_default()
+    }
+    pub fn save_last(&self, all: &BTreeMap<u32, Last>) -> io::Result<()> {
+        let one = |(id, last): (&u32, &Last)| match last {
+            Last::Good(report) => json!({ "id": id, "good": report.to_json() }),
+            Last::Failed(why) => json!({ "id": id, "failed": why }),
+        };
+        write(&self.last(), &format!("{}\n", Value::Array(all.iter().map(one).collect())))
+    }
 }
 /// None if there is no such file. What is no text is damaged, and reads as something that nobody understands.
 fn read(path: &Path) -> io::Result<Option<String>> {
@@ -105,9 +129,14 @@ mod tests {
         let now = crate::keeper::Now { time: 1000, on_for: u64::MAX, on_battery: false };
         assert_eq!(keeper.next(&all, now, &|_| None), Some(1));
         store.save_past(&keeper).unwrap();
+        let report =
+            Report { version: 3, skipped: vec![("a".into(), "b".into())], skipped_count: 1, ..Default::default() };
+        let last = BTreeMap::from([(1, Last::Good(report)), (4, Last::Failed("\"why\"".into()))]);
+        store.save_last(&last).unwrap();
+        assert_eq!(store.load_last(), last);
         // it was running, so it has failed
         assert_eq!(store.load_past(2000).unwrap().past(1).unwrap().failed_at, 2000);
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2, "nothing else stays");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 3, "nothing else stays");
         // whatever nobody understands stays as it is
         for bad in [&b"{ \"version\": 2, \"profiles\": [] }"[..], b"", b"\xff\xfe", b"{}"] {
             fs::write(store.profiles(), bad).unwrap();
@@ -116,6 +145,8 @@ mod tests {
             assert_eq!(fs::read(store.profiles()).unwrap(), bad);
             // that one is only a memory
             fs::write(store.past(), bad).unwrap();
+            fs::write(store.last(), bad).unwrap();
+            assert!(store.load_last().is_empty());
             assert!(store.load_past(3).unwrap().past(1).is_none());
             store.save_past(&keeper).unwrap();
         }

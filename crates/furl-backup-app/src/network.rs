@@ -7,6 +7,9 @@ use furl_backup::{Identity, connect, from_text};
 use furl_engine::{Errc, Error, Result, mount, unmount};
 use serde_json::{Value, json};
 
+/// Where a Furl Backup Server listens, unless somebody says otherwise.
+pub const PORT: u16 = 47820;
+
 /// What it takes to reach a server. Nothing in here is a secret: the key itself never leaves the key store of Windows.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Way {
@@ -40,8 +43,10 @@ impl Drop for Mounted<'_> {
         unmount(self.0);
     }
 }
-/// `had_one`: there has been a good backup before. Then the server has to have it, or that is an error: nobody begins anew without knowing. The result also says whether the archive is new.
-pub fn mount_to_add<'a>(way: &Way, name: &str, had_one: bool, path: &'a Path) -> Result<(Mounted<'a>, bool)> {
+/// `most_mb`: MB a second, or 0. `had_one`: there has been a good backup before. Then the server has to have it, or that is an error: nobody begins anew without knowing. The result also says whether the archive is new.
+pub fn mount_to_add<'a>(
+    way: &Way, name: &str, most_mb: u32, had_one: bool, path: &'a Path,
+) -> Result<(Mounted<'a>, bool)> {
     let unknown = || {
         Error::new(Errc::InvalidArgument, "The settings for the backup server are damaged. Connect to it again.", "")
     };
@@ -59,6 +64,7 @@ pub fn mount_to_add<'a>(way: &Way, name: &str, had_one: bool, path: &'a Path) ->
         }
     }
     let mut link = link?;
+    link.limit(u64::from(most_mb) * 1_000_000);
     // The first one can have come through although this PC has never heard so, or went off right after it.
     let is_there = had_one || link.list()?.iter().any(|x| x.name == name);
     let far = if is_there { link.begin(name) } else { link.begin_new(name) }?;

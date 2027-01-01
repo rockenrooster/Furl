@@ -7,6 +7,8 @@ use crate::when::Trouble;
 /// All that the window shows, as it is at one moment.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct View {
+    /// Something is wrong with all of Furl Backup, such as settings that can't be read, and nothing is backed up. In words for people, and above everything else.
+    pub problem: Option<String>,
     /// What this PC is called.
     pub pc: String,
     pub backups: Vec<Backup>,

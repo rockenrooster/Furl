@@ -19,6 +19,8 @@ pub struct Done {
     pub version: u32,
     /// The size of the archive with all versions.
     pub size: u64,
+    /// How many versions are in there now.
+    pub versions: Option<u32>,
     /// What could not be read. The new version has it as it was before, if it was in there.
     pub skipped: Vec<Skipped>,
     /// Drives that Windows makes no shadow copies of. Their files were read one after the other, while others could change them.
@@ -81,7 +83,9 @@ pub fn back_up(
 ) -> Result<Done> {
     let there = match (&profile.target, way) {
         (Target::Folder(_), None) => None,
-        (Target::Server { .. }, Some(way)) => Some(mount_to_add(way, &profile.file, had_one, archive)?),
+        (Target::Server { .. }, Some(way)) => {
+            Some(mount_to_add(way, &profile.file, profile.most_mb, had_one, archive)?)
+        }
         (Target::Server { name, .. }, None) => {
             let why = format!("This PC isn't connected to the backup server {name}. Connect to it again.");
             return Err(Error::new(Errc::NotFound, why, ""));
@@ -130,6 +134,7 @@ pub fn back_up(
         }
         done.size = fs::metadata(archive).map_or(done.size, |x| x.len());
     }
+    done.versions = open(archive, "", stop).ok().map(|x| x.info().versions.len() as u32);
     Ok(done)
 }
 /// A file with the contents of a disk stands for one.
@@ -141,6 +146,7 @@ fn tell(stats: Stats, images: &[ImageInfo]) -> Done {
     Done {
         version: stats.version.map_or(0, |v| v.number),
         size: stats.bytes_packed,
+        versions: None,
         skipped: stats.skipped,
         without_copy: stats.without_copy.into_iter().chain(in_use).collect(),
         links: stats.links_outside,

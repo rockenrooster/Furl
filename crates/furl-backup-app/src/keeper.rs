@@ -81,6 +81,14 @@ impl Keeper {
             self.asked.push(id);
         }
     }
+    /// Somebody has asked for it, and another one comes first.
+    pub fn is_waiting(&self, id: u32) -> bool {
+        self.asked.contains(&id)
+    }
+    /// What people have heard about it, as long as that is still so.
+    pub fn trouble(&self, id: u32) -> Option<Trouble> {
+        self.told.get(&id).copied()
+    }
     pub fn running(&self) -> Option<u32> {
         self.running
     }

@@ -21,10 +21,13 @@ pub enum Last {
 pub struct State<'a> {
     pub profile: &'a Profile,
     pub past: Option<&'a Past>,
-    /// Since the service has started.
     pub last: Option<&'a Last>,
     /// Bytes that are done and all of them, if it is going on.
     pub progress: Option<(u64, u64)>,
+    /// It waits for another one.
+    pub is_waiting: bool,
+    /// What people have heard about it.
+    pub trouble: Option<Trouble>,
 }
 /// Why a change was not made.
 #[derive(Debug)]
@@ -58,7 +61,7 @@ impl Service {
     /// An error if the profiles can't be read: then nothing is backed up, and nobody writes over them.
     pub fn new(store: Store, program: &Path, pc: &str, shadow_copies: bool, time: u64) -> Result<Self, StoreTrouble> {
         let (profiles, keeper, ways) = (store.load_profiles()?, store.load_past(time)?, store.load_ways()?);
-        let (program, pc, last) = (program.into(), pc.into(), BTreeMap::new());
+        let (program, pc, last) = (program.into(), pc.into(), store.load_last());
         Ok(Self { store, program, pc, shadow_copies, profiles, keeper, ways, job: None, last })
     }
 
@@ -112,6 +115,9 @@ impl Service {
         self.keeper.end(matches!(last, Some(Last::Good(_))), time);
         if let Some(last) = last.filter(|_| self.profiles.iter().any(|x| x.id == id)) {
             self.last.insert(id, last);
+            self.last.retain(|id, _| self.profiles.iter().any(|x| x.id == *id));
+            // that is only there to be looked at
+            _ = self.store.save_last(&self.last);
         }
     }
 
@@ -124,6 +130,8 @@ impl Service {
                 past: self.keeper.past(profile.id),
                 last: self.last.get(&profile.id),
                 progress: job.map(|x| x.1.progress()),
+                is_waiting: self.keeper.is_waiting(profile.id),
+                trouble: self.keeper.trouble(profile.id),
             });
         }
         all
@@ -177,6 +185,27 @@ impl Service {
         self.store.save_ways(&all)?;
         self.ways = all;
         Ok(())
+    }
+    /// This PC doesn't go to that server any more, and the backups that are there stay. Refused as long as there are backups that need it.
+    pub fn forget(&mut self, fingerprint: &str) -> Result<(), Refusal> {
+        let goes_there = |x: &Profile| matches!(&x.target, Target::Server { fingerprint: to, .. } if to == fingerprint);
+        if self.profiles.iter().any(goes_there) {
+            return Err(Refusal::No(
+                "There are still backups that go to this server. Remove them first. What is on the server stays.",
+            ));
+        }
+        let mut all = self.ways.clone();
+        all.remove(fingerprint);
+        self.store.save_ways(&all)?;
+        self.ways = all;
+        Ok(())
+    }
+    pub fn ways(&self) -> &BTreeMap<String, Way> {
+        &self.ways
+    }
+    /// What this PC is called.
+    pub fn pc(&self) -> &str {
+        &self.pc
     }
     /// For a new one. Numbers of backups that are gone may still stand in the history until the next `tick`.
     pub fn free_id(&self) -> u32 {

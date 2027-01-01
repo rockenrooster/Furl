@@ -58,6 +58,8 @@ impl Order {
 pub struct Report {
     pub version: u32,
     pub size: u64,
+    /// How many versions the archive has now.
+    pub versions: Option<u32>,
     /// Files that could not be read, and why. Not all of them if there are very many ...
     pub skipped: Vec<(String, String)>,
     /// ... but this is how many there were.
@@ -83,6 +85,7 @@ impl Report {
         Self {
             version: done.version,
             size: done.size,
+            versions: done.versions,
             skipped_count: done.skipped.len() as u32,
             skipped: done.skipped.iter().take(MOST_NAMED).map(|x| (shown(&x.path), x.reason.to_string())).collect(),
             without_copy: done.without_copy.iter().map(|x| shown(x)).collect(),
@@ -91,13 +94,13 @@ impl Report {
             kept_all: done.kept_all.map(why),
         }
     }
-    fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         json!({
-            "version": self.version, "size": self.size, "skipped": self.skipped, "skippedCount": self.skipped_count, "withoutCopy": self.without_copy, "links": self.links,
+            "version": self.version, "size": self.size, "versions": self.versions, "skipped": self.skipped, "skippedCount": self.skipped_count, "withoutCopy": self.without_copy, "links": self.links,
             "forgotten": self.forgotten, "keptAll": self.kept_all,
         })
     }
-    fn from_json(v: &Value) -> Option<Self> {
+    pub(crate) fn from_json(v: &Value) -> Option<Self> {
         let number = |name: &str| v[name].as_u64().and_then(|n| u32::try_from(n).ok());
         let text = |v: &Value| v.as_str().map(String::from);
         let texts = |name: &str| v[name].as_array()?.iter().map(text).collect::<Option<Vec<_>>>();
@@ -105,6 +108,7 @@ impl Report {
         Some(Self {
             version: number("version")?,
             size: v["size"].as_u64()?,
+            versions: if v.get("versions")?.is_null() { None } else { Some(number("versions")?) },
             skipped: v["skipped"].as_array()?.iter().map(pair).collect::<Option<_>>()?,
             skipped_count: number("skippedCount")?,
             without_copy: texts("withoutCopy")?,
@@ -284,6 +288,7 @@ mod tests {
         let report = Report {
             version: 7,
             size: 1 << 40,
+            versions: Some(3),
             skipped: vec![("a".into(), "in use".into())],
             skipped_count: 5000,
             without_copy: vec!["D:\\".into()],

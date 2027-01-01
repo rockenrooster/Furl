@@ -4,6 +4,8 @@ pub mod keeper;
 pub mod model;
 pub mod network;
 #[cfg(windows)]
+pub mod office;
+#[cfg(windows)]
 pub mod pipe;
 pub mod profile;
 pub mod run;

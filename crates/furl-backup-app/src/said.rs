@@ -157,12 +157,13 @@ fn keeps(v: &Value) -> Option<Keeps> {
 }
 pub fn view_to_json(x: &View) -> Value {
     json!({
-        "pc": x.pc, "backups": x.backups.iter().map(backup_to_json).collect::<Vec<_>>(), "servers": x.servers.iter().map(server_to_json).collect::<Vec<_>>(),
+        "problem": x.problem, "pc": x.pc, "backups": x.backups.iter().map(backup_to_json).collect::<Vec<_>>(), "servers": x.servers.iter().map(server_to_json).collect::<Vec<_>>(),
         "drives": x.drives.iter().map(drive_to_json).collect::<Vec<_>>(), "keeps": x.keeps.as_ref().map(keeps_to_json), "mayChange": x.may_change,
     })
 }
 pub fn view(v: &Value) -> Option<View> {
     Some(View {
+        problem: maybe(v, "problem", text)?,
         pc: text(&v["pc"])?,
         backups: list(&v["backups"], backup)?,
         servers: list(&v["servers"], server)?,
@@ -281,6 +282,7 @@ pub(crate) mod tests {
             warning,
         };
         View {
+            problem: Some("x".into()),
             pc: "Desktop".into(),
             backups: states.into_iter().enumerate().map(|(i, x)| one(x, (i % 2 == 0).then_some(i as u64))).collect(),
             servers: [None, Some(keep)]
