@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::archive::crypto::random;
-use crate::archive::io::{File, Found, MadeUp, facts_of, now};
+use crate::archive::io::{File, Found, MadeUp, facts_of, is_about_refused, now};
 #[cfg(windows)]
 use crate::archive::io::{Place, paths_of, places_of, volumes};
 use crate::archive::versions;
@@ -402,7 +402,9 @@ impl Image {
                 let files = match closed.map(|closed| since::look(&volume, part.at, closed)) {
                     // it makes no sense, so nothing is known
                     Some(Err(Fault::Damaged)) | None => None,
-                    // but if it cannot be read, such as a copy that Windows has given up, the rest cannot be read either
+                    // whoever comes to that place for the image says what becomes of the drive
+                    Some(Err(Fault::Error(e))) if is_about_refused(&e) => None,
+                    // such as a copy that Windows has given up
                     Some(files) => files?,
                 };
                 Ok((Space { at: part.at, cluster: volume.cluster, used }, gone, files))
@@ -789,8 +791,6 @@ fn images_since(
     archive: &Path, drives: &[PathBuf], open_one: &(dyn Fn(&Path) -> Result<(Image, ImageInfo)> + Sync),
     since: Since<'_>, options: &CreateOptions, progress: Option<ProgressFn<'_>>, stop: &StopToken,
 ) -> Result<(Stats, Vec<ImageInfo>, Known)> {
-    // An image that could not be read to its end is none. Otherwise the new version would have the one from before, and look like a good one.
-    let options = &CreateOptions { skip_unreadable: false, ..options.clone() };
     let about = Mutex::new(Vec::new());
     let images: Mutex<Vec<(String, Arc<Image>)>> = Mutex::default();
     let (old, reads_all) = match since {
@@ -826,7 +826,24 @@ fn images_since(
         }
         Ok(all)
     };
-    let mut stats = versions::keep(archive, &look, options, progress, stop)?;
+    let mut stats = versions::keep(archive, &look, options, progress, stop).map_err(|e| {
+        // Windows has words of its own for this, and calls the disk by a number. People know it by its letter.
+        let images = lock(&images);
+        let drive = drives.iter().position(|x| *x == e.path).and_then(|i| images.get(i));
+        match drive.filter(|_| is_about_refused(&e)) {
+            Some((name, _)) => {
+                let name = name.strip_suffix(".vhdx").unwrap_or(name);
+                // "Disk with C"
+                let letter = name.strip_prefix("Disk with ").unwrap_or(name);
+                let which = if letter.len() == 1 { format!("The disk with {letter}:") } else { format!("\"{name}\"") };
+                let detail = format!(
+                    "{which} can't be read completely, so there's no new backup of it. Copy important files to another disk first."
+                );
+                Error::new(Errc::Io, &detail, "")
+            }
+            None => e,
+        }
+    })?;
     let about = about.into_inner().unwrap_or_else(|e| e.into_inner());
     if stats.stale.is_none() {
         stats.stale = in_use(&about);

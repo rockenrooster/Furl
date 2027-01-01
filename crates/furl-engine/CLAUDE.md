@@ -118,7 +118,7 @@ name the drives, or not say whether it can copy one, there is no image, and if i
   - Everything comes from the shadow copy, the journal too. With two copies and 2,371 files changed in ten ways, none was missed, so nobody reads the journal of the drive itself.
   - What writes to the drive past NTFS leaves no trace. Only `Since::Check` finds that, and whether Windows was shut down properly the caller has to know.
   - The archive doesn't know anything of this. `MadeUp::as_before` tells the `Writer` which megabytes it can copy, and `Older::unread` only takes those whose blocks aren't damaged. There are zeros in memory then, so nothing may be stored from there (`lay_over` in `writer.rs`).
-  - An image that can't be read to its end is an error and no new version, as Windows can give up a shadow copy at any moment.
+  - If the disk can't read a place (`is_refusal`), that drive is skipped and named, and the others get their new version. Any other error while an image is read ends all of it, as Windows can give up a shadow copy at any moment.
 - No test and no fuzzer opens a real drive or partition. Volumes for tests are files; `crates/furl-tests/tests/images/make.py` makes them on Linux, and says itself which
   clusters are in use. `tools/image-test.ps1` tries the rest with a virtual disk of its own, and `tools/boot-test.ps1` starts virtual PCs from images.
 - Only `restore()` writes to a drive, for `furl restore` and the USB stick of Furl Backup, see below. What comes out of an archive otherwise is a file.

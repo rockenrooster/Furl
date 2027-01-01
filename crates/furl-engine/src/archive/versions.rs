@@ -16,7 +16,7 @@ use super::create::{
 use super::decode::Ranges;
 use super::index::{Group, Index, Item, any_between};
 use super::inside::as_heard;
-use super::io::{self, Copies, File, Found, Original, Refused, Scanned, There};
+use super::io::{self, Copies, File, Found, Original, Refused, Scanned, There, is_about_refused};
 use super::ledger::{
     Book, Edition, FIRST_DATA, Fresh, Ledger, MOST_SCATTERED, MOST_SHEETS, Scribe, Undo, VERSIONS, begin, begun,
     nothing_yet, put_in_order, settle, turn_page,
@@ -944,6 +944,15 @@ impl Work<'_> {
             _ => Ok(()),
         }
     }
+    /// Of `all` images some could not be read to their end. If the disk refuses a place, that only concerns the drive, so the others still get their new version, as long as there are any. But if there is another reason,
+    /// such as a shadow copy that Windows has given up, it says nothing about the drive: then there is no new version, and the next try can be good.
+    fn complain_of_images(&self, skipped: &[Skipped], all: usize) -> Res {
+        let other = skipped.iter().find(|s| !is_about_refused(&s.reason));
+        match other.or(skipped.first().filter(|_| skipped.len() == all)) {
+            Some(s) if matches!(self.what, What::Made(_)) => Err(s.reason.clone().into()),
+            _ => Ok(()),
+        }
+    }
     /// The archive, if it is there, and which file that is. From here on nobody else can add a version.
     fn open(&self) -> Res<(Option<Container>, Original)> {
         let target = self.target;
@@ -1441,6 +1450,7 @@ impl Work<'_> {
         let latest = book.and_then(|b| b.versions.last());
         let proven = latest.is_none_or(|v| v.proven) || unread.shared.any && !unread.has_shared();
         let is_away = unread.has_shared();
+        let images = found.len();
         let mut sorted = self.sort_out(found, there.as_ref(), &mut older, &unread.shared, is_away, proven, &pool)?;
         let changed = core::mem::take(&mut sorted.changed);
         let (mut w, kept) = match (&there, end) {
@@ -1465,6 +1475,7 @@ impl Work<'_> {
             stats.skipped.add(s);
         })?;
         self.complain(&stats.skipped[known..])?;
+        self.complain_of_images(&stats.skipped[known..], images)?;
         drop(moment); // everything has been read
         // whoever has all of the new version tested needs no older one in its stead, and hears if anything in there is damaged
         if older.is_damaged() && !options.prove {

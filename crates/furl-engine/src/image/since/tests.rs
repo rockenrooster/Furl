@@ -566,6 +566,87 @@ fn a_copy_that_goes_away() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// A disk that can't read one of its places.
+struct Bad(Bytes, u64);
+impl Disk for Bad {
+    fn size(&self) -> u64 {
+        self.0.size()
+    }
+    fn sector(&self) -> u32 {
+        512
+    }
+    fn read(&self, at: u64, to: &mut [u8]) -> Result {
+        if at <= self.1 && self.1 < at + to.len() as u64 {
+            let os_code = if cfg!(windows) { 23 } else { 5 };
+            return Err(Error { os_code, ..Error::new(Errc::Io, "", self.path()) });
+        }
+        self.0.read(at, to)
+    }
+    fn path(&self) -> &Path {
+        Path::new("Y:")
+    }
+}
+/// A bad place on one drive is no reason to go without the others. But if a copy has gone, all of it has to be done once more.
+#[test]
+fn one_of_two_drives() {
+    let folder = std::env::temp_dir().join(format!("furl-two-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (archive, stop) = (folder.join("a.furl"), StopToken::new());
+    let options = CreateOptions { read_all: true, ..Default::default() };
+    // `bad`: a place on Y:
+    let make = |drives: &[&str], w: &World, bad: Option<u64>, is_gone: bool, since: Since<'_>| {
+        let open = |drive: &Path| {
+            let bytes = Bytes(w.bytes(), 512);
+            let disk: Arc<dyn Disk> = match drive.to_str() {
+                Some("Y:") if is_gone => Arc::new(Gone { disk: bytes, left: AtomicI64::new(12) }),
+                Some("Y:") => Arc::new(Bad(bytes, bad.unwrap_or(u64::MAX))),
+                _ => Arc::new(bytes),
+            };
+            let (image, about) = Image::of_all(disk, true, true, Some(LIVE)).map_err(|e| e.into_error(drive))?;
+            let name = format!("Disk with {}.vhdx", &drive.to_str().unwrap()[..1]);
+            Ok((image, ImageInfo { name, ..about }))
+        };
+        let drives: Vec<_> = drives.iter().map(Into::into).collect();
+        images_since(&archive, &drives, &open, since, &options, None, &stop)
+    };
+    let image = |number: u32, name: &str| {
+        let a = open_version(&archive, "", number, &stop).unwrap();
+        let i = a.entries().iter().position(|e| e.path == name).unwrap();
+        a.read(i as u32, u64::MAX).unwrap()
+    };
+    let both = ["X:", "Y:"];
+    let mut w = usual();
+    let (_, _, first) = make(&both, &w, None, false, Since::Nothing).unwrap();
+    w.write(41);
+    w.note(41, START + 2 * HOUR, OVERWRITE | CLOSE);
+    let before = std::fs::read(&archive).unwrap();
+    // in file 41, which is read, and in the journal, which is looked at before
+    for bad in [8 * MB + 5000, PLACES[3].0 * CLUSTER as u64 + 70] {
+        std::fs::write(&archive, &before).unwrap();
+        let (stats, _, second) = make(&both, &w, Some(bad), false, Since::Before(&first.bytes)).unwrap();
+        assert!(stats.version.unwrap().number == 2 && stats.stale.is_some(), "no old version may go now");
+        assert_eq!(stats.skipped.iter().map(|x| x.path.to_str().unwrap()).collect::<Vec<_>>(), ["Y:"]);
+        assert!(image(2, "Disk with X.vhdx") != image(1, "Disk with X.vhdx"));
+        assert!(image(2, "Disk with Y.vhdx") == image(1, "Disk with Y.vhdx"), "as it was before");
+        // only of one of them anything is known
+        assert_eq!(read(&second.bytes).iter().map(|x| &x.name[..]).collect::<Vec<_>>(), ["Disk with X.vhdx"]);
+        let (stats, _, third) = make(&both, &w, None, false, Since::Before(&second.bytes)).unwrap();
+        assert!(stats.skipped.is_empty() && third.unread == 6 * MB && read(&third.bytes).len() == 2);
+        // all of these files: behind them is only the end of the disk
+        let files =
+            |name: &str| image(3, name).iter().rev().skip(MB as usize).take(6 << 20).copied().collect::<Vec<_>>();
+        assert!(files("Disk with X.vhdx") == files("Disk with Y.vhdx"));
+
+        std::fs::write(&archive, &before).unwrap();
+        let e = make(&["Y:"], &w, Some(bad), false, Since::Before(&first.bytes)).unwrap_err();
+        assert!(e.to_string().starts_with("The disk with Y: can't be read completely"), "{e:?}");
+        assert!(std::fs::read(&archive).unwrap() == before);
+    }
+    let e = make(&both, &w, None, true, Since::Before(&first.bytes)).unwrap_err();
+    assert!((e.code, e.os_code) == (Errc::NotFound, 3) && std::fs::read(&archive).unwrap() == before, "{e:?}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// Random work on a drive over many rounds. Each time there are two images, a quick one and one for which everything was read, and they have the same contents.
 #[test]
 fn quick_and_in_full() {
