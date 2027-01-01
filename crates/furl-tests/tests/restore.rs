@@ -742,6 +742,26 @@ fn a_few_sectors_more() {
     }
 }
 
+/// People type a size such as 500 GB, which is no whole number of sectors of 4096 bytes. The disk ends with a whole one, and the second table stands at its end.
+#[test]
+fn sizes_between_two_sectors() {
+    let s = Scratch::new("restore-between");
+    let volume = by_windows("sectors of 4096");
+    let size = (volume.len() as u64).div_ceil(MB);
+    let image = s.join("disk.img");
+    save(&image, disk(&[(disks::WINDOWS, &volume, size)], 0, size + 9, 4096));
+    for more in [-20 * MB as i64, 0, 30 * MB as i64] {
+        let asked = (((size + 9) * MB) as i64 + more) as u64 + 2048;
+        let options = RestoreOptions { size: Some(asked), ..at_size(0) };
+        let to = s.join("new.vhdx");
+        let info = good(restore(&image, &to, &options, NO_PROGRESS, &StopToken::new()), "restore");
+        let (new, sector) = disks::contents_of(&to);
+        assert_eq!((new.len() as u64, info.size, sector), (asked - 2048, asked - 2048, 4096));
+        let table = table_of(&new, 4096);
+        same(&volume, &new[table[0].2..][..table[0].3], &format!("{asked} bytes"));
+    }
+}
+
 /// Nobody makes a table whose entries lie among the partitions. But if somebody has, no partition may come to lie there.
 #[test]
 fn a_table_in_the_way() {

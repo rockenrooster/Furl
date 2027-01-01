@@ -729,7 +729,12 @@ pub fn restore(
         if to.exists() && !to.is_file() {
             return Err(unusable("Furl can only restore to a new file here.", to));
         }
-        let size = options.size.unwrap_or(old.size());
+        // a disk has whole sectors, and its second table stands in the last one
+        let sector = match old.sector() {
+            0 => table::look(&*old)?.sector,
+            sector => sector.into(),
+        };
+        let size = options.size.map_or(old.size(), |size| size / sector * sector);
         let (disk, partitions) = arrange(old.clone(), size, options.free)?;
         let info = RestoreInfo { size, partitions, ..about };
         if !(options.confirm)(&info) {
