@@ -12,6 +12,7 @@ use furl_app::gfx::theme::Tok;
 use furl_app::shell::platform;
 use furl_app::t;
 use furl_app::ui::controls::{Button, Look, Segmented, Switch};
+use furl_app::ui::dialog::Dialog;
 use furl_app::ui::menu::MenuItem;
 use furl_app::ui::scroll::ScrollView;
 use furl_app::ui::text_field::TextField;
@@ -25,9 +26,9 @@ use super::letters::real_path;
 use super::parts::{Choice, Days, DropDown, Line, Panel, PathLine, Stack, Tick, Wide, Words};
 use super::say;
 use super::sign_in;
-use crate::model::{Answer, Command, Drive, Server, View};
-use crate::profile::{Part, Profile, Target, What, at_the_same_place};
-use crate::when::Often;
+use crate::model::{Answer, Command, Drive, Existing, Server, View};
+use crate::profile::{Part, Profile, Target, What, at_the_same_place, is_whole};
+use crate::when::{DAY, Often};
 
 /// How the days are chosen.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,6 +55,8 @@ impl Rhythm {
         }
     }
 }
+/// If a backup has a version that isn't older, another PC may still use it.
+const STILL_USED: u64 = 7 * DAY;
 /// No time of day, so `Profile` says that one is missing.
 const NO_TIME: u16 = 24;
 
@@ -171,6 +174,18 @@ pub struct EditPage {
     folder_line: Rc<Line>,
     /// What it means that an old backup goes to another place.
     moved: Rc<Words>,
+    /// Backups that are there already and belong to no job here, each with a tick.
+    existing_head: Rc<Words>,
+    existing: Rc<Stack>,
+    existing_panel: Rc<Panel>,
+    existing_note: Rc<Words>,
+    sign_in: Rc<Button>,
+    /// The folder for which they are shown, or that somebody looks into just now.
+    looked_into: RefCell<String>,
+    found: RefCell<Vec<Existing>>,
+    ticks: RefCell<Vec<Rc<Tick>>>,
+    /// The one that somebody wants to continue.
+    continued: Cell<Option<usize>>,
     rhythm: Rc<DropDown>,
     time: Rc<TextField>,
     times: Rc<DropDown>,
@@ -211,6 +226,7 @@ impl EditPage {
         files.add(Line::new(8.0, &[(Wide::Own, add_files.clone() as _), (Wide::Own, add_folder.clone() as _)]));
         let (folder, browse) =
             (TextField::new(t!("Folder or USB drive"), t!("Choose a folder")), Button::plain(t!("Browse")));
+        let existing = Stack::new(2.0);
         let network = DropDown::new(t!("Network"), false);
         let threads = DropDown::new(t!("CPU threads"), false);
         let mistake = |part| (part, Words::new("", Type::Caption.wrapped(), Tok::Bad));
@@ -252,6 +268,19 @@ impl EditPage {
                 Type::Caption.wrapped(),
                 Tok::Text2,
             ),
+            existing_head: Words::new(
+                t!("Backups that are there already. Choose one to continue it, or none to start a new one."),
+                Type::Caption.wrapped(),
+                Tok::Text2,
+            ),
+            existing_panel: Panel::new((12.0, 6.0), existing.clone()),
+            existing,
+            existing_note: Words::new("", Type::Caption.wrapped(), Tok::Text2),
+            sign_in: Button::plain(""),
+            looked_into: RefCell::default(),
+            found: RefCell::default(),
+            ticks: RefCell::default(),
+            continued: Cell::default(),
             rhythm: DropDown::new(t!("When?"), true),
             time: TextField::new(t!("Time of day"), ""),
             times: DropDown::new(t!("Choose a time of day"), false),
@@ -309,6 +338,10 @@ impl EditPage {
         right.put(6.0, &self.folder_line);
         right.put(4.0, self.mistake(Part::Target));
         right.put(5.0, &self.moved);
+        right.put(8.0, &Line::new(0.0, &[(Wide::Own, self.sign_in.clone() as _)]));
+        right.put(8.0, &self.existing_head);
+        right.put(6.0, &self.existing_panel);
+        right.put(6.0, &self.existing_note);
         right.put(16.0, &label(t!("When?")));
         let time = TimeOfDay::new(self.time.clone(), self.times.clone());
         let parts: [(Wide, Rc<dyn Widget>); 3] =
@@ -345,6 +378,7 @@ impl EditPage {
             (&*self.server, "server"),
             (&*self.folder, "folder"),
             (&*self.browse, "browse"),
+            (&*self.sign_in, "sign-in-to-look"),
             (&*self.rhythm, "rhythm"),
             (&*self.time, "time"),
             (&*self.times, "times"),
@@ -471,6 +505,7 @@ impl EditPage {
             });
             page.network.open(all, Some(&now), Vec::new(), move |to| chosen(&to));
         }));
+        self.sign_in.on_click(when(me, |page: &Self| page.look_for_existing(true)));
         self.save.on_click(when(me, Self::send));
     }
     fn app(&self) -> Rc<App> {
@@ -608,6 +643,112 @@ impl EditPage {
         furl_app::ui::menu::open_menu_under(&self.ui(), self.time.rect(), entries.collect(), start);
     }
 
+    // ---- a backup that is there already
+
+    /// Looks into the folder for it, a moment after somebody has typed the last letter. `may_ask`: for a password, if the folder is on a PC that wants one.
+    fn look_soon(&self, folder: Option<String>) {
+        let folder = folder.unwrap_or_default();
+        if self.looked_into.replace(folder.clone()) == folder {
+            return;
+        }
+        self.show_existing(Vec::new());
+        self.sign_in.show(false);
+        let Some(ui) = self.try_ui().filter(|_| !folder.is_empty()) else { return };
+        ui.after(
+            0.6,
+            self.id(),
+            when(&self.me, move |page: &Self| {
+                if *page.looked_into.borrow() == folder {
+                    page.look_for_existing(false);
+                }
+            }),
+        );
+    }
+    fn look_for_existing(&self, may_ask: bool) {
+        let (folder, me) = (self.looked_into.borrow().clone(), self.me.clone());
+        let command = Command::FindExisting { at: Target::Folder(real_path(Path::new(&folder))) };
+        let hear = move |answer: Answer| {
+            // somebody may have typed something else meanwhile
+            let Some(page) = me.upgrade().filter(|x| *x.looked_into.borrow() == folder) else { return };
+            page.sign_in.show(false);
+            match answer {
+                Answer::Existing(all) => page.show_existing(all),
+                Answer::SignIn { pc } => {
+                    page.sign_in.set_text(t!("Sign in to {} to look for backups", pc));
+                    page.sign_in.show(true);
+                }
+                _ => {}
+            }
+            page.changed(None);
+        };
+        if may_ask {
+            sign_in::act(&self.app(), command, move |_, answer| answer.into_iter().for_each(&hear));
+        } else {
+            self.app().act(command, move |_, answer| hear(answer));
+        }
+    }
+    fn show_existing(&self, all: Vec<Existing>) {
+        self.existing.clear();
+        self.ticks.borrow_mut().clear();
+        for (i, x) in all.iter().enumerate() {
+            let name = if x.pc.is_empty() { x.file.clone() } else { format!("{} \u{2192} {}", x.pc, x.file) };
+            let icon = if x.has_files { Icon::Folder } else { Icon::Pc };
+            let tick = self.existing.add(Tick::new(true, icon, name, say::existing(x)));
+            tick.set_tag("existing");
+            tick.enable(x.refused.is_empty());
+            tick.on_click.set(when(&self.me, move |page: &Self| page.continue_one(Some(i))));
+            self.ticks.borrow_mut().push(tick);
+        }
+        let was_chosen = self.continued.take().is_some();
+        *self.found.borrow_mut() = all;
+        if was_chosen {
+            self.name_is_typed.set(false);
+            self.changed(None);
+        }
+    }
+    /// The same one once more, or None: a new one after all.
+    fn continue_one(&self, which: Option<usize>) {
+        let which = which.filter(|x| self.continued.get() != Some(*x));
+        self.continued.set(which);
+        self.name_is_typed.set(which.is_some());
+        if let Some(x) = which.and_then(|i| self.found.borrow().get(i).cloned()) {
+            let view = self.app().view();
+            let there = |root: &str| {
+                let is_it = |d: &&Drive| d.as_image && say::same(Path::new(&d.root), Path::new(root));
+                view.iter().flat_map(|v| &v.drives).find(is_it).map(|d| PathBuf::from(&d.root))
+            };
+            let mut d = self.draft.borrow_mut();
+            (d.has_files, d.profile.name) = (x.has_files, x.file.clone());
+            if !x.has_files {
+                d.drives = x.drives.iter().filter_map(|x| there(x)).collect();
+            }
+            drop(d);
+            self.name.set_text(&x.file);
+            self.kind.select(usize::from(x.has_files));
+            self.drives_shown.borrow_mut().clear();
+            view.iter().for_each(|view| self.show_drives(view));
+        }
+        self.changed(None);
+    }
+    /// Whether another PC may still add to it: it's from one with another name, or there has been a version just now.
+    fn may_be_used(&self, x: &Existing) -> bool {
+        let own = self.app().view().map(|v| v.pc.clone()).unwrap_or_default();
+        let is_other = furl_engine::key_of(&own) != furl_engine::key_of(&x.pc);
+        is_other || x.last.is_some_and(|last| format::now().saturating_sub(last) < STILL_USED)
+    }
+    fn ask_who_uses(&self, x: &Existing) {
+        let pc = if x.pc.is_empty() { t!("Another PC").to_string() } else { x.pc.clone() };
+        let text = t!(
+            "Only one PC can add to a backup. If you continue it here, {} can't add to it any more. The old versions stay.",
+            pc
+        );
+        let dialog = Dialog::new(t!("Does {} still use this backup?", pc), text, Dialog::WIDTH);
+        dialog.add_button(t!("No, continue it here"), Look::Accent, when(&self.me, Self::send_it)).set_tag("continue");
+        let new = when(&self.me, |page: &Self| page.continue_one(None));
+        dialog.add_button(t!("Yes, start a new one"), Look::Plain, new).set_tag("start-new");
+        self.ui().open(dialog);
+    }
+
     // ---- what can be seen
 
     /// The fields, once.
@@ -652,6 +793,19 @@ impl EditPage {
             },
             Tok::Text2,
         );
+        let may_change = view.as_ref().is_some_and(|v| v.may_change);
+        let folder = d.folder.trim();
+        let can_look = self.original.is_none() && !d.to_server && may_change && is_whole(Path::new(folder));
+        let look_into = can_look.then(|| folder.to_string());
+        let continued = self.continued.get().and_then(|i| self.found.borrow().get(i).cloned());
+        let has_any = !self.found.borrow().is_empty();
+        self.existing_head.show(has_any);
+        self.existing_panel.show(has_any);
+        self.existing_note.show(continued.is_some());
+        self.existing_note.set(continued.as_ref().map_or(String::new(), say::what_it_means), Tok::Text2);
+        let ticks = self.ticks.borrow();
+        ticks.iter().enumerate().for_each(|(i, tick)| tick.set_on(self.continued.get() == Some(i)));
+        drop(ticks);
         self.server.show(d.to_server);
         self.folder_line.show(!d.to_server);
         let server = d.server.as_ref().and_then(|s| view.as_ref()?.servers.iter().find(|x| x.fingerprint == s.0));
@@ -713,19 +867,40 @@ impl EditPage {
         self.save.enable(reason.is_empty() && !self.is_sending.get());
         self.save.set_tooltip(reason.clone());
         self.reason.set(reason, Tok::Text2);
+        if self.original.is_none() {
+            self.save.set_text(if continued.is_some() { t!("Continue backup") } else { t!("Create backup") });
+        }
+        drop(d);
+        self.look_soon(look_into);
         self.relayout();
     }
 
     fn send(&self) {
+        let continued = self.continued.get().and_then(|i| self.found.borrow().get(i).cloned());
+        match continued.filter(|x| self.may_be_used(x)) {
+            Some(x) => self.ask_who_uses(&x),
+            None => self.send_it(),
+        }
+    }
+    fn send_it(&self) {
+        let continued = self.continued.get().and_then(|i| self.found.borrow().get(i).cloned());
         let (mut profile, me) = (self.draft.borrow().profile(), self.me.clone());
         if let Target::Folder(to) = &mut profile.target {
             *to = real_path(to); // it may have been typed
         }
-        let done =
-            if self.original.is_none() { t!("{} was created", profile.name) } else { t!("{} was saved", profile.name) };
+        let done = match (&self.original, &continued) {
+            (Some(_), _) => t!("{} was saved", profile.name),
+            (None, None) => t!("{} was created", profile.name),
+            (None, Some(_)) => t!("{} goes on here", profile.name),
+        };
+        let profile = Box::new(profile);
+        let command = match continued {
+            Some(Existing { pc, file, .. }) => Command::Continue { profile, pc, file },
+            None => Command::Set(profile),
+        };
         self.is_sending.set(true);
         self.changed(None);
-        sign_in::save(&self.app(), profile, move |app, answer| {
+        sign_in::act(&self.app(), command, move |app, answer| {
             let page = me.upgrade();
             if let Some(page) = &page {
                 page.is_sending.set(false);

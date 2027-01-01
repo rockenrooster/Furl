@@ -70,12 +70,39 @@ pub enum KeptAll {
 
 /// Where the backups of a PC lie in the folder that somebody has chosen. Two PCs can have backups of the same name there.
 pub fn archive_in(folder: &Path, profile: &Profile) -> PathBuf {
-    folder.join(&profile.pc).join(format!("{}.furl", profile.file))
+    archive_of(folder, &profile.pc, &profile.file)
+}
+pub fn archive_of(folder: &Path, pc: &str, file: &str) -> PathBuf {
+    folder.join(pc).join(format!("{file}.furl"))
 }
 /// What every version of ours says first, and behind it whose it is.
 pub const MARK: &str = "Furl Backup ";
-fn mark(profile: &Profile) -> String {
-    format!("{MARK}{:032x}", profile.owner)
+/// Whose a version is. Every version says it, so nobody adds to the archive of another backup.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Mark {
+    /// As in `Profile::owner`. It stays when somebody continues the backup on another PC.
+    pub owner: u128,
+    /// As in `Profile::job`. That is a new one then, and so the old PC notices.
+    pub job: u64,
+}
+impl Mark {
+    fn of(profile: &Profile) -> Self {
+        Self { owner: profile.owner, job: profile.job }
+    }
+    pub fn text(&self) -> String {
+        let job = if self.job == 0 { String::new() } else { format!(" {:016x}", self.job) };
+        format!("{MARK}{:032x}{job}", self.owner)
+    }
+    /// None if it isn't from Furl Backup.
+    pub fn read(comment: &str) -> Option<Self> {
+        let (owner, job) = comment.strip_prefix(MARK)?.split_at_checked(32)?;
+        let owner = u128::from_str_radix(owner, 16).ok()?;
+        let job = if job.is_empty() { 0 } else { u64::from_str_radix(job.strip_prefix(' ')?, 16).ok()? };
+        Some(Self { owner, job })
+    }
+}
+fn is_ours(v: &Version, profile: &Profile) -> bool {
+    Mark::read(&v.comment).is_some_and(|x| x.owner == profile.owner)
 }
 /// Nobody makes a new archive in place of one that has gone: that would look as if all was well, without any of the old versions. And if a drive is missing, its folder may still be there and
 /// belong to another one.
@@ -122,10 +149,18 @@ fn prepare(
         Err(e) if is_elsewhere && !had_one && e.detail == NO_VERSION_YET => return Ok(held),
         there => there?,
     };
-    if there.info().versions.iter().any(|v| v.comment == mark(profile)) {
-        return Ok(held);
-    }
+    let mut marks = there.info().versions.iter().rev().filter_map(|v| Mark::read(&v.comment));
+    let newest = marks.find(|x| x.owner == profile.owner);
     drop(there);
+    match newest {
+        Some(x) if x.job == profile.job || profile.takes_over => return Ok(held),
+        // two PCs that add to the same archive would mix up their files, and each would delete versions of the other one
+        Some(_) => {
+            let detail = "This backup is continued on another PC now, so nothing was added. To back up this PC as well, make a new backup.";
+            return Err(Error::new(Errc::InvalidArgument, detail, archive));
+        }
+        None => {}
+    }
     let detail = "This archive belongs to another backup, so nothing was changed. Choose another name or folder.";
     Err(Error::new(Errc::InvalidArgument, detail, archive))
 }
@@ -155,7 +190,7 @@ pub fn back_up(
         threads: profile.threads,
         // at the next one it takes ten times as long to get a single file out of an image
         level: Level::Balanced,
-        comment: mark(profile),
+        comment: Mark::of(profile).text(),
         exclude: profile.exclude.clone(),
         shadow_copy,
         // The service can read everything. Whoever can write to one of the folders could otherwise get a copy of files that he must not see.
@@ -258,7 +293,7 @@ fn clean_up(
             return Err(KeptAll::Flaw(info.flaw.clone()));
         }
         // whatever else is in there is none of our business
-        let ours: Vec<Version> = info.versions.iter().filter(|v| v.comment == mark(profile)).cloned().collect();
+        let ours: Vec<Version> = info.versions.iter().filter(|v| is_ours(v, profile)).cloned().collect();
         keep.gone(&ours)
     }; // it has to be closed for what follows
     if !gone.is_empty() {

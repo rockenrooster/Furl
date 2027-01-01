@@ -48,6 +48,10 @@ pub struct Profile {
     pub id: u32,
     /// No other backup anywhere has this number. Every version says whose it is, so nobody adds to the archive of another backup, or deletes something in there, whatever that is called.
     pub owner: u128,
+    /// That of this job. If somebody continues the backup on another PC, the versions from there have another one, and this PC adds nothing any more. 0 for the first ones, which didn't have it.
+    pub job: u64,
+    /// Somebody has chosen to continue a backup of another job here, and there is no version from here so far.
+    pub takes_over: bool,
     pub name: String,
     /// What the archive is called, without its folder and ending. It stays when people give the backup another name.
     pub file: String,
@@ -79,6 +83,8 @@ impl Profile {
         Self {
             id,
             owner,
+            job: 0,
+            takes_over: false,
             name: name.into(),
             file: name.into(),
             what,
@@ -159,10 +165,7 @@ impl Profile {
             What::Drives(all) => ("drives", paths(all)),
             What::Files(all) => ("files", paths(all)),
         };
-        let target = match &self.target {
-            Target::Folder(to) => json!({ "folder": to.to_string_lossy() }),
-            Target::Server { fingerprint, name } => json!({ "server": fingerprint, "name": name }),
-        };
+        let target = target_to_json(&self.target);
         let often = match &self.often {
             Often::Hours(n) => json!({ "hours": n }),
             Often::At { hour, minute, on } => json!({ "hour": hour, "minute": minute, "on": on }),
@@ -170,15 +173,17 @@ impl Profile {
         let keep = self.keep.as_ref().map(keep_to_json);
         let called = |x: Rank| RANKS.iter().find(|y| y.0 == x).map(|y| y.1);
         json!({
-            "id": self.id, "owner": format!("{:032x}", self.owner), "name": self.name, "file": self.file, kind: sources, "to": target, "often": often, "keep": keep, "exclude": self.exclude, "cpu": called(self.cpu),
+            "id": self.id, "owner": format!("{:032x}", self.owner), "job": format!("{:016x}", self.job), "takesOver": self.takes_over, "name": self.name, "file": self.file, kind: sources, "to": target, "often": often, "keep": keep, "exclude": self.exclude, "cpu": called(self.cpu),
             "disk": called(self.disk), "threads": self.threads, "onlyChanged": self.only_changed, "mostMB": self.most_mb, "paused": self.paused, "reader": self.reader, "pc": self.pc,
         })
     }
     /// None if anything is missing, or is not known: a backup that does something else than people have chosen is worse than one that says it can't be read.
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
-        const KNOWN: [&str; 18] = [
+        const KNOWN: [&str; 20] = [
             "id",
             "owner",
+            "job",
+            "takesOver",
             "name",
             "file",
             "drives",
@@ -204,11 +209,7 @@ impl Profile {
             (None, Some(all)) => What::Files(paths(all?)),
             _ => return None,
         };
-        let target = match known(to, &["folder", "server", "name"])?.contains_key("folder") {
-            true if to.as_object()?.len() == 1 => Target::Folder(text(&to["folder"])?.into()),
-            true => return None,
-            false => Target::Server { fingerprint: text(&to["server"])?, name: text(&to["name"])? },
-        };
+        let target = target_from_json(to)?;
         let often = match known(often, &["hours", "hour", "minute", "on"])?.contains_key("hours") {
             true if often.as_object()?.len() == 1 => Often::Hours(number(&often["hours"])?),
             true => return None,
@@ -226,6 +227,8 @@ impl Profile {
         Some(Self {
             id: number(&v["id"])?,
             owner: text(&v["owner"]).filter(|x| x.len() == 32).and_then(|x| u128::from_str_radix(&x, 16).ok())?,
+            job: fields.get("job").map_or(Some(0), |x| u64::from_str_radix(x.as_str()?, 16).ok())?,
+            takes_over: fields.get("takesOver").map_or(Some(false), Value::as_bool)?,
             name: text(&v["name"])?,
             file: text(&v["file"])?,
             what,
@@ -244,6 +247,20 @@ impl Profile {
             pc: text(&v["pc"])?,
         })
     }
+}
+
+pub(crate) fn target_to_json(x: &Target) -> Value {
+    match x {
+        Target::Folder(to) => json!({ "folder": to.to_string_lossy() }),
+        Target::Server { fingerprint, name } => json!({ "server": fingerprint, "name": name }),
+    }
+}
+pub(crate) fn target_from_json(to: &Value) -> Option<Target> {
+    Some(match known(to, &["folder", "server", "name"])?.contains_key("folder") {
+        true if to.as_object()?.len() == 1 => Target::Folder(text(&to["folder"])?.into()),
+        true => return None,
+        false => Target::Server { fingerprint: text(&to["server"])?, name: text(&to["name"])? },
+    })
 }
 
 /// The one that has its archive at the same place already. People have to choose another name or another folder then.
@@ -316,7 +333,7 @@ fn number(v: &Value) -> Option<u32> {
 }
 
 /// Whether a file can be called that, on every Windows and also with ".furl" behind it.
-fn is_name(name: &str) -> bool {
+pub(crate) fn is_name(name: &str) -> bool {
     const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
     let stem = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
     let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
@@ -382,12 +399,13 @@ mod tests {
         let reads = |v: &Value| read(&v.to_string());
         for i in 0..2 {
             let names: Vec<String> = good["profiles"][i].as_object().unwrap().keys().cloned().collect();
-            assert_eq!(names.len(), 17);
+            assert_eq!(names.len(), 19);
             for name in &names {
                 let mut v = good.clone();
                 v["profiles"][i].as_object_mut().unwrap().remove(name);
-                if name == "onlyChanged" {
-                    assert!(reads(&v).unwrap()[i].only_changed, "the first ones didn't have that either");
+                if ["onlyChanged", "job", "takesOver"].contains(&&name[..]) {
+                    let x = &reads(&v).unwrap()[i];
+                    assert!(x.only_changed && x.job == 0 && !x.takes_over, "the first ones didn't have these either");
                     continue;
                 }
                 if name == "threads" {

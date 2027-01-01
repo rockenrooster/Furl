@@ -88,6 +88,15 @@ fn edit(s: &Stage, i: usize) {
     s.app.edit(Some(profile));
     s.advance(0.5);
 }
+/// A new backup, and a folder in which there are some already.
+fn existing(s: &Stage) {
+    new(s);
+    s.app.ui().find("to").inspect(|w| w.select_item(1));
+    s.app.ui().find("folder").inspect(|w| w.set_value(r"F:\Old backups"));
+    s.advance(1.0);
+    settle(s);
+    s.advance(0.3);
+}
 fn silent(s: &Stage, on: bool) {
     s.more.is_silent.store(on, Ordering::Relaxed);
     s.app.look();
@@ -256,6 +265,20 @@ const SCENES: &[(&str, fn(&Stage))] = &[
         s.advance(0.3);
         s.click("browse");
         s.advance(0.3);
+    }),
+    ("new-existing", |s| {
+        existing(s);
+    }),
+    ("new-existing-continued", |s| {
+        existing(s);
+        s.app.ui().find("existing").inspect(|w| w.click());
+        s.advance(0.3);
+    }),
+    ("new-existing-question", |s| {
+        existing(s);
+        s.app.ui().find("existing").inspect(|w| w.click());
+        s.click("save");
+        s.advance(0.5);
     }),
     ("new-days", |s| {
         new(s);

@@ -303,7 +303,8 @@ impl Service {
         let order = Order {
             archive,
             way,
-            had_one: self.keeper.past(id).is_some_and(|x| x.had_one_at(&self.goes_to)),
+            // one that somebody wants to continue is there, and nobody begins anew without a word
+            had_one: profile.takes_over || self.keeper.past(id).is_some_and(|x| x.had_one_at(&self.goes_to)),
             shadow_copy: self.shadow_copies,
             // all archives of this PC lie in the same folder there
             readers: self.shadow_copies.then(|| {
@@ -388,6 +389,13 @@ impl Service {
         };
         self.keeper.end(matches!(last, Some(Last::Good(_))), time);
         self.tester.backed_up(id, time);
+        if matches!(last, Some(Last::Good(_)))
+            && let Some(x) = self.profiles.iter_mut().find(|x| x.id == id && x.takes_over)
+        {
+            // from now on this is the job that has made the newest version
+            x.takes_over = false;
+            _ = self.store.save_profiles(&self.profiles);
+        }
         if self.profiles.iter().any(|x| x.id == id && x.target.place() != self.goes_to) {
             self.keeper.move_from(id, self.goes_to.clone());
         }
@@ -453,6 +461,20 @@ impl Service {
         self.keeper.take_back(id);
         self.job.iter_mut().filter(|x| x.0 == id).for_each(|x| x.1.stop());
     }
+    /// A new job that adds to a backup that is there, with its owner number and its place.
+    pub fn continue_one(&mut self, profile: Profile) -> Result<(), Refusal> {
+        #[cfg(windows)]
+        if self.shadow_copies
+            && let Target::Folder(folder) = &profile.target
+        {
+            // Accounts of another Windows are nobody here. Without this, whoever continues it couldn't open it.
+            let same = self.profiles.iter().filter(|x| x.target == profile.target && x.pc == profile.pc);
+            let readers = same.map(|x| &x.reader[..]).chain([&profile.reader[..]]).filter(|x| !x.is_empty());
+            let folder = folder.join(&profile.pc);
+            crate::locked::lock_up(&folder, &readers.collect::<Vec<_>>(), &[], true).map_err(StoreTrouble::Disk)?;
+        }
+        self.set(profile)
+    }
     /// A new one, or other settings for one that is there, by its number.
     pub fn set(&mut self, mut profile: Profile) -> Result<(), Refusal> {
         if let Some(why) = profile.problem() {
@@ -470,10 +492,13 @@ impl Service {
             Some(old) => {
                 profile.reader.clone_from(&old.reader);
                 profile.pc.clone_from(&old.pc);
+                (profile.job, profile.takes_over) = (old.job, old.takes_over);
                 *old = profile;
             }
             None => {
-                profile.pc.clone_from(&self.pc);
+                if !profile.takes_over {
+                    profile.pc.clone_from(&self.pc);
+                }
                 all.push(profile);
             }
         }

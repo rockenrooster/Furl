@@ -1,6 +1,6 @@
 # Using Furl Backup
 
-[Your first backup](#your-first-backup) · [Getting files back](#getting-files-back) · [If your PC doesn't start any more](#if-your-pc-doesnt-start-any-more) · [Old versions](#old-versions) · [Keep backups on another PC](#keep-backups-on-another-pc) · [Shared folders](#shared-folders) · [If something goes wrong](#if-something-goes-wrong) · [Good to know](#good-to-know)
+[Your first backup](#your-first-backup) · [Getting files back](#getting-files-back) · [If your PC doesn't start any more](#if-your-pc-doesnt-start-any-more) · [Reinstalled Windows or a new PC](#if-youve-reinstalled-windows-or-have-a-new-pc) · [Old versions](#old-versions) · [Keep backups on another PC](#keep-backups-on-another-pc) · [Shared folders](#shared-folders) · [If something goes wrong](#if-something-goes-wrong) · [Good to know](#good-to-know)
 
 Furl Backup saves your drives or folders on a schedule. The first backup has everything, and each one after that only adds what's new. Backups run in the background, even when the window is closed, and every backup is an ordinary `.furl` archive that Furl opens.
 
@@ -59,6 +59,20 @@ If a drive is locked with BitLocker, the stick needs its password or its recover
 7. When your PC is restored, remove the stick and click **Restart**.
 
 **If you only backed up files and folders,** install Windows and your programs again. Then [get your files back](#getting-files-back) from the backup.
+
+## If you've reinstalled Windows or have a new PC
+
+Furl Backup on a fresh Windows doesn't know your old backups, but it can continue them. Then the old versions stay, and the next backup only adds what's new.
+
+1. Click **New backup**, choose **Folder or USB drive**, and choose the folder where your backups are, the same one as before. Don't choose a folder inside it.
+2. The backups that are there already appear below, such as "Laptop → Laptop - Whole PC, 23 versions, last one yesterday at 9:00 PM". Choose yours.
+3. Check what's backed up. Furl Backup fills in the drives. For files and folders it only knows their names, so choose where they are now.
+4. Look at **Old versions** as well. Your choice also goes for the versions that are already there, so a stricter rule deletes some of them.
+5. Click **Continue backup**. If the backup is from a PC with another name, or has a version from the last 7 days, Furl Backup asks whether that PC still uses it.
+
+Only one PC can add to a backup. If the old PC is still around and tries it again, Furl Backup there says that the backup is continued on another PC, and adds nothing. To back up both, start a new backup for one of them.
+
+An archive with a password, a damaged one, or one from a newer Furl Backup can't be continued. The list says why.
 
 ## Old versions
 

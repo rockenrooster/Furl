@@ -7,7 +7,7 @@ use furl_app::gfx::theme::Tok;
 use furl_app::t;
 use furl_engine::{Keep, Rank};
 
-use crate::model::{Backup, Drive, Flaw, HowFar, Pc, State, Test, View, Warning};
+use crate::model::{Backup, Drive, Existing, Flaw, HowFar, Pc, State, Test, View, Warning};
 use crate::profile::{Target, What};
 use crate::service::MISSED;
 use crate::when::Trouble;
@@ -434,6 +434,24 @@ fn damaged(n: u32) -> String {
 // ---- a new backup
 
 /// What it is called until somebody gives it another name, with the name of this PC in front: backups of several PCs can lie side by side. Names of files are the same in every language. `is_free`: whether no other backup has it.
+/// About a backup that is there already, below its name.
+pub fn existing(x: &Existing) -> String {
+    if !x.refused.is_empty() {
+        return words::of_any(&x.refused);
+    }
+    let versions = format::plural(x.versions.into(), "version", "versions");
+    x.last.map_or(versions.clone(), |at| t!("{}, last one {}", versions, from(at)))
+}
+/// Below the list, if somebody has chosen one of them.
+pub fn what_it_means(x: &Existing) -> String {
+    let rule = t!(
+        "The next backup reads everything and adds what's new. Your choice under \"Old versions\" also goes for the versions that are already there, so a stricter rule deletes some of them."
+    );
+    if x.has_files && !x.names.is_empty() {
+        return format!("{} {rule}", t!("It has {}. Choose on the left where they are now.", x.names.join(", ")));
+    }
+    rule.into()
+}
 pub fn suggested_name(what: &What, view: &View, is_free: impl Fn(&str) -> bool) -> String {
     let of_path = |x: &PathBuf| match x.file_name() {
         Some(name) => name.to_string_lossy().into_owned(),

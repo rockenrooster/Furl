@@ -75,7 +75,7 @@ fn for_everybody(mut view: View, who: &str) -> View {
         x.skipped.clear();
         x.links.clear();
         x.test.iter_mut().filter_map(|x| x.flaw.as_mut()).for_each(|x| x.files.clear());
-        x.profile.owner = 0;
+        (x.profile.owner, x.profile.job) = (0, 0);
     }
     if let Some(keeps) = &mut view.keeps {
         (keeps.code, keeps.code_for) = (None, None);

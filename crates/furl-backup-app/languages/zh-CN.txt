@@ -1834,3 +1834,54 @@ Changes on this PC were missed in earlier backups. This backup has read everythi
 
 Changes on this PC were missed in earlier backups of "{}". The newest one has read everything, so it's complete.
 “{}”之前的备份遗漏了这台电脑上的一些更改。最新的备份已读取全部内容，因此是完整的。
+
+Backups that are there already. Choose one to continue it, or none to start a new one.
+此处已有的备份。选择一个以继续该备份，或者不选以新建备份。
+
+Sign in to {} to look for backups
+登录到 {} 以查找备份
+
+Another PC
+另一台电脑
+
+Only one PC can add to a backup. If you continue it here, {} can't add to it any more. The old versions stay.
+只有一台电脑可以向备份中添加内容。如果您在此处继续，{} 将无法再向其中添加内容。旧版本会保留。
+
+Does {} still use this backup?
+{} 还在使用此备份吗？
+
+No, continue it here
+否，在此处继续
+
+Yes, start a new one
+是，新建备份
+
+Continue backup
+继续备份
+
+{} goes on here
+{} 将在此处继续
+
+{}, last one {}
+{}，最后一个：{}
+
+The next backup reads everything and adds what's new. Your choice under "Old versions" also goes for the versions that are already there, so a stricter rule deletes some of them.
+下一次备份会读取全部内容并添加新内容。您在“旧版本”中的选择也适用于已有的版本，因此更严格的规则会删除其中一些版本。
+
+It has {}. Choose on the left where they are now.
+其中包含 {}。请在左侧选择它们现在的位置。
+
+This archive has a password, and Furl Backup can't add to those.
+此压缩包有密码，Furl Backup 无法向其中添加内容。
+
+A newer version of Furl Backup has made this backup. Update Furl Backup first.
+此备份由更新版本的 Furl Backup 创建。请先更新 Furl Backup。
+
+Part of this backup is damaged, so it can't be continued. {}
+此备份的一部分已损坏，因此无法继续。{}
+
+This backup belongs to another backup on this PC.
+此备份属于这台电脑上的另一个备份。
+
+This backup is continued on another PC now, so nothing was added. To back up this PC as well, make a new backup.
+此备份现在由另一台电脑继续，因此没有添加任何内容。如果也要备份这台电脑，请新建备份。

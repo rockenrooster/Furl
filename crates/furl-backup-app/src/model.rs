@@ -1,7 +1,7 @@
 //! What the window and the service tell each other. The window shows a `View` and sends `Command`s, and never touches a backup, a key or a setting itself.
 //!
 //! The service answers through a pipe (`pipe`), and for pictures and tests there is a pretended one. So nothing in here may need the service, or Windows.
-use crate::profile::Profile;
+use crate::profile::{Profile, Target};
 use crate::when::Trouble;
 
 /// All that the window shows, as it is at one moment.
@@ -268,6 +268,16 @@ pub enum Command {
     Remove {
         id: u32,
     },
+    /// Which backups are there already that belong to no job on this PC. They come as `Answer::Existing`.
+    FindExisting {
+        at: Target,
+    },
+    /// A new job that goes on with one of these. Whose it is the service reads itself. Somebody has confirmed that no other PC uses it any more.
+    Continue {
+        profile: Box<Profile>,
+        pc: String,
+        file: String,
+    },
     /// The service gets into a folder that another PC shares from now on, with this name and password. `folder`: as it is in the profile.
     SignIn {
         folder: String,
@@ -344,6 +354,24 @@ pub enum Answer {
     SignIn {
         pc: String,
     },
+    Existing(Vec<Existing>),
+}
+/// A backup that belongs to no job on this PC, see `existing`.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Existing {
+    /// What the PC was called that has made it: its folder. Empty on a server, where each PC only sees its own.
+    pub pc: String,
+    /// What the archive is called, without its ending.
+    pub file: String,
+    pub versions: u32,
+    pub last: Option<u64>,
+    /// What the newest version has: whole drives, such as "C:\\" ...
+    pub drives: Vec<String>,
+    /// ... or files and folders, and what is called how at the top. Where they were nobody knows any more.
+    pub has_files: bool,
+    pub names: Vec<String>,
+    /// Why it can't be continued, in words for people. Otherwise empty.
+    pub refused: String,
 }
 /// Whoever answers the window. It can take a moment, so the window asks in a thread of its own.
 pub trait Backend: Send + Sync {

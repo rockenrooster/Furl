@@ -21,6 +21,7 @@ From the schedule to the disk:
 - `profile`: what is backed up, where to, and how; `store`: the files of the service.
 - `service`: the loop; `job`: the process for a backup; `run`: the backup itself; `network`: the way to a server.
 - `tester`: which backup in a folder is tested next, and what is known about it, also a plain function of a pretended clock; `tested`: the process for that, and the test itself, which the server uses as well.
+- `existing`: backups that are at a place already and belong to no job here, so that somebody can continue one.
 - `changes`: whether the next backup of a whole PC may read only what has changed, and the file with what the engine knows about the last one; `events`: what Windows says about its starts.
 - `host`: looks after the backups of other PCs: old versions, a monthly test, warnings.
 - `model`: what window and service tell each other, and the only thing that the window knows; `said`: the same as text; `pipe`: how it gets there; `office`: answers the window.
@@ -42,6 +43,7 @@ From the schedule to the disk:
 - No password and no key ever goes into a file, a command line or a message. Windows keeps them.
 - **Whatever the services do is a line in their log** (`log.rs`): without it nobody finds out why something went wrong on another PC at night. Only administrators get at it. Of what people type it has one of our own words (`said::word_for`), never more. Nothing waits for the log, and tests have none unless they call `log::begin`.
 - What can't be read isn't written over, and what isn't understood isn't guessed: profiles, settings of the server, and every message between window and service.
+- **Two PCs never add to the same archive.** Every version has the number of its backup and that of its job (`run::Mark`). Whoever continues a backup keeps the first and gets a new second one, and `run::prepare` refuses to add behind a version of another job. The window only says which folder and file somebody has chosen: whose it is, the service reads itself.
 - A backup that is gone is never begun anew without a word. That would look as if all was well.
 - **Only `make::onto` erases a drive**, a USB drive that somebody has confirmed, and it looks once more right before whether that is still the same one, with nothing on it that he hasn't read of (`Seen`). The stick itself restores with `furl_engine::restore`, which has its own checks.
 - **The drive with the backups must never look like any other.** As long as the settings can't be read, there is no stick (`Office::stays`). A folder that isn't there says nothing about the drive that has its letter now, so every drive is searched for backups (`rescue::Own`): with this PC's own it's refused, and others are named. What couldn't be searched says so. There are two searches: `rescue::look_in` finds a backup quickly for whoever wants one back, and leaves out a lot. Before something is erased only `Own::look_on` counts, which leaves out nothing: "nothing found" is only said if all of it was looked at.

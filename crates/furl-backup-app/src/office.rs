@@ -13,6 +13,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
 };
 
+use crate::existing;
 use crate::keeper::Now;
 use crate::log;
 use crate::make::{Report, Stays};
@@ -22,7 +23,7 @@ use crate::model::{
 };
 use crate::network::{PORT, Way};
 use crate::pipe::Desk;
-use crate::profile::{Profile, Target, Unreadable, is_whole};
+use crate::profile::{Profile, Target, Unreadable, is_name, is_whole};
 use crate::readers::Reading;
 use crate::renew::Seen;
 use crate::rescue::{Own, READS};
@@ -396,6 +397,10 @@ impl Office {
             service.end();
         }
     }
+    /// As in `Profile::owner`, of all jobs on this PC.
+    fn owners(&self) -> Vec<u128> {
+        self.service().as_ref().map_or(Vec::new(), |x| x.states().iter().map(|x| x.profile.owner).collect())
+    }
     fn service(&self) -> MutexGuard<'_, Result<Service, String>> {
         lock(&self.service)
     }
@@ -586,6 +591,14 @@ impl Desk for Office {
                 let done = (self.around.sign_in)(Path::new(&folder), &user, &password);
                 return done.map_or_else(Answer::No, |()| Answer::Done);
             }
+            Command::FindExisting { at } => {
+                let Target::Folder(folder) = at else { return Answer::Existing(Vec::new()) };
+                if let Some(pc) = (self.around.is_closed)(&folder) {
+                    return Answer::SignIn { pc };
+                }
+                let own = self.owners();
+                return Answer::Existing(existing::look_in(&folder, &own, &StopToken::new()));
+            }
             Command::SetRule { .. }
             | Command::Invite
             | Command::StopInviting
@@ -599,17 +612,34 @@ impl Desk for Office {
             _ => {}
         }
         // that can take half a minute if the other PC is off, and nobody else has to wait for it
-        if let Command::Set(profile) = &command
+        if let Command::Set(profile) | Command::Continue { profile, .. } = &command
             && let Some(pc) = profile.paths().find_map(self.around.is_closed)
         {
             return Answer::SignIn { pc };
         }
+        // that can take a while as well
+        let found = match &command {
+            Command::Continue { profile, pc, file } => match whose(profile, pc, file) {
+                Ok(owner) => owner,
+                Err(why) => return Answer::No(why),
+            },
+            _ => 0,
+        };
         let mut service = self.service();
         let service = match &mut *service {
             Ok(service) => service,
             Err(why) => return Answer::No(why.clone()),
         };
         match command {
+            Command::Continue { mut profile, pc, file } => {
+                if service.states().iter().any(|x| x.profile.owner == found) {
+                    return Answer::No("This backup belongs to another backup on this PC.".into());
+                }
+                (profile.id, profile.owner, profile.job) = (service.free_id(), found, some_number() as u64 | 1);
+                (profile.pc, profile.file, profile.reader) = (pc, file, who.into());
+                profile.takes_over = true;
+                answer(service.continue_one(*profile))
+            }
             Command::BackUpNow { id } if service.back_up_now(id) => Answer::Done,
             Command::BackUpNow { .. } => Answer::No("This backup isn't there any more.".into()),
             Command::Stop { id } => {
@@ -620,6 +650,7 @@ impl Desk for Office {
                 if profile.id == 0 {
                     // whoever asks doesn't get to say whose archive that is
                     (profile.id, profile.owner) = (service.free_id(), some_number());
+                    (profile.job, profile.takes_over) = (some_number() as u64 | 1, false);
                     profile.file = profile.name.clone();
                     profile.reader = who.into();
                 }
@@ -628,6 +659,19 @@ impl Desk for Office {
             Command::Remove { id } => answer(service.remove(id)),
             _ => Answer::No("Furl Backup can't do that yet.".into()),
         }
+    }
+}
+/// Of the backup that somebody wants to continue, see `Profile::owner`. Or why that can't be, in words for people.
+fn whose(profile: &Profile, pc: &str, file: &str) -> Result<u128, String> {
+    const GONE: &str = "This backup isn't there any more.";
+    let Target::Folder(folder) = &profile.target else { return Err(GONE.into()) };
+    if !is_name(pc) || !is_name(file) {
+        return Err(GONE.into());
+    }
+    match existing::look_at(folder, pc, file, &StopToken::new()) {
+        Some((x, _)) if !x.refused.is_empty() => Err(x.refused),
+        Some((_, Some(mark))) => Ok(mark.owner),
+        _ => Err(GONE.into()),
     }
 }
 /// Whether there is something in this folder, and it isn't that of a server.

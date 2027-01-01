@@ -53,6 +53,7 @@ const ALL: &[(&str, fn(&Report))] = &[
     ("closing", closing),
     ("on-a-server", on_a_server),
     ("tested", tested),
+    ("existing", existing),
     ("reading", reading::reads),
     ("reading-broken-lines", reading::broken_lines),
     ("reading-words", reading::words_fit),
@@ -509,6 +510,47 @@ fn new(r: &Report) {
             && (&p.name[..], &p.file[..]) == ("Büro", "Büro"),
         format!("everything arrives as it was chosen: {p:?}"),
     );
+}
+
+/// A backup of another PC, or of this one before Windows was installed again.
+fn existing(r: &Report) {
+    let t = Test::new(r, "Continuing a backup", pretended::usual_view());
+    t.do_it("new");
+    t.find("to").select_item(1);
+    t.pause(0.1);
+    t.fill("folder", r"F:\Nothing");
+    t.pause(1.2);
+    r.check(t.every(|w| w.tag() == "existing").is_empty(), "nothing is there in most folders");
+    t.fill("folder", r"F:\Old backups");
+    t.pause(1.2);
+    let all = || t.every(|w| w.tag() == "existing");
+    t.until(8.0, || all().len() == 3);
+    r.check(all().len() == 3 && !all()[2].enabled(), "the backups are listed, and some can't be continued");
+    all()[1].click();
+    t.pause(0.2);
+    r.check(t.value("name") == "Documents and photos" && t.says("It has Documents, Photos."), "one fills in the page");
+    all()[0].click();
+    t.pause(0.2);
+    r.check(
+        t.value("name") == "Laptop - Whole PC" && t.says("a stricter rule deletes some of them"),
+        "so does the other",
+    );
+    t.told();
+    t.do_it("save");
+    r.check(
+        t.dialog().contains("Does Laptop still use this backup?") && t.told().is_empty(),
+        "nobody takes it by mistake",
+    );
+    t.do_it("start-new");
+    t.pause(0.2);
+    r.check(t.value("name") != "Laptop - Whole PC", "then it's a new one after all");
+    all()[0].click();
+    t.pause(0.2);
+    t.do_it("save");
+    t.do_it("continue");
+    let told = t.told();
+    let is_it = matches!(&told[..], [Command::Continue { profile, pc, file }] if pc == "Laptop" && file == "Laptop - Whole PC" && profile.what == What::Drives(vec![r"C:\".into()]));
+    r.check(is_it, format!("or the service hears which one: {told:?}"));
 }
 
 /// A rule for old versions that isn't in the menu.

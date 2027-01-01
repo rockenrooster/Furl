@@ -169,6 +169,14 @@ impl Backend for Pretended {
             Command::Stop { id } => {
                 change(view, id, &|b| b.state = if b.last_good.is_some() { State::Good } else { State::New });
             }
+            Command::FindExisting { at } => {
+                let is_it = matches!(&at, Target::Folder(x) if x.ends_with("Old backups"));
+                return Answer::Existing(if is_it { existing() } else { Vec::new() });
+            }
+            Command::Continue { profile, pc, file } => {
+                let id = view.backups.iter().map(|b| b.profile.id).max().unwrap_or(0) + 1;
+                view.backups.push(one(Profile { id, owner: id.into(), pc, file, ..*profile }, State::New));
+            }
             Command::Set(profile) if profile.id == 0 => {
                 let id = view.backups.iter().map(|b| b.profile.id).max().unwrap_or(0) + 1;
                 view.backups.push(one(Profile { id, owner: id.into(), ..*profile }, State::New));
@@ -228,6 +236,28 @@ impl Backend for Pretended {
     }
 }
 
+fn existing() -> Vec<Existing> {
+    let of = |pc: &str, file: &str, versions, days| Existing {
+        pc: pc.into(),
+        file: file.into(),
+        versions,
+        last: Some(at(days, 21, 0)),
+        ..Existing::default()
+    };
+    vec![
+        Existing { drives: vec![r"C:\".into()], ..of("Laptop", "Laptop - Whole PC", 23, 1) },
+        Existing {
+            has_files: true,
+            names: vec!["Documents".into(), "Photos".into()],
+            ..of("Desktop", "Documents and photos", 41, 60)
+        },
+        Existing {
+            last: None,
+            refused: "This archive has a password, and Furl Backup can't add to those.".into(),
+            ..of("Laptop", "Secret", 0, 0)
+        },
+    ]
+}
 fn usual() -> Keep {
     Keep { days: 7, weeks: 4, months: 12, ..Default::default() }
 }

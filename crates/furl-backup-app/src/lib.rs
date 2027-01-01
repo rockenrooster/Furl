@@ -6,6 +6,7 @@ pub mod changes;
 pub mod drivers;
 #[cfg(windows)]
 mod events;
+pub mod existing;
 #[cfg(windows)]
 pub mod find;
 #[cfg(windows)]

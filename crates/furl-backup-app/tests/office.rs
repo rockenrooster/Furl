@@ -407,6 +407,52 @@ fn own_account() -> String {
     assert!(who.starts_with("S-1-5-"), "{who}");
     who
 }
+/// A PC has lost its settings, or there is a new one: it goes on with a backup that is there. The old PC notices, and adds nothing any more.
+#[test]
+fn a_backup_goes_on_elsewhere() {
+    let (old, new) = (Room::new("goes-on-old"), Room::new("goes-on-new"));
+    let to = old.0.join("backups");
+    let office = old.office();
+    assert_eq!(act(&office, Command::Set(Box::new(old.profile("Daily", Target::Folder(to.clone()))))), Answer::Done);
+    assert_eq!(finish(&office).backups[0].state, State::Good);
+    let at = || Target::Folder(to.clone());
+    assert_eq!(act(&office, Command::FindExisting { at: at() }), Answer::Existing(vec![]), "that one has a job here");
+
+    // another PC, with another name
+    let program = Path::new(env!("CARGO_BIN_EXE_FurlBackup"));
+    let service = Service::new(Store::new(&new.0.join("settings")), program, "NEW", false, time());
+    let there = Office::new(service, AROUND);
+    let Answer::Existing(found) = act(&there, Command::FindExisting { at: at() }) else { panic!() };
+    assert!(found.len() == 1 && (&found[0].pc[..], &found[0].file[..]) == ("PC", "Daily"), "{found:?}");
+    assert!(found[0].versions == 1 && found[0].names == ["Work"] && found[0].refused.is_empty());
+    let go_on = |pc: &str, file: &str| Command::Continue {
+        // otherwise only one of today would stay
+        profile: Box::new(Profile { keep: None, ..new.profile("My files", at()) }),
+        pc: pc.into(),
+        file: file.into(),
+    };
+    for (pc, file) in [("PC", "Other"), ("..", "Daily"), (r"PC\..\PC", "Daily"), ("PC", r"..\PC\Daily")] {
+        assert!(no(act(&there, go_on(pc, file))).contains("isn't there any more"), "{pc} {file}");
+    }
+    assert_eq!(act(&there, go_on("PC", "Daily")), Answer::Done);
+    assert!(no(act(&there, go_on("PC", "Daily"))).contains("belongs to another backup"));
+    fs::write(new.0.join("Work/b.txt"), "from the new one").unwrap();
+    let one = finish(&there).backups.remove(0);
+    assert_eq!((&one.state, one.versions, &one.profile.name[..]), (&State::Good, Some(2), "My files"));
+    assert!(!to.join("NEW").exists() && !one.profile.takes_over, "it lies where it was");
+
+    // the old one is turned on again
+    fs::write(old.0.join("Work/a.txt"), "changed").unwrap();
+    assert_eq!(act(&office, Command::BackUpNow { id: 1 }), Answer::Done);
+    let state = finish(&office).backups.remove(0).state;
+    assert!(matches!(&state, State::Failed { why, .. } if why.contains("continued on another PC")), "{state:?}");
+    // and the new one goes on, also after a restart
+    drop(there);
+    let service = Service::new(Store::new(&new.0.join("settings")), program, "NEW", false, time());
+    let there = Office::new(service, AROUND);
+    assert_eq!(act(&there, Command::BackUpNow { id: 1 }), Answer::Done);
+    assert_eq!(finish(&there).backups.remove(0).versions, Some(3));
+}
 /// A backup on a server that stops after the first bytes as soon as somebody wants that, and goes on when he says so.
 struct Held {
     far: Lasting,

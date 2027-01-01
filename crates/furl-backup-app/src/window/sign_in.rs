@@ -21,12 +21,16 @@ use crate::profile::{Profile, Target};
 
 /// `then` hears what came of it, or None if somebody has closed the question.
 pub fn save(app: &App, profile: Profile, then: impl Fn(&Rc<App>, Option<Answer>) + 'static) {
-    save_and_tell(app, profile, Rc::new(then));
+    act(app, Command::Set(Box::new(profile)), then);
+}
+/// The same for anything that is about a folder.
+pub fn act(app: &App, command: Command, then: impl Fn(&Rc<App>, Option<Answer>) + 'static) {
+    act_and_tell(app, command, Rc::new(then));
 }
 type Then = Rc<dyn Fn(&Rc<App>, Option<Answer>)>;
-fn save_and_tell(app: &App, profile: Profile, then: Then) {
-    app.act(Command::Set(Box::new(profile.clone())), move |app, answer| match answer {
-        Answer::SignIn { pc } => ask(app, &pc, profile, then),
+fn act_and_tell(app: &App, command: Command, then: Then) {
+    app.act(command.clone(), move |app, answer| match answer {
+        Answer::SignIn { pc } => ask(app, &pc, command, then),
         answer => then(app, Some(answer)),
     });
 }
@@ -82,8 +86,13 @@ impl Widget for Body {
     }
 }
 
-fn ask(app: &Rc<App>, pc: &str, profile: Profile, then: Then) {
-    let Target::Folder(folder) = &profile.target else { return then(app, None) };
+fn ask(app: &Rc<App>, pc: &str, command: Command, then: Then) {
+    let target = match &command {
+        Command::Set(profile) | Command::Continue { profile, .. } => &profile.target,
+        Command::FindExisting { at } => at,
+        _ => return then(app, None),
+    };
+    let Target::Folder(folder) = target else { return then(app, None) };
     let folder = folder.display().to_string();
     let body = Body::new();
     let text = t!(
@@ -109,8 +118,8 @@ fn ask(app: &Rc<App>, pc: &str, profile: Profile, then: Then) {
         body.is_busy.set(true);
         body.changed(&ok);
         let (user, password) = (body.user.text().trim().to_string(), body.password.text());
-        let (is_over, shown, weak, then, profile) =
-            (is_over.clone(), shown.clone(), weak.clone(), then.clone(), profile.clone());
+        let (is_over, shown, weak, then, command) =
+            (is_over.clone(), shown.clone(), weak.clone(), then.clone(), command.clone());
         app.act(Command::SignIn { folder: folder.clone(), user, password }, move |app, answer| {
             if is_over.get() {
                 return; // somebody has closed it meanwhile
@@ -131,7 +140,7 @@ fn ask(app: &Rc<App>, pc: &str, profile: Profile, then: Then) {
             if let Some(dialog) = shown.upgrade() {
                 dialog.close();
             }
-            save_and_tell(app, profile, then);
+            act_and_tell(app, command, then);
         });
     };
     let ok = dialog.add_staying_button(t!("Sign in"), Look::Accent, go);

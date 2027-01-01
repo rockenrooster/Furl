@@ -3,7 +3,7 @@ use furl_engine::Keep;
 use serde_json::{Value, json};
 
 use crate::model::*;
-use crate::profile::{Profile, keep_from_json, keep_to_json};
+use crate::profile::{Profile, keep_from_json, keep_to_json, target_from_json, target_to_json};
 use crate::when::Trouble;
 
 fn text(v: &Value) -> Option<String> {
@@ -295,6 +295,10 @@ pub fn command_to_json(x: &Command) -> Value {
         Command::Stop { id } => json!({ "do": "stop", "id": id }),
         Command::Set(profile) => json!({ "do": "set", "profile": profile.to_json() }),
         Command::Remove { id } => json!({ "do": "remove", "id": id }),
+        Command::FindExisting { at } => json!({ "do": "find existing", "to": target_to_json(at) }),
+        Command::Continue { profile, pc, file } => {
+            json!({ "do": "continue", "profile": profile.to_json(), "pc": pc, "file": file })
+        }
         Command::SignIn { folder, user, password } => {
             json!({ "do": "sign in", "folder": folder, "user": user, "password": password })
         }
@@ -327,6 +331,12 @@ pub fn command(v: &Value) -> Option<Command> {
         "stop" => Command::Stop { id: id()? },
         "set" => Command::Set(Box::new(Profile::from_json(&v["profile"])?)),
         "remove" => Command::Remove { id: id()? },
+        "find existing" => Command::FindExisting { at: target_from_json(&v["to"])? },
+        "continue" => Command::Continue {
+            profile: Box::new(Profile::from_json(&v["profile"])?),
+            pc: text(&v["pc"])?,
+            file: text(&v["file"])?,
+        },
         "sign in" => {
             Command::SignIn { folder: text(&v["folder"])?, user: text(&v["user"])?, password: text(&v["password"])? }
         }
@@ -359,6 +369,21 @@ pub fn command(v: &Value) -> Option<Command> {
         _ => return None,
     })
 }
+fn existing_to_json(x: &Existing) -> Value {
+    json!({ "pc": x.pc, "file": x.file, "versions": x.versions, "last": x.last, "drives": x.drives, "hasFiles": x.has_files, "names": x.names, "refused": x.refused })
+}
+fn existing(v: &Value) -> Option<Existing> {
+    Some(Existing {
+        pc: text(&v["pc"])?,
+        file: text(&v["file"])?,
+        versions: small(&v["versions"])?,
+        last: maybe(v, "last", Value::as_u64)?,
+        drives: list(&v["drives"], text)?,
+        has_files: v["hasFiles"].as_bool()?,
+        names: list(&v["names"], text)?,
+        refused: text(&v["refused"])?,
+    })
+}
 pub fn answer_to_json(x: &Answer) -> Value {
     match x {
         Answer::Done => json!("done"),
@@ -366,6 +391,7 @@ pub fn answer_to_json(x: &Answer) -> Value {
         Answer::Found(all) => json!({ "found": all }),
         Answer::Usb(all) => json!({ "usb": all.iter().map(seen_to_json).collect::<Vec<_>>() }),
         Answer::SignIn { pc } => json!({ "signIn": pc }),
+        Answer::Existing(all) => json!({ "existing": all.iter().map(existing_to_json).collect::<Vec<_>>() }),
     }
 }
 pub fn answer(v: &Value) -> Option<Answer> {
@@ -375,6 +401,8 @@ pub fn answer(v: &Value) -> Option<Answer> {
         Answer::No(text(&v["no"])?)
     } else if v.get("signIn").is_some() {
         Answer::SignIn { pc: text(&v["signIn"])? }
+    } else if v.get("existing").is_some() {
+        Answer::Existing(list(&v["existing"], existing)?)
     } else if v.get("usb").is_some() {
         Answer::Usb(list(&v["usb"], seen)?)
     } else {
@@ -525,6 +553,8 @@ pub(crate) mod tests {
             Command::Stop { id: 2 },
             Command::FindServers,
             Command::FindUsb,
+            Command::FindExisting { at: Target::Folder(r"E:\ä".into()) },
+            Command::Continue { profile: Box::new(profile(0)), pc: "Büro".into(), file: "Täglich".into() },
             Command::MakeStick { to: StickTo::Usb(seen_drives().remove(0)) },
             Command::MakeStick { to: StickTo::Iso(r"D:\ä.iso".into()) },
             Command::StopStick,
@@ -565,6 +595,19 @@ pub(crate) mod tests {
             Answer::Found(vec![("a".into(), "b".into())]),
             Answer::SignIn { pc: "c".into() },
             Answer::Usb(seen_drives()),
+            Answer::Existing(vec![
+                Existing {
+                    pc: "Büro".into(),
+                    file: "b".into(),
+                    versions: 3,
+                    last: Some(7),
+                    drives: vec!["C:\\".into()],
+                    has_files: true,
+                    names: vec!["d".into()],
+                    refused: "e".into(),
+                },
+                Existing::default(),
+            ]),
         ] {
             assert_eq!(answer(&answer_to_json(&x)), Some(x));
         }
@@ -587,7 +630,7 @@ pub(crate) mod tests {
             let mut v = good.clone();
             v.pointer_mut(&at).unwrap().as_object_mut().unwrap().remove(&name);
             // profiles from before don't have these, see `Profile::from_json`
-            let is_new = ["threads", "onlyChanged"].contains(&&name[..]);
+            let is_new = ["threads", "onlyChanged", "job", "takesOver"].contains(&&name[..]);
             assert_eq!(view(&v).is_some(), is_new, "without {at}/{name}");
         }
         for v in [json!(null), json!({}), json!([]), json!({ "do": "delete everything" }), json!({ "do": "stop" })] {
