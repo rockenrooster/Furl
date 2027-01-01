@@ -1537,6 +1537,18 @@ Windows has compressed or deduplicated this file, or keeps it in the cloud. Furl
 Windows encrypted this file (EFS). Furl can't decrypt it.
 此文件由 Windows 加密 (EFS)，Furl 无法解密。
 
+Linux encrypted this file. Furl can't decrypt it.
+此文件由 Linux 加密，Furl 无法解密。
+
+This virtual disk was in use when it was copied, or wasn't closed properly, so the latest changes may be missing. To get everything, shut down the virtual PC that uses it, or mount the disk once in Windows.
+此虚拟磁盘在复制时正在使用，或未正常关闭，因此可能缺少最新的更改。要获取全部内容，请关闭使用它的虚拟机，或在 Windows 中装载一次该磁盘。
+
+This disk image keeps its contents in a separate file, which Furl can't read.
+此磁盘映像的内容保存在另一个文件中，Furl 无法读取。
+
+This file needs "{}" as well. Extract both of them first.
+此文件还需要“{}”，请先将两者都解压。
+
 Furl can't read this disk image. It may be incomplete, damaged or encrypted, or it only has the changes since another one, like a snapshot.
 Furl 无法读取此磁盘映像。它可能不完整、已损坏或已加密，或只包含相对于另一个磁盘的更改（例如快照）。
 

@@ -167,6 +167,12 @@ fn as_told(e: Error, mount: &Path, path: &Path) -> Error {
     match e {
         e if e.os_code == io::DAMAGED => Error { code: Errc::Corrupt, os_code: 0, ..e },
         e if e.path == mount => Error { path: path.into(), ..e },
+        // another part of it, which lies beside it there or nowhere
+        e if e.code == Errc::NotFound && e.path.parent() == mount.parent() => {
+            let name = e.path.file_name().unwrap_or_default().to_string_lossy();
+            let detail = format!("This file needs \"{name}\" as well. Extract both of them first.");
+            Error::new(Errc::Unsupported, detail, path)
+        }
         e => e,
     }
 }

@@ -101,7 +101,7 @@ impl Error {
     pub fn leaves_it_open(&self) -> bool {
         self.is_unknown_method()
             || matches!(self.code, Errc::PasswordRequired | Errc::WrongPassword)
-            || [PACKED_BY_WINDOWS, LOCKED_BY_WINDOWS].contains(&&self.detail[..])
+            || [PACKED_BY_WINDOWS, LOCKED_BY_WINDOWS, LOCKED_BY_LINUX].contains(&&self.detail[..])
     }
 }
 /// How the errors begin that are Furl's own fault, or perhaps that of a disk that does not keep what is written. Tests look for these words, so nobody writes them anywhere else.
@@ -119,6 +119,7 @@ pub const DAMAGED_OR_LOCKED: &str = "This file is damaged, or it has a different
 /// For files in the image of a drive, whose contents are not where one reads them. What would come out are zeros, or what is encrypted.
 pub const PACKED_BY_WINDOWS: &str = "Windows has compressed or deduplicated this file, or keeps it in the cloud. Furl can't extract such files from a disk image.";
 pub const LOCKED_BY_WINDOWS: &str = "Windows encrypted this file (EFS). Furl can't decrypt it.";
+pub const LOCKED_BY_LINUX: &str = "Linux encrypted this file. Furl can't decrypt it.";
 /// If the end of a `log.txt.gz` is missing: what has come out is called "log (incomplete).txt".
 pub const PART_RECOVERED: &str = "Furl saved the part it could read and added \"(incomplete)\" to the file's name.";
 /// If nothing at all has come out of a damaged archive.
@@ -918,7 +919,7 @@ pub struct ArchiveInfo {
     /// Something is missing or broken apart from the contents of single files. What is listed can still be extracted.
     pub damaged: bool,
     /// What there is to say about that, in a sentence or two for people, if it is about more than single files: that the newest state of an archive with
-    /// versions cannot be read, and this is the one before. Otherwise empty.
+    /// versions cannot be read, and this is the one before, or that the last changes to a virtual disk are missing. Otherwise empty.
     pub flaw: String,
     /// It is no archive, but a virtual disk, or the image of a drive or a disk: nothing in it is packed, and most of its size may be free space.
     pub is_disk: bool,

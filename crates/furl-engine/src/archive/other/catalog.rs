@@ -45,6 +45,8 @@ pub struct Catalog {
     pub belongs: Vec<Belongs>,
     /// By item.
     pub packed: Vec<u64>,
+    /// Files with the very same name are different ones, and none of them replaces another.
+    pub all_stay: bool,
     /// Bytes of all files.
     total: u64,
 }
@@ -100,7 +102,7 @@ impl Catalog {
         // only become the same because of what Windows does not take are not meant.
         let mut last: HashMap<&str, usize> = HashMap::new();
         let mut later: Vec<Option<usize>> = heap::filled(None, n); // what replaces it
-        for i in (0..n).filter(|&i| !items[i].folder) {
+        for i in (0..n).filter(|&i| !self.all_stay && !items[i].folder) {
             let name = if names[i].is_empty() { &items[i].path } else { &names[i] };
             last.make_room();
             if let Some(before) = last.insert(name, i) {

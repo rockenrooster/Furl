@@ -14,10 +14,16 @@ pub(super) struct Disk<'a> {
     pub library: &'a SevenZip,
     pub path: &'a Path,
     pub kind: &'static Kind,
+    /// How the file begins.
+    pub head: &'a [u8],
+    /// And how large it is.
+    pub size: u64,
     /// A new stream of the file each time.
     pub file: &'a dyn Fn() -> Res<Ref>,
     pub opening: &'a Ref,
     pub trouble: &'a Trouble,
+    /// Turns out if a partition goes on behind the end of the disk.
+    pub is_cut: &'a Cell<bool>,
 }
 /// Something that can be opened: a stream, and how it begins.
 type Content = (Ref, Vec<u8>);
@@ -29,6 +35,14 @@ impl Disk<'_> {
                                   changes since another one, like a snapshot.";
         let mut kind = self.kind;
         let unreadable = || Fault::from(Error::new(Errc::Unsupported, UNREADABLE, self.path));
+        match if kind.name == "QCOW" { needs_of_qcow(self.head) } else { 0 } {
+            needs if needs & IN_ANOTHER_FILE != 0 => {
+                let detail = "This disk image keeps its contents in a separate file, which Furl can't read.";
+                return Err(Error::new(Errc::Unsupported, detail, self.path).into());
+            }
+            needs if needs & !KNOWN_NEEDS != 0 => return Err(unreadable()),
+            _ => {}
+        }
         let first = self.library.layer(kind, (self.file)()?, self.opening, self.trouble)?;
         // large ones can lie in several files
         if let Some(name) = lock(&self.trouble.missing).take() {
@@ -104,6 +118,7 @@ impl Disk<'_> {
         let mut found = Vec::new();
         let mut taken: Vec<Range<u64>> = Vec::new();
         let enough = available() / 2;
+        let size = if layers.len() == 1 { self.size } else { layers[0].property(0, SIZE).number().unwrap_or(u64::MAX) };
         for i in 0..table.count()? {
             if stop.stopped() {
                 return Err(Fault::Cancelled);
@@ -119,6 +134,9 @@ impl Disk<'_> {
                 let size = table.property(i, SIZE).number().unwrap_or(0);
                 from..from.saturating_add(size)
             });
+            // What only keeps older programs away from a disk with a GPT says that it is as large as can be.
+            let goes_on = place.as_ref().is_some_and(|place| place.end > size) && !said.contains("GPT");
+            self.is_cut.set(self.is_cut.get() || goes_on);
             let is_apart = place.is_none_or(|place| {
                 let is_apart = taken.iter().all(|other| place.end <= other.start || other.end <= place.start);
                 taken.add(place);
@@ -184,6 +202,21 @@ impl Disk<'_> {
         Ok(Some((layers, kind)))
     }
 }
+/// What whoever reads a QCOW2 image has to know, a bit for each. A program that does not know one must not open it.
+fn needs_of_qcow(head: &[u8]) -> u64 {
+    let version = u32::from_be_bytes(head[4..8].try_into().unwrap());
+    if version >= 3 { u64::from_be_bytes(head[72..80].try_into().unwrap()) } else { 0 }
+}
+const IN_ANOTHER_FILE: u64 = 4;
+/// Somebody has not closed it, something in it is damaged, it is packed in another way, and its tables have more in them. The library says by itself if it cannot do one of these.
+const KNOWN_NEEDS: u64 = 1 | 2 | 8 | 16;
+/// Whether the program that has written to it has found damage.
+pub(super) fn is_damaged_qcow(head: &[u8]) -> bool {
+    needs_of_qcow(head) & 2 != 0
+}
+/// Says the library of a VHDX file whose last changes only stand in its log. Windows puts them where they belong when it opens the disk.
+pub(super) const NOT_CLOSED: &str = "LOG was not replayed";
+
 /// What Windows calls the partition that it keeps for itself. There is never anything in it.
 const RESERVED: &str = "Windows MSR";
 

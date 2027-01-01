@@ -761,6 +761,108 @@ fn many_partitions() {
     drop(a);
     unmount(&path);
 }
+/// Whoever copies a virtual disk while it is in use gets one whose last changes only stand in its log. What comes out may be older, and people hear that.
+#[test]
+fn a_disk_that_was_in_use() {
+    if !with_7zip() {
+        return;
+    }
+    let (s, d) = (Scratch::new("in-use"), drives());
+    let (disk, mut bytes) = (s.join("disk.vhdx"), disks::virtual_disk("a.vhdx", &d.ext4));
+    save(&disk, &bytes);
+    assert!(disks::contents_of(&disk) == (d.ext4.clone(), 512), "made by hand");
+    assert!(!good(open_with(&disk, ""), "closed").info().damaged);
+    disks::leave_open(&mut bytes);
+    save(&disk, &bytes);
+    let a = good(open_with(&disk, ""), "in use");
+    assert!(a.info().damaged && a.info().flaw.contains("in use"), "{:?}", a.info());
+    let to = s.fresh();
+    let e = fails(a.extract_all(&to), Errc::Corrupt, "all of it");
+    assert_eq!(e.detail, a.info().flaw);
+    same_files(&files_in(&to), &on_ext4(), "everything is there all the same");
+}
+/// What an image says of itself that changes what its bytes mean.
+#[test]
+fn what_a_qcow2_image_needs() {
+    if !with_7zip() {
+        return;
+    }
+    let (s, mut c) = (Scratch::new("qcow2-needs"), Content::new("qcow2-needs"));
+    let files = on_fat(&mut c);
+    let path = s.join("a.qcow2");
+    let open = |needs: u64| {
+        let mut bytes = disks::virtual_disk("a.qcow2", &fat_of(&files));
+        bytes[72..80].copy_from_slice(&needs.to_be_bytes());
+        save(&path, &bytes);
+        open_with(&path, "")
+    };
+    // somebody has not closed it, which only concerns what is free in there
+    for (needs, is_damaged) in [(0, false), (1, false), (2, true)] {
+        let a = good(open(needs), "a good one");
+        assert_eq!((a.info().damaged, a.info().files as usize), (is_damaged, files.len()), "{needs}");
+    }
+    // its contents lie in another file, and so the places in the tables are places in there
+    let e = fails(open(4), Errc::Unsupported, "two files");
+    assert!(e.detail.contains("separate file"), "{e}");
+    // whatever comes after today
+    fails(open(1 << 20), Errc::Unsupported, "something new");
+}
+/// If the folders of a drive are gone, the library puts what was in them into one. Files with the same name are different ones then, and nobody loses one of them without a word.
+#[test]
+fn files_without_their_folders() {
+    if !with_7zip() {
+        return;
+    }
+    let (s, mut disk) = (Scratch::new("without-folders"), drives().ntfs);
+    let wide = |name: &str| name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    let (large, lines, mut gone) = (wide("large.txt"), wide("lines.txt"), 0);
+    for record in disk.chunks_mut(1024).filter(|x| x.starts_with(b"FILE")) {
+        let is_folder = record[22] & 2 != 0;
+        let at = |name: &[u8]| record.windows(name.len()).position(|x| x == name);
+        match (at(&large), is_folder) {
+            (Some(at), false) => record[at..at + lines.len()].copy_from_slice(&lines),
+            _ if is_folder && (at(&wide("sub")).is_some() || at(&wide("packed")).is_some()) => {
+                record[..4].copy_from_slice(b"BAAD");
+                gone += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(gone, 2);
+    let path = s.join("ntfs.img");
+    save(&path, &disk);
+    let a = good(open_with(&path, ""), "without folders");
+    assert!(a.info().damaged, "nobody says so");
+    let to = s.fresh();
+    fails(a.extract_all(&to), Errc::Corrupt, "without folders");
+    let (there, want) = (files_in(&to), on_ntfs());
+    let both = [&there["[LOST]/lines.txt"], &there["[LOST]/lines (2).txt"]];
+    assert!(["sub/large.txt", "packed/lines.txt"].iter().all(|name| both.contains(&&want[*name])), "one is missing");
+}
+/// Linux can encrypt single files as well. Nobody gets what is on the disk then.
+#[test]
+fn files_that_linux_has_encrypted() {
+    if !with_7zip() {
+        return;
+    }
+    let (s, mut disk) = (Scratch::new("fscrypt"), drives().ext4);
+    let number = |disk: &[u8], at: usize| u32::from_le_bytes(disk[at..at + 4].try_into().unwrap());
+    // blocks of 1 KB: the groups are described in the third one, and the twelfth of the files is the first that somebody has made
+    let flags = number(&disk, 2048 + 8) as usize * 1024 + 11 * 256 + 32;
+    let now = number(&disk, flags) | 0x800;
+    disk[flags..flags + 4].copy_from_slice(&now.to_le_bytes());
+    let path = s.join("ext4.img");
+    save(&path, &disk);
+    let a = good(open_with(&path, ""), "fscrypt");
+    let to = s.fresh();
+    let r = good(a.extract_all(&to), "fscrypt");
+    let why: Vec<_> = r.skipped.iter().filter(|x| !x.reason.detail.contains(LINKS)).collect();
+    assert!(why.len() == 1 && why[0].reason.detail == LOCKED_BY_LINUX, "{why:?}");
+    assert!(
+        why[0].reason.leaves_it_open()
+            && !files_in(&to).contains_key(why[0].path.file_name().unwrap().to_str().unwrap())
+    );
+}
 /// What lies in an archive in an archive never replaces the one around both, whatever somebody has answered.
 #[test]
 fn the_archive_around_it_stays() {
@@ -840,8 +942,9 @@ fn disks_that_are_not_whole() {
                     "{what}: {name}"
                 );
             }
-            let has_all = want.keys().all(|name| a.entries().iter().any(|e| e.path == *name));
-            assert!(a.info().damaged || !bad.is_empty() || r.is_err() || has_all, "{what}: nobody says so");
+            // whoever only looks at the list hears of it as well
+            let is_whole = || want.iter().all(|(name, data)| files_in(&to).get(name) == Some(data));
+            assert!(a.info().damaged && r.is_err() || is_whole(), "{what}: nobody says so");
         }
     }
     // other things that end like the first sector of a disk, or have the mark of a drive somewhere

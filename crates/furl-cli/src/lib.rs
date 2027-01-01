@@ -1013,7 +1013,8 @@ fn test(o: &Options) -> Code {
         Ok(r) => r,
         // it need not be damage, see `ledger::Lost`
         Err(e) if e.code == Errc::Corrupt && !a.info().flaw.is_empty() && o.version.is_none() => {
-            complain!("furl: {} Use -v to test one of the readable versions", a.info().flaw);
+            let hint = if a.info().versions.is_empty() { "" } else { " Use -v to test one of the readable versions" };
+            complain!("furl: {}{hint}", a.info().flaw);
             return 1;
         }
         Err(e) => return fail(e),

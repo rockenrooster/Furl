@@ -7,6 +7,7 @@
 //! Its interfaces look like COM but need none of it: a pointer to a table of functions comes first in every object.
 mod disks;
 
+use core::cell::Cell;
 use core::ffi::c_void;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -22,7 +23,7 @@ use crate::base::heap::{self, Roomy};
 use crate::base::pool::{attempt, lock};
 use crate::base::system::{self, OwnedTexts, Wide};
 use crate::base::{Fault, Res};
-use crate::{Errc, Error, LOCKED_BY_WINDOWS, PACKED_BY_WINDOWS, StopToken};
+use crate::{Errc, Error, LOCKED_BY_LINUX, LOCKED_BY_WINDOWS, PACKED_BY_WINDOWS, StopToken};
 
 // ---- the interfaces
 
@@ -190,11 +191,15 @@ const FILE_SYSTEM: u32 = 24;
 const BLOCK: u32 = 27;
 const COMMENT: u32 = 28;
 const OFFSET: u32 = 36;
+const PHYSICAL: u32 = 44;
+const MARKS: u32 = 47;
 const UNIX_MODE: u32 = 53;
 const LINK_TO: u32 = 54;
+const ERROR: u32 = 55;
 const VOLUME_NAME: u32 = 59;
 const IS_STREAM: u32 = 63;
 const FLAWS: u32 = 71;
+const WARNING: u32 = 73;
 // What became of an item.
 const DONE: i32 = 0;
 const UNSUPPORTED: i32 = 1;
@@ -1163,6 +1168,10 @@ impl Part {
             if !item.folder && item.size.unwrap_or(0) != 0 {
                 item.why_not = why_not(item.attributes);
                 item.link &= item.why_not.is_none();
+                let is_locked = || layer.text(i, MARKS).split(' ').any(|mark| mark == "ENCRYPT");
+                if kind.name == "EXT" && !item.link && is_locked() {
+                    item.why_not = Some(LOCKED_BY_LINUX);
+                }
             }
             // there is no password for that
             item.encrypted = false;
@@ -1182,6 +1191,8 @@ const fn why_not(attributes: u32) -> Option<&'static str> {
         _ => None,
     }
 }
+const NOT_CLOSED: &str = "This virtual disk was in use when it was copied, or wasn't closed properly, so the latest changes may be missing. \
+                          To get everything, shut down the virtual PC that uses it, or mount the disk once in Windows.";
 /// There can be millions of items.
 fn stop_now_and_then(i: u32, stop: &StopToken) -> Res {
     if i % 1024 == 0 && stop.stopped() { Err(Fault::Cancelled) } else { Ok(()) }
@@ -1200,6 +1211,8 @@ pub struct Opened {
     pub has_checksums: bool,
     /// Whether something is missing or makes no sense, apart from the contents of single items.
     pub is_damaged: bool,
+    /// See `ArchiveInfo::flaw`.
+    pub flaw: &'static str,
     /// It has a program in front of it, which unpacks it.
     pub in_program: bool,
     /// How far the file has been read.
@@ -1428,13 +1441,14 @@ impl SevenZip {
         let file = Volumes::open(path, known)?.without_program()?;
         file.read(0, &mut head, stop)?;
         let tail = tail_of(&file, stop)?;
-        let in_program = file.has_program();
+        let (in_program, size) = (file.has_program(), file.size());
         drop(file);
         let file = || Ok(FileStream::make(Volumes::open(path, known)?.without_program()?, &trouble));
         let extension = Volumes::name(path).extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
         let asked = Arc::new(AtomicBool::new(false));
-        let mut found = None;
+        let (mut found, is_cut) = (None, Cell::new(false));
         for kind in &KINDS {
+            is_cut.set(false);
             if !(kind.is(&head, &tail) || (kind.begin.is_empty() && extension == kind.name.to_ascii_lowercase())) {
                 continue;
             }
@@ -1456,7 +1470,9 @@ impl SevenZip {
             let all = if kind.holds == Holds::Files {
                 self.layer(kind, file()?, &opening, &trouble)?.map(|layer| Part::whole(layer, stop)).transpose()
             } else {
-                disks::Disk { library: self, path, kind, file: &file, opening: &opening, trouble: &trouble }.open(stop)
+                let (file, opening, trouble) = (&file, &opening, &trouble);
+                disks::Disk { library: self, path, kind, head: &head, size, file, opening, trouble, is_cut: &is_cut }
+                    .open(stop)
             };
             // it is one, and cannot be listed
             let all =
@@ -1480,6 +1496,26 @@ impl SevenZip {
         if kind.holds != Holds::Files {
             trouble.is_doubtful.store(false, Ordering::Relaxed);
         }
+        let layers = || parts.iter().flat_map(|part| &part.layers);
+        // Of disks the library says it in words if something is wrong: files without a folder, or a table that makes no sense.
+        let told: Vec<String> = if kind.holds == Holds::Files {
+            Vec::new()
+        } else {
+            layers()
+                .flat_map(|layer| [ERROR, WARNING].map(|id| layer.text_of_all(id)))
+                .filter(|x| !x.is_empty())
+                .collect()
+        };
+        // Then the library reads zeros there. Whatever lies in front of that place is right.
+        let outermost = parts.iter().find_map(|part| part.layers.first()).filter(|_| kind.holds != Holds::Files);
+        let is_cut =
+            is_cut.get() || outermost.and_then(|x| x.property_of_all(PHYSICAL).number()).is_some_and(|all| all > size);
+        let is_damaged = is_doubtful
+            || is_cut
+            || !told.is_empty()
+            || (kind.name == "QCOW" && disks::is_damaged_qcow(&head))
+            || layers().any(Layer::is_damaged);
+        let is_open = told.iter().any(|x| x.contains(disks::NOT_CLOSED));
         let itself = parts.first().filter(|_| kind.holds == Holds::Files).and_then(|part| part.layers.first());
         Ok(Opened {
             items,
@@ -1490,7 +1526,8 @@ impl SevenZip {
             comment: itself.map(|layer| layer.text_of_all(COMMENT)).unwrap_or_default(),
             // the library looks at them when it extracts an item as a whole, but not for whoever reads in it
             has_checksums: kind.checksums && parts.iter().all(|part| part.layers.len() == 1),
-            is_damaged: is_doubtful || parts.iter().flat_map(|part| &part.layers).any(Layer::is_damaged),
+            is_damaged,
+            flaw: if is_open { NOT_CLOSED } else { "" },
             in_program,
             position: trouble.position.clone(),
             password: password.into(),

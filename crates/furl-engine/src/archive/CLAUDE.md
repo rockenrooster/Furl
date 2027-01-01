@@ -181,9 +181,14 @@ its version and that of the format (`program::MARK`), because no other one is ce
   - More members behind the end of a TAR archive are only told (`more_behind`): they can be left from an older archive that lay there before.
 - `borrowed.rs` goes through 7z.dll (`seven_zip.rs`), which comes first for 7z, RAR and CAB: the one beside the program, as that is the one it was tested with, or else that
   of an installed 7-Zip;
-  - For virtual disks and images of drives it opens one layer at a time: the file with the disk, the table of partitions, the files (`seven_zip/disks.rs`). **Every partition gets layers of its own, down to the file:** the streams of one layer share the place where the one below
-    reads, and each believes that nobody else moves it. Two partitions on the same ones would read each other's data without a word.
-  - The library gives zeros for files that Windows has packed (`WofCompressedData`), and the encrypted bytes for those of EFS. So their attributes decide (`why_not`), and people hear why such a file stays behind.
+  - For virtual disks and images of drives it opens one layer at a time: the file with the disk, the table of partitions, the files (`seven_zip/disks.rs`). **Every drive that the library can look into gets layers of its own, down to the file:** the streams of one layer share the place where the one below
+    reads, and each believes that nobody else moves it. Two partitions on the same ones would read each other's data without a word. Partitions that are only copied come out one after the other and share the first layers, because the tables of a disk can take hundreds of megabytes each time.
+  - The library often only says in words that something is wrong with a disk (`ERROR`, `WARNING`): that the last changes stand in the log of a VHDX file, or that files have lost their folders. Images that end too early say how large they should be (`PHYSICAL`). No image in order has any of that, so all of it counts as damage.
+  - It doesn't look at all that a QCOW2 image says it needs, so `needs_of_qcow` does.
+  - Where an image is damaged, the library gives up at the first file that lies there. `extract_from` goes on behind that one.
+  - Two files with the same name are different files on a disk (`Catalog::all_stay`).
+  - An image can name other files that belong to it. Only their names count, next to the image, and never one that leads to a device (`Opening::stream`).
+  - The library gives zeros for files that Windows has packed (`WofCompressedData`), and the encrypted bytes for those of EFS and of ext4. So their attributes decide (`why_not`), and people hear why such a file stays behind.
   - Images stay closed if the library is older than 26.01, on Windows: it could write where it should not (CVE-2026-48095).
 - `zpaq/` reads ZPAQ archives all by itself, see below.
 

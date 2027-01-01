@@ -45,7 +45,9 @@ pub fn open(
     let error = |code| Fault::from(Error::new(code, "", path));
     let all = core::mem::take(&mut opened.items);
     let mut info = ArchiveInfo::default();
+    // one of two files with the same name is never an older state of the other one on a disk
     let mut catalog = Catalog::default();
+    catalog.all_stay = opened.is_disk;
     let mut links = false;
     for x in &all {
         if x.size.is_none() && !x.folder && !x.link && !x.device {
@@ -75,8 +77,9 @@ pub fn open(
     info.can_change = info.format == Format::SevenZip && !links && alone;
     let mut damage = None;
     if opened.is_damaged {
-        damage = Some(Error::new(Errc::Corrupt, "", path));
+        damage = Some(Error::new(Errc::Corrupt, opened.flaw, path));
         info.damaged = true;
+        info.flaw = opened.flaw.into();
         info.can_change = false;
         if catalog.items.is_empty() {
             return Err(error(Errc::Corrupt));
@@ -317,7 +320,10 @@ impl Receiver for Unpacking<'_> {
 
 impl Kind for BorrowedArchive {
     fn may_lack(&self) -> Option<Error> {
-        may_lack(&self.damage)
+        match &self.damage {
+            Some(e) if !e.detail.is_empty() => Some(Error { code: Errc::NotFound, ..e.clone() }),
+            damage => may_lack(damage),
+        }
     }
     fn sizes_are_certain(&self) -> bool {
         false

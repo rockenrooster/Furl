@@ -6,6 +6,7 @@ use furl_engine::archive::other::pack::{Method, pack_part};
 use furl_engine::{Level, StopToken};
 
 use crate::Typist;
+use crate::handmade::adler32;
 
 type Bytes = Vec<u8>;
 const SECTOR: usize = 512;
@@ -255,7 +256,8 @@ pub fn fat(label: &str, files: &[(&str, &[u8])]) -> Bytes {
 // ---- files with a disk. All but the first one leave out what is empty.
 
 /// How `virtual_disk` can pack it.
-pub const VIRTUAL: [&str; 6] = ["fixed.vhd", "dynamic.vhd", "a.vdi", "a.qcow2", "packed.qcow2", "a.vmdk"];
+pub const VIRTUAL: [&str; 8] =
+    ["fixed.vhd", "dynamic.vhd", "a.vhdx", "a.vdi", "a.qcow2", "packed.qcow2", "a.vmdk", "packed.vmdk"];
 pub fn virtual_disk(name: &str, disk: &[u8]) -> Bytes {
     match name {
         "fixed.vhd" => [disk, &vhd_footer(disk.len(), 2)].concat(),
@@ -264,6 +266,8 @@ pub fn virtual_disk(name: &str, disk: &[u8]) -> Bytes {
         "a.qcow2" => qcow2(disk, false),
         "packed.qcow2" => qcow2(disk, true),
         "a.vmdk" => vmdk(disk, ""),
+        "a.vhdx" => vhdx(disk),
+        "packed.vmdk" => packed_vmdk(disk),
         _ => panic!("nobody knows how to make {name}"),
     }
 }
@@ -416,6 +420,58 @@ pub fn vmdk(disk: &[u8], parent: &str) -> Bytes {
     }
     all
 }
+/// As it stands in the OVA files in which people hand on virtual PCs: every grain is packed, and the lists come behind them.
+fn packed_vmdk(disk: &[u8]) -> Bytes {
+    const GRAIN: usize = 64 << 10;
+    const LINKS: usize = 512;
+    let sectors = disk.len().div_ceil(SECTOR);
+    let head = |list: u64| {
+        let mut head = vec![0; SECTOR];
+        put(&mut head, 0, b"KDMV\x03\0\0\0\x01\0\x03\0");
+        let numbers = [(12, sectors as u64), (20, 128), (28, 1), (36, 20), (56, list), (64, 128)];
+        numbers.iter().for_each(|&(at, n)| put(&mut head, at, n.to_le_bytes()));
+        put(&mut head, 44, (LINKS as u32).to_le_bytes());
+        put(&mut head, 73, b"\n \r\n\x01");
+        head
+    };
+    let mark = |sectors: u64, kind: u32| {
+        let mut mark = vec![0; SECTOR];
+        put(&mut mark, 0, sectors.to_le_bytes());
+        put(&mut mark, 12, kind.to_le_bytes());
+        mark
+    };
+    let mut all = head(u64::MAX);
+    all.extend(
+        format!(
+            "# Disk DescriptorFile\nversion=1\nCID=12345678\nparentCID=ffffffff\ncreateType=\"streamOptimized\"\n\
+         # Extent description\nRW {sectors} SPARSE \"a.vmdk\"\n"
+        )
+        .bytes(),
+    );
+    all.resize(128 * SECTOR, 0);
+    let mut list = Bytes::new();
+    for (k, grains) in disk.chunks(GRAIN * LINKS).enumerate() {
+        let mut table = vec![0; 4 * LINKS];
+        for (i, grain) in grains.chunks(GRAIN).enumerate().filter(|(_, grain)| !is_empty(grain)) {
+            let whole = [grain, &vec![0; GRAIN - grain.len()][..]].concat();
+            let data = pack_part(Method::Deflate, Level::Fast, &whole, &StopToken::new()).unwrap();
+            let zlib = [b"\x78\x01", &data[..], &adler32(&whole).to_be_bytes()].concat();
+            put(&mut table, 4 * i, ((all.len() / SECTOR) as u32).to_le_bytes());
+            all.extend((((k * LINKS + i) * GRAIN / SECTOR) as u64).to_le_bytes());
+            all.extend((zlib.len() as u32).to_le_bytes());
+            all.extend(zlib);
+            all.resize(all.len().next_multiple_of(SECTOR), 0);
+        }
+        all.extend(mark(4, 1));
+        list.extend(((all.len() / SECTOR) as u32).to_le_bytes());
+        all.extend(table);
+    }
+    all.extend(mark(1, 2));
+    let at = (all.len() / SECTOR) as u64;
+    all.extend(list);
+    all.resize(all.len().next_multiple_of(SECTOR), 0);
+    [all, mark(1, 3), head(at), vec![0; SECTOR]].concat()
+}
 /// What people download for a Mac: partitions with their names, packed with BZIP2, and a list of them at the end.
 pub fn dmg(parts: &[(&str, &[u8])]) -> Bytes {
     const CHUNK: usize = 256 << 10;
@@ -468,6 +524,83 @@ pub fn dmg(parts: &[(&str, &[u8])]) -> Bytes {
     put(&mut end, 488, 1u32.to_be_bytes());
     put(&mut end, 492, sector.to_be_bytes());
     [&all[..], list.as_bytes(), &end].concat()
+}
+/// Puts the checksum of a part of a VHDX file into it, a CRC-32C.
+fn sum_up_vhdx(part: &mut [u8]) {
+    put(part, 4, [0; 4]);
+    let sum = !part.iter().fold(!0u32, |sum, b| {
+        (0..8).fold(sum ^ u32::from(*b), |x, _| x >> 1 ^ if x & 1 == 1 { 0x82f6_3b78 } else { 0 })
+    });
+    put(part, 4, sum.to_le_bytes());
+}
+/// Says in both headers of a VHDX file that the last changes only stand in its log, as they do as long as somebody uses the disk.
+pub fn leave_open(vhdx: &mut [u8]) {
+    for at in [64 << 10, 128 << 10] {
+        let head = &mut vhdx[at..at + 4096];
+        assert!(head.starts_with(b"head"));
+        put(head, 48, [0x66; 16]);
+        sum_up_vhdx(head);
+    }
+}
+fn vhdx(disk: &[u8]) -> Bytes {
+    const MB: usize = 1 << 20;
+    let id = |first: u32, rest: &[u8; 12]| [&first.to_le_bytes()[..], rest].concat();
+    let mut all = vec![0; 4 * MB];
+    put(&mut all, 0, b"vhdxfile");
+    for (at, number) in [(64 << 10, 1u64), (128 << 10, 2)] {
+        let head = &mut all[at..at + 4096];
+        put(head, 0, b"head");
+        put(head, 8, number.to_le_bytes());
+        put(head, 16, [0x5a; 32]);
+        put(head, 66, 1u16.to_le_bytes());
+        put(head, 68, (MB as u32).to_le_bytes());
+        put(head, 72, (MB as u64).to_le_bytes());
+        sum_up_vhdx(head);
+    }
+    let facts = id(0x8b7c_a206, b"\x90\x47\x9a\x4b\xb8\xfe\x57\x5f\x05\x0f\x88\x6e");
+    let table = id(0x2dc2_7766, b"\x23\xf6\x00\x42\x9d\x64\x11\x5e\x9b\xfd\x4a\x08");
+    for at in [192 << 10, 256 << 10] {
+        let list = &mut all[at..at + (64 << 10)];
+        put(list, 0, b"regi");
+        put(list, 8, 2u32.to_le_bytes());
+        for (i, (name, place)) in [(&table, 3), (&facts, 2)].into_iter().enumerate() {
+            put(list, 16 + 32 * i, name);
+            put(list, 32 + 32 * i, ((place * MB) as u64).to_le_bytes());
+            put(list, 40 + 32 * i, (MB as u32).to_le_bytes());
+            put(list, 44 + 32 * i, 1u32.to_le_bytes());
+        }
+        sum_up_vhdx(list);
+    }
+    // the library does not take one with an odd number of sectors
+    let size = disk.len().next_multiple_of(4096) as u64;
+    let items = [
+        (
+            id(0xcaa1_6737, b"\x36\xfa\x43\x4d\xb3\xb6\x33\xf0\xaa\x44\xe7\x6b"),
+            (MB as u64).to_le_bytes().to_vec(),
+            4u32,
+        ),
+        (id(0x2fa5_4224, b"\x1b\xcd\x76\x48\xb2\x11\x5d\xbe\xd8\x3b\xf4\xb8"), size.to_le_bytes().to_vec(), 6),
+        (id(0xbeca_12ab, b"\xe6\xb2\x23\x45\x93\xef\xc3\x09\xe0\x00\xc7\x46"), vec![0x5a; 16], 6),
+        (id(0x8141_bf1d, b"\x6f\xa9\x09\x47\xba\x47\xf2\x33\xa8\xfa\xab\x5f"), 512u32.to_le_bytes().to_vec(), 6),
+        (id(0xcda3_48c7, b"\x5d\x44\x71\x44\x9c\xc9\xe9\x88\x52\x51\xc5\x56"), 512u32.to_le_bytes().to_vec(), 6),
+    ];
+    put(&mut all, 2 * MB, b"metadata");
+    put(&mut all, 2 * MB + 10, (items.len() as u16).to_le_bytes());
+    for (i, (name, fact, flags)) in items.iter().enumerate() {
+        let (entry, place) = (2 * MB + 32 + 32 * i, (64 << 10) + 16 * i);
+        put(&mut all, entry, name);
+        put(&mut all, entry + 16, (place as u32).to_le_bytes());
+        put(&mut all, entry + 20, (fact.len() as u32).to_le_bytes());
+        put(&mut all, entry + 24, flags.to_le_bytes());
+        put(&mut all, 2 * MB + place, fact);
+    }
+    for (i, block) in disk.chunks(MB).enumerate().filter(|(_, block)| !is_empty(block)) {
+        let at = (all.len() / MB) as u64;
+        put(&mut all, 3 * MB + 8 * i, (at << 20 | 6).to_le_bytes());
+        all.extend(block);
+        all.resize(all.len().next_multiple_of(MB), 0);
+    }
+    all
 }
 /// What is on a virtual disk, and how large its sectors are. By the documents, and not by the engine.
 pub fn contents_of(disk: &Path) -> (Bytes, usize) {
