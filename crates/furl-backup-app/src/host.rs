@@ -16,7 +16,7 @@ use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use crate::model::{Answer, Command, Keeps, Pc, View, Warning};
 use crate::office::{some_number, time};
 use crate::pipe::Desk;
-use crate::profile::{keep_from_json, keep_to_json};
+use crate::profile::{CHOOSE_A_RULE, goes_by_date, keep_from_json, keep_to_json};
 use crate::store;
 use crate::when::DAY;
 
@@ -364,8 +364,8 @@ impl Host {
         Ok(())
     }
     fn set_rule(&self, keep: Keep, limit: u64) -> Result<(), String> {
-        if keep == Keep::default() {
-            return Err("Choose how many old versions to keep.".into());
+        if !goes_by_date(&keep) {
+            return Err(CHOOSE_A_RULE.into());
         }
         self.change(|x| (x.keep, x.limit) = (keep, limit))?;
         self.server.set_limits(limit_of(&lock(&self.settings)), Default::default());
@@ -453,7 +453,12 @@ mod tests {
             v.as_object_mut().unwrap().remove(name);
             assert_eq!(Settings::read(&v.to_string()), None, "without {name}");
         }
-        for (name, other) in [("version", json!(2)), ("keep", json!([0, 0, 0, 0, 0])), ("certificate", json!("abc"))] {
+        for (name, other) in [
+            ("version", json!(2)),
+            ("keep", json!([0, 0, 0, 0, 0])),
+            ("keep", json!([5, 0, 0, 0, 0])),
+            ("certificate", json!("abc")),
+        ] {
             let mut v = good.clone();
             v[name] = other;
             assert_eq!(Settings::read(&v.to_string()), None, "{name}");

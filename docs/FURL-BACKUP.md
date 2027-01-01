@@ -27,7 +27,7 @@ Backups of a whole drive work the same way: open the drive in the archive, then 
 
 ## Old versions
 
-**7 days, 4 weeks, 12 months** means: one version for each of the last 7 days, one for each of the last 4 weeks, and one for each of the last 12 months. Furl Backup deletes the others after the next successful backup. If a file couldn't be read this time, it deletes nothing, because an older version may have the last good copy.
+**7 days, 4 weeks, 12 months** means: one version for each of the last 7 days, one for each of the last 4 weeks, and one for each of the last 12 months. However many backups run in one day, it only counts once, so they can't push out your older versions. Furl Backup deletes the others after the next successful backup. If a file couldn't be read this time, it deletes nothing, because an older version may have the last good copy.
 
 ## Keep backups on another PC
 

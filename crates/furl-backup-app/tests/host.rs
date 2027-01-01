@@ -131,8 +131,11 @@ fn the_backups_of_another_pc() {
     assert_eq!(keeps(&host).tested, Some((start + 30 * DAY, 0)));
 
     // Somebody encrypts all files on that PC. Nothing is deleted until the owner has looked at it, whatever the rule says.
-    let only_last = Keep { last: 1, ..Default::default() };
-    assert!(matches!(act(&*host, Command::SetRule { keep: Keep::default(), limit: 0 }), Answer::No(_)));
+    // of the last day that has any: that is always the newest one alone
+    let only_last = Keep { days: 1, ..Default::default() };
+    for keep in [Keep::default(), Keep { last: 5, ..Default::default() }] {
+        assert!(matches!(act(&*host, Command::SetRule { keep, limit: 0 }), Answer::No(_)));
+    }
     assert_eq!(act(&*host, Command::SetRule { keep: only_last, limit: 0 }), Answer::Done);
     (0..8).for_each(|i| room.noise(&format!("{i}"), 100 + i, 100_000));
     assert_eq!(back_up(&office), State::Good);
@@ -249,7 +252,7 @@ fn another_archive_of_the_same_name() {
     let (host, address) = room.host().unwrap();
     let (office, archive) = connected(&room, &host, address);
     let encrypt = |seed: u64| (0..8).for_each(|i| room.noise(&format!("{i}"), seed + i, 100_000));
-    act(&*host, Command::SetRule { keep: Keep { last: 1, ..Default::default() }, limit: 0 });
+    act(&*host, Command::SetRule { keep: Keep { days: 1, ..Default::default() }, limit: 0 });
     encrypt(100);
     back_up(&office);
     host.look_after(time(), &stop);
@@ -285,7 +288,7 @@ fn a_disk_that_fails() {
     fs::remove_dir(room.0.join("backups/Furl Backup Server.new")).unwrap();
 
     // old versions can't be deleted, but that isn't because of the newest one
-    act(&*host, Command::SetRule { keep: Keep { last: 1, ..Default::default() }, limit: 0 });
+    act(&*host, Command::SetRule { keep: Keep { days: 1, ..Default::default() }, limit: 0 });
     back_up(&office);
     let pages = archive.with_extension("pages");
     fs::rename(&pages, room.0.join("pages")).unwrap();
@@ -304,6 +307,28 @@ fn a_disk_that_fails() {
     fs::rename(room.0.join("away"), room.0.join("backups")).unwrap();
     assert!(now.pcs.is_empty() && now.problem.unwrap().contains("can't be read"));
     assert!(keeps_now(&host).problem.is_none());
+}
+
+/// Somebody has taken over the PC, deletes the files and makes one backup after the other. Whatever he does in a day, the version of the day before stays.
+#[test]
+fn many_versions_in_a_row() {
+    let (room, stop) = (Room::new("in-a-row"), StopToken::new());
+    let (host, address) = room.host().unwrap();
+    let (office, archive) = connected(&room, &host, address);
+    act(&*host, Command::SetRule { keep: Keep { last: 1, days: 3, ..Default::default() }, limit: 0 });
+    // the good one is from yesterday, by the clock of the server
+    let pages = archive.with_extension("pages");
+    let mut all = fs::read(&pages).unwrap();
+    all[..8].copy_from_slice(&(time() - DAY).to_le_bytes());
+    fs::write(&pages, all).unwrap();
+    fs::write(room.0.join("Work/0"), "").unwrap();
+    for _ in 0..6 {
+        assert_eq!(back_up(&office), State::Good);
+    }
+    host.look_after(time(), &stop);
+    let left = versions(&archive);
+    // one more if it is midnight just now
+    assert!(left[0] == 1 && *left.last().unwrap() == 7 && left.len() <= 3, "{left:?}");
 }
 
 /// Old versions go by what stands in the settings. So if nobody can read these, nothing happens at all.

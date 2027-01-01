@@ -348,7 +348,7 @@ pub(crate) mod tests {
         }
     }
     pub fn commands() -> Vec<Command> {
-        let (fingerprint, keep) = ("ab".to_string(), Keep { last: 3, ..Default::default() });
+        let (fingerprint, keep) = ("ab".to_string(), Keep { last: 3, days: 1, ..Default::default() });
         vec![
             Command::BackUpNow { id: 1 },
             Command::Stop { id: 2 },

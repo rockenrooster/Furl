@@ -118,9 +118,8 @@ impl Profile {
             }
             _ => {}
         }
-        // with nothing but zeros nobody knows what is meant
-        if self.keep == Some(Keep::default()) {
-            return Some((Part::Keep, "Choose how many old versions to keep."));
+        if self.keep.is_some_and(|keep| !goes_by_date(&keep)) {
+            return Some((Part::Keep, CHOOSE_A_RULE));
         }
         let why = match &self.target {
             // or somebody would rely on it
@@ -229,11 +228,16 @@ pub fn at_the_same_place<'a>(all: &'a [Profile], new: &Profile) -> Option<&'a Pr
 pub(crate) fn keep_to_json(k: &Keep) -> Value {
     json!([k.last, k.days, k.weeks, k.months, k.years])
 }
-/// Never one that keeps nothing.
+pub(crate) const CHOOSE_A_RULE: &str = "Choose for how many days, weeks or months to keep old versions.";
+/// With a number of versions alone, whoever makes that many new ones gets rid of all good ones, within minutes: somebody who has taken over a PC can do that to a server, and here every program can press "Back up now".
+pub(crate) fn goes_by_date(keep: &Keep) -> bool {
+    Keep { last: 0, ..*keep } != Keep::default()
+}
+/// Never one that keeps nothing, or that doesn't go by the date.
 pub(crate) fn keep_from_json(v: &Value) -> Option<Keep> {
     let all: Option<Vec<u32>> = v.as_array()?.iter().map(number).collect();
     let [last, days, weeks, months, years] = all?.try_into().ok()?;
-    Some(Keep { last, days, weeks, months, years }).filter(|k| *k != Keep::default())
+    Some(Keep { last, days, weeks, months, years }).filter(goes_by_date)
 }
 
 /// Of the file. A newer Furl Backup that writes something others would misunderstand makes it larger.
@@ -361,6 +365,7 @@ mod tests {
             ("/profiles/0/files", json!([])),
             ("/profiles/0/keep", json!([0, 0, 0, 0, 0])),
             ("/profiles/0/keep", json!([1, 2, 3, 4])),
+            ("/profiles/0/keep", json!([5, 0, 0, 0, 0])),
             ("/profiles/0/to/folder", json!("E:\\")),
             ("/profiles/0/often/hours", json!(3)),
             ("/profiles/0/often/on", json!([true, true])),
@@ -431,6 +436,8 @@ mod tests {
             assert!(says(&|x| x.often = Often::At { hour, minute, on: [true; 7] }).contains("time of day"));
         }
         assert!(says(&|x| x.keep = Some(Keep::default())).contains("old versions"));
+        assert!(says(&|x| x.keep = Some(Keep { last: 5, ..Default::default() })).contains("days, weeks or months"));
+        assert_eq!(says(&|x| x.keep = Some(Keep { last: 5, years: 1, ..Default::default() })), "");
         assert!(says(&|x| x.file = "a/b".into()).contains("name"));
         // half a letter, which Windows allows in a name
         let half: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(&[68, 58, 92, 0xd800]);

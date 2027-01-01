@@ -605,8 +605,8 @@ Choose at least one day of the week.
 Choose a time of day.
 请选择时间。
 
-Choose how many old versions to keep.
-请选择要保留多少个旧版本。
+Choose for how many days, weeks or months to keep old versions.
+请选择将旧版本保留多少天、多少周或多少个月。
 
 A speed limit only works with a backup server.
 速度限制仅适用于备份服务器。

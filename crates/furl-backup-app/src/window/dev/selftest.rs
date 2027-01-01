@@ -628,9 +628,11 @@ fn others(r: &Report) {
     );
     t.do_it("stop-inviting");
     r.check(t.told() == [Command::StopInviting] && t.has_visible("invite"), "that can be taken back");
-    let limit = t.choose("limit", "1.0 TB") && t.choose("keep", "5 newest");
-    let (keep, old) =
-        (Keep { last: 5, ..Default::default() }, Keep { days: 7, weeks: 4, months: 12, ..Default::default() });
+    let limit = t.choose("limit", "1.0 TB") && t.choose("keep", "30 days");
+    let (keep, old) = (
+        Keep { days: 30, weeks: 12, months: 24, years: 10, ..Default::default() },
+        Keep { days: 7, weeks: 4, months: 12, ..Default::default() },
+    );
     let rules = [Command::SetRule { keep: old, limit: 1 << 40 }, Command::SetRule { keep, limit: 1 << 40 }];
     r.check(limit && t.told() == rules, "the rule for old versions and the limit");
     t.find("pc-more").reveal(t.find("pc-more").rect());

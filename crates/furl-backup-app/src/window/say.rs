@@ -176,10 +176,9 @@ pub fn keep(k: &Keep) -> String {
     said.collect::<Vec<_>>().join(", ")
 }
 const NONE: Keep = Keep { last: 0, days: 0, weeks: 0, months: 0, years: 0 };
-/// What is offered, from little to much. What somebody has now is there as well.
+/// What is offered, from little to much. Never only a number of versions, see `profile::goes_by_date`. What somebody has now is there as well.
 pub fn keeps(now: Option<Keep>) -> Vec<Keep> {
     let mut all = vec![
-        Keep { last: 5, ..NONE },
         Keep { days: 7, weeks: 4, ..NONE },
         Keep { days: 7, weeks: 4, months: 12, ..NONE },
         Keep { days: 30, weeks: 12, months: 24, years: 10, ..NONE },
