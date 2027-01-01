@@ -110,7 +110,10 @@ impl Host {
         })?;
         let server = Server::new(folder);
         server.set_limits(limit_of(&settings), Default::default());
-        let (settings, seen) = (Mutex::new(settings), Mutex::default());
+        // what the last test has found is still so
+        let damaged = settings.tested.iter().filter(|x| !x.1.1);
+        let damaged = damaged.map(|x| (x.0.clone(), "The last test has found damage in it.".into())).collect();
+        let (settings, seen) = (Mutex::new(settings), Mutex::new(Seen { damaged, ..Default::default() }));
         let host = Arc::new(Self { folder: folder.into(), server, settings, seen });
         host.say();
         let its = host.clone();
@@ -164,6 +167,7 @@ impl Host {
     /// Does what there is to do now and then. Once a minute is often enough, and it can take hours.
     pub fn look_after(&self, time: u64, stop: &StopToken) {
         self.say();
+        self.forget_what_is_gone();
         let pcs = self.look_into_folders();
         self.hear(&pcs, time);
         let all: Vec<&Held> = pcs.iter().flat_map(|x| &x.1).collect();
@@ -187,6 +191,18 @@ impl Host {
         {
             self.test(&next.archive, time, stop);
         }
+    }
+    /// If somebody deletes an archive, and the PC begins a new one of this name, that is another one: it was never tested, and nobody has looked at any of its versions.
+    fn forget_what_is_gone(&self) {
+        let is_there = |name: &String| !self.folder.join(name).try_exists().is_ok_and(|x| !x);
+        // if that can't be written, as when the whole drive is gone, all of it stays
+        _ = self.change(|x| {
+            x.confirmed.retain(|name, _| is_there(name));
+            x.tested.retain(|name, _| is_there(name));
+        });
+        let mut seen = lock(&self.seen);
+        seen.held.retain(|name, _| is_there(name));
+        seen.damaged.retain(|name, _| is_there(name));
     }
     fn hear(&self, pcs: &[(KnownPc, Vec<Held>)], time: u64) {
         let mut seen = lock(&self.seen);
@@ -229,7 +245,8 @@ impl Host {
                 None => _ = seen.held.remove(&name),
             },
             Err(e) if is_for_later(&e) => {}
-            Err(e) => _ = seen.damaged.insert(name, format!("{UNREADABLE} {e}")),
+            Err(e) if e.code == Errc::Corrupt => _ = seen.damaged.insert(name, format!("{UNREADABLE} {e}")),
+            Err(e) => _ = seen.damaged.insert(name, format!("Old versions of it can't be deleted: {e}")),
         }
     }
     /// Unpacks every file of every version, and compares it with its checksum.
@@ -253,8 +270,11 @@ impl Host {
         if let Some(why) = flaw {
             lock(&self.seen).damaged.insert(name.clone(), why);
         }
-        // if that can't be written it is tested again, and nobody is worse off
-        _ = self.change(|x| _ = x.tested.insert(name, (time, is_good)));
+        let note = |x: &mut Settings| _ = x.tested.insert(name.clone(), (time, is_good));
+        // If that can't be written it is tested again after the next start. But not every minute, as that can take hours and no other one would ever be tested.
+        if self.change(note).is_err() {
+            note(&mut lock(&self.settings));
+        }
     }
 
     /// The worst that there is to say about a PC.
@@ -290,9 +310,11 @@ impl Host {
             warning: self.warning(pc, backups, now),
         };
         let pcs: Vec<Pc> = all.iter().map(pc).collect();
+        let nobody_can_look =
+            || Some(format!("The folder with the backups can't be read: {}", self.server.pcs().err()?));
         let (problem, code) = {
             let seen = lock(&self.seen);
-            (seen.problem.clone(), seen.code.clone().filter(|_| self.server.is_inviting()))
+            (seen.problem.clone().or_else(nobody_can_look), seen.code.clone().filter(|_| self.server.is_inviting()))
         };
         let settings = lock(&self.settings);
         // all of them, or people would rely on one that nobody has tested

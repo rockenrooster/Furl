@@ -199,6 +199,113 @@ fn the_backups_of_another_pc() {
     assert!(matches!(confirm(0), Answer::No(_)));
 }
 
+/// A PC with a backup of eight files on this server, one good version so far.
+fn connected(room: &Room, host: &Arc<Host>, address: String) -> (Office, PathBuf) {
+    act(&**host, Command::Invite);
+    let code = keeps(host).code.unwrap().0;
+    let program = Path::new(env!("CARGO_BIN_EXE_FurlBackup"));
+    let service = Service::new(Store::new(&room.0.join("settings")), program, "Laptop", false, time());
+    let office = Office::new(service, NOTHING);
+    assert_eq!(act(&office, Command::Connect { address, code }), Answer::Done);
+    (0..8).for_each(|i| room.noise(&format!("{i}"), i, 100_000));
+    set_up(room, &office);
+    assert_eq!(back_up(&office), State::Good);
+    (office, room.0.join("backups/Laptop/Daily.furl"))
+}
+fn set_up(room: &Room, office: &Office) {
+    let fingerprint = office.look(true).servers.remove(0).fingerprint;
+    let (what, to) = (What::Files(vec![room.0.join("Work")]), Target::Server { fingerprint, name: "Attic".into() });
+    assert_eq!(act(office, Command::Set(Box::new(Profile::new(0, 0, "Daily", what, to)))), Answer::Done);
+}
+/// Nobody waits until the server looks into its folders again.
+fn keeps_now(host: &Host) -> Keeps {
+    act(host, Command::StopInviting);
+    keeps(host)
+}
+
+/// A damaged backup doesn't look good again because the PC was restarted.
+#[test]
+fn damage_is_remembered() {
+    let (room, stop) = (Room::new("remembered"), StopToken::new());
+    let (host, address) = room.host().unwrap();
+    let (_office, archive) = connected(&room, &host, address);
+    let mut data = fs::read(&archive).unwrap();
+    let middle = data.len() / 2;
+    data[middle] ^= 1;
+    fs::write(&archive, data).unwrap();
+    host.look_after(time(), &stop);
+    let is_damaged = |host: &Host| matches!(keeps_now(host).pcs[0].warning, Some(Warning::Damaged { .. }));
+    assert!(is_damaged(&host));
+    let (again, _) = room.host().unwrap();
+    assert!(is_damaged(&again));
+    again.look_after(time(), &stop);
+    assert!(is_damaged(&again));
+}
+
+/// The owner of the server deletes an archive, and the PC begins anew with the same name. What was said about the old one doesn't go for this one, or the good version could be deleted after all files were encrypted.
+#[test]
+fn another_archive_of_the_same_name() {
+    let (room, stop) = (Room::new("same-name"), StopToken::new());
+    let (host, address) = room.host().unwrap();
+    let (office, archive) = connected(&room, &host, address);
+    let encrypt = |seed: u64| (0..8).for_each(|i| room.noise(&format!("{i}"), seed + i, 100_000));
+    act(&*host, Command::SetRule { keep: Keep { last: 1, ..Default::default() }, limit: 0 });
+    encrypt(100);
+    back_up(&office);
+    host.look_after(time(), &stop);
+    let fingerprint = keeps_now(&host).pcs[0].fingerprint.clone();
+    assert_eq!(act(&*host, Command::Confirm { fingerprint, backup: "Daily".into(), version: 2 }), Answer::Done);
+    assert!(keeps_now(&host).tested.is_some());
+
+    fs::remove_file(&archive).unwrap();
+    fs::remove_file(archive.with_extension("pages")).unwrap();
+    host.look_after(time(), &stop);
+    act(&office, Command::Remove { id: 1 });
+    office.tick(Now { time: time(), on_for: 0, on_battery: false, is_anybody_there: true }).unwrap();
+    set_up(&room, &office);
+    assert_eq!(back_up(&office), State::Good);
+    assert!(keeps_now(&host).tested.is_none(), "nobody has tested this one");
+    encrypt(200);
+    assert_eq!(back_up(&office), State::Good);
+    host.look_after(time() + 2 * DAY, &stop);
+    assert_eq!(versions(&archive), [1, 2]);
+    assert!(matches!(keeps_now(&host).pcs[0].warning, Some(Warning::Unusual { version: 2, .. })));
+}
+
+/// The disk is full, or the whole folder is gone.
+#[test]
+fn a_disk_that_fails() {
+    let (room, stop) = (Room::new("disk"), StopToken::new());
+    let (host, address) = room.host().unwrap();
+    let (office, archive) = connected(&room, &host, address);
+    // in the place of the file that would become the new settings
+    fs::create_dir(room.0.join("backups/Furl Backup Server.new")).unwrap();
+    host.look_after(time(), &stop);
+    assert!(keeps_now(&host).tested.is_some(), "it isn't tested again every minute");
+    fs::remove_dir(room.0.join("backups/Furl Backup Server.new")).unwrap();
+
+    // old versions can't be deleted, but that isn't because of the newest one
+    act(&*host, Command::SetRule { keep: Keep { last: 1, ..Default::default() }, limit: 0 });
+    back_up(&office);
+    let pages = archive.with_extension("pages");
+    fs::rename(&pages, room.0.join("pages")).unwrap();
+    fs::create_dir(&pages).unwrap();
+    host.look_after(time() + 2 * DAY, &stop);
+    let warning = keeps_now(&host).pcs.remove(0).warning;
+    assert!(
+        matches!(&warning, Some(Warning::Damaged { why, .. }) if why.contains("Old versions of it can't be deleted")),
+        "{warning:?}"
+    );
+    fs::remove_dir(&pages).unwrap();
+    fs::rename(room.0.join("pages"), &pages).unwrap();
+
+    fs::rename(room.0.join("backups"), room.0.join("away")).unwrap();
+    let now = keeps_now(&host);
+    fs::rename(room.0.join("away"), room.0.join("backups")).unwrap();
+    assert!(now.pcs.is_empty() && now.problem.unwrap().contains("can't be read"));
+    assert!(keeps_now(&host).problem.is_none());
+}
+
 /// Old versions go by what stands in the settings. So if nobody can read these, nothing happens at all.
 #[test]
 fn settings_that_nobody_can_read() {
