@@ -1018,8 +1018,8 @@ The restore didn't finish. The old partitions on this drive are gone, and the ne
 {} The check after writing failed, so don't rely on this drive.
 {}写入后的检查失败，请不要依赖此驱动器。
 
-The drives of this PC have changed in the meantime. Nothing was deleted. Try again.
-这台电脑的驱动器在此期间发生了变化。没有删除任何内容。请重试。
+The drives of this PC aren't the same any more, so try again.
+这台电脑的驱动器已发生变化，请重试。
 
 This image is from a drive with sectors of {} bytes, and this one has {}. Windows couldn't start from it.
 此映像来自扇区大小为 {} 字节的驱动器，而此驱动器为 {} 字节。Windows 将无法从中启动。

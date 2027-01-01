@@ -11,7 +11,9 @@ use furl_backup::{Strange, strange};
 use furl_engine::archive::index::LATEST_VERSION;
 #[cfg(windows)]
 use furl_engine::archive::io::{key_of, key_of_path};
-use furl_engine::{DriveInfo, Errc, Error, ProgressFn, RestoreInfo, Result, StopToken, Version, open, open_version};
+use furl_engine::{
+    DriveInfo, DriveLeft, Errc, Error, ProgressFn, RestoreInfo, Result, StopToken, Version, open, open_version,
+};
 
 #[cfg(windows)]
 use crate::host::SETTINGS as KEPT;
@@ -461,18 +463,28 @@ pub struct Failure {
     pub why: String,
     /// It is the backup that is damaged, so an older version may still be fine.
     pub is_damaged: bool,
+    /// Everything on the drive is as it was, and that is certain.
+    pub is_untouched: bool,
+}
+impl Failure {
+    /// It went wrong before Furl had begun with the drive, and people hear that as well.
+    pub fn before_writing(e: Error) -> Self {
+        let Self { why, is_damaged, .. } = e.into();
+        Self { why: format!("{why} {}", DriveLeft::Untouched.says()), is_damaged, is_untouched: true }
+    }
 }
 impl From<&str> for Failure {
     fn from(why: &str) -> Self {
-        Self { why: why.into(), is_damaged: false }
+        Self { why: why.into(), is_damaged: false, is_untouched: false }
     }
 }
 impl From<Error> for Failure {
     fn from(e: Error) -> Self {
         // with what it means for the drive, the engine only has words for it
         let is_damaged = e.code == Errc::Corrupt || e.detail.contains(" is damaged.");
+        let is_untouched = e.drive_left() == Some(DriveLeft::Untouched);
         let why = if e.code == Errc::Cancelled && !e.detail.is_empty() { e.detail } else { e.to_string() };
-        Self { why, is_damaged }
+        Self { why, is_damaged, is_untouched }
     }
 }
 

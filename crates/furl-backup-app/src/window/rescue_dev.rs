@@ -8,7 +8,9 @@ use std::time::Duration;
 use furl_app::dev::stage::{Setup, StageOf};
 use furl_app::shell::window::Program as _;
 use furl_app::ui::host::Host;
-use furl_engine::{DriveInfo, Phase, Progress, ProgressFn, RestoreInfo, RestoredPartition, StopToken};
+use furl_engine::{
+    DriveInfo, DriveLeft, Errc, Error, Phase, Progress, ProgressFn, RestoreInfo, RestoredPartition, StopToken,
+};
 
 use super::pretended::at;
 use super::rescue::{RescueApp, Step};
@@ -208,12 +210,8 @@ impl Helper for PretendedPc {
                 _ => (Phase::Testing, (n - 900) * total / 100),
             };
             if stop.stopped() {
-                return Err(if n < 400 {
-                    "Nothing on this drive has changed."
-                } else {
-                    "The restore didn't finish. The old partitions on this drive are gone, and the new ones aren't complete."
-                }
-                .into());
+                let left = if n < 400 { DriveLeft::Untouched } else { DriveLeft::Unfinished };
+                return Err(Error::new(Errc::Cancelled, left.says(), &wish.drive).into());
             }
             progress(&Progress { phase, bytes_done: done, bytes_total: total, ..Default::default() });
             std::thread::sleep(Duration::from_micros(200));
@@ -384,6 +382,7 @@ pub const SCENES: &[(&str, fn(&Stage))] = &[
         *s.more.fails.lock().unwrap() = Some(Failure {
             why: "\"Whole PC.furl\" is damaged. Nothing on this drive has changed.".into(),
             is_damaged: true,
+            is_untouched: true,
         });
         to_the_plan(s);
         next(s, Step::Working);

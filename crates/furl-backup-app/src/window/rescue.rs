@@ -408,8 +408,7 @@ impl RescueApp {
             self.say(t!("This drive can't be used"), &why.why);
             return self.show(Step::Drive);
         }
-        // the engine says what has become of the drive
-        if ["Nothing on this drive has changed.", "Nothing was deleted."].iter().any(|x| why.why.contains(x)) {
+        if why.is_untouched {
             self.left.set([self.left.get()[1]; 2]);
         }
         *self.why.borrow_mut() = Some(why);

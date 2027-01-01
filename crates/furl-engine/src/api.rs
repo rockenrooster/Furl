@@ -92,6 +92,11 @@ impl Error {
             self.detail == UNKNOWN_METHOD || is_named
         }
     }
+    /// What has become of the drive, if this comes from a restore that had begun with it.
+    pub fn drive_left(&self) -> Option<DriveLeft> {
+        let all = [DriveLeft::Untouched, DriveLeft::Unknown, DriveLeft::Unfinished, DriveLeft::Unread];
+        all.into_iter().find(|left| self.detail.ends_with(left.says()))
+    }
     /// Whether a file was left out although nothing is known to be wrong with it: Furl doesn't know how it is packed, or it has a password of its own.
     pub fn leaves_it_open(&self) -> bool {
         self.is_unknown_method()
@@ -807,6 +812,33 @@ pub struct DriveInfo {
     pub is_blank: bool,
     /// Why nobody can restore anything to it, if that is so.
     pub refused: Option<String>,
+}
+/// What has become of a drive when `restore()` to it ends with an error. People decide by that what they do with it, so nobody says more than what is known.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DriveLeft {
+    /// Everything is as it was.
+    Untouched,
+    /// The first write has failed, and something may be different now.
+    Unknown,
+    /// The old table is gone, and not all of the new disk has been written.
+    Unfinished,
+    /// All of a part was written, but something else can be read there now, or nothing.
+    Unread,
+}
+impl DriveLeft {
+    /// The error ends with this.
+    pub fn says(self) -> &'static str {
+        match self {
+            Self::Untouched => "Nothing on this drive has changed.",
+            Self::Unknown => {
+                "The restore didn't finish, and Furl can't tell whether the old partitions on this drive still work."
+            }
+            Self::Unfinished => {
+                "The restore didn't finish. The old partitions on this drive are gone, and the new ones aren't complete."
+            }
+            Self::Unread => "The check after writing failed, so don't rely on this drive.",
+        }
+    }
 }
 /// What `restore()` does.
 #[derive(Clone, PartialEq, Default, Debug)]

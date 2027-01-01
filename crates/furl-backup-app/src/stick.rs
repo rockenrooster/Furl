@@ -6,7 +6,7 @@ use std::process::{Child, Command};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use furl_engine::{DriveInfo, Errc, ProgressFn, RestoreInfo, RestoreOptions, StopToken, drives, restore};
+use furl_engine::{DriveInfo, Errc, Error, ProgressFn, RestoreInfo, RestoreOptions, StopToken, drives, restore};
 use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, GetVolumeInformationW};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -214,20 +214,20 @@ impl Helper for Stick {
         if !ask(&plan) {
             return Err("Cancelled.".into());
         }
-        let there = self.open(&wish.archive, stop).map_err(|e| {
-            let Failure { why, is_damaged } = e.into();
-            Failure { why: format!("{why} Nothing on this drive has changed."), is_damaged }
-        })?;
-        // only if it is still exactly what somebody has agreed to
-        let agreed = plan.clone();
-        let confirm =
-            Arc::new(move |now: &RestoreInfo| (&now.drive, &now.partitions) == (&agreed.drive, &agreed.partitions));
+        let there = self.open(&wish.archive, stop).map_err(Failure::before_writing)?;
+        // Only if it is still exactly what somebody has agreed to. Before the engine has asked that, it doesn't touch the drive.
+        let (agreed, is_same) = (plan.clone(), Arc::new(Mutex::new(None)));
+        let its = is_same.clone();
+        let confirm = Arc::new(move |now: &RestoreInfo| {
+            *lock(&its).insert((&now.drive, &now.partitions) == (&agreed.drive, &agreed.partitions))
+        });
         let options = RestoreOptions { confirm, ..options };
         restore(&there.path.join(&wish.disk.file), &wish.drive, &options, Some(progress), stop).map_err(|e| {
-            let has_changed = e.code == Errc::Cancelled && e.detail.is_empty() && !stop.stopped();
-            match has_changed {
-                true => "The drives of this PC have changed in the meantime. Nothing was deleted. Try again.".into(),
-                false => e.into(),
+            const CHANGED: &str = "The drives of this PC aren't the same any more, so try again.";
+            match *lock(&is_same) {
+                None => Failure::before_writing(e),
+                Some(false) => Failure::before_writing(Error::new(Errc::Io, CHANGED, "")),
+                Some(true) => e.into(),
             }
         })
     }

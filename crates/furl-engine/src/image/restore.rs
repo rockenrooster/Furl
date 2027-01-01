@@ -20,6 +20,8 @@ use super::vhdx::{BLOCK, Vhdx};
 #[cfg(windows)]
 use super::{Aligned, Device};
 use super::{Disk, Framed, Image, MB, Section, behind_the_end, lay_over, new_ids, table, unusable};
+#[cfg(any(windows, test))]
+use crate::api::DriveLeft as Left;
 use crate::archive::inside;
 #[cfg(windows)]
 use crate::archive::io::drives::{Drive, Taken, Whereabouts, drives_of_windows, is_own, volumes_on, whereabouts};
@@ -497,33 +499,8 @@ impl Target for Taken {
         self.look_again();
     }
 }
-/// What is known of a drive when something has gone wrong. People decide by that what they do with it, so nobody says more than that.
-#[cfg(any(windows, test))]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Left {
-    /// Everything is as it was.
-    Untouched,
-    /// The first write has failed, and something may be different now.
-    Unknown,
-    /// The old table is gone, and not all of the new disk has been written.
-    Unfinished,
-    /// All of a part was written, but something else can be read there now, or nothing.
-    Unread,
-}
 #[cfg(any(windows, test))]
 impl Left {
-    fn says(self) -> &'static str {
-        match self {
-            Left::Untouched => "Nothing on this drive has changed.",
-            Left::Unknown => {
-                "The restore didn't finish, and Furl can't tell whether the old partitions on this drive still work."
-            }
-            Left::Unfinished => {
-                "The restore didn't finish. The old partitions on this drive are gone, and the new ones aren't complete."
-            }
-            Left::Unread => "The check after writing failed, so don't rely on this drive.",
-        }
-    }
     /// The error for people: what has happened, and what that means for the drive.
     fn with(self, e: Fault, path: &Path) -> Fault {
         let e = as_told(e.into_error(path));
@@ -564,19 +541,20 @@ fn onto_drive_if_allowed<T: Target>(
     info: &RestoreInfo, made: &Image, options: &RestoreOptions, status: &Status, stop: &StopToken,
     take: impl FnOnce() -> Res<T>,
 ) -> Res {
-    if !(options.confirm)(info) || stop.stopped() {
+    if !(options.confirm)(info) {
         return Err(Fault::Cancelled);
     }
+    // from here on people hear what has become of the drive, whatever goes wrong
+    let drive = info.drive.as_ref().map_or(Path::new(""), |d| &d.path);
     if !options.skip_check {
         let check = || {
             let Parts { edges, mut middle } = Parts::of(made);
             middle.add_each(edges);
             Writing::of(&middle, &|at, to| made.disk.read(at, to)).try_it(status, stop)
         };
-        let drive = info.drive.as_ref().map_or(Path::new(""), |d| &d.path);
         attempt(check).map_err(|e| Left::Untouched.with(e, drive))?;
     }
-    let target = take()?;
+    let target = take().map_err(|e| Left::Untouched.with(e, drive))?;
     onto_drive(&target, made, status, stop).map_err(|(left, e)| left.with(e, target.drive().path()))
 }
 /// Writes all of a disk to a drive on which there may be something else. The first thing that goes is the old table of partitions, and the last thing that comes is the new one. So a drive on which this has broken off is an empty one, for Windows and for people.
@@ -886,7 +864,7 @@ fn restore_to_drive(
     onto_drive_if_allowed(&info, &made, options, status, stop, || {
         // while somebody was reading that, somebody else may have plugged in another one
         if Drive::with_number(number).ok().as_ref() != Some(&drive) || look().ok().as_ref() != Some(&there) {
-            let why = "The drives of this PC have changed in the meantime. Nothing was deleted. Try again.";
+            let why = "The drives of this PC aren't the same any more, so try again.";
             return Err(unusable(why, &drive.path));
         }
         Ok(Taken::take(number)?)
@@ -1428,9 +1406,12 @@ mod tests {
             let e = hear(left, Error::new(Errc::AccessDenied, "It is write-protected.", "a drive").into());
             let text = e.to_string();
             assert!(text.contains("It is write-protected. ") && text.ends_with(says), "{text}");
+            assert_eq!(e.drive_left(), Some(left), "{text}");
             let e = hear(left, Fault::Cancelled);
             assert!(e.code == Errc::Cancelled && e.detail.ends_with(says), "{e:?}");
+            assert_eq!(e.drive_left(), Some(left));
         }
+        assert_eq!(Error::new(Errc::Io, "The disk failed.", "a drive").drive_left(), None);
         // all the way from a drive that takes no writes
         let (old, new) = (disk(12, 20), disk(12, 90));
         let (drive, stop) = (Memory::new(old.clone(), 0), StopToken::new());

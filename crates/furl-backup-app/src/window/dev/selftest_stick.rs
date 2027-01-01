@@ -283,7 +283,8 @@ pub fn elsewhere(r: &Report) {
     t.click("ok");
     t.pause(0.3);
     *t.pc.refuses.lock().unwrap() = None;
-    *t.pc.fails.lock().unwrap() = Some(Failure { why: "\"Whole PC.furl\" is damaged.".into(), is_damaged: true });
+    *t.pc.fails.lock().unwrap() =
+        Some(Failure { why: "\"Whole PC.furl\" is damaged.".into(), is_damaged: true, is_untouched: false });
     t.go("next", Step::Confirm);
     t.go("next", Step::Working);
     t.until(20.0, || t.app().step() == Step::Failed);
