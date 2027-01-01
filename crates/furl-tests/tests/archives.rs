@@ -2261,7 +2261,7 @@ fn what_is_left_of_a_damaged_archive() {
             let mut bad = sound.clone();
             let mut places = Vec::new();
             for _ in 0..*c.rng.pick(&[1, 1, 1, 2, 5]) {
-                let at = c.rng.below(bad.len());
+                let at = c.rng.place_in(bad.len());
                 let n = (*c.rng.pick(&[1, 1, 600, 70_000])).min(bad.len() - at);
                 bad[at..at + n].iter_mut().for_each(|x| *x ^= 0x55);
                 places.push((at, n));

@@ -148,6 +148,10 @@ impl Rng {
     pub fn below(&mut self, n: usize) -> usize {
         (self.number() % n as u64) as usize
     }
+    /// A place in something that is so long. An archive is a few bytes longer or shorter each time, as the dates of its files are in there. With this the place stays nearly the same, and with `below` it would be a completely different one.
+    pub fn place_in(&mut self, len: usize) -> usize {
+        ((u128::from(self.number()) * len as u128) >> 64) as usize
+    }
     /// Any size up to `most`, small ones as likely as big ones.
     pub fn size(&mut self, most: usize) -> usize {
         let bits = 1 + self.below(24);
