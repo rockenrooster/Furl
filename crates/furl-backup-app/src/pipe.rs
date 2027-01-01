@@ -1,0 +1,406 @@
+//! The way between the window and the service: a named pipe that only people who are signed in on this PC can open. One request for each connection.
+//!
+//! **The service believes nothing that the window says about itself.** Windows tells it whose program is at the other end, and only administrators who have said yes to Windows may change something. Otherwise
+//! every program that runs in somebody's name could take the backups away, and the service could be told to read or write what that person must not.
+//!
+//! The window doesn't believe everything either: another program could have made a pipe of this name before the service did, and say that all is well. So the window asks Windows whose pipe it is, and never
+//! lends its rights to whoever answers (`SECURITY_IDENTIFICATION`).
+use std::fs::{File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::ptr::null_mut;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
+};
+use windows_sys::Win32::Security::*;
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::IO::CancelSynchronousIo;
+use windows_sys::Win32::System::Pipes::*;
+use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+use windows_sys::core::w;
+
+use crate::model::{Answer, Backend, Command, View};
+use crate::said;
+
+pub const NAME: &str = r"\\.\pipe\FurlBackup";
+/// To read and write, and nothing else: with `GENERIC_WRITE` everybody could also make another end of this pipe and answer in place of the service.
+const RIGHTS: u32 = 0x0012_019b;
+/// People who are signed in here, and everything for the system, administrators and whoever has made it. Everybody else, and every other PC, is left out.
+const WHO: *const u16 = w!("D:P(A;;0x12019b;;;IU)(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)");
+/// A view of some thousand files that could not be read. A command is much shorter, but a profile can have many folders.
+const MOST_ANSWER: usize = 16 << 20;
+const MOST_ASKED: usize = 1 << 20;
+/// Whoever says nothing for so long has to come again.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+/// So many can be connected at a time.
+const MOST: u32 = 16;
+
+/// Whether only administrators may do that. Everybody may look, and make a backup that is there already.
+pub fn needs_rights(command: &Command) -> bool {
+    !matches!(command, Command::BackUpNow { .. } | Command::Stop { .. })
+}
+
+// ---- in the service
+
+/// What somebody without the rights of an administrator gets to see. With the code he could connect a PC of his, and the names of files can be those of other people.
+fn for_everybody(mut view: View) -> View {
+    view.backups.iter_mut().for_each(|x| x.skipped.clear());
+    view.keeps.iter_mut().for_each(|x| x.code = None);
+    view
+}
+/// Does what it is asked to. `may_change`: for the view. What is not allowed doesn't get here.
+pub trait Desk: Send + Sync + 'static {
+    fn look(&self, may_change: bool) -> View;
+    fn act(&self, command: Command) -> Answer;
+}
+
+/// An end of the pipe that nobody has opened so far. `is_first`: an error if there is one of this name already, which is none of ours then.
+fn make(name: &str, is_first: bool) -> io::Result<OwnedHandle> {
+    let mut rights = null_mut();
+    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(WHO, SDDL_REVISION_1, &mut rights, null_mut()) }
+        == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let who = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: rights,
+        bInheritHandle: 0,
+    };
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    let open = PIPE_ACCESS_DUPLEX | if is_first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
+    let kind = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+    let made = unsafe { CreateNamedPipeW(name.as_ptr(), open, kind, MOST, 1 << 16, 1 << 16, 0, &who) };
+    let failed = io::Error::last_os_error();
+    unsafe { LocalFree(rights) };
+    if made == INVALID_HANDLE_VALUE { Err(failed) } else { Ok(unsafe { OwnedHandle::from_raw_handle(made) }) }
+}
+/// Lets windows in, each in a thread of its own, until `stop_listening`. An error if there can't be a pipe.
+pub fn listen(name: &str, desk: &Arc<impl Desk>, stop: &AtomicBool) -> io::Result<()> {
+    let mut next = make(name, true)?;
+    loop {
+        // somebody can have come before anybody waited for him
+        let has_come = unsafe { ConnectNamedPipe(next.as_raw_handle(), null_mut()) } != 0
+            || io::Error::last_os_error().raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32);
+        // There is always one end that waits, or somebody else could make one of this name. If all are in use, or there is no memory, that is over soon.
+        let there = loop {
+            if stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            match make(name, false) {
+                Ok(more) => break std::mem::replace(&mut next, more),
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        };
+        if has_come {
+            let desk = desk.clone();
+            // without memory for a thread he has to come again
+            _ = std::thread::Builder::new().name("furl window".into()).spawn(move || welcome(there, &*desk));
+        }
+    }
+}
+/// Ends `listen`.
+pub fn stop_listening(name: &str, stop: &AtomicBool) {
+    stop.store(true, Ordering::Release);
+    // It may wait for somebody. If all ends are in use it may have looked at `stop` just before, and begins to wait a moment later. So this knocks until it gets in, or nobody is there any more.
+    while enter(name).is_err_and(|e| e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)) {}
+}
+fn welcome(there: OwnedHandle, desk: &impl Desk) -> io::Result<()> {
+    let mut there = File::from(there);
+    let asked = in_time(|| receive(&mut there, MOST_ASKED))?;
+    let is_administrator = is_from_administrator(&there)?;
+    let answer = match (asked.get("look"), said::command(&asked["act"])) {
+        (Some(_), _) if is_administrator => said::view_to_json(&desk.look(true)),
+        (Some(_), _) => said::view_to_json(&for_everybody(desk.look(false))),
+        (None, Some(command)) if needs_rights(&command) && !is_administrator => {
+            said::answer_to_json(&Answer::No("Only administrators can change backups.".into()))
+        }
+        (None, Some(command)) => said::answer_to_json(&desk.act(command)),
+        (None, None) => return Err(ErrorKind::InvalidData.into()),
+    };
+    in_time(|| send(&mut there, &answer).and_then(|()| there.sync_all())) // until he has read it
+}
+/// Ends what this thread reads or writes if that takes too long.
+fn in_time<T>(act: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    let me = unsafe {
+        let (mut me, process) = (null_mut(), windows_sys::Win32::System::Threading::GetCurrentProcess());
+        if DuplicateHandle(process, GetCurrentThread(), process, &mut me, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        OwnedHandle::from_raw_handle(me)
+    };
+    let (done, until) = (AtomicBool::new(false), Instant::now() + PATIENCE);
+    std::thread::scope(|scope| {
+        let watch = scope.spawn(|| {
+            while !done.load(Ordering::Acquire) {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    // again and again, as it may come just before the next one begins
+                    unsafe { CancelSynchronousIo(me.as_raw_handle()) };
+                }
+                std::thread::park_timeout(if left.is_zero() { Duration::from_millis(20) } else { left });
+            }
+        });
+        let result = act();
+        done.store(true, Ordering::Release);
+        watch.thread().unpark();
+        result
+    })
+}
+/// Whether the program at the other end has the rights of an administrator now. Those of somebody who could have them if he was asked don't count.
+fn is_from_administrator(there: &File) -> io::Result<bool> {
+    let failed = || Err(io::Error::last_os_error());
+    unsafe {
+        if ImpersonateNamedPipeClient(there.as_raw_handle()) == 0 {
+            return failed();
+        }
+        let mut token = null_mut();
+        let opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token);
+        let why = io::Error::last_os_error();
+        if RevertToSelf() == 0 {
+            std::process::abort(); // this thread would go on with the rights of somebody else
+        }
+        if opened == 0 {
+            return Err(why);
+        }
+        let token = OwnedHandle::from_raw_handle(token);
+        let (mut administrators, mut size) = ([0u32; 17], 68); // no SID is longer
+        if CreateWellKnownSid(WinBuiltinAdministratorsSid, null_mut(), administrators.as_mut_ptr().cast(), &mut size)
+            == 0
+        {
+            return failed();
+        }
+        let mut is_one = 0;
+        if CheckTokenMembership(token.as_raw_handle(), administrators.as_mut_ptr().cast(), &mut is_one) == 0 {
+            return failed();
+        }
+        Ok(is_one != 0)
+    }
+}
+
+// ---- on the way
+
+fn send(to: &mut impl Write, what: &Value) -> io::Result<()> {
+    let text = what.to_string();
+    let size = u32::try_from(text.len()).map_err(|_| ErrorKind::InvalidData)?;
+    to.write_all(&[&size.to_le_bytes(), text.as_bytes()].concat())
+}
+fn receive(from: &mut impl Read, most: usize) -> io::Result<Value> {
+    let mut size = [0; 4];
+    from.read_exact(&mut size)?;
+    let size = u32::from_le_bytes(size) as usize;
+    if size > most {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let mut text = vec![0; size];
+    from.read_exact(&mut text)?;
+    Ok(serde_json::from_slice(&text)?)
+}
+
+// ---- in the window
+
+/// Waits a while for its turn if many others are there.
+fn enter(name: &str) -> io::Result<File> {
+    let until = Instant::now() + PATIENCE;
+    let mut how = OpenOptions::new();
+    how.access_mode(RIGHTS).security_qos_flags(SECURITY_IDENTIFICATION);
+    loop {
+        match how.open(name) {
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            done => return done,
+        }
+    }
+}
+/// The service at the other end of a pipe.
+pub struct Pipe {
+    name: String,
+    /// Whether only the system or an administrator can have made it. Not in tests.
+    is_checked: bool,
+}
+impl Pipe {
+    /// To the service of this PC.
+    pub fn to_service() -> Self {
+        Self { name: NAME.into(), is_checked: true }
+    }
+    fn ask(&self, what: &Value) -> io::Result<Value> {
+        let mut there = enter(&self.name)?;
+        if self.is_checked && !is_of_administrators(&there)? {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        send(&mut there, what)?;
+        receive(&mut there, MOST_ANSWER)
+    }
+}
+/// Whether the pipe belongs to the system or to the administrators. Nobody else can make one that does.
+fn is_of_administrators(there: &File) -> io::Result<bool> {
+    let (mut owner, mut all) = (null_mut(), null_mut());
+    unsafe {
+        let (none, what) = (null_mut(), OWNER_SECURITY_INFORMATION);
+        let error = GetSecurityInfo(
+            there.as_raw_handle(),
+            SE_KERNEL_OBJECT,
+            what,
+            &mut owner,
+            none,
+            null_mut(),
+            none.cast(),
+            &mut all,
+        );
+        if error != 0 {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+        let is = [WinBuiltinAdministratorsSid, WinLocalSystemSid].iter().any(|x| IsWellKnownSid(owner, *x) != 0);
+        LocalFree(all);
+        Ok(is)
+    }
+}
+impl Backend for Pipe {
+    fn look(&self) -> Option<View> {
+        said::view(&self.ask(&json!({ "look": true })).ok()?)
+    }
+    fn act(&self, command: Command) -> Answer {
+        let answer = self.ask(&json!({ "act": said::command_to_json(&command) }));
+        let answer = answer.ok().and_then(|v| said::answer(&v));
+        answer.unwrap_or_else(|| Answer::No("The Furl Backup service doesn't answer. Please restart your PC.".into()))
+    }
+}
+
+const _: () = assert!(RIGHTS & FILE_CREATE_PIPE_INSTANCE == 0);
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::said::tests::{commands, full};
+
+    #[derive(Default)]
+    struct Pretended(Mutex<Vec<Command>>);
+    impl Desk for Pretended {
+        fn look(&self, may_change: bool) -> View {
+            View { may_change, ..full() }
+        }
+        fn act(&self, command: Command) -> Answer {
+            self.0.lock().unwrap().push(command);
+            Answer::Done
+        }
+    }
+    fn to(name: &str) -> Pipe {
+        Pipe { name: name.into(), is_checked: false }
+    }
+    fn with_pipe(name: &str, act: impl FnOnce(&str, &Pretended)) {
+        let name = format!(r"\\.\pipe\furl-test-{name}-{}", std::process::id());
+        let (desk, stop) = (Arc::new(Pretended::default()), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            let service = scope.spawn(|| listen(&name, &desk, &stop));
+            while enter(&name).is_err() {
+                assert!(!service.is_finished(), "{:?}", service.join());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // also if something in there fails, or nobody would ever see why
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act(&name, &desk)));
+            stop_listening(&name, &stop);
+            done.unwrap_or_else(|why| std::panic::resume_unwind(why));
+            service.join().unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn asked_and_answered() {
+        with_pipe("answers", |name, desk| {
+            let pipe = to(name);
+            let view = pipe.look().unwrap();
+            // whoever runs the tests may be an administrator, as on GitHub
+            let may_change = view.may_change;
+            let all = View { may_change, ..full() };
+            assert_eq!(view, if may_change { all } else { for_everybody(all) });
+            let all = commands();
+            for command in &all {
+                let is_allowed = may_change || !needs_rights(command);
+                let answer = pipe.act(command.clone());
+                assert_eq!(answer == Answer::Done, is_allowed, "{command:?}: {answer:?}");
+            }
+            let done: Vec<Command> = all.into_iter().filter(|x| may_change || !needs_rights(x)).collect();
+            assert_eq!(*desk.0.lock().unwrap(), done, "what somebody may not do gets no further");
+            // many at the same time, more than there are ends
+            std::thread::scope(|scope| {
+                let all: Vec<_> = (0..40).map(|_| scope.spawn(|| pipe.look().is_some())).collect();
+                assert!(all.into_iter().all(|x| x.join().unwrap()));
+            });
+        });
+        assert!(to(r"\\.\pipe\furl-test-nobody").look().is_none());
+    }
+    /// Somebody who says nothing, or nonsense, or goes away is in nobody's way.
+    #[test]
+    fn others_who_come() {
+        with_pipe("others", |name, _| {
+            let silent: Vec<File> = (0..10).map(|_| enter(name).unwrap()).collect();
+            for said in [
+                &b""[..],
+                b"\0",
+                b"\xff\xff\xff\xff",
+                b"\x02\0\0\0{}",
+                b"\x04\0\0\0null",
+                b"\x05\0\0\0\xff\xff\xff\xff\xff",
+            ] {
+                let mut there = enter(name).unwrap();
+                there.write_all(said).unwrap();
+                assert!(to(name).look().is_some(), "{said:?}");
+            }
+            // the silent ones are sent away
+            let began = Instant::now();
+            for mut there in silent {
+                assert_eq!(there.read(&mut [0; 1]).map_err(|_| 0).unwrap_or(0), 0);
+            }
+            assert!(began.elapsed() < 5 * PATIENCE);
+        });
+    }
+    /// He asks, but never reads the answer, and all ends are in use by people like that. They are sent away, and the service can still end.
+    #[test]
+    fn nobody_reads_the_answer() {
+        with_pipe("unread", |name, _| {
+            let ask = |_| {
+                let mut there = enter(name).ok()?;
+                send(&mut there, &json!({ "look": true })).ok()?;
+                Some(there)
+            };
+            let all: Vec<File> = (0..2 * MOST).filter_map(ask).collect();
+            assert!(all.len() >= MOST as usize - 1, "{}", all.len());
+            assert!(to(name).look().is_some());
+        });
+    }
+    #[test]
+    fn what_everybody_sees() {
+        let (all, less) = (full(), for_everybody(full()));
+        let text = said::view_to_json(&less).to_string();
+        assert!(!text.contains("K7QF") && !text.contains("ä.txt"), "{text}");
+        assert_eq!(less.backups.len(), all.backups.len());
+        assert_eq!(less.backups[0].unread, all.backups[0].unread, "how many there were is no secret");
+        assert!(needs_rights(&Command::Invite) && needs_rights(&Command::FindServers));
+    }
+    /// A pipe that somebody without rights has made is not the service, whatever it says.
+    #[test]
+    fn a_pretended_service() {
+        with_pipe("pretended", |name, _| {
+            let may_change = to(name).look().unwrap().may_change;
+            // the pipes of an administrator belong to all of them
+            assert_eq!(Pipe { name: name.into(), is_checked: true }.look().is_some(), may_change);
+        });
+    }
+    /// Another program was there first and calls its pipe like that: the service says so and doesn't join it.
+    #[test]
+    fn a_pipe_of_somebody_else() {
+        let name = format!(r"\\.\pipe\furl-test-taken-{}", std::process::id());
+        let _his = make(&name, true).unwrap();
+        assert!(listen(&name, &Arc::new(Pretended::default()), &AtomicBool::new(false)).is_err());
+    }
+}
