@@ -247,6 +247,10 @@ switch -Regex ($Part) {
         Order-Recovery 'Windows would start it' -TakeBack
         $made = ([wmiclass]'Win32_ShadowCopy').Create('C:\', 'ClientAccessible').ReturnValue
         Check 'a new restore point' ($made -eq 0 -and @(Get-CimInstance Win32_ShadowCopy).Count -eq 1) $made
+    }
+    'somebody works' {
+        $said = Ask reagentc.exe /info
+        Check 'the recovery system is known after a restart' ($said -match 'Enabled') $said
         Start-Work
     }
     'after a power failure' {
@@ -332,6 +336,9 @@ try {
     New-Disk "$Work\started.vhdx" "$Work\small.vhdx"
     Start-Pc 'furl-restored' "$Work\started.vhdx", "$Work\backup.vhdx"
     Do-There 'the smaller PC'
+    # For minutes, Windows only has in memory what reagentc has changed, and a power failure would throw that away. That is so on every PC.
+    Write-Host (Restart-There)
+    Do-There 'somebody works'
     Start-Sleep 20
     Write-Host 'the power fails while somebody works'
     Remove-PSSession $there; $script:there = $null

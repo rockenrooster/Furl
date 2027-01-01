@@ -1133,7 +1133,7 @@ The check takes 40% of the whole time. `--skip-check` leaves it out, for somebod
 
 Files with the same date but other contents are ones like `edb.log`, which Windows writes into without giving them a new date. They came back as they are in the image, and Windows changed them afterwards.
 
-With a BIOS, Windows had switched its recovery system off, as expected. The two commands switched it on again, and Windows listed it at its new place. But after the power failure `reagentc /boottore` failed, and the PC started as usual. We don't know why yet, nor whether it works on such a PC before a restore.
+With a BIOS, Windows had switched its recovery system off, as expected. The two commands switched it on again, and Windows listed it at its new place. But after the power failure it was off again, so the PC started as usual. That has nothing to do with Furl: on a PC that had never seen it, a power failure 30 seconds after `reagentc /enable` also threw the change away, and after 180 seconds it stayed. So the test now restarts Windows once before the power fails.
 
 Windows 11 hasn't been through all of this yet. Its volume was only compared and checked as described above. Windows 11 on a PC with a BIOS hasn't been tried at all; Microsoft doesn't support that.
 
