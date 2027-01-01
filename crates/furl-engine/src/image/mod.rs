@@ -51,6 +51,10 @@ pub trait Disk: Send + Sync {
     fn sector(&self) -> u32;
     /// Fills all of `to`. If something of that lies behind the end, it does not work.
     fn read(&self, at: u64, to: &mut [u8]) -> Result;
+    /// The volume that begins there is a copy that Windows has made, and before that it has written down everything.
+    fn is_copy(&self, _at: u64) -> bool {
+        false
+    }
     /// There are only zeros, and nobody has to read them to know that.
     fn is_empty(&self, _at: u64, _size: u64) -> bool {
         false
@@ -138,6 +142,9 @@ impl Disk for InUse {
             at += part.len() as u64;
         }
         Ok(())
+    }
+    fn is_copy(&self, at: u64) -> bool {
+        self.copies.iter().any(|(begin, _)| *begin == at)
     }
     fn path(&self) -> &Path {
         self.disk.path()
@@ -308,7 +315,7 @@ impl Image {
         // what is not a copy may change at any time
         Ok((Self { still: false, _shadow: shadow, ..image }, ImageInfo { name, in_use, ..about }))
     }
-    /// `volume`: it is one for certain, even if nobody here knows its kind. `every_gap`: with all that belongs to no partition, or else only with its edges and with what says where the partitions
+    /// `volume`: it is the copy of one that Windows has made, even if nobody here knows its kind. `every_gap`: with all that belongs to no partition, or else only with its edges and with what says where the partitions
     /// are. If nobody knows what is on the disk, all of it is in the image in any case.
     fn of(disk: Arc<dyn Disk>, volume: bool, every_gap: bool) -> Res<(Self, ImageInfo)> {
         let table::Table { layout, sector, places } = table::look(&*disk)?;
@@ -342,10 +349,16 @@ impl Image {
                 }
                 e => e,
             };
+            let volume_is_copy = volume;
             let look = || {
                 let volume = Ntfs::open(section.clone())?;
                 let mut used = volume.used()?;
-                let gone = volume.leave_out(&mut used)?;
+                // a virtual PC that was not shut down, for example, or a drive that somebody has pulled out
+                let is_known = volume_is_copy || disk.is_copy(part.at) || journal::map_is_complete(&volume)?;
+                let gone = if is_known { volume.leave_out(&mut used)? } else { Vec::new() };
+                if !is_known {
+                    used = Used::all(volume.clusters);
+                }
                 Ok((Space { at: part.at, cluster: volume.cluster, used }, gone))
             };
             let (space, gone) = look().map_err(damaged)?;
@@ -693,6 +706,44 @@ mod tests {
     pub fn frozen(name: &str) -> Box<dyn Archive> {
         let images = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../furl-tests/tests/images"));
         crate::open(&images.join(name), "", &StopToken::new()).unwrap()
+    }
+
+    /// Windows writes into the log of a volume that a file has got a cluster, and into the map only later. So as long as the log isn't finished, a cluster that is free by the map can have a file in it, and the image needs all of them. Once it is finished, what is free is left out.
+    #[test]
+    fn a_volume_that_was_not_closed() {
+        let a = frozen("windows.furl");
+        let i = a.entries().iter().position(|e| e.path == "clusters of 4096, sectors of 512.img").unwrap();
+        let good = a.read(i as u32, u64::MAX).unwrap();
+        let v = Ntfs::open(Arc::new(Bytes(good.clone(), 512))).ok().unwrap();
+        let used = v.used().ok().unwrap();
+        let place = |file: u64, cluster: u64| {
+            let (runs, _) = v.place_of(file).ok().unwrap();
+            let run = runs.0.iter().find(|r| r.first + r.count > cluster).unwrap();
+            ((run.at.unwrap() + cluster - run.first) * v.cluster) as usize
+        };
+        // one with something in it, of which the map doesn't know yet
+        let has_something = |c: &u64| used.has(*c) && good[(c * v.cluster) as usize..][..4096].iter().any(|b| *b != 0);
+        let file = (v.clusters / 2..v.clusters).find(has_something).unwrap();
+        let mut volume = good.clone();
+        volume[place(ntfs::BITMAP, 0) + file as usize / 8] ^= 1 << (file % 8);
+        let in_image = |volume: &[u8], wraps: &dyn Fn(Arc<dyn Disk>) -> (Arc<dyn Disk>, bool)| {
+            let (disk, is_copy) = wraps(Arc::new(Bytes(volume.to_vec(), 512)));
+            let (image, about) = Image::of(disk, is_copy, true).ok().unwrap();
+            let mut all = vec![0; volume.len()];
+            image.fill(MB, &mut all).unwrap();
+            (all, about)
+        };
+        let as_file = |disk| (disk, false);
+        let at = (file * v.cluster) as usize..((file + 1) * v.cluster) as usize;
+        let (closed, about) = in_image(&volume, &as_file);
+        assert!(closed[at.clone()] == [0; 4096] && about.free > 0, "nobody uses it");
+        // it is being written to
+        [0, 1].into_iter().for_each(|page| volume[place(ntfs::LOG, page) + 48 + 14] = 0);
+        let (open, about) = in_image(&volume, &as_file);
+        assert!(open == volume, "something is missing");
+        assert_eq!((about.free, about.left_out.len()), (0, 0));
+        // before Windows makes a shadow copy it writes everything down, whatever its log looks like
+        assert!(in_image(&volume, &|disk| (disk, true)).0[at] == [0; 4096]);
     }
 
     #[cfg(windows)]

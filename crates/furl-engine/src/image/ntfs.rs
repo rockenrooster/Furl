@@ -241,6 +241,10 @@ impl Used {
         }
         c.min(end) - cluster
     }
+    /// Somebody may need any of them.
+    pub fn all(clusters: u64) -> Self {
+        Self { bits: heap::filled(0xFF, clusters.div_ceil(8) as usize), clusters }
+    }
     /// Marks them as used. False if somebody has one of them already.
     pub fn take(&mut self, from: u64, count: u64) -> bool {
         let mut free = true;

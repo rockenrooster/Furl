@@ -107,6 +107,8 @@ name the drives, or not say whether it can copy one, there is no image, and if i
 
 - A file that is made up (`MadeUp`) has to be the same whenever and in whatever order somebody reads it, if it says that it `is_still`: the `Writer` reads some parts several times. What is random in
   it is made once, in `Image::of`. One that is not still, like a whole disk in use, is read once.
+- **The map of a volume only says what is free if its log is finished** (`journal::map_is_complete`). Windows writes into the log that a file has got a cluster, and into the map only later. So of a volume that nobody has closed, such as that of a virtual PC that was switched off, all clusters are in the image, and all are
+  written to a drive. What Windows has copied is always complete (`Disk::is_copy`).
 - No test and no fuzzer opens a real drive or partition. Volumes for tests are files; `crates/furl-tests/tests/images/make.py` makes them on Linux, and says itself which
   clusters are in use. `tools/image-test.ps1` tries the rest with a virtual disk of its own, and `tools/boot-test.ps1` starts virtual PCs from images.
 - Only `furl restore` writes to a drive, see below. What comes out of an archive otherwise is a file.

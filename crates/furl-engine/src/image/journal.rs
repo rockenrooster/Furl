@@ -6,8 +6,8 @@
 //! in a log that somebody has emptied the numbers begin anew, far below those in the records. In trials Windows coped with that, but nobody has to rely on it.
 //!
 //! The structures are those that people have described who look for traces on disks. What Windows really leaves there was tried with LTSC 2019 and Windows 11, see "The log of a drive" in docs/RESEARCH.md.
-use super::ntfs::{mend, number, u16_at, u32_at};
-use crate::base::{Res, heap};
+use super::ntfs::{LOG, Ntfs, mend, number, u16_at, u32_at};
+use crate::base::{Fault, Res, heap};
 
 const PAGE: usize = 4096;
 const PAGE_OF_ENTRIES: &[u8] = b"RCRD";
@@ -67,6 +67,19 @@ impl Start {
     /// Where an entry stands.
     fn place(&self, entry: u64) -> u64 {
         (entry & ((1 << (64 - self.bits)) - 1)) << 3
+    }
+}
+
+/// Whether the map of a volume says all that is in use. Windows writes into the log that a file has got a cluster, and into the map only later. So as long as something is left to be done, a cluster that is free by the map can have a file in it. Whatever is wrong with the log means no.
+pub fn map_is_complete(volume: &Ntfs) -> Res<bool> {
+    let look = || {
+        let (log, size) = volume.place_of(LOG)?;
+        last_of_finished(size, &|at, to| volume.read_in(&log, at, to))
+    };
+    match look() {
+        Ok(last) => Ok(last.is_some()),
+        Err(Fault::Damaged) => Ok(false),
+        Err(e) => Err(e),
     }
 }
 

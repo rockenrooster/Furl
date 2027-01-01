@@ -278,13 +278,14 @@ fn rearrange(
     Ok((disk, about))
 }
 /// What nobody uses on the volumes of a disk. Where nobody can say that for certain, everything counts as in use.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn spaces_of(disk: &Arc<dyn Disk>) -> Res<Vec<super::Space>> {
     let (mut spaces, layout) = (Vec::new(), table::look(&**disk)?.layout);
     let parts = if let table::Layout::Parts(parts) = layout { parts } else { Vec::new() };
     for Part { at, size } in parts {
         let look = || {
             let volume = Ntfs::open(Arc::new(Section { disk: disk.clone(), at, size }))?;
+            sure(super::journal::map_is_complete(&volume)?)?;
             Ok(super::Space { at, cluster: volume.cluster, used: volume.used()? })
         };
         match look() {
@@ -1067,6 +1068,79 @@ mod tests {
         let image = image_of(&new);
         let size = |all: &[(u64, u64)]| all.iter().map(|x| x.1).sum::<u64>();
         assert_eq!((size(&image.stretches(true)), size(&image.stretches(false))), (24 * MB, 20 * MB));
+    }
+
+    /// A disk with a volume of Windows on it, after `change` has got that, and where its map and both pages at the beginning of its log are. Also returns where the map begins on the disk, and how many clusters it is for.
+    fn with_windows(change: impl FnOnce(&mut [u8], usize, [usize; 2])) -> (Vec<u8>, usize, u64) {
+        let a = super::super::tests::frozen("windows.furl");
+        let i = a.entries().iter().position(|e| e.path == "clusters of 4096, sectors of 512.img").unwrap();
+        let volume = a.read(i as u32, u64::MAX).unwrap();
+        // files lie everywhere on it, so it gets some room behind them
+        let size = volume.len() as u64 + 16 * MB;
+        let larger = Resized::new(Known::of(Arc::new(Bytes(volume, 512))).ok().unwrap(), size).ok().unwrap();
+        let mut volume = vec![0; larger.size() as usize];
+        larger.read(0, &mut volume).unwrap();
+        let v = Ntfs::open(Arc::new(Bytes(volume.clone(), 512))).ok().unwrap();
+        let place = |file: u64, at: u64| {
+            let (runs, _) = v.place_of(file).ok().unwrap();
+            let run = runs.0.iter().find(|r| (r.first + r.count) * v.cluster > at).unwrap();
+            (run.at.unwrap() * v.cluster + at - run.first * v.cluster) as usize
+        };
+        let (map, log) = (place(super::super::ntfs::BITMAP, 0), [0, 4096].map(|at| place(super::super::ntfs::LOG, at)));
+        change(&mut volume, map, log);
+        let frame = table::frame(volume.len() as u64, 512, [[1; 16], [2; 16]]);
+        let mut all = vec![0; frame.size as usize];
+        all[..frame.front.len()].copy_from_slice(&frame.front);
+        all[MB as usize..][..volume.len()].copy_from_slice(&volume);
+        let back = all.len() - frame.back.len();
+        all[back..].copy_from_slice(&frame.back);
+        (all, MB as usize + map, v.clusters)
+    }
+    /// What a drive has on it after this disk was restored to it. Before, there was something else everywhere.
+    fn on_a_used_drive(all: &[u8]) -> Vec<u8> {
+        let disk: Arc<dyn Disk> = Arc::new(Holes(Bytes(all.to_vec(), 512)));
+        let spaces = spaces_of(&disk).ok().unwrap();
+        let made = Image::made(disk, spaces, 512, new_ids().ok().unwrap()).ok().unwrap();
+        let (drive, stop) = (Memory::new(vec![0xA5; all.len()], 100_000), StopToken::new());
+        let r = onto_drive(&Pretended::of(&drive), &made, &Status::new(Phase::Scanning, &stop), &stop);
+        assert!(r.is_ok());
+        drive.data()
+    }
+    /// Where a volume says that nobody uses something, the drive keeps what it had. So that has to be true: what is in use is there, zeros included, and if Windows had changes left to write, its map says less than is in use.
+    #[test]
+    fn only_what_is_free_stays_as_it_was() {
+        const M: usize = MB as usize;
+        // a megabyte with nothing but zeros in it, but somebody uses a part of it
+        let mut used = 0;
+        let (all, map, clusters) = with_windows(|v, map, _| {
+            // what is free is empty, as in the images that Furl makes
+            for c in 0..v.len() / 4096 {
+                if v[map + c / 8] >> (c % 8) & 1 == 0 {
+                    v[c * 4096..][..4096].fill(0);
+                }
+            }
+            // and so are the ones beside it, or one of these could be taken for it
+            used = (1..).find(|i| v[map + (i - 1) * 32..][..96] == [0; 96]).unwrap() * M;
+            v[map + used / 4096 / 8 + 3] |= 1;
+        });
+        let now = on_a_used_drive(&all);
+        assert!(now[M + used..][..M] == [0; M], "zeros that somebody relies on");
+        let mut kept = 0;
+        for c in 0..clusters as usize {
+            let (at, is_used) = (M + c * 4096, all[map + c / 8] >> (c % 8) & 1 != 0);
+            let is_same = now[at..][..4096] == all[at..][..4096];
+            assert!(is_same || !is_used, "cluster {c} is in use");
+            kept += usize::from(!is_same);
+        }
+        assert!(kept > 256, "nobody had to write all of it");
+
+        // the same map, and a log that somebody still writes to
+        let (all, ..) = with_windows(|v, map, log| {
+            v[used..][..M].fill(0);
+            v[map + used / 4096 / 8..][..32].fill(0);
+            log.iter().for_each(|at| v[at + 48 + 14] = 0);
+        });
+        assert!(on_a_used_drive(&all) == all, "something of the old drive is left");
     }
 
     /// Something else can be read there than was written, in the middle or in the table, or nothing at all.
