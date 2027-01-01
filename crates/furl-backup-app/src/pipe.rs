@@ -206,9 +206,14 @@ fn let_read(
         Ok(_) => json!("done"),
         Err(e) => json!({ "no": e.to_string(), "again": e.code == Errc::NotFound }),
     };
-    if let Err(e) = &found {
+    match &found {
+        // whoever has no rights can ask for any number, and the log remembers what it has said about each
+        Err(e) if e.code == Errc::AccessDenied => {
+            log::note_change("refused", &format!("somebody can't open a backup to read it, {e}"));
+        }
         // a window asks again and again
-        log::note_change(&format!("read {id}"), &format!("backup {id} can't be opened to be read, {e}"));
+        Err(e) => log::note_change(&format!("read {id}"), &format!("backup {id} can't be opened to be read, {e}")),
+        Ok(_) => {}
     }
     in_time(PATIENCE, || send(&mut there, &answer))?;
     // without an answer there is nothing to read, and this waits until he has heard why

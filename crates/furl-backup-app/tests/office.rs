@@ -453,6 +453,8 @@ fn files_back_from_a_server() {
     let may_change = pipe.look().unwrap().may_change;
     assert!(may_change || why(2).contains("Only administrators"), "{}", why(2));
     assert!(why(7).contains("isn't there") || !may_change);
+    // somebody who may not do that tries all numbers, see the log below
+    assert!(may_change || (100..130).all(|id| why(id).contains("Only administrators")));
 
     let place = room.0.join("Attic/PC/Daily.furl");
     let read = |patience: u64| {
@@ -505,7 +507,8 @@ fn files_back_from_a_server() {
     let count = |what: &str| log.lines().filter(|x| x.contains("\"Daily\"") && x.contains(what)).count();
     assert!(count("is opened to be read") > 0 && count("isn't read any more after") > 1, "{log}");
     assert!(count("waits, as somebody reads it, until") == 1 && log.contains("and had to go"), "{log}");
-    assert!(may_change || log.contains("backup 2 can't be opened to be read, Only administrators"), "{log}");
+    let refused = log.lines().filter(|x| x.contains("Only administrators")).count();
+    assert!(may_change || refused == 1, "one line, however often and for whatever somebody asks: {log}");
     assert!(count("") < 40, "not one for each request: {log}");
 }
 
