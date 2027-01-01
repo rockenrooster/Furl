@@ -19,14 +19,21 @@ pub struct Seen {
     pub now: bool,
     /// Nothing is going on that the installer would break off.
     pub is_idle: bool,
+    /// Or only what others can keep going on for ever, if they want: another PC that has a backup open, or a window of somebody without rights. After a day that has to give way, or somebody who has taken over a PC could see to it that its
+    /// server never gets rid of a hole.
+    pub is_nearly_idle: bool,
 }
 pub struct Renewal {
     updates: Box<dyn Updates>,
     looked: Option<u64>,
+    /// Since when there is one that only waits for a good moment.
+    waits: Option<u64>,
+    /// When the installer was started.
+    tried: Option<u64>,
 }
 impl Renewal {
     pub fn new(updates: Box<dyn Updates>) -> Self {
-        Self { updates, looked: None }
+        Self { updates, looked: None, waits: None, tried: None }
     }
     /// Goes on with what there is to do, without waiting for anything. As soon as the installer runs it stops this process.
     pub fn step(&mut self, seen: Seen) {
@@ -36,10 +43,13 @@ impl Renewal {
         }
         let wait = if seen.newest > VERSION_NUMBER { HOUR } else { DAY };
         // also if the clock was wrong then
-        let is_due = self
-            .looked
-            .is_none_or(|last| seen.time.saturating_sub(last) >= wait || last > seen.time.saturating_add(DAY));
-        match self.updates.status().stage {
+        let is_over = |last: Option<u64>, wait: u64| {
+            last.is_none_or(|last| seen.time.saturating_sub(last) >= wait || last > seen.time.saturating_add(DAY))
+        };
+        let (is_due, stage) = (is_over(self.looked, wait), self.updates.status().stage);
+        self.waits = self.waits.filter(|_| stage == Stage::Ready).or((stage == Stage::Ready).then_some(seen.time));
+        let is_wanted = seen.now || seen.always && is_over(self.tried, DAY);
+        match stage {
             Stage::Unknown | Stage::Current | Stage::Failed if is_due => {
                 self.looked = Some(seen.time);
                 self.updates.check();
@@ -50,7 +60,11 @@ impl Renewal {
                 self.updates.check();
             }
             Stage::Available if seen.always || seen.now => self.updates.download(),
-            Stage::Ready if seen.is_idle => _ = self.updates.install(),
+            // If the installer gives up it is there again a moment later. Each time it has stopped backups, so it doesn't get another try every minute.
+            Stage::Ready if is_wanted && (seen.is_idle || seen.is_nearly_idle && is_over(self.waits, DAY)) => {
+                self.tried = Some(seen.time);
+                _ = self.updates.install();
+            }
             _ => {}
         }
     }
@@ -81,6 +95,7 @@ mod tests {
         stage: Cell<Stage>,
         newer: Cell<bool>,
         is_portable: Cell<bool>,
+        fails: Cell<bool>,
         asked: RefCell<String>,
     }
     struct Shared(Rc<Pretended>);
@@ -100,7 +115,7 @@ mod tests {
         fn cancel(&self) {}
         fn install(&self) -> bool {
             self.0.asked.borrow_mut().push('i');
-            self.0.stage.set(Stage::Installing);
+            self.0.stage.set(if self.0.fails.get() { Stage::Ready } else { Stage::Installing });
             true
         }
         fn installed(&self) -> bool {
@@ -110,7 +125,8 @@ mod tests {
             String::new()
         }
     }
-    const QUIET: Seen = Seen { time: 1000 * DAY, newest: 0, always: false, now: false, is_idle: true };
+    const QUIET: Seen =
+        Seen { time: 1000 * DAY, newest: 0, always: false, now: false, is_idle: true, is_nearly_idle: true };
     fn some() -> (Rc<Pretended>, Renewal) {
         let there = Rc::new(Pretended::default());
         (there.clone(), Renewal::new(Box::new(Shared(there))))
@@ -144,10 +160,35 @@ mod tests {
         let update = renewal.update().unwrap();
         assert!(update.version == "99.1.0" && !update.is_coming);
         // now, but not in the middle of a backup
-        let now = Seen { now: true, is_idle: false, ..QUIET };
+        let now = Seen { now: true, is_idle: false, is_nearly_idle: false, ..QUIET };
         assert_eq!(run(&there, &mut renewal, DAY, 300, now), "d");
         assert!(renewal.update().unwrap().is_coming);
         assert_eq!(run(&there, &mut renewal, DAY, 300, Seen { is_idle: true, ..now }), "i");
+    }
+    /// The installer gives up each time, perhaps because of a virus scanner. It stops all backups before it gets that far.
+    #[test]
+    fn an_installer_that_fails() {
+        let (there, mut renewal) = some();
+        there.newer.set(true);
+        there.fails.set(true);
+        let always = Seen { always: true, ..QUIET };
+        assert_eq!(run(&there, &mut renewal, 0, 24 * 60, always), "?di");
+        assert_eq!(run(&there, &mut renewal, DAY, 24 * 60, always), "i");
+        // nobody wants it any more
+        assert_eq!(run(&there, &mut renewal, 2 * DAY, 24 * 60, QUIET), "");
+    }
+    /// Somebody has taken over a PC and keeps its backup open, so that the server never gets rid of a hole.
+    #[test]
+    fn somebody_who_is_always_there() {
+        let (there, mut renewal) = some();
+        there.newer.set(true);
+        let busy = Seen { always: true, is_idle: false, ..QUIET };
+        assert_eq!(run(&there, &mut renewal, 0, 24 * 60, busy), "?d");
+        assert_eq!(run(&there, &mut renewal, DAY, 60, busy), "i");
+        // but nothing breaks off a backup of this PC
+        let (there, mut renewal) = some();
+        there.newer.set(true);
+        assert_eq!(run(&there, &mut renewal, 0, 3 * 24 * 60, Seen { is_nearly_idle: false, ..busy }), "?d");
     }
     #[test]
     fn always() {

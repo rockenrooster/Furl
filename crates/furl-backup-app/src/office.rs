@@ -157,12 +157,14 @@ impl Office {
         let now = self.wants_update.load(Relaxed);
         // somebody may be in the middle of a new backup, unless it is he who wants the update
         let has_window = lock(&self.asked).is_some_and(|x| x.elapsed() < Duration::from_secs(60));
+        let is_nearly_idle = is_free && !is_backing_up;
         Seen {
             time,
+            is_nearly_idle,
             newest: keeps.as_ref().map_or(0, |x| x.newest).max(of_servers),
             always: self.kept.as_ref().is_some_and(|x| lock(x).store.updates_itself()),
             now,
-            is_idle: is_free && !is_backing_up && !keeps.is_some_and(|x| x.is_busy) && (now || !has_window),
+            is_idle: is_nearly_idle && !keeps.is_some_and(|x| x.is_busy) && (now || !has_window),
         }
     }
     pub fn note_update(&self, update: Option<Update>) {
