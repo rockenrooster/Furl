@@ -1,0 +1,179 @@
+//! What the window and the service tell each other. The window shows a `View` and sends `Command`s, and never touches a backup, a key or a setting itself.
+//!
+//! The service answers through a pipe (`pipe`), and for pictures and tests there is a pretended one. So nothing in here may need the service, or Windows.
+use crate::profile::Profile;
+use crate::when::Trouble;
+
+/// All that the window shows, as it is at one moment.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct View {
+    /// What this PC is called.
+    pub pc: String,
+    pub backups: Vec<Backup>,
+    /// Servers that this PC is connected to.
+    pub servers: Vec<Server>,
+    /// Drives of this PC, for a new backup.
+    pub drives: Vec<Drive>,
+    /// If this PC keeps the backups of others.
+    pub keeps: Option<Keeps>,
+    /// Whether whoever has opened the window may change something, or only look and start backups.
+    pub may_change: bool,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Backup {
+    pub profile: Profile,
+    pub state: State,
+    /// When the last good one began, as FILETIME.
+    pub last_good: Option<u64>,
+    /// Of the archive, as far as the service knows.
+    pub versions: Option<u32>,
+    pub size: Option<u64>,
+    /// When the next one begins by itself. None if it is paused.
+    pub next: Option<u64>,
+    /// Files that could not be read the last time, and why. `unread` is how many there were.
+    pub skipped: Vec<(String, String)>,
+    pub unread: u32,
+    /// The archive, for "Open". None if it is on a server that can't be reached.
+    pub archive: Option<String>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum State {
+    /// There has been none so far.
+    New,
+    Good,
+    /// Bytes that are done, and all of them, or 0 while nobody knows.
+    Running {
+        done: u64,
+        total: u64,
+    },
+    /// It waits for another one.
+    Waiting,
+    /// The last one failed, and why. It is tried again. `trouble`: several in a row failed, or there has been none for days.
+    Failed {
+        why: String,
+        trouble: Option<Trouble>,
+    },
+    Paused,
+}
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Server {
+    pub name: String,
+    /// As in `profile::Target::Server`.
+    pub fingerprint: String,
+    /// None if it can't be reached at the moment.
+    pub free: Option<u64>,
+    /// Which old versions stay there. Only the server decides that.
+    pub keep: Option<furl_engine::Keep>,
+}
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Drive {
+    /// "C:\"
+    pub root: String,
+    pub label: String,
+    pub used: u64,
+    pub size: u64,
+    /// Windows starts from it.
+    pub is_system: bool,
+    /// Whether it can be saved as a whole. Pools and drives with FAT can't: people choose folders there.
+    pub as_image: bool,
+}
+/// This PC as a server.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Keeps {
+    pub folder: String,
+    pub used: u64,
+    pub free: u64,
+    pub keep: furl_engine::Keep,
+    /// For each PC, 0 for no limit.
+    pub limit: u64,
+    pub pcs: Vec<Pc>,
+    /// The code to type on another PC, and for how many seconds it still works.
+    pub code: Option<(String, u32)>,
+    /// When all backups were tested last, and how many were not as they should be.
+    pub tested: Option<(u64, u32)>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Pc {
+    pub name: String,
+    pub fingerprint: String,
+    pub backups: u32,
+    pub size: u64,
+    /// When its last version came, by the clock of the server.
+    pub last: Option<u64>,
+    /// What its owner has to look at, in words for people.
+    pub warning: Option<Warning>,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum Warning {
+    /// No backup for so many days.
+    Missing { days: u32 },
+    /// This version of this backup brought unusually much that is new. Nothing is deleted until somebody says that all is well (`Command::Confirm`).
+    Unusual { backup: String, version: u32 },
+    /// It has used up its limit.
+    Full,
+    /// This backup has to be looked at: its newest version can't be read, or the PC has sent something that no Furl sends.
+    Damaged { backup: String, why: String },
+}
+
+/// What people do in the window. The service refuses what somebody has no right to, whatever the window has offered.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Command {
+    BackUpNow {
+        id: u32,
+    },
+    Stop {
+        id: u32,
+    },
+    /// A new backup if its number is 0, or other settings for one that is there. The service gives out the numbers.
+    Set(Box<Profile>),
+    /// The archive stays.
+    Remove {
+        id: u32,
+    },
+    /// Looks for servers on the network. They come as `Answer::Found`.
+    FindServers,
+    /// `code`: as somebody has typed it.
+    Connect {
+        address: String,
+        code: String,
+    },
+    Disconnect {
+        fingerprint: String,
+    },
+
+    /// This PC keeps the backups of others from now on, or not any more. The backups stay.
+    KeepForOthers {
+        folder: Option<String>,
+    },
+    SetRule {
+        keep: furl_engine::Keep,
+        limit: u64,
+    },
+    /// A new code for another PC.
+    Invite,
+    StopInviting,
+    /// The server doesn't know this PC any more. Its backups stay.
+    Forget {
+        fingerprint: String,
+    },
+    /// Somebody has looked at this version, and all is well.
+    Confirm {
+        fingerprint: String,
+        backup: String,
+        version: u32,
+    },
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum Answer {
+    Done,
+    /// In words for people.
+    No(String),
+    /// Names and addresses of servers.
+    Found(Vec<(String, String)>),
+}
+/// Whoever answers the window. It can take a moment, so the window asks in a thread of its own.
+pub trait Backend: Send + Sync {
+    /// None if the service does not answer.
+    fn look(&self) -> Option<View>;
+    fn act(&self, command: Command) -> Answer;
+}

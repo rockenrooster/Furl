@@ -1,6 +1,7 @@
 //! Furl Backup: backs up drives and folders on a schedule, into archives that Furl opens like any other.
 pub mod job;
 pub mod keeper;
+pub mod model;
 pub mod network;
 pub mod profile;
 pub mod run;
