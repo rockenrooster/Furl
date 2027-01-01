@@ -14,6 +14,7 @@ use furl_backup_app::pipe::Desk;
 use furl_backup_app::profile::{Profile, Target, What};
 use furl_backup_app::service::Service;
 use furl_backup_app::store::Store;
+use furl_backup_app::when::DAY;
 use furl_engine::{StopToken, open};
 
 /// Somebody who sits at this PC.
@@ -221,6 +222,19 @@ fn settings_that_nobody_can_read() {
         assert!(no(act(&office, command)).contains("damaged"));
     }
     assert_eq!(fs::read(room.0.join("settings/profiles.json")).unwrap(), b"{");
+}
+
+/// The window doesn't say that all is well, and says what to do.
+#[test]
+fn days_on_battery() {
+    let room = Room::new("battery");
+    let office = room.office();
+    act(&office, Command::Set(Box::new(room.profile("Daily", Target::Folder(room.0.join("backups"))))));
+    assert_eq!(finish(&office).backups[0].state, State::Good);
+    let later = Now { time: time() + 10 * DAY, on_for: u64::MAX, on_battery: true, is_anybody_there: true };
+    assert!(office.news(later)[0].contains("10 days old"));
+    let state = office.look(true).backups.remove(0).state;
+    assert!(matches!(&state, State::Failed { why, trouble: Some(_) } if why.contains("battery")), "{state:?}");
 }
 
 #[test]
