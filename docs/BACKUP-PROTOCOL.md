@@ -12,7 +12,7 @@ So whoever takes over your PC can read its backups and add junk to them. The ver
 
 ## The connection
 
-TCP and TLS 1.3 or 1.2, as Windows provides it. Each side makes a key for itself (ECDSA, P-256) and a certificate for that key. The key stays in Windows' key store and can't be copied out of it. A certificate alone is worth nothing: TLS makes both sides prove that they have the key for it. Nobody else signs these certificates, and the names and dates in them mean nothing. All that counts is the fingerprint, the SHA-256 of the whole certificate.
+TCP and TLS 1.3 or 1.2, as Windows provides it. Each side makes a key for itself (ECDSA, P-256) and a certificate for that key. The key stays in Windows' key store, which doesn't hand it out. A certificate alone is worth nothing: TLS makes both sides prove that they have the key for it. Nobody else signs these certificates, and the names and dates in them mean nothing. All that counts is the fingerprint, the SHA-256 of the whole certificate.
 
 - If the server's fingerprint isn't the one that the PC remembers, the PC says nothing and ends the connection.
 - If the server doesn't know the PC's fingerprint, the PC can send a code, and nothing else.
@@ -52,7 +52,7 @@ After that, the PC asks and the server answers, one thing at a time. Every messa
 | 7 | add | the end so far (8 bytes) and up to 1 MB of data | nothing |
 | 8 | let it count | a page of 4096 bytes, as [the format](FORMAT.md#versioned-archives) describes it | the new end |
 
-An answer has kind 0 if all went well. Any other kind is a no, followed by a sentence for people: 1 against the rules, 2 not there, 3 already there, 4 in use, 5 disk full, 6 bad sector, 7 damaged.
+An answer has kind 0 if all went well. Any other kind is a no, followed by a sentence for people: 2 not there, 3 already there, 4 in use, 5 disk full, 6 bad sector, 7 damaged, and 1 for everything else, such as a version that's against the rules.
 
 Data goes to the end of the archive on the server's disk, right behind what's there, but it doesn't count yet. If the connection breaks, the server cuts it off again.
 
@@ -97,6 +97,7 @@ Every PC has a folder of its own, and no request leads out of it.
 
 - **Someone who has taken over a PC can read that PC's backups.** The PC needs to, or it couldn't restore anything. It never sees those of other PCs.
 - **They can spoil the backups that come later**, for example by saying that a file hasn't changed when it has. So once the PC is clean again, start a new backup.
+- **They may have copied the PC's key.** Windows doesn't hand it out, but with administrator rights there are ways around that. Then they can go on reading and adding from another PC on your network. So once the PC is clean again, delete its `fingerprint.txt` on the server, and connect it with a new key and a new code. Its old backups stay on the server, and nobody can reach them over the network any more.
 - **They can fill the server's disk.** The old versions stay, but there's no room for new ones.
 - **Someone who has taken over the server can do anything.** The backups on it aren't encrypted by Furl, and the server refuses archives with a password, because it couldn't check them.
 - **Someone on your network can use up the tries for a code.** The server shows that it happened, and you ask it for a new code.
