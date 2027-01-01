@@ -191,7 +191,11 @@ impl Ui {
     }
     pub fn show_strip(&self, strip: Rc<dyn Widget>) {
         strip.attach(&self.me, None);
-        *self.strip.borrow_mut() = Some(strip);
+        // one that it takes the place of may have the focus, or the mouse over it
+        if let Some(old) = self.strip.replace(Some(strip)) {
+            self.hidden(&*old);
+        }
+        self.relayout();
         self.move_strip(1.0);
     }
     pub fn hide_strip(&self) {
