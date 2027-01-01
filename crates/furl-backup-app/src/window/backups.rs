@@ -140,10 +140,16 @@ impl Card {
             Main::Stop => t!("Stop"),
             Main::Resume => t!("Resume"),
         });
-        // starting and stopping is for everybody
-        let is_allowed = may_change || main != Main::Resume;
+        // starting is for everybody
+        let (is_allowed, why) = match main {
+            Main::BackUp => (true, ""),
+            Main::Stop => {
+                (backup.may_stop, t!("Only administrators and the person who set up this backup can stop it."))
+            }
+            Main::Resume => (may_change, furl_app::base::words::of(say::ONLY_ADMINISTRATORS)),
+        };
         self.main.enable(is_allowed && !is_touched);
-        self.main.set_tooltip(if is_allowed { "" } else { furl_app::base::words::of(say::ONLY_ADMINISTRATORS) });
+        self.main.set_tooltip(if is_allowed { "" } else { why });
         let (archive, target) = (&backup.archive, &backup.profile.target);
         self.open.enable(archive.is_some());
         self.open.set_tooltip(match (archive, target) {
@@ -495,7 +501,7 @@ impl BackupsPage {
             app: app.clone(),
             title: Words::new(t!("Backups"), Type::Title, Tok::Text1),
             about_rights: Words::new(
-                t!("Everyone can start and stop backups. To change them, you need administrator rights."),
+                t!("Everyone can start backups. To change them, you need administrator rights."),
                 Type::Row.wrapped(),
                 Tok::Text2,
             ),

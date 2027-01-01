@@ -83,6 +83,10 @@ impl Keeper {
             self.asked.push(id);
         }
     }
+    /// The same person doesn't want it any more.
+    pub fn take_back(&mut self, id: u32) {
+        self.asked.retain(|x| *x != id);
+    }
     /// Somebody has asked for it, and another one comes first.
     pub fn is_waiting(&self, id: u32) -> bool {
         self.asked.contains(&id)
@@ -220,6 +224,9 @@ mod tests {
             k.ask(2);
             k.end(true, START);
             assert_eq!(k.next(&all, not_now, &nobody_knows), None, "only once");
+            k.ask(2);
+            k.take_back(2);
+            assert_eq!((k.is_waiting(2), k.next(&all, not_now, &nobody_knows)), (false, None));
         }
         all[0].paused = true;
         assert_eq!(k.at(&all, 0), None);

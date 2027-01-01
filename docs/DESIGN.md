@@ -460,5 +460,5 @@ A switch, the code for another PC in large letters, the space with the rule for 
 It offers `Look at it`, and `It's fine` asks once more, because old versions are deleted again after that. `OK, I've seen it` puts a damaged backup aside. If no PC can save anything at all, a red frame above everything else says why.
 
 ### Without administrator rights
-The window normally has none. People can look, and start and stop backups then. Opening one is up to Windows: only administrators and whoever has set it up can do that, and the window says so to everyone else. What they can't do is off and says why, and `Continue as administrator` opens the same window with these rights, after Windows has asked. Names of skipped files and the code for other PCs
+The window normally has none. People can look and start backups then, and stop those that they have set up. Opening one is up to Windows: only administrators and whoever has set it up can do that, and the window says so to everyone else. What they can't do is off and says why, and `Continue as administrator` opens the same window with these rights, after Windows has asked. Names of skipped files and the code for other PCs
 are not there without them, and the window says so instead of showing nothing.

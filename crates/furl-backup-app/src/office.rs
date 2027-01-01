@@ -346,6 +346,11 @@ impl Desk for Office {
             },
         }
     }
+    fn is_his(&self, id: u32, who: &str) -> bool {
+        let service = self.service();
+        let all = service.as_ref().map(|x| x.states()).unwrap_or_default();
+        all.iter().any(|x| x.profile.id == id && x.profile.reader == who)
+    }
     fn act(&self, command: Command, who: &str) -> Answer {
         match command {
             Command::Connect { address, code } => return self.connect(&address, &code),
@@ -528,6 +533,7 @@ fn backup(x: &service::State, now: u64) -> Backup {
         links: report.map(|x| x.links.clone()).unwrap_or_default(),
         unfollowed: report.map_or(0, |x| x.links_count),
         archive: archive.map(|x| x.to_string_lossy().into_owned()),
+        may_stop: true,
     }
 }
 /// As people call them: that is in the backups that go there, and otherwise there is only the address.

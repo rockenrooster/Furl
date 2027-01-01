@@ -52,6 +52,8 @@ pub struct Backup {
     pub unfollowed: u32,
     /// The archive, for "Open". None if it is on a server that can't be reached.
     pub archive: Option<String>,
+    /// Whoever has opened the window is an administrator or has set it up.
+    pub may_stop: bool,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub enum State {

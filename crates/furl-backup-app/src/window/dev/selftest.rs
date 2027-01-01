@@ -705,7 +705,13 @@ fn rights(r: &Report) {
         !t.has_visible("new") && t.has_visible("rights") && t.says("you need administrator rights"),
         "says it at the top",
     );
-    r.check(t.card(0).main.enabled() && t.card(2).main.enabled(), "starting and stopping is for everybody");
+    r.check(t.card(0).main.enabled(), "starting is for everybody");
+    let (his, other) = (t.card(2), t.card(3));
+    let why = other.main.tooltip();
+    r.check(
+        his.main.enabled() && !other.main.enabled() && why.contains("set up this backup"),
+        "stopping is for whoever has set it up",
+    );
     let resume = t.card(8);
     r.check(!resume.main.enabled() && resume.main.tooltip() == words::ONLY_ADMINISTRATORS, "changing is not");
     t.click("more");

@@ -68,7 +68,7 @@ fn state(v: &Value) -> Option<State> {
 fn backup_to_json(x: &Backup) -> Value {
     json!({
         "profile": x.profile.to_json(), "state": state_to_json(&x.state), "lastGood": x.last_good, "versions": x.versions, "size": x.size, "next": x.next, "skipped": x.skipped,
-        "unread": x.unread, "links": x.links, "unfollowed": x.unfollowed, "archive": x.archive,
+        "mayStop": x.may_stop, "unread": x.unread, "links": x.links, "unfollowed": x.unfollowed, "archive": x.archive,
     })
 }
 fn backup(v: &Value) -> Option<Backup> {
@@ -84,6 +84,7 @@ fn backup(v: &Value) -> Option<Backup> {
         links: list(&v["links"], pair)?,
         unfollowed: small(&v["unfollowed"])?,
         archive: maybe(v, "archive", text)?,
+        may_stop: v["mayStop"].as_bool()?,
     })
 }
 fn server_to_json(x: &Server) -> Value {
@@ -302,6 +303,7 @@ pub(crate) mod tests {
             links: vec![("C:\\ö".into(), "D:\\ö".into())],
             unfollowed: 3,
             archive: some.map(|_| "E:\\a.furl".into()),
+            may_stop: true,
         };
         let warnings = [
             Warning::Full,

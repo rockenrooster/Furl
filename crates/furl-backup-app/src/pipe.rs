@@ -49,17 +49,18 @@ const LONGEST_ANSWER: Duration = Duration::from_secs(60);
 /// So many can be connected at a time.
 const MOST: u32 = 16;
 
-/// Whether only administrators may do that. Everybody may look, and make a backup that is there already.
+/// Whether only administrators may do that. Everybody may look, and make a backup that is there already. Whoever has set one up may also stop it. Nobody else: a program could stop all of them again and again.
 pub fn needs_rights(command: &Command) -> bool {
-    !matches!(command, Command::BackUpNow { .. } | Command::Stop { .. })
+    !matches!(command, Command::BackUpNow { .. })
 }
 
 // ---- in the service
 
 /// What somebody without the rights of an administrator gets to see. With the code he could connect a PC of his, and the names of files can be those of other people. With the number of a backup he could make an archive that looks like
 /// that of the backup, and the service would add everybody's files to it.
-fn for_everybody(mut view: View) -> View {
+fn for_everybody(mut view: View, who: &str) -> View {
     for x in &mut view.backups {
+        x.may_stop = x.profile.reader == who;
         x.skipped.clear();
         x.links.clear();
         x.profile.owner = 0;
@@ -71,6 +72,10 @@ fn for_everybody(mut view: View) -> View {
 pub trait Desk: Send + Sync + 'static {
     fn look(&self, may_change: bool) -> View;
     fn act(&self, command: Command, who: &str) -> Answer;
+    /// Whether he has set up this backup.
+    fn is_his(&self, _id: u32, _who: &str) -> bool {
+        false
+    }
 }
 
 /// An end of the pipe that nobody has opened so far. `is_first`: an error if there is one of this name already, which is none of ours then.
@@ -130,8 +135,14 @@ fn welcome(there: OwnedHandle, desk: &impl Desk) -> io::Result<()> {
     let (is_administrator, who) = who_is_there(&there)?;
     let answer = match (asked.get("look"), said::command(&asked["act"])) {
         (Some(_), _) if is_administrator => said::view_to_json(&desk.look(true)),
-        (Some(_), _) => said::view_to_json(&for_everybody(desk.look(false))),
-        (None, Some(command)) if needs_rights(&command) && !is_administrator => {
+        (Some(_), _) => said::view_to_json(&for_everybody(desk.look(false), &who)),
+        (None, Some(Command::Stop { id })) if !is_administrator && !desk.is_his(id, &who) => {
+            let why = "Only administrators and the person who set up this backup can stop it.";
+            said::answer_to_json(&Answer::No(why.into()))
+        }
+        (None, Some(command))
+            if needs_rights(&command) && !is_administrator && !matches!(command, Command::Stop { .. }) =>
+        {
             said::answer_to_json(&Answer::No("Only administrators can change backups.".into()))
         }
         (None, Some(command)) => said::answer_to_json(&desk.act(command, &who)),
@@ -346,6 +357,10 @@ mod tests {
             self.0.lock().unwrap().push(command);
             Answer::Done
         }
+        fn is_his(&self, id: u32, who: &str) -> bool {
+            assert!(who.starts_with("S-1-5-"), "{who}");
+            id == 1
+        }
     }
     fn to(name: &str) -> Pipe {
         Pipe { name: name.into(), owner: None, patience: None }
@@ -375,14 +390,16 @@ mod tests {
             // whoever runs the tests may be an administrator, as on GitHub
             let may_change = view.may_change;
             let all = View { may_change, ..full() };
-            assert_eq!(view, if may_change { all } else { for_everybody(all) });
+            assert_eq!(view, if may_change { all } else { for_everybody(all, "S-1-5-7") });
             let all = commands();
+            // he has set up number 1, see `is_his`
+            let is_allowed = |x: &Command| may_change || !needs_rights(x) || matches!(x, Command::Stop { id: 1 });
             for command in &all {
-                let is_allowed = may_change || !needs_rights(command);
+                let is_allowed = is_allowed(command);
                 let answer = pipe.act(command.clone());
                 assert_eq!(answer == Answer::Done, is_allowed, "{command:?}: {answer:?}");
             }
-            let done: Vec<Command> = all.into_iter().filter(|x| may_change || !needs_rights(x)).collect();
+            let done: Vec<Command> = all.into_iter().filter(is_allowed).collect();
             assert_eq!(*desk.0.lock().unwrap(), done, "what somebody may not do gets no further");
             // many at the same time, more than there are ends
             std::thread::scope(|scope| {
@@ -433,7 +450,12 @@ mod tests {
     }
     #[test]
     fn what_everybody_sees() {
-        let (all, less) = (full(), for_everybody(full()));
+        let (all, less) = (full(), for_everybody(full(), "S-1-5-7"));
+        assert!(all.backups.iter().all(|x| x.may_stop) && less.backups.iter().all(|x| !x.may_stop));
+        let mut his = full();
+        his.backups[0].profile.reader = "S-1-5-7".into();
+        assert!(for_everybody(his.clone(), "S-1-5-7").backups[0].may_stop);
+        assert!(!for_everybody(his, "S-1-5-70").backups[0].may_stop);
         let text = said::view_to_json(&less).to_string();
         assert!(!text.contains("K7QF") && !text.contains("ä.txt") && !text.contains('ö'), "{text}");
         assert!(all.backups.iter().all(|x| x.profile.owner != 0) && less.backups.iter().all(|x| x.profile.owner == 0));

@@ -90,7 +90,7 @@ If more than a quarter of a new version is new, the server deletes nothing until
 
 The part that listens to the network runs as a Windows service with an account of its own. That account can write to the folder with the backups, and to nothing else that Windows protects. The firewall lets it in on private networks and at work, and only while "Keep backups for other PCs" is on.
 
-The settings are made in the Furl Backup window on that PC, and only by administrators. Windows says who is asking, not the window. Everyone else who is signed in there can look and start backups, but doesn't see the code for a new PC.
+The settings are made in the Furl Backup window on that PC, and only by administrators. Windows says who is asking, not the window. Everyone else who is signed in there can look and start backups, but doesn't see the code for a new PC. A backup can only be stopped by administrators and by the person who set it up.
 
 Every backup is unpacked and checked once when it's new, and then once a month. If something is wrong with a backup, its owner hears about it.
 

@@ -150,8 +150,9 @@ impl Service {
         }
         is_there
     }
-    /// It ends within a moment, and the archive has all that was in it before.
+    /// It ends within a moment, and the archive has all that was in it before. One that waits for another one doesn't begin.
     pub fn stop(&mut self, id: u32) {
+        self.keeper.take_back(id);
         self.job.iter_mut().filter(|x| x.0 == id).for_each(|x| x.1.stop());
     }
     /// A new one, or other settings for one that is there, by its number.

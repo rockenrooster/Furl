@@ -57,6 +57,8 @@ impl Backend for Pretended {
             // as the service does it: these can be names of other people's files, and the code is for administrators
             view.backups.iter_mut().for_each(|b| b.skipped.clear());
             view.backups.iter_mut().for_each(|b| b.links.clear());
+            // as if he had set up number 3
+            view.backups.iter_mut().for_each(|b| b.may_stop = b.profile.id == 3);
             view.keeps.iter_mut().for_each(|k| k.code = None);
         }
         Some(view)
@@ -165,6 +167,7 @@ fn one(profile: Profile, state: State) -> Backup {
         links: Vec::new(),
         unfollowed: 0,
         archive: None,
+        may_stop: true,
     }
 }
 fn on_attic() -> Target {

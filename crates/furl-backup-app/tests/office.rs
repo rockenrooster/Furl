@@ -133,6 +133,7 @@ fn a_backup_from_the_window() {
     assert_eq!((&one.state, one.versions, one.unread), (&State::Good, Some(2), 0));
     assert!(no(act(&office, Command::BackUpNow { id: 2 })).contains("isn't there"));
     assert_eq!(act(&office, Command::Stop { id: 1 }), Answer::Done, "nothing is going on, and that's fine");
+    assert!(office.is_his(1, ME) && !office.is_his(1, "S-1-5-21-1-2-3-1002") && !office.is_his(2, ME));
 
     // another name, and nothing by itself; the archive stays the same
     (one.profile.name, one.profile.paused) = ("Every day".into(), true);

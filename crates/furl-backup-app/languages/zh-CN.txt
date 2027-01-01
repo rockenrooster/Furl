@@ -105,8 +105,11 @@ Continue as administrator
 Backups
 备份
 
-Everyone can start and stop backups. To change them, you need administrator rights.
-所有人都可以开始和停止备份。要更改备份，需要管理员权限。
+Everyone can start backups. To change them, you need administrator rights.
+所有人都可以开始备份。要更改备份，需要管理员权限。
+
+Only administrators and the person who set up this backup can stop it.
+只有管理员和设置此备份的人可以停止它。
 
 Only administrators and the person who set up this backup can open it.
 只有管理员和设置此备份的人可以打开它。
