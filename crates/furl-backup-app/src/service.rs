@@ -154,13 +154,16 @@ impl Service {
             let (epoch, event) = (epoch?.to_string(), Some((traces?.newest)()?));
             // it was read as a whole then, or is now
             let full = if decided.is_ok() { known.as_ref()?.full } else { time };
-            Some(Header { place, epoch, event, full, is_distrusted })
+            let trusts_fast_startup = known.as_ref().is_some_and(|x| x.trusts_fast_startup);
+            Some(Header { place, epoch, event, full, trusts_fast_startup, is_distrusted })
         };
         let next = match is_distrusted {
             true => Some(Header { is_distrusted, ..Header::default() }),
             false => next().filter(|_| profile.only_changed),
         };
-        Changes { file, is_check: decided == Err(Why::Check), read_all: decided.err().map(|x| x.text().into()), next }
+        let (is_check, is_fast_startup) =
+            (matches!(decided, Err(Why::Check | Why::FastStartup)), decided == Err(Why::FastStartup));
+        Changes { file, is_check, is_fast_startup, read_all: decided.err().map(|x| x.text().into()), next }
     }
     /// Returns what people should hear now. An error if the history can't be written. Then no backup begins, as nobody would know of it after the next start of the PC.
     pub fn tick(&mut self, now: Now, calendar: Calendar) -> io::Result<Vec<(u32, News)>> {

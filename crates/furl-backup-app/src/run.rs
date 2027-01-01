@@ -48,8 +48,10 @@ pub struct Changes {
     pub file: PathBuf,
     /// Why everything is read, in the words of `changes::Why`. None: only what has changed.
     pub read_all: Option<String>,
-    /// That is the check once a month.
+    /// Everything is read and compared with what would have been read.
     pub is_check: bool,
+    /// That is done because of Fast Startup. If nothing was missed, it isn't necessary any more.
+    pub is_fast_startup: bool,
     /// For the next time. None if nobody can vouch for anything then.
     pub next: Option<Header>,
 }
@@ -178,7 +180,12 @@ pub fn back_up(
             // the new version is there, so what was known before is about another one
             if let Some(x) = changes {
                 let header = x.next.clone().unwrap_or_default();
-                let header = Header { is_distrusted: header.is_distrusted || now.missed != 0, ..header };
+                let was_checked = x.is_fast_startup && bytes.is_some() && now.missed == 0;
+                let header = Header {
+                    is_distrusted: header.is_distrusted || now.missed != 0,
+                    trusts_fast_startup: header.trusts_fast_startup || was_checked,
+                    ..header
+                };
                 let has_to_stay = header.is_distrusted || x.next.is_some();
                 let bytes = if header.is_distrusted || !has_to_stay { &[] } else { &now.bytes[..] };
                 changes::save(&x.file, &header, bytes);
@@ -439,7 +446,13 @@ mod tests {
         let file = room.0.join("changes-1.bin");
         let changes = |is_distrusted| {
             let next = Header { epoch: "a".into(), is_distrusted, ..Header::default() };
-            Changes { file: file.clone(), read_all: Some("as a test".into()), is_check: false, next: Some(next) }
+            Changes {
+                file: file.clone(),
+                read_all: Some("as a test".into()),
+                is_check: false,
+                is_fast_startup: false,
+                next: Some(next),
+            }
         };
         let back_up = |changes: &Changes, had_one| {
             let stop = StopToken::new();

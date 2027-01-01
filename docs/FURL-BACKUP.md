@@ -130,7 +130,7 @@ Furl Backup stays quiet as long as everything works. If a backup fails, it tries
 
 ## Good to know
 
-- Later backups of a **Whole PC** only read what has changed on the drive, so they're much quicker than the first one. After a power cut, a crash or an update of Furl, the next one reads everything again, because then nobody can be sure what has changed. For now that's also so after your PC has hibernated or started with Fast Startup, which many PCs use. So does one backup a month, as a check. If you'd rather read everything every time, turn off **Only read what has changed** under **Speed and priority**. Backups of **Files and folders** skip files that haven't changed.
+- Later backups of a **Whole PC** only read what has changed on the drive, so they're much quicker than the first one. After a power cut or a crash, the next one reads everything again, because then nobody can be sure what has changed. So does one backup a month, as a check, and the first one after your PC has hibernated or started with Fast Startup. If you'd rather read everything every time, turn off **Only read what has changed** under **Speed and priority**. Backups of **Files and folders** skip files that haven't changed.
 - **Whole PC** only works for drives with NTFS or ReFS. For other drives and for drive pools, choose **Files and folders**.
 - Backups aren't encrypted, and neither is a PC after you've restored it. Turn BitLocker on again if you used it. To protect your backups from someone who takes the disk, encrypt the disk.
 - Removing a backup from the window only ends the schedule. The archive stays where it is, also if you uninstall Furl.

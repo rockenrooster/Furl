@@ -3,7 +3,7 @@
 //! What has changed the engine gets from NTFS (`furl_engine::image_since`). That is only worth something if Windows was shut down properly every time since then: after a power cut, a change can be on the drive without any trace. Nobody can prove that, so here are
 //! several things that all have to hold, and if one doesn't, or can't be found out, everything is read. A backup that misses a change is worse than a slow one.
 //!
-//! - When the service starts it writes down that it runs, and only a shutdown of Windows takes that back (`Starts`). After a crash, a power cut, an update or an ordinary stop it's still there.
+//! - When the service starts it writes down that it runs, and only a shutdown of Windows takes that back (`Starts`). After a crash or a power cut it's still there at the next start of Windows. An update or an ordinary stop of the service changes nothing, as Windows goes on.
 //! - Windows counts its starts. Only the one right after that shutdown counts.
 //! - The system log has nothing about a shutdown that went wrong, and nothing of it is missing (`events`).
 use std::fs;
@@ -17,8 +17,6 @@ use crate::when::DAY;
 
 /// Everything is read once in a while, and compared with what would have been read.
 const CHECK_AGAIN: u64 = 30 * DAY;
-/// After a shutdown with Fast Startup, or out of hibernation, Windows goes on where it was, and the service with it. Nobody has tried yet what that means for the traces.
-const FAST_STARTUP_COUNTS: bool = false;
 /// Much more than what a drive of 30 TB has.
 const MOST: u64 = 256 << 20;
 
@@ -43,7 +41,7 @@ impl Why {
             Self::OtherPlace => "as the last backup went to another place",
             Self::NotShutDownProperly => "as Windows may not have been shut down properly since the last backup",
             Self::NoLog => "as the system log doesn't say enough about the time since the last backup",
-            Self::FastStartup => "as Windows has started with Fast Startup or out of hibernation since the last backup",
+            Self::FastStartup => "to check whether changes are noticed after Fast Startup or hibernation",
             Self::Check => "as a check, once a month",
         }
     }
@@ -59,13 +57,16 @@ pub struct Header {
     pub event: Option<Event>,
     /// When everything was read the last time.
     pub full: u64,
+    /// After a shutdown with Fast Startup, or out of hibernation, Windows goes on where it was, and the service with it. So the traces should be as good as without it. But each PC has to show that first: the next backup reads
+    /// everything and compares, and if nothing was missed, this is set.
+    pub trusts_fast_startup: bool,
     /// Changes were missed once, so from then on everything is read. Nothing but this line is in the file then.
     pub is_distrusted: bool,
 }
 impl Header {
     pub fn to_json(&self) -> Value {
         let event = self.event.as_ref().map(|x| json!([x.number, x.time]));
-        json!({ "place": self.place, "epoch": self.epoch, "event": event, "full": self.full, "distrusted": self.is_distrusted })
+        json!({ "place": self.place, "epoch": self.epoch, "event": event, "full": self.full, "trustsFastStartup": self.trusts_fast_startup, "distrusted": self.is_distrusted })
     }
     pub fn from_json(v: &Value) -> Option<Self> {
         let event = match v.get("event")? {
@@ -77,6 +78,7 @@ impl Header {
             epoch: v["epoch"].as_str()?.into(),
             event,
             full: v["full"].as_u64()?,
+            trusts_fast_startup: v["trustsFastStartup"].as_bool()?,
             is_distrusted: v["distrusted"].as_bool()?,
         })
     }
@@ -126,7 +128,7 @@ pub fn decide(x: &Evidence) -> Result<(), Why> {
     }
     match x.since {
         Since::Good => {}
-        Since::FastStartup if FAST_STARTUP_COUNTS => {}
+        Since::FastStartup if known.trusts_fast_startup => {}
         Since::FastStartup => return Err(Why::FastStartup),
         Since::Bad => return Err(Why::NotShutDownProperly),
         Since::Unknown => return Err(Why::NoLog),
@@ -152,11 +154,16 @@ impl Starts {
         let before = read(&path).ok().flatten().and_then(|text| serde_json::from_str::<Value>(&text).ok());
         let epoch = before.and_then(|v| {
             let ended = v["ended"].as_u64().and_then(|n| u32::try_from(n).ok());
-            is_next(ended, number).then(|| v["epoch"].as_str().filter(|x| !x.is_empty()).map(String::from)).flatten()
+            // the service was only updated or started again, and Windows has run all the time
+            let is_same = number.is_some() && v["running"].as_u64() == number.map(u64::from);
+            (is_same || is_next(ended, number))
+                .then(|| v["epoch"].as_str().filter(|x| !x.is_empty()).map(String::from))
+                .flatten()
         });
         let epoch = epoch.unwrap_or(new);
         // on the disk before anything else happens
-        let is_noted = write(&path, &format!("{}\n", json!({ "epoch": epoch, "ended": null }))).is_ok();
+        let is_noted =
+            write(&path, &format!("{}\n", json!({ "epoch": epoch, "running": number, "ended": null }))).is_ok();
         Self { path, epoch: is_noted.then_some(epoch) }
     }
     pub fn epoch(&self) -> Option<&str> {
@@ -225,6 +232,7 @@ mod tests {
             epoch: "a".into(),
             event: Some(Event { number: 7, time: "t".into() }),
             full: 100 * DAY,
+            trusts_fast_startup: false,
             is_distrusted: false,
         };
         let good = Evidence {
@@ -237,6 +245,9 @@ mod tests {
         };
         assert_eq!(decide(&good), Ok(()));
         assert_eq!(decide(&Evidence { time: known.full + CHECK_AGAIN - 1, ..good.clone() }), Ok(()));
+        let trusting = Header { trusts_fast_startup: true, ..known.clone() };
+        let after_fast_startup = Evidence { since: Since::FastStartup, known: Some(&trusting), ..good.clone() };
+        assert_eq!(decide(&after_fast_startup), Ok(()), "it was checked on this PC");
         let distrusted = Header { is_distrusted: true, ..known.clone() };
         let unnamed = Header { epoch: String::new(), ..known.clone() };
         for (x, why) in [
@@ -278,9 +289,10 @@ mod tests {
         first.end(Some(1));
         let second = begin(Some(2), "b");
         assert_eq!(second.epoch(), Some("a"), "shut down properly");
-        // a power cut, an update or an ordinary stop
+        // a power cut
         assert_eq!(begin(Some(3), "c").epoch(), Some("c"));
-        assert_eq!(begin(Some(3), "d").epoch(), Some("d"));
+        // an update or an ordinary stop, while Windows goes on
+        assert_eq!(begin(Some(3), "d").epoch(), Some("c"));
         second.end(None);
         assert_eq!(begin(Some(4), "e").epoch(), Some("e"), "nobody knows which start that was");
         fs::write(folder.join("starts.json"), "{").unwrap();

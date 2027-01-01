@@ -48,7 +48,7 @@ pub struct Order {
 impl Order {
     fn write(&self) -> String {
         let archive = self.archive.to_string_lossy();
-        let changes = self.changes.as_ref().map(|x| json!({ "file": x.file.to_string_lossy(), "readAll": x.read_all, "isCheck": x.is_check, "next": x.next.as_ref().map(Header::to_json) }));
+        let changes = self.changes.as_ref().map(|x| json!({ "file": x.file.to_string_lossy(), "readAll": x.read_all, "isCheck": x.is_check, "isFastStartup": x.is_fast_startup, "next": x.next.as_ref().map(Header::to_json) }));
         json!({ "profile": self.profile.to_json(), "archive": archive, "way": self.way.as_ref().map(Way::to_json), "hadOne": self.had_one, "shadowCopy": self.shadow_copy, "readers": self.readers, "changes": changes })
             .to_string()
     }
@@ -70,6 +70,7 @@ impl Order {
                     file: v["file"].as_str()?.into(),
                     read_all: if v.get("readAll")?.is_null() { None } else { Some(v["readAll"].as_str()?.into()) },
                     is_check: v["isCheck"].as_bool()?,
+                    is_fast_startup: v["isFastStartup"].as_bool()?,
                     next: if v.get("next")?.is_null() { None } else { Some(Header::from_json(&v["next"])?) },
                 }),
             },
@@ -466,7 +467,13 @@ mod tests {
             let (profile, archive) = (profile.clone(), "x/y.furl".into());
             let header = Header { place: "e".into(), full: 7, ..Header::default() };
             let (file, read_all) = ("x".into(), readers.as_ref().map(|_| "why".to_string()));
-            let changes = Some(Changes { file, is_check: read_all.is_some(), read_all, next: Some(header) });
+            let changes = Some(Changes {
+                file,
+                is_check: read_all.is_some(),
+                is_fast_startup: read_all.is_some(),
+                read_all,
+                next: Some(header),
+            });
             let order = Order { profile, archive, way, had_one: true, shadow_copy: false, readers, changes };
             let line = order.write();
             assert!(!line.contains('\n') && Order::read(&line) == Some(order), "{line}");
