@@ -13,12 +13,14 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use furl_engine::archive::index::LATEST_VERSION;
-use furl_engine::archive::io::drives::{Drive, Taken, drives_of_windows, drives_under};
+use furl_engine::archive::io::drives::{Drive, Taken};
 use furl_engine::archive::io::{places_of, volumes};
 use furl_engine::{DriveInfo, Errc, StopToken, drives, is_blank};
 use serde_json::json;
+use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS};
 
+use crate::locked::{is_safe_file, knows_rights};
 use crate::model::{Seen, StickStep as Step, StickTo as To, UsbDrive};
 use crate::rescue::{ABOUT, MOST_LOOKED_AT, OnIt, Own};
 use crate::{bitlocker, drivers, iso};
@@ -248,20 +250,37 @@ fn make_in(
     }
 }
 
-/// Where the recovery environment of this PC is. Normally on a partition without a letter, and as long as it is switched off beside Windows.
+/// The recovery environment of this PC. Whoever could put another one in its place would have a stick that does what he wants, with all rights, and Secure Boot doesn't look at this file. So Windows says which one it uses, and nothing else that is called like that
+/// counts: on a second partition anybody may make a folder of this name, and an older Windows may have left one.
 fn recovery(windows: &Path) -> Done<PathBuf> {
-    let own = windows.join(r"System32\Recovery\Winre.wim");
-    let ours = drives_of_windows().map_err(|e| e.to_string())?;
-    let mut found = vec![own];
-    for name in volumes().map_err(|e| e.to_string())? {
-        // another Windows on a second drive has one as well, and a drive that somebody has plugged in could have anything
-        if places_of(&name).is_ok_and(|all| all.iter().any(|p| ours.contains(&p.disk))) {
-            found.push(Path::new(&name).join(r"Recovery\WindowsRE\Winre.wim"));
-        }
+    let none = || {
+        "This PC has no recovery environment of Windows, and the stick is made from it. Make the stick on another PC with Furl Backup.".to_string()
+    };
+    let in_use = tell("reagentc.exe", &["/info"]).ok().and_then(|said| place_in(&said)).map(|x| x.join("Winre.wim"));
+    if let Some(file) = in_use.filter(|x| x.is_file()) {
+        return Ok(file);
     }
-    found.into_iter().find(|x| x.is_file()).ok_or_else(|| {
-        "This PC has no recovery environment of Windows, and the stick is made from it. Make the stick on another PC with Furl Backup.".into()
-    })
+    // it lies there as long as it's switched off
+    let own = windows.join(r"System32\Recovery\Winre.wim");
+    if !own.is_file() {
+        return Err(none());
+    }
+    match is_safe_file(&own) {
+        Ok(true) => Ok(own),
+        Ok(false) => {
+            Err(format!("Not only administrators can change {}, so Furl Backup makes no stick from it.", own.display()))
+        }
+        Err(e) => Err(at(own.display())(e)),
+    }
+}
+/// The folder that `reagentc /info` names. All the rest of it is in the language of this Windows, but there is only one path that begins like that. None if the recovery environment is switched off.
+fn place_in(said: &str) -> Option<PathBuf> {
+    const BEGINS: &str = r"\\?\GLOBALROOT\device\harddisk";
+    let is_it = |line: &str| {
+        let at = line.to_ascii_lowercase().find(&BEGINS.to_ascii_lowercase())?;
+        Some(PathBuf::from(line[at..].trim_end()))
+    };
+    said.lines().find_map(is_it)
 }
 /// Opens the copy, puts ours in there, and closes it again.
 fn prepare(wim: &Path, open: &Path, windows: &Path, program: &Path, report: Report, stop: &StopToken) -> Done {
@@ -345,12 +364,8 @@ fn boot_files(files: &Path, windows: &Path) -> Done {
     fs::copy(boot.join(r"DVD\EFI\boot.sdi"), pcat.join("boot.sdi")).map_err(at("boot.sdi"))?;
     fs::copy(boot.join(r"PCAT\bootmgr"), files.join("bootmgr")).map_err(at("bootmgr"))?;
     // those that this PC starts with every day. Without an EFI partition those that Windows would put there.
-    let on_it = volumes().unwrap_or_default().into_iter().map(|name| PathBuf::from(name).join(r"EFI\Microsoft\Boot"));
-    let ours = drives_of_windows().map_err(|e| e.to_string())?;
-    let is_ours = |x: &PathBuf| {
-        x.join("bootmgfw.efi").is_file() && drives_under(x).is_ok_and(|all| all.iter().any(|n| ours.contains(n)))
-    };
-    let from = on_it.into_iter().find(is_ours).unwrap_or_else(|| boot.join("EFI"));
+    let on_it = started_from().map(|volume| volume.join(r"EFI\Microsoft\Boot"));
+    let from = on_it.filter(|x| x.join("bootmgfw.efi").is_file()).unwrap_or_else(|| boot.join("EFI"));
     copy_folder(&from, &efi, &|name| !name.to_ascii_uppercase().starts_with("BCD"))?;
     let name = if cfg!(target_arch = "aarch64") { "bootaa64.efi" } else { "bootx64.efi" };
     fs::copy(from.join("bootmgfw.efi"), files.join(r"EFI\Boot").join(name)).map_err(at("bootmgfw.efi"))?;
@@ -362,6 +377,23 @@ fn boot_files(files: &Path, windows: &Path) -> Done {
         }
     }
     Ok(())
+}
+/// The EFI partition that this PC has started from, as Windows has written it down. None on a PC with a BIOS: there it is an ordinary one, on which others may make folders as well.
+fn started_from() -> Option<PathBuf> {
+    // "\Device\HarddiskVolume1"
+    let device = drivers::text_in(r"SYSTEM\Setup", "SystemPartition")?;
+    let is_it = |name: &String| device_of(name).is_some_and(|x| x.eq_ignore_ascii_case(&device));
+    let volume = PathBuf::from(volumes().ok()?.into_iter().find(is_it)?);
+    // FAT, on which only administrators get in as it has no letter
+    (!knows_rights(&volume).unwrap_or(true)).then_some(volume)
+}
+/// What Windows calls a volume inside. `name`: "\\?\Volume{...}\"
+fn device_of(name: &str) -> Option<String> {
+    let bare = name.trim_start_matches(r"\\?\").trim_end_matches('\\');
+    let (bare, mut device) = (bare.encode_utf16().chain([0]).collect::<Vec<u16>>(), [0u16; 300]);
+    let n = unsafe { QueryDosDeviceW(bare.as_ptr(), device.as_mut_ptr(), device.len() as u32) };
+    let end = device.iter().position(|c| *c == 0).filter(|_| n != 0)?;
+    Some(String::from_utf16_lossy(&device[..end]))
 }
 fn copy_folder(from: &Path, to: &Path, wanted: &dyn Fn(&str) -> bool) -> Done {
     fs::create_dir_all(to).map_err(at(to.display()))?;
@@ -697,6 +729,25 @@ mod tests {
         assert!(is_as_told(&Seen { backups: Vec::new(), ..with.clone() }, with), "one is gone");
         let stays = Seen { drive: UsbDrive { refused: Some("x".into()), ..with.drive.clone() }, ..with.clone() };
         assert!(!is_as_told(&stays, &stays));
+    }
+    /// In each language of Windows it says something else around it.
+    #[test]
+    fn where_the_recovery_environment_is() {
+        let said = |status: &str, at: &str| {
+            format!(
+                "Windows Recovery Environment (Windows RE) and system reset configuration\r\nInformation:\r\n\r\n    {status}\r\n    {at}\r\n    Boot Configuration Data (BCD) identifier: 6f1c5a0e\r\n    Recovery image location:\r\n    Recovery image index:      0\r\n\r\nREAGENTC.EXE: Operation Successful.\r\n"
+            )
+        };
+        let place = r"\\?\GLOBALROOT\device\harddisk0\partition4\Recovery\WindowsRE";
+        for (status, before) in [
+            ("Windows RE status:         Enabled", "Windows RE location:       "),
+            ("Windows RE-Status:          Enabled", "Windows RE-Speicherort:     "),
+            ("Windows RE \u{fffd}\u{fffd}\u{fffd}:   Enabled", "Windows RE \u{fffd}\u{fffd}:     "),
+        ] {
+            assert_eq!(place_in(&said(status, &format!("{before}{place}"))), Some(place.into()), "{before}");
+            assert_eq!(place_in(&said(status, before)), None, "switched off");
+        }
+        assert_eq!(place_in(r"image: C:\Recovery\WindowsRE"), None);
     }
     #[test]
     fn how_drives_are_called() {

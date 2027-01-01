@@ -115,7 +115,6 @@ pub fn are_all_ours(folder: &Path) -> io::Result<bool> {
 /// Whether nobody without the rights of an administrator can put another program in the place of one that lies in this folder: what Windows starts as a service from there can do everything. That goes for the folder, for all that is in it,
 /// and for every folder above it, as somebody could move that away.
 pub fn is_safe_for_programs(folder: &Path) -> io::Result<bool> {
-    const CHANGE: u32 = DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL | GENERIC_WRITE | FILE_DELETE_CHILD;
     const WRITE: u32 = CHANGE | FILE_WRITE_DATA | FILE_APPEND_DATA; // for a folder: new files and folders in it
     for entry in std::fs::read_dir(folder)? {
         if !is_only_for_administrators(&entry?.path(), WRITE)? {
@@ -127,14 +126,29 @@ pub fn is_safe_for_programs(folder: &Path) -> io::Result<bool> {
         if !knows_rights(folder)? || !is_only_for_administrators(folder, WRITE)? {
             return Ok(false);
         }
-        for above in folder.ancestors().skip(1) {
-            // anybody may make a folder in C:\, and that changes nothing that is there
-            if !is_only_for_administrators(above, CHANGE)? {
-                return Ok(false);
-            }
+        if !stays_in_place(folder)? {
+            return Ok(false);
         }
     }
     Ok(true)
+}
+const CHANGE: u32 = DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL | GENERIC_WRITE | FILE_DELETE_CHILD;
+/// Whether only administrators can change the folders above it, or somebody could move one of these away.
+fn stays_in_place(path: &Path) -> io::Result<bool> {
+    for above in path.ancestors().skip(1) {
+        // anybody may make a folder in C:\, and that changes nothing that is there
+        if !is_only_for_administrators(above, CHANGE)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+/// The same for a single file: nobody else can change it, or put another one in its place.
+pub fn is_safe_file(file: &Path) -> io::Result<bool> {
+    if !knows_rights(file)? || !is_only_for_administrators(file, CHANGE | FILE_WRITE_DATA | FILE_APPEND_DATA)? {
+        return Ok(false);
+    }
+    stays_in_place(&file.canonicalize()?)
 }
 /// Whether everybody else has none of these rights.
 fn is_only_for_administrators(path: &Path, rights: u32) -> io::Result<bool> {
@@ -232,7 +246,8 @@ fn is_reparse_point(kind: &std::fs::Metadata) -> bool {
 fn is_account(text: &str) -> bool {
     text.strip_prefix("S-1-").is_some_and(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
 }
-fn knows_rights(folder: &Path) -> io::Result<bool> {
+/// Whether the file system there knows who may do what.
+pub fn knows_rights(folder: &Path) -> io::Result<bool> {
     let is_elsewhere = matches!(
         folder.components().next(),
         Some(Component::Prefix(x)) if matches!(x.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
@@ -310,7 +325,12 @@ mod tests {
         let own = std::env::temp_dir().join(format!("furl-backup-program-{}", std::process::id()));
         std::fs::create_dir_all(&own).unwrap();
         assert!(!is_safe_for_programs(&own).unwrap());
-        std::fs::remove_dir(&own).unwrap();
+        // the same for a single file
+        assert!(is_safe_file(&of_windows(r"System32\ntdll.dll")).unwrap());
+        std::fs::write(own.join("Winre.wim"), "anything").unwrap();
+        assert!(!stays_in_place(&own.join("Winre.wim")).unwrap() && stays_in_place(&of_windows("System32")).unwrap());
+        assert!(!is_safe_file(&own.join("Winre.wim")).unwrap() && is_safe_file(&own.join("nothing")).is_err());
+        std::fs::remove_dir_all(&own).unwrap();
         assert!(is_safe_for_programs(Path::new(r"C:\no such folder")).is_err());
     }
     #[test]
