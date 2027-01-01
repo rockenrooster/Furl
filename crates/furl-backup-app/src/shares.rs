@@ -1,6 +1,7 @@
 //! Folders that other PCs share. The service isn't the person who has opened the window, so these don't know it, however often that person has typed a password before. It needs a name and a password of its own for each PC.
 //!
-//! Windows keeps both for it, like those that people have saved themselves, and takes them by itself from then on. Nothing of that stands in the files of the service.
+//! Windows keeps both for it, encrypted, and only the system can read them. Nothing of that stands in the files of the service. Windows doesn't take them by itself: after a restart it says that there is no such session (seen on LTSC 2019). So
+//! whoever wants to go into such a folder calls `enter` first.
 use std::io;
 use std::path::{Component, Path, Prefix};
 use std::ptr::null_mut;
@@ -33,40 +34,64 @@ pub fn is_closed(path: &Path) -> Option<String> {
         ERROR_BAD_USERNAME,
     ];
     let (pc, share) = share_of(path)?;
+    enter(path);
     let why = std::fs::read_dir(format!(r"\\{pc}\{share}")).err()?;
     why.raw_os_error().is_some_and(|x| CLOSED.contains(&(x as u32))).then_some(pc)
 }
-/// Tries the name and the password, and only if they are right Windows keeps them. An error is in words for people.
-pub fn sign_in(path: &Path, user: &str, password: &str) -> Result<(), String> {
-    let (pc, share) = share_of(path).ok_or("This folder isn't on another PC.")?;
-    let (mut remote, name, secret) = (wide(&format!(r"\\{pc}\{share}")), wide(user), wide(password));
+/// How Windows keeps the name and the password for a PC.
+fn called(pc: &str) -> Vec<u16> {
+    wide(&format!("Furl Backup: {}", pc.to_lowercase()))
+}
+/// Goes into what a PC shares with this name and password. What Windows says if that doesn't work.
+fn connect(pc: &str, share: &str, user: &[u16], password: &[u16]) -> Result<(), u32> {
+    let mut remote = wide(&format!(r"\\{pc}\{share}"));
     let place = NETRESOURCEW { dwType: RESOURCETYPE_DISK, lpRemoteName: remote.as_mut_ptr(), ..Default::default() };
-    let connect = || unsafe { WNetAddConnection2W(&place, secret.as_ptr(), name.as_ptr(), CONNECT_TEMPORARY) };
+    let connect = || unsafe { WNetAddConnection2W(&place, password.as_ptr(), user.as_ptr(), CONNECT_TEMPORARY) };
     let mut error = connect();
     // Windows is there already with another name, or without one, and can't be both
     if error == ERROR_SESSION_CREDENTIAL_CONFLICT {
         unsafe { WNetCancelConnection2W(place.lpRemoteName, 0, 1) };
         error = connect();
     }
-    match error {
-        NO_ERROR => {}
-        ERROR_LOGON_FAILURE | ERROR_INVALID_PASSWORD | ERROR_BAD_USERNAME => {
-            return Err(format!("{pc} doesn't know this name, or the password is wrong."));
-        }
-        ERROR_ACCESS_DENIED => return Err(format!("{user} may not open this folder on {pc}.")),
-        error => {
-            let why = io::Error::from_raw_os_error(error as i32);
-            return Err(format!("{pc} doesn't let Furl Backup in: {why}"));
-        }
+    if error == NO_ERROR { Ok(()) } else { Err(error) }
+}
+/// Before anything in this folder is read or written. Does nothing for folders on this PC, and for those of PCs that nobody has typed a password for. If it doesn't work, whoever opens the folder hears why.
+pub fn enter(path: &Path) {
+    let Some((pc, share)) = share_of(path) else { return };
+    let mut kept = null_mut();
+    if unsafe { CredReadW(called(&pc).as_ptr(), CRED_TYPE_GENERIC, 0, &mut kept) } == 0 {
+        return;
     }
-    let (mut target, mut name) = (wide(&pc), wide(user));
+    unsafe {
+        let (one, text) = (&*kept, |from: *const u16, length: usize| -> Vec<u16> {
+            let text = if length == 0 { &[] } else { std::slice::from_raw_parts(from, length) };
+            text.iter().copied().chain([0]).collect()
+        });
+        let user = text(one.UserName, (0..).take_while(|i| *one.UserName.add(*i) != 0).count());
+        // it lies in there as it was written, two bytes for each
+        let secret = text(one.CredentialBlob.cast(), one.CredentialBlobSize as usize / 2);
+        _ = connect(&pc, &share, &user, &secret);
+        CredFree(kept.cast());
+    }
+}
+/// Tries the name and the password, and only if they are right Windows keeps them. An error is in words for people.
+pub fn sign_in(path: &Path, user: &str, password: &str) -> Result<(), String> {
+    let (pc, share) = share_of(path).ok_or("This folder isn't on another PC.")?;
+    connect(&pc, &share, &wide(user), &wide(password)).map_err(|error| match error {
+        ERROR_LOGON_FAILURE | ERROR_INVALID_PASSWORD | ERROR_BAD_USERNAME => {
+            format!("{pc} doesn't know this name, or the password is wrong.")
+        }
+        ERROR_ACCESS_DENIED => format!("{user} may not open this folder on {pc}."),
+        error => format!("{pc} doesn't let Furl Backup in: {}", io::Error::from_raw_os_error(error as i32)),
+    })?;
+    let (mut target, mut name) = (called(&pc), wide(user));
     // without the zero at the end
-    let mut secret: Vec<u8> = password.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut secret: Vec<u16> = password.encode_utf16().collect();
     let kept = CREDENTIALW {
-        Type: CRED_TYPE_DOMAIN_PASSWORD,
+        Type: CRED_TYPE_GENERIC,
         TargetName: target.as_mut_ptr(),
-        CredentialBlobSize: secret.len() as u32,
-        CredentialBlob: if secret.is_empty() { null_mut() } else { secret.as_mut_ptr() },
+        CredentialBlobSize: size_of_val(&secret[..]) as u32,
+        CredentialBlob: if secret.is_empty() { null_mut() } else { secret.as_mut_ptr().cast() },
         Persist: CRED_PERSIST_LOCAL_MACHINE,
         UserName: name.as_mut_ptr(),
         ..Default::default()
@@ -97,5 +122,6 @@ mod tests {
         }
         assert_eq!(is_closed(Path::new(r"C:\Windows")), None);
         assert!(sign_in(Path::new(r"C:\Windows"), "a", "b").is_err());
+        enter(Path::new(r"C:\Windows")); // nothing to do
     }
 }

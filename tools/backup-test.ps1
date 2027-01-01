@@ -239,7 +239,7 @@ $installer = {
     'the installer'
     $app, $folder, $icon = 'C:\Program Files\Furl\FurlBackup.exe', 'C:\Program Files\Furl', 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Furl Backup.lnk'
     function Install([string]$File, [string[]]$More) {
-        $p = Start-Process $File (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=C:\furl\setup.log') + $More) -PassThru -Wait
+        $p = Start-Process $File (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=C:\furl\setup.log') + @($More | Where-Object { $_ })) -PassThru -Wait
         $p.ExitCode
     }
     function Get-State { "$(Test-Path $app), $((Get-Service FurlBackup -ErrorAction SilentlyContinue).Status), $(Test-Path $icon)" }

@@ -16,7 +16,7 @@ use crate::keeper::Now;
 use crate::model::{Answer, Backend, Backup, Command, Drive, Keeps, Server, State, Update, View, Warning};
 use crate::network::{PORT, Way};
 use crate::pipe::Desk;
-use crate::profile::{Profile, Target, Unreadable, What, is_whole};
+use crate::profile::{Profile, Target, Unreadable, is_whole};
 use crate::renew::Seen;
 use crate::run::archive_in;
 use crate::service::{self, Last, Refusal, Service};
@@ -372,12 +372,10 @@ impl Desk for Office {
             _ => {}
         }
         // that can take half a minute if the other PC is off, and nobody else has to wait for it
-        if let Command::Set(profile) = &command {
-            let (What::Drives(from) | What::Files(from)) = &profile.what;
-            let to = if let Target::Folder(to) = &profile.target { Some(to) } else { None };
-            if let Some(pc) = from.iter().chain(to).find_map(|x| (self.around.is_closed)(x)) {
-                return Answer::SignIn { pc };
-            }
+        if let Command::Set(profile) = &command
+            && let Some(pc) = profile.paths().find_map(self.around.is_closed)
+        {
+            return Answer::SignIn { pc };
         }
         let mut service = self.service();
         let service = match &mut *service {

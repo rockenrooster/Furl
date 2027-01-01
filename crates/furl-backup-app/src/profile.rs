@@ -81,6 +81,12 @@ impl Profile {
             pc: String::new(),
         }
     }
+    /// Everything that is read, and the folder for the backup.
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        let (What::Drives(from) | What::Files(from)) = &self.what;
+        let to = if let Target::Folder(to) = &self.target { Some(to) } else { None };
+        from.iter().chain(to).map(PathBuf::as_path)
+    }
     /// What has to be changed before this can be used.
     pub fn problem(&self) -> Option<&'static str> {
         self.mistake().map(|x| x.1)

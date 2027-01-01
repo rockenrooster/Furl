@@ -159,6 +159,8 @@ pub fn work(input: impl BufRead + Send + 'static, mut output: impl Write + Send)
         let _ = lock(&input).read_line(&mut line);
         its_stop.stop();
     });
+    #[cfg(windows)]
+    order.profile.paths().for_each(crate::shares::enter);
     set_priority(order.profile.cpu, order.profile.disk);
     stay_awake(true);
     let output = Mutex::new((output, None::<Instant>));
