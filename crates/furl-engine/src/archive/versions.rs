@@ -744,18 +744,27 @@ impl Unread {
         self.places.iter().find(|(name, _)| is_it(name))
     }
 
-    /// Where on the disk these files should be, which stay because they are out of reach.
+    /// Where on the disk these files should be, which stay because they are out of reach. Only if that is certain, as people rely on it: of several inputs that are called the same, one may never have been in the archive.
     fn places_of(&self, staying: &[Item]) -> Vec<PathBuf> {
+        let is_of_several = |name: &str| {
+            let inputs = ways_to(name).filter(|x| !x.is_empty()).filter_map(|x| self.shared.inputs.get(x));
+            inputs.sum::<usize>() > 1 || self.shared.wanted_by_several(name).is_some()
+        };
         let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, (name, _)) in self.places.iter().enumerate().filter(|_| !staying.is_empty()) {
-            by_name.make_room();
-            by_name.entry(name).or_default().add(i);
+            // a file that was there when its folder was listed is another matter
+            if self.files.contains_key(name) || !is_of_several(name) {
+                by_name.make_room();
+                by_name.entry(name).or_default().add(i);
+            }
         }
         let mut is_one = heap::filled(false, self.places.len());
         for x in staying {
             let key = io::key_of(&x.path);
             let several = self.shared.wanted_by_several(&key);
             let names = ways_to(&key).chain(several.iter().flat_map(|key| ways_to(key)));
+            // what belongs to another input does not come from a whole drive, which has no name
+            let names = names.filter(|name| !name.is_empty() || !self.named.has(&key));
             names.filter_map(|name| by_name.get(name)).flatten().for_each(|&i| is_one[i] = true);
         }
         heap::gather(self.places.iter().zip(is_one).filter(|x| x.1).map(|((_, path), _)| path.clone()))

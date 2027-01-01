@@ -4812,6 +4812,41 @@ fn what_stays_is_named() {
     assert_eq!(sorted(r.kept), with_drive(kept));
 }
 
+/// Only what the new version really has from the one before is named as such: a drive or a folder that has never been in the archive is not, whatever else stays. Somebody could delete the only copy otherwise.
+#[test]
+fn what_never_was_there_is_not_named() {
+    let _alone = alone();
+    let (s, o) = (Scratch::new("never-named"), at_level(Level::Fast));
+    let (work, other, archive) = (s.join("work"), s.join("one/jobs"), s.join("a.furl"));
+    for file in [work.join("a.txt"), other.join("b.txt"), other.join("c.txt")] {
+        save(file, "something");
+    }
+    let shot = |inputs: &[Input]| good(snapshot(&archive, inputs, &o, NO_PROGRESS, &never()), "a version");
+    let known: [Input; 2] = [work.clone().into(), other.clone().into()];
+    assert!(shot(&known).skipped.is_empty());
+    // nobody has ever seen these: a whole drive, which has no name of its own, and another folder called "jobs"
+    let (drive, jobs) = (input(s.join("drive"), "/"), input(s.join("two/jobs"), ""));
+    let before = load(&archive);
+    let away = |path: &Path| fs::rename(path, s.join("away")).unwrap();
+    let back = |path: &Path| fs::rename(s.join("away"), path).unwrap();
+    let told = |more: &Input| {
+        save(&archive, &before);
+        let r = shot(&[&known[..], &[more.clone()]].concat());
+        (r.skipped.iter().map(|x| x.path.clone()).collect::<Vec<_>>(), r.kept)
+    };
+    away(&work);
+    assert_eq!(told(&drive), (vec![work.clone(), drive.source.clone()], vec![work.clone()]));
+    assert_eq!(told(&jobs), (vec![work.clone(), jobs.source.clone()], vec![work.clone()]));
+    back(&work);
+    // the one that is there has lost a file, and nobody can tell whose that was
+    fs::remove_file(other.join("c.txt")).unwrap();
+    assert_eq!(told(&jobs), (vec![jobs.source.clone()], vec![]));
+    // both are away, and only one of them was ever there
+    away(&other);
+    assert_eq!(told(&jobs), (vec![other.clone(), jobs.source.clone()], vec![]));
+    assert_eq!(told(&drive), (vec![other.clone(), drive.source.clone()], vec![other.clone()]));
+}
+
 /// If a version has been taken out there can be contents that nobody needs any more. When these are damaged every file comes out, but whoever tests the archive hears of it.
 #[test]
 fn damage_that_nobody_needs() {
