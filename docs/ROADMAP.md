@@ -30,7 +30,7 @@ Still to come, these first:
 - [ ] **Furl Backup** (the owner on 31 December): a simple app of its own that backs up drives and folders on a schedule, for everyone.
   1. Choose what to back up, where to and how often. Only the first backup has everything, each later one just adds what's new. You decide how many old versions stay.
   2. **Furl Backup Server** runs on the PC that keeps the backups. Your other PCs find it on the network and connect with a passcode. They can add and restore backups, but not delete any, so old backups survive if one of these PCs is hacked. Backups to a USB drive or a shared folder work too, but without that protection.
-  3. Get back single files, also from the backup of a whole drive, or the whole PC: start from a USB stick that Furl Backup has made and choose a version. The new drive may be smaller, as long as everything fits.
+  3. Get back single files, also from the backup of a whole drive, or the whole PC: start from a USB stick that Furl Backup has made and choose a version. If that stick is too old for your backups, Furl Backup tells you in time. The new drive may be smaller, as long as everything fits.
   4. Furl Backup stays quiet unless a backup fails or hasn't run for days.
   5. Backups stay out of your way. Each backup profile has its own CPU and disk priority, both at the lowest setting by default, and a speed limit for the network if you want one. Restoring runs at normal priority.
 
@@ -62,6 +62,7 @@ Still to come, these first:
 
 - [ ] **Recipes** (the owner on 29 December). An archive says itself, for each block, with which simple steps its data has been taken apart: records into columns, numbers into bytes, differences to the neighbour, to the row above or to the picture before, some fifteen in all. Furl looks for the best recipe by itself. One mechanism for many kinds, and later versions can learn new ones without a new format. First a trial with some twenty kinds, [what it has to show](DREAM-SHEET.md#recipes)
 - [ ] Photographs at Balanced, textures of games, tables with prices
+- [ ] Backups go on when version 6 comes. **Version 6 can't be released without this:** a backup server can switch the archives it has to the new format, and a test continues backups from Furl 1.8 on a server
 
 **Damaged and incomplete archives**
 
