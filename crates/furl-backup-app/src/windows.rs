@@ -3,7 +3,6 @@
 //! There are two. The one that makes the backups runs as the system, because it has to read every file. The other one keeps the backups of other PCs. Whatever comes from the network goes there, so it has an account of its own that can write
 //! to the folder with the backups and to nothing else. The first one starts it, and only that one may tell it anything.
 use std::ffi::OsString;
-use std::fs;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -21,7 +20,6 @@ use furl_engine::{Rank, StopToken};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Security::*;
-use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::Services::*;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
@@ -30,7 +28,7 @@ use windows_sys::core::PWSTR;
 use crate::find;
 use crate::host::Host;
 use crate::keeper::Now;
-use crate::locked::{Rights, lock_up};
+use crate::locked::{are_all_ours, lock_up};
 use crate::model::{self, Answer, Backend, Keeps, View};
 use crate::network::PORT;
 use crate::office::{Around, Neighbour, Office, time};
@@ -151,49 +149,19 @@ pub fn now() -> Now {
 pub fn settings_folder() -> io::Result<PathBuf> {
     let base = std::env::var_os("ProgramData").ok_or(io::ErrorKind::NotFound)?;
     let path = PathBuf::from(base).join("Furl Backup");
-    let rights = Rights::new("O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
-    let who = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: rights.as_ptr(),
-        bInheritHandle: 0,
-    };
-    if unsafe { CreateDirectoryW(wide(&path).as_ptr(), &who) } != 0 {
-        return Ok(path);
-    }
-    let why = io::Error::last_os_error();
-    if why.kind() != io::ErrorKind::AlreadyExists {
-        return Err(why);
-    }
-    let is_link = fs::symlink_metadata(&path)?.file_type().is_symlink();
-    if !is_link && is_of_administrators(&path)? {
-        return Ok(path);
-    }
-    let why = format!(
-        "{} was made by somebody who is no administrator. Delete this folder, and restart the PC.",
-        path.display()
-    );
-    Err(io::Error::new(io::ErrorKind::PermissionDenied, why))
-}
-fn is_of_administrators(path: &Path) -> io::Result<bool> {
-    let (mut owner, mut all, none) = (null_mut(), null_mut(), null_mut());
-    let (path, what) = (wide(path), OWNER_SECURITY_INFORMATION);
-    unsafe {
-        let error = GetNamedSecurityInfoW(
-            path.as_ptr(),
-            SE_FILE_OBJECT,
-            what,
-            &mut owner,
-            none,
-            null_mut(),
-            null_mut(),
-            &mut all,
-        );
-        if error != 0 {
-            return Err(io::Error::from_raw_os_error(error as i32));
+    // also if it is there already: a copy of it that an administrator has put there lets everybody make files in it
+    match lock_up(&path, &[], &[], true).and_then(|_| are_all_ours(&path)) {
+        Ok(true) => Ok(path),
+        Ok(false) => {
+            let why = format!(
+                "Somebody who is no administrator has put files into {}. Delete this folder, then restart this PC.",
+                path.display()
+            );
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, why))
         }
-        let is = [WinBuiltinAdministratorsSid, WinLocalSystemSid].iter().any(|x| IsWellKnownSid(owner, *x) != 0);
-        LocalFree(all);
-        Ok(is)
+        // that is ours, and in words for people
+        Err(e) if e.raw_os_error().is_none() => Err(io::Error::new(e.kind(), format!("{e} Then restart this PC."))),
+        Err(e) => Err(e),
     }
 }
 
@@ -222,7 +190,7 @@ fn text_of(account: &[u8]) -> io::Result<String> {
 }
 /// Starts the server, which keeps the backups of other PCs in this folder from now on. `reader`: who may read them besides administrators.
 pub fn start_server(folder: &Path, reader: &str) -> io::Result<()> {
-    lock_up(folder, &[reader], &[&text_of(&account_of_server()?)?])?;
+    lock_up(folder, &[reader], &[&text_of(&account_of_server()?)?], true)?;
     stop_server()?;
     let service = Service::open(SERVER, SERVICE_START | SERVICE_QUERY_STATUS)?;
     // Windows puts the name of the service in front of it
@@ -579,11 +547,5 @@ mod tests {
         assert!(!stop.wait(Duration::from_millis(1)));
         stop.now();
         assert!(stop.wait(Duration::from_secs(1000)) && stop.token.stopped());
-    }
-    #[test]
-    fn whose_folder_that_is() {
-        let of = |name: &str| is_of_administrators(Path::new(&std::env::var_os(name).unwrap())).unwrap();
-        assert!(of("ProgramData"), "the system has made it");
-        assert!(!of("SystemRoot"), "and this one the installer of Windows");
     }
 }

@@ -51,40 +51,49 @@ fn mark(profile: &Profile) -> String {
 }
 /// Nobody makes a new archive in place of one that has gone: that would look as if all was well, without any of the old versions. And if a drive is missing, its folder may still be there and
 /// belong to another one.
+///
+/// Returns the folder if that is on this PC and locked, see `locked::lock_up`. Nobody can put another one in its place as long as this is there.
 fn prepare(
     archive: &Path, profile: &Profile, had_one: bool, is_elsewhere: bool, readers: Option<&[String]>, stop: &StopToken,
-) -> Result {
+) -> Result<Option<fs::File>> {
     let failed = |e: std::io::Error, path: &Path| {
         let code = if e.kind() == ErrorKind::NotFound { Errc::NotFound } else { Errc::Io };
         Error { code, os_code: e.raw_os_error().unwrap_or(0) as u32, path: path.into(), ..Default::default() }
     };
-    match if is_elsewhere { Ok(()) } else { fs::metadata(archive).map(|_| ()) } {
-        // Also if there has been no good one so far: the PC may have gone off just after the first one. And somebody may have added a version by hand.
-        Ok(_) if open(archive, "", stop)?.info().versions.iter().any(|v| v.comment == mark(profile)) => Ok(()),
-        Ok(_) => {
-            let detail =
-                "This archive belongs to another backup, so nothing was changed. Choose another name or folder.";
-            Err(Error::new(Errc::InvalidArgument, detail, archive))
-        }
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(failed(e, archive)),
-        Err(_) if had_one => {
-            let detail = "The backup isn't there any more. If it's on another drive, connect that drive.";
-            Err(Error::new(Errc::NotFound, detail, archive))
-        }
-        Err(_) => {
-            let folder = archive.parent().unwrap_or(archive);
-            #[cfg(windows)]
-            if let Some(readers) = readers {
-                let readers: Vec<&str> = readers.iter().map(String::as_str).collect();
-                return crate::locked::lock_up(folder, &readers, &[]).map_err(|e| Error {
-                    detail: if e.raw_os_error().is_none() { e.to_string() } else { String::new() },
-                    ..failed(e, folder)
-                });
+    let mut held = None;
+    if !is_elsewhere {
+        let is_new = match fs::metadata(archive) {
+            Ok(_) => false,
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(failed(e, archive)),
+            Err(_) if had_one => {
+                let detail = "The backup isn't there any more. If it's on another drive, connect that drive.";
+                return Err(Error::new(Errc::NotFound, detail, archive));
             }
-            let _ = readers;
-            fs::create_dir_all(folder).map_err(|e| failed(e, folder))
+            Err(_) => true,
+        };
+        let folder = archive.parent().unwrap_or(archive);
+        #[cfg(windows)]
+        if let Some(readers) = readers {
+            let readers: Vec<&str> = readers.iter().map(String::as_str).collect();
+            // also if the archive is there: somebody may have moved all of it to another drive
+            held = crate::locked::lock_up(folder, &readers, &[], is_new).map_err(|e| Error {
+                detail: if e.raw_os_error().is_none() { e.to_string() } else { String::new() },
+                ..failed(e, folder)
+            })?;
+        }
+        let _ = (readers, &mut held);
+        fs::create_dir_all(folder).map_err(|e| failed(e, folder))?;
+        // somebody may have put one there in the last moment
+        if is_new && !archive.exists() {
+            return Ok(held);
         }
     }
+    // Also if there has been no good one so far: the PC may have gone off just after the first one. And somebody may have added a version by hand.
+    if open(archive, "", stop)?.info().versions.iter().any(|v| v.comment == mark(profile)) {
+        return Ok(held);
+    }
+    let detail = "This archive belongs to another backup, so nothing was changed. Choose another name or folder.";
+    Err(Error::new(Errc::InvalidArgument, detail, archive))
 }
 
 /// `way`: to the server, if that has the archive. Then `archive` only is a name for it here. `had_one`: there has been a good backup before. `shadow_copy`: the service always wants them; tests never, as they are about real drives. `readers`: accounts that may read a new archive, besides the system and administrators, who alone may change it. None in tests: whoever runs them could not clean up.
@@ -104,9 +113,10 @@ pub fn back_up(
         (Target::Folder(_), Some(_)) => return Err(Errc::InvalidArgument.into()),
     };
     // one that the server has just made has nothing in it that could belong to anybody
-    if !matches!(there, Some((_, true))) {
-        prepare(archive, profile, had_one, there.is_some(), readers, stop)?;
-    }
+    let _held = match there {
+        Some((_, true)) => None,
+        _ => prepare(archive, profile, had_one, there.is_some(), readers, stop)?,
+    };
     let options = CreateOptions {
         // at the next one it takes ten times as long to get a single file out of an image
         level: Level::Balanced,
