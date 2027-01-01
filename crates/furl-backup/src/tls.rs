@@ -345,6 +345,7 @@ pub(crate) mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::ops::Deref;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
 
@@ -493,26 +494,30 @@ pub(crate) mod tests {
     }
 
     /// Lets this byte arrive as another one, or not at all.
-    struct Meddler {
+    struct Meddler<'a> {
         socket: TcpStream,
         at: usize,
         is_cut: bool,
+        /// It was there, and somebody has asked for it.
+        has_meddled: &'a AtomicBool,
     }
-    impl Read for Meddler {
+    impl Read for Meddler<'_> {
         fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
             if self.at == 0 && self.is_cut {
+                self.has_meddled.store(true, Ordering::Relaxed);
                 return Ok(0);
             }
             let most = if self.is_cut { to.len().min(self.at) } else { to.len() };
             let n = self.socket.read(&mut to[..most])?;
             if let Some(byte) = to[..n].get_mut(self.at) {
                 *byte ^= 0x10;
+                self.has_meddled.store(true, Ordering::Relaxed);
             }
             self.at = if self.at < n { usize::MAX } else { self.at - n };
             Ok(n)
         }
     }
-    impl Write for Meddler {
+    impl Write for Meddler<'_> {
         fn write(&mut self, data: &[u8]) -> io::Result<usize> {
             self.socket.write(data)
         }
@@ -527,10 +532,11 @@ pub(crate) mod tests {
         let data = vec![7u8; 40_000];
         let mut seen = [0; 2];
         for (is_cut, at) in [false, true].into_iter().flat_map(|cut| (0..64).map(move |i| (cut, i * i * 11))) {
-            let (here, there) = sockets();
+            let ((here, there), has_meddled) = (sockets(), AtomicBool::new(false));
             let got = std::thread::scope(|scope| {
                 let other = scope.spawn(|| -> io::Result<Vec<u8>> {
-                    let mut tls = Tls::new(Meddler { socket: there, at, is_cut }, &server, Role::Server)?;
+                    let socket = Meddler { socket: there, at, is_cut, has_meddled: &has_meddled };
+                    let mut tls = Tls::new(socket, &server, Role::Server)?;
                     seen[0] += 1;
                     let mut got = vec![0; data.len()];
                     tls.read_exact(&mut got)?;
@@ -540,8 +546,12 @@ pub(crate) mod tests {
                 _ = Tls::new(here, &pc, Role::Pc).and_then(|mut tls| tls.write_all(&data));
                 other.join().unwrap()
             });
-            // all that is sent are some 42,000 bytes
-            assert!(got.map_or(at < 43_000, |got| at > 41_000 && got == data), "byte {at}, cut: {is_cut}");
+            // some 41,000 bytes are sent, and how many exactly depends on the Windows
+            let (what, has_meddled) = (format!("byte {at}, cut: {is_cut}"), has_meddled.into_inner());
+            match got {
+                Ok(got) => assert!(got == data && !has_meddled, "{what}: {has_meddled}, right: {}", got == data),
+                Err(e) => assert!(has_meddled, "{what}: {e}"),
+            }
         }
         assert!(seen[0] > 60 && seen[0] < 120 && seen[1] > 0, "{seen:?}");
     }
