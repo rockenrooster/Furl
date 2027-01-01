@@ -158,7 +158,18 @@ impl Copies {
     }
     /// None if there is no copy of the drive on which that really lies.
     fn way(&self, path: &Path) -> Option<Arc<Way>> {
-        self.way_to(path, &std::fs::canonicalize(path).ok()?)
+        // Somebody can have deleted it since the copy was made, and there it still is. Then the nearest folder says where that is. None of what is missing was a link (`leads_as_before`).
+        let (mut there, mut gone) = (path, Vec::new());
+        let real = loop {
+            match std::fs::canonicalize(there) {
+                Ok(real) => break real,
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return None,
+                // without a name it is a drive, or ends with ".."
+                Err(_) => gone.push(there.file_name()?),
+            }
+            there = there.parent()?;
+        };
+        self.way_to(path, &gone.iter().rev().fold(real, |folder, leaf| folder.join(leaf)))
     }
     /// The same for a link that leads to `real`: what is behind it can lie on another drive than the link.
     fn way_to(&self, link: &Path, real: &Path) -> Option<Arc<Way>> {

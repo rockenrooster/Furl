@@ -4630,6 +4630,48 @@ fn files_from_shadow_copies() {
         assert!(e.detail.contains("only make shadow copies on Windows"), "{e}");
     }
 }
+/// Files that people have chosen are deleted after the copy was made, or the whole folder around them: the copy still has them. What was never there is missing all the same.
+#[test]
+fn chosen_files_that_go_after_the_shadow_copy() {
+    let _alone = alone();
+    let (s, o) = (Scratch::new("shadow-goes"), CreateOptions { shadow_copy: true, ..at_level(Level::Fast) });
+    let (drive, copy) = (s.join("drive"), s.join("copy"));
+    for (place, text) in [(&drive, "now"), (&copy, "as it was")] {
+        for name in ["work/stays.txt", "work/goes.txt", "gone/deep/x.txt", "gone/y.txt"] {
+            save(place.join(name), format!("{text}: {name}"));
+        }
+    }
+    fs::remove_file(drive.join("work/goes.txt")).unwrap();
+    fs::remove_dir_all(drive.join("gone")).unwrap();
+    let real = |path: &Path| io::usual_path(&real(path).unwrap());
+    let inputs =
+        ["work/stays.txt", "work/goes.txt", "gone/deep/x.txt", "gone", "work/never.txt", "gone/../work/goes.txt"];
+    for (i, input) in inputs.into_iter().enumerate() {
+        let archive = s.join(format!("{i}.furl"));
+        save(s.join("other.txt"), "so that there is something");
+        pretend_copies(Some(vec![(real(&drive), fs::canonicalize(&copy).unwrap().join(""))]));
+        let inputs = [drive.join(input).into(), s.join("other.txt").into()];
+        let r = snapshot(&archive, &inputs, &o, NO_PROGRESS, &never());
+        pretend_copies(None);
+        let (r, to) = (good(r, input), s.fresh());
+        good(good(open_with(&archive, ""), "open").extract_all(&to), "extract");
+        let mut there = files_in(&to);
+        there.remove("other.txt");
+        let was = |name: &str| format!("as it was: {name}").into_bytes();
+        let want: Files = match input {
+            "gone" => ["gone/deep/x.txt", "gone/y.txt"].map(|x| (x.to_string(), was(x))).into(),
+            "work/never.txt" => Files::new(),
+            // Windows makes sense of that before it looks at anything, others need the folder
+            "gone/../work/goes.txt" => {
+                assert!(there.values().all(|x| *x == was("work/goes.txt")), "{there:?}");
+                continue;
+            }
+            _ => [(input.rsplit('/').next().unwrap().to_string(), was(input))].into(),
+        };
+        assert_eq!(r.skipped.len(), usize::from(want.is_empty()), "{input}: {:?}", r.skipped);
+        same_files(&there, &want, input);
+    }
+}
 /// A link in a copy leads to the drive itself, but what is behind it is read from the copy as well. If it leads to a drive without a copy people hear of that, although they have not named that drive.
 #[cfg(windows)]
 #[test]
