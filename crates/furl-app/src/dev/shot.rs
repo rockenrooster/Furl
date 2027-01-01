@@ -92,6 +92,18 @@ fn open(s: &Stage, path: &str) {
 }
 const HARBOUR: &str = "D:\\Backups\\Harbour.furl";
 const RAR: &str = "D:\\Backups\\Harbour.rar";
+const WHOLE_PC: &str = "D:\\Backups\\Whole PC.furl";
+const ODD_DISKS: &str = "D:\\Backups\\Whole PC, odd disks.furl";
+/// Opens the image of a disk in the archive on the screen.
+fn look(s: &Stage, i: usize) {
+    s.click_with(row(s, i), 2, Mods::default());
+    s.wait_for(|| s.app.model().is_some_and(|m| m.info().is_disk));
+    s.advance(1.2);
+}
+fn inside(s: &Stage, path: &str, i: usize) {
+    open(s, path);
+    look(s, i);
+}
 const VERSIONS: &str = "D:\\Backups\\Harbour, all versions.furl";
 fn versions(s: &Stage) {
     open(s, VERSIONS);
@@ -683,6 +695,43 @@ const SCENES: &[(&str, Scene)] = &[
     ("archive-disk-info", |s| {
         open(s, "D:\\Backups\\Harbour.vhdx");
         s.click("info");
+        s.advance(0.6);
+    }),
+    ("image-in-archive", |s| open(s, WHOLE_PC)),
+    ("images-in-archive", |s| open(s, "D:\\Backups\\Whole PC, two disks.furl")),
+    ("images-menu", |s| {
+        open(s, WHOLE_PC);
+        s.right_click_at(row_at(s, 0, 150.0));
+        s.advance(0.3);
+    }),
+    ("image", |s| inside(s, WHOLE_PC, 0)),
+    ("image-folder", |s| {
+        inside(s, WHOLE_PC, 0);
+        archive(s).browse("assets/textures/harbour", true);
+        s.advance(0.6);
+    }),
+    ("image-old-version", |s| {
+        let path = "D:\\Backups\\Whole PC, versions.furl";
+        open(s, path);
+        s.app.show_version(Some(3));
+        s.wait_for(|| s.app.model().is_some_and(|m| m.info().version == 3));
+        look(s, 0);
+    }),
+    ("image-opening", |s| {
+        open(s, ODD_DISKS);
+        s.click_with(row(s, 2), 2, Mods::default());
+        s.advance(0.6);
+    }),
+    ("image-closed", |s| inside(s, ODD_DISKS, 0)),
+    ("image-closed-drive", |s| {
+        inside(s, ODD_DISKS, 0);
+        s.click_with(row(s, 0), 2, Mods::default());
+        s.advance(0.6);
+    }),
+    ("image-refused", |s| {
+        open(s, ODD_DISKS);
+        s.click_with(row(s, 3), 2, Mods::default());
+        s.wait_for(|| s.app.ui.modal());
         s.advance(0.6);
     }),
     ("versions-archive", |s| open(s, VERSIONS)),

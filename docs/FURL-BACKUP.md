@@ -31,17 +31,7 @@ Click **Open** next to a backup. Furl shows your files as they were in the newes
 
 **If you need your files on another PC,** install Furl there and connect the drive with the backup. Your old PC has a folder with its name there, so open an archive such as `E:\Backups\Laptop\Documents.furl`. Windows may ask for administrator rights before it lets you in.
 
-**If you need single files from a backup of the whole PC:** this archive only has one large file for each drive, such as `Disk with C.vhdx`. There are two ways to get at your files:
-
-- **In the app,** select that file, click **Unfurl 1** and choose a folder. You need about as much free space as everything on the drive takes up. Then click **Open archive**, choose **Disk images** as the file type, and open the file that came out. Each partition is a folder. Your files are in the one with Windows, below `Users`.
-- **With the command line tool,** you don't have to extract the whole drive. Look for the file first, then get it:
-
-  ```
-  furl l "E:\Backups\Laptop\Whole PC.furl/Disk with C.vhdx"
-  furl x "E:\Backups\Laptop\Whole PC.furl/Disk with C.vhdx" "3 Basic data partition/Users/Anna/letter.docx" -o D:\Restored
-  ```
-
-  For an older version, add `-v` and its number. [More about disk images](GUIDE.md#open-disk-images)
+**If you need single files from a backup of the whole PC,** open the backup as usual. It has one large file for each disk, such as `Disk with C.vhdx`. Double-click that file, and Furl shows what's on the disk, without extracting all of it. Each partition is a folder, and your files are in the one with Windows, below `Users`. For an older version, click **Versions** first. The arrow above the list takes you back to the backup. Furl can't look into drives with ReFS, but you can unfurl them as an image. [More about disk images](GUIDE.md#open-disk-images)
 
 ## If your PC doesn't start any more
 

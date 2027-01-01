@@ -44,7 +44,7 @@ use crate::views::opening_view::OpeningView;
 use crate::views::unfurl_view::UnfurlView;
 use crate::views::versions_sheet::{ONE_STAYS, VersionList};
 
-pub const ALL: [(&str, fn(&Report)); 19] = [
+pub const ALL: [(&str, fn(&Report)); 20] = [
     ("command-line", command_line),
     ("small-window", small_window),
     ("pausing", pausing),
@@ -54,6 +54,7 @@ pub const ALL: [(&str, fn(&Report)); 19] = [
     ("self-extracting", self_extracting),
     ("formats", formats),
     ("other-archives", other_archives),
+    ("images", images),
     ("alike", alike),
     ("late-rows", late_rows),
     ("links", links),
@@ -1521,6 +1522,163 @@ fn links(r: &Report) {
 }
 
 /// Archives that keep what was in them before.
+/// The image of a disk in an archive opens where it lies.
+fn images(r: &Report) {
+    r.section("Images of disks in archives");
+    let s = stage();
+    let facts = || s.app.view().unwrap().value();
+    let title = || s.app.view().unwrap().title();
+    let listed = || {
+        let (model, view) = (s.app.model().unwrap(), archive(&s));
+        view.list().rows().iter().map(|&id| model.name(id).to_string()).collect::<Vec<_>>()
+    };
+    let activate = |name: &str| {
+        let i = listed().iter().position(|x| x == name).unwrap_or_else(|| panic!("{name} isn't in the list"));
+        s.app.ui.layout_now();
+        let r = archive(&s).list().row_rect(i);
+        s.click_with(point(r.x + 60.0, r.centre().y), 2, Mods::default());
+    };
+    let settle = |name: &str| {
+        s.wait_for(|| title() == name && s.app.model().is_some() && !s.app.is_opening());
+        s.advance(0.4);
+    };
+    let path = "D:\\Backups\\quick clean whole pc, versions.furl";
+    let around = "quick clean whole pc, versions.furl";
+
+    open(&s, path);
+    r.check(
+        listed() == ["Disk with C.vhdx"] && facts().contains("Your files are in this disk image. Double-click it"),
+        format!("whoever sees nothing but an image reads what to do: {}", facts()),
+    );
+    r.check(shows(&s, "look-inside"), "and there is a button for it");
+    let recent = || s.app.settings.borrow().recent.iter().map(|x| x.path.clone()).collect::<Vec<_>>();
+    let before = recent();
+    s.click("look-inside");
+    settle("Disk with C.vhdx");
+    r.check(facts() == "VHDX: 2,615 files, 227.2 MB", format!("the image opens in the same window: {}", facts()));
+    r.check(s.app.last_work.borrow().destination == PathBuf::new(), "and nothing is extracted for that");
+    r.check(!shows(&s, "look-inside") && !facts().contains("Your files"), "what was said before is gone");
+    r.check(recent() == before, "it is no archive of its own in the list of the start page");
+    r.check(
+        !enabled(&s, "add") && !shows(&s, "versions") && enabled(&s, "up"),
+        "it can't be changed, and there is a way up",
+    );
+    unfurl_menu(&s);
+    r.check(item_enabled(&s, "Unfurl to \"Disk with C\\\""), "the folder for what is in it is called like the image");
+    escape(&s);
+
+    // everything goes as in any archive
+    archive(&s).browse("docs/guides", true);
+    s.advance(0.3);
+    r.check(listed().contains(&"Lighting.md".to_string()), "people can look around");
+    archive(&s).search("lighting");
+    s.advance(0.3);
+    r.check(listed() == ["Lighting.md"], "and search");
+    activate("Lighting.md");
+    s.wait_for(|| !s.app.working());
+    let inner = Path::new(path).join("Disk with C.vhdx");
+    let work = || s.app.last_work.borrow().clone();
+    r.check(
+        work().archive == inner && work().kind == JobKind::Extract && work().which.len() == 1,
+        "a file in it opens",
+    );
+    s.advance(0.3);
+    archive(&s).search("");
+    s.app.extract_into(Vec::new(), String::new(), "D:\\x".into(), "all".into());
+    r.check(finished(&s).starts_with("Unfurled in") && work().archive == inner, "all of it can be unfurled");
+    s.click("done");
+    s.advance(0.3);
+    r.check(title() == "Disk with C.vhdx", "and then the image is there again");
+
+    // the way back
+    archive(&s).browse("", true);
+    s.advance(0.3);
+    s.key(key::BACK);
+    settle(around);
+    let row = || archive(&s).list().selection().len();
+    r.check(
+        listed() == ["Disk with C.vhdx"] && row() == 1,
+        "the way up leads back to the archive, and to the image in it",
+    );
+    s.key(key::ENTER);
+    settle("Disk with C.vhdx");
+    r.check(true, "Enter opens it again");
+    escape(&s);
+    settle(around);
+    escape(&s); // what is selected
+    escape(&s);
+    r.check(s.app.view_as::<HomeView>().is_some(), "Escape leads back as well, and then to the start page");
+
+    // an older version
+    open(&s, path);
+    s.app.show_version(Some(3));
+    s.wait_for(|| s.app.model().is_some_and(|m| m.info().version == 3));
+    s.advance(0.4);
+    activate("Disk with C.vhdx");
+    settle("Disk with C.vhdx");
+    let files = s.app.model().unwrap().info().files;
+    r.check(
+        facts().starts_with("Version 3 from ") && files < 2615,
+        format!("the image is that of the version on the screen: {}", facts()),
+    );
+    escape(&s);
+    settle(around);
+    r.check(facts().starts_with("Version 3 from "), "which is still there afterwards");
+
+    // what takes long, and what doesn't work
+    open(&s, "D:\\Backups\\whole pc, odd disks.furl");
+    r.check(
+        !shows(&s, "look-inside") && facts().contains("Your files are in these disk images"),
+        "with several, nobody knows which one",
+    );
+    let before = listed();
+    activate("Slow disk.vhdx");
+    s.advance(0.3);
+    r.check(
+        title() == "Slow disk.vhdx" && s.app.is_opening() && !enabled(&s, "extract") && enabled(&s, "up"),
+        "a large one shows that it is being opened, and the way back is there",
+    );
+    escape(&s);
+    s.advance(0.3);
+    r.check(!s.app.is_opening() && listed() == before && enabled(&s, "extract"), "nobody has to wait for it");
+    s.advance(2.5);
+    r.check(title() == "whole pc, odd disks.furl", "and it doesn't come up later");
+    activate("Strange.vhdx");
+    s.wait_for(|| s.app.ui.modal());
+    let said = top(&s).map_or(String::new(), |w| format!("{} {}", w.label(), w.value()));
+    r.check(
+        said.starts_with("Furl can't look into Strange.vhdx") && said.contains("You can still unfurl the whole image."),
+        format!("an image that Furl can't read says so: {said}"),
+    );
+    r.check(title() == "whole pc, odd disks.furl" && listed() == before, "the archive is still there");
+    s.click("unfurl-image");
+    s.advance(0.1);
+    let (model, work) = (s.app.model().unwrap(), s.app.last_work.borrow().clone());
+    let which = work.which.iter().map(|&i| model.archive().unwrap().entries()[i as usize].path.clone());
+    r.check(which.collect::<Vec<_>>() == ["Strange.vhdx"] && s.app.working(), "and can be unfurled from there");
+    s.app.cancel_job();
+    s.wait_for(|| !s.app.working());
+    s.advance(0.3);
+    activate("Closed disk.vhdx");
+    settle("Closed disk.vhdx");
+    r.check(
+        facts().contains("Furl can't read files on ReFS drives."),
+        format!("a drive of another kind says so: {}", facts()),
+    );
+    activate("1 Data (ReFS).img");
+    s.advance(0.3);
+    let said = top(&s).map_or(String::new(), |w| format!("{} {}", w.label(), w.value()));
+    r.check(
+        said.starts_with("Furl can't look into this drive") && !s.app.working(),
+        format!("nobody gets all of it in a temporary folder by a double-click: {said}"),
+    );
+    escape(&s);
+
+    // Only in Furl's own archives.
+    open(&s, "D:\\Backups\\whole pc.zip");
+    r.check(!shows(&s, "look-inside") && !facts().contains("Your files"), "in others it is a file like any other");
+}
+
 fn versions(r: &Report) {
     lost_state(r);
     r.section("Versions");

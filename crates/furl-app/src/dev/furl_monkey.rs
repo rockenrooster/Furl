@@ -17,7 +17,7 @@ use crate::update::Stage as Step;
 use crate::views::archive_view::ArchiveView;
 use crate::views::create_view::CreateView;
 
-const ARCHIVES: [&str; 17] = [
+const ARCHIVES: [&str; 19] = [
     "Harbour.furl",
     "Harbour.zip",
     "Harbour.tar.gz",
@@ -35,6 +35,8 @@ const ARCHIVES: [&str; 17] = [
     "links.tar.gz",
     "quick clean secret.zip",
     "quick clean versions.furl",
+    "quick clean whole pc, versions.furl",
+    "quick whole pc, odd disks.furl",
 ];
 const FOLDERS: [&str; 11] = [
     "",

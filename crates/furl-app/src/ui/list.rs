@@ -59,6 +59,9 @@ pub struct ListState {
     pub on_selection: Handler,
 }
 impl ListState {
+    pub fn row_height(&self) -> f32 {
+        self.row_height
+    }
     pub fn new(row_height: f32, multi: bool, click_opens: bool) -> Self {
         Self {
             bar: ScrollBar::new(),

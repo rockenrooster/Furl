@@ -204,7 +204,16 @@ Buttons: `Open` (Enter, double-click) shows what was in it, `Changes` which file
 it then becomes the first one. If comparing two versions takes longer than 0.3 s, the line above the list says "Comparing these versions..." and `Changes` becomes `Cancel`.
 Versions of a ZPAQ archive can be opened, compared and unfurled, but there is no `Delete` and no `New version...`: Furl only reads these archives.
 
-Images of drives come from the command line (`furl m`) and from Furl Backup. In the app, such an archive has one file for each drive, such as "C.vhdx" or "Disk with C.vhdx". To look inside, people have to unfurl it first and then open it. Only the command line tool can look into an image that's still in its archive.
+Images of drives come from the command line (`furl m`) and from Furl Backup. In the app, such an archive has one file for each drive, such as "C.vhdx" or "Disk with C.vhdx".
+
+### A disk image in an archive
+Double-clicking a disk image in a `.furl` archive, or Enter, opens the image itself on the same page, and nothing is extracted for that. It's the image as it was in the version on the screen, and the facts say which one if that isn't the latest. Everything works as in any archive that can only be read: browse, search, open, drag out, unfurl, test.
+
+The way back: the breadcrumb begins with the archive ("Whole PC.furl", then a drive icon for the image), and the up arrow is on at the top as well. Both lead back to the archive, and so does Escape after the search and the selection. The archive is where it was, with the image selected. Opening a large image takes seconds. Meanwhile, the page says "Opening...", and the way back is there already. "Unfurl here" means beside the archive. An image doesn't get into the list of recent archives.
+
+**If there is nothing but disk images in an archive,** as in the backup of a whole PC, the free space below says what to do: **Your files are in this disk image**, "Double-click it to see them. You don't have to unfurl all of it.", and a button, `Look inside`. With several images there is no button, as nobody knows which one is meant. Nothing opens by itself.
+
+If Furl can't look into an image, **Furl can't look into Disk with D.vhdx** says why, then "You can still unfurl the whole image.", with `Unfurl to...` and `Close`. Drives with BitLocker, ReFS and a few others are listed in the image as a file such as "3 Data (ReFS).img". A double-click on one of these says the same and doesn't extract anything. If there is nothing else on the disk, the free space says it right away.
 
 ### Changes (sheet)
 "Changes in version 7", "Compared with version 6 of 10/13/2025 9:41 AM.", then a choice of what to show ("All 16", "12 new", "3 changed", "1 moved"), and a list by name: a sign and a word for what has become of a file (green plus New, yellow pencil Changed, accent arrow Moved, red bin Gone), its path, on the right the size, and before that what it was: "34.1 KB before", "from docs/old.md". Colour never says it alone. A file has moved if the same contents have another name or lie elsewhere. Folders are only named if there is nothing in them. If all changes are of one kind, there is no choice and the first line says it: "Since version 6 of 10/13/2025 9:41 AM: 12 new."

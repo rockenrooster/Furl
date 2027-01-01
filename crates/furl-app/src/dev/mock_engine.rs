@@ -24,9 +24,10 @@
 //! any.exe       the same, but for
 //! program.exe   a program without anything in it
 //! links.*       has something in it that would get lost, so it cannot be changed whatever its kind
+//! *whole pc*    the backup of a PC: nothing but the image of a disk. "*two disks*" has one more, "*odd disks*" some that nobody can look into
 //! *versions*    keeps 14 versions; the older ones have fewer files. Only .furl and .zpaq can do that
 //! *lost*        with versions: there was a newer state, but nobody can read it
-//! *slow*        with versions: it takes two seconds to open one of them
+//! *slow*        with versions, or if it is the image of a disk: it takes two seconds to open it
 //! *quick*       jobs take 0.3 s instead of 4 s
 //! *clean*       jobs without conflicts and skipped files
 //! *again*       all of its files but one are there already, with the same contents
@@ -65,11 +66,13 @@ fn lower(path: &Path) -> String {
 }
 fn stem_of(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    name[..name.len() - extension_length(&name)].to_lowercase()
+    let name = name[..name.len() - extension_length(&name)].to_lowercase();
+    DISK_EXTENSIONS.iter().find_map(|end| name.strip_suffix(end)).map(String::from).unwrap_or(name)
 }
-/// Whether that is a part of the name.
+/// Whether that is a part of the name, or of that of the archive in which it lies.
 fn says(path: &Path, part: &str) -> bool {
-    stem_of(path).contains(part)
+    let around = path.parent().filter(|around| format_of(around) == Some(Format::Furl));
+    [Some(path), around].into_iter().flatten().any(|path| stem_of(path).contains(part))
 }
 fn failed<T>(code: Errc, detail: &str, path: &Path, os_code: u32) -> Result<T> {
     Err(error(code, detail, path, os_code))
@@ -468,6 +471,23 @@ fn odd() -> Vec<Entry> {
     t.take()
 }
 
+/// Of a drive that Furl can't look into.
+fn closed_drive() -> Vec<Entry> {
+    let mut t = Tree { random: Random::new(7), entries: Vec::new() };
+    t.file("1 Data (ReFS).img", 9e9, 1.0);
+    t.take()
+}
+fn whole_pc(path: &Path) -> Vec<Entry> {
+    let mut t = Tree { random: Random::new(7), entries: Vec::new() };
+    t.file("Disk with C.vhdx", 90e9, 0.5);
+    if says(path, "two disks") {
+        t.file("Disk with D.vhdx", 300e9, 0.7);
+    }
+    if says(path, "odd disks") {
+        ["Closed disk.vhdx", "Slow disk.vhdx", "Strange.vhdx"].iter().for_each(|name| t.file(*name, 9e9, 0.7));
+    }
+    t.take()
+}
 fn alike() -> Vec<Entry> {
     let mut t = Tree { random: Random::new(7), entries: Vec::new() };
     for name in ["Docs/a.txt", "docs/b.txt", "notes", "notes/child.txt", "Report.txt"] {
@@ -997,7 +1017,7 @@ fn open_as(
     path: &Path, password: &str, version: Option<u32>, stop: &StopToken, locked: bool,
 ) -> Result<Box<dyn Archive>> {
     let stem = stem_of(path);
-    for _ in (0..100).filter(|_| version.is_some() && says(path, "slow")) {
+    for _ in (0..100).filter(|_| (version.is_some() || is_disk(path)) && says(path, "slow")) {
         if stop.stopped() {
             return cancelled();
         }
@@ -1029,9 +1049,20 @@ fn open_as(
         "odd" => odd(),
         "alike" => alike(),
         "many" => many(),
+        "closed disk" => closed_drive(),
+        _ if says(path, "whole pc") && !is_disk(path) => whole_pc(path),
         _ => project().to_vec(),
     };
-    let (versions, encrypted) = (versions_of(path), !nature.password.is_empty());
+    // an image has none of its own: what it has in it is what was there then
+    let (versions, encrypted) =
+        (if is_disk(path) { Vec::new() } else { versions_of(path) }, !nature.password.is_empty());
+    if let Some(version) = version.filter(|_| is_disk(path)) {
+        let around = versions_of(path.parent().unwrap_or(path));
+        let Some(v) = around.iter().find(|v| v.number == version) else {
+            return failed(Errc::NotFound, "There is no such version.", path, 0);
+        };
+        entries.retain(|e| at_that_time(v.created)(&e));
+    }
     let Some(last) = versions.last() else {
         apply_edits(path, &mut entries);
         let mut archive = MockArchive::new(path, entries, nature.format, encrypted);
@@ -1044,7 +1075,7 @@ fn open_as(
     };
     if shown == last.number {
         apply_edits(path, &mut entries);
-    } else {
+    } else if !says(path, "whole pc") {
         entries.retain(|e| at_that_time(v.created)(&e));
         // what is newer than that version was not always new: some files had other contents then, some lay elsewhere, and some are gone since
         let later = last.number - shown;

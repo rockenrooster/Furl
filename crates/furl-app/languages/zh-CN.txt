@@ -273,6 +273,36 @@ Only the latest version can be changed
 Disk images are read-only
 磁盘映像只能读取
 
+Your files are in this disk image
+您的文件就在这个磁盘映像中
+
+Double-click it to see them. You don't have to unfurl all of it.
+双击它即可查看文件，无需全部解压。
+
+Your files are in these disk images
+您的文件就在这些磁盘映像中
+
+Double-click one to see them. You don't have to unfurl all of it.
+双击其中一个即可查看文件，无需全部解压。
+
+Look inside
+查看内容
+
+Furl can't look into {}
+Furl 无法查看 {} 的内容
+
+Furl can't look into this drive
+Furl 无法查看此驱动器的内容
+
+Furl can't read files on {} drives.
+Furl 无法读取 {} 驱动器上的文件。
+
+You can still unfurl the whole image.
+您仍然可以解压整个映像。
+
+Back to {}
+返回 {}
+
 This {} archive is read-only
 此 {} 压缩包只能读取
 
@@ -2111,6 +2141,9 @@ Notebook
 
 Disc image
 光盘映像
+
+Disk image
+磁盘映像
 
 Debug symbols
 调试符号

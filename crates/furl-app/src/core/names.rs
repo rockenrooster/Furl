@@ -113,6 +113,13 @@ pub fn bare_name(file: &str) -> &str {
         n => &file[..file.len() - n],
     }
 }
+/// Whether a file with this name should be a virtual disk, or the image of one.
+pub fn is_disk_image(name: &str) -> bool {
+    let is_it = |end: &str| {
+        name.len() > end.len() && name.as_bytes()[name.len() - end.len()..].eq_ignore_ascii_case(end.as_bytes())
+    };
+    furl_engine::DISK_EXTENSIONS.iter().any(|end| is_it(end))
+}
 /// What the folder for the contents of an archive is called. It goes beside the archive, so it cannot have the same name.
 pub fn folder_name(file: &str) -> String {
     // Windows takes dots and spaces off the end of a name without saying so.

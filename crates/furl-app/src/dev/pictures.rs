@@ -33,6 +33,8 @@ fn apply_state<A: Program, M>(s: &StageOf<A, M>, state: &str) {
             "click" => s.click(what),
             "key" => _ = s.key(what.parse().unwrap_or(0)),
             "wait" => s.advance(what.parse().unwrap_or(0.0)),
+            // until an archive is open, however long that takes
+            "opened" => s.wait_for(|| !s.app.is_opening()),
             "type" => s.type_in(what),
             _ => say(&format!("nobody knows how to {verb}")),
         }

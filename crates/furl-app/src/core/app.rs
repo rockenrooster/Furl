@@ -11,13 +11,14 @@ use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use furl_engine::archive::attributes::is_link;
 use furl_engine::archive::io::{local_path, set_web_mark, web_mark};
 use furl_engine::*;
 
 use super::archive_model::{ArchiveModel, NodeId, ROOT, simplify};
 use super::draft::{Draft, DraftItem, free_name};
 use super::job::{Job, JobKind, JobPlan, JobQuestion, Listener, Work};
-use super::names::bare_name;
+use super::names::{bare_name, is_disk_image};
 use super::scan::name_of;
 use super::settings::{Recent, Settings, ThemeChoice};
 use super::worker::{LatestWorker, or_error};
@@ -81,8 +82,10 @@ const GATHER_MISSING: f64 = 5.0;
 #[derive(Default)]
 pub struct Session {
     pub path: PathBuf,
+    /// The archive that this one lies in, if it is the image of a disk that somebody has opened from there. It stays open, so that people come back to where they were.
+    pub around: Option<Rc<Session>>,
     pub password: RefCell<String>,
-    /// One of those that the archive keeps, if not the latest one.
+    /// One of those that the archive keeps, if not the latest one. For an image: of those that the archive around it keeps.
     pub version: Cell<Option<u32>>,
     /// None while loading.
     pub model: RefCell<Option<Arc<ArchiveModel>>>,
@@ -96,10 +99,23 @@ pub struct Session {
     pub scroll: Cell<f64>,
 }
 impl Session {
-    fn new(path: &Path) -> Rc<Self> {
-        Rc::new(Self { path: path.into(), ..Default::default() })
+    fn new(path: &Path, around: Option<Rc<Session>>) -> Rc<Self> {
+        Rc::new(Self { path: path.into(), around, ..Default::default() })
+    }
+    /// The file that lies on the disk: this archive, or the one around it.
+    pub fn on_disk(&self) -> &Path {
+        self.around.as_ref().map_or(&self.path, |around| around.on_disk())
     }
 }
+/// How the engine calls a file in an archive that it opens where it lies. Joining these as paths would make something else of a name like "C:x".
+fn path_within(archive: &Path, entry: &str) -> PathBuf {
+    let mut path = archive.as_os_str().to_os_string();
+    path.push("\\");
+    path.push(entry);
+    path.into()
+}
+/// Kinds of drives in an image of a disk that Furl can't look into. The engine shows such a drive as one file, and says in its name what it is: "3 Data (BitLocker).img".
+const CLOSED_DRIVES: [&str; 8] = ["BitLocker", "ReFS", "exFAT", "XFS", "Btrfs", "F2FS", "LUKS", "LVM"];
 
 /// What to do with an archive when it is open.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -478,6 +494,18 @@ impl App {
         self.host().set_title(&if name == "Furl" { name } else { format!("{name} - Furl") });
         self.title_bar.show_title(title, view.is_some_and(|v| v.has_back()));
     }
+    /// Back to the archive that the image on the screen lies in, or else to the start page.
+    pub fn leave(&self) {
+        let session = self.session.borrow().clone();
+        let Some(around) = session.as_ref().and_then(|s| s.around.clone()).filter(|_| !EXTRACTOR) else {
+            return self.show_home();
+        };
+        self.opener.cancel();
+        self.ui.cancel_timers(self.load_timer);
+        *around.focus_name.borrow_mut() = session.map_or(String::new(), |s| name_of(&s.path));
+        *self.session.borrow_mut() = Some(around);
+        self.show_archive();
+    }
     pub fn show_home(&self) {
         if EXTRACTOR {
             return self.host().close_window();
@@ -714,20 +742,24 @@ impl App {
     }
     /// The page of an archive that is not there yet.
     pub fn show_loading(&self, path: &Path) {
-        *self.session.borrow_mut() = Some(Session::new(path));
+        self.begin_session(path);
         self.show_archive();
+    }
+    fn begin_session(&self, path: &Path) {
+        let around = self.session.borrow().clone().filter(|s| path.starts_with(&s.path));
+        *self.session.borrow_mut() = Some(Session::new(path, around));
     }
     fn loaded(
         &self, path: &Path, password: &str, version: Option<u32>, model: Arc<ArchiveModel>, then: Then, toast: &str,
     ) {
         self.ui.cancel_timers(self.load_timer);
-        if then != Then::Unfurl && version.is_none() && !EXTRACTOR {
-            self.remember(path, &model);
-        }
         if !self.is_open(path) {
-            *self.session.borrow_mut() = Some(Session::new(path));
+            self.begin_session(path);
         }
         let Some(session) = self.session.borrow().clone() else { return };
+        if then != Then::Unfurl && version.is_none() && session.around.is_none() && !EXTRACTOR {
+            self.remember(path, &model);
+        }
         *session.password.borrow_mut() = password.into();
         session.version.set(version);
         *session.model.borrow_mut() = Some(model);
@@ -796,7 +828,7 @@ impl App {
             if app.one_task.get() {
                 app.host().close_window();
             } else if app.view().is_none() || (app.is_open(&place) && app.open_model().is_none()) {
-                app.show_home();
+                app.leave();
             }
         });
         if matches!(e.code, Errc::PasswordRequired | Errc::WrongPassword) {
@@ -811,6 +843,9 @@ impl App {
         }
         if !self.one_task.get() {
             give_up();
+        }
+        if let Some(image) = self.image_at(path) {
+            return self.say_closed(&t!("Furl can't look into {}", name), &words::of_error(e), image);
         }
         let dialog = error_dialog(e, &t!("{} could not be opened", name));
         if !EXTRACTOR && e.code == Errc::NotFound && self.settings.borrow().recent.iter().any(|r| r.path == path) {
@@ -1066,7 +1101,7 @@ impl App {
     }
     fn ask_where(&self, which: Vec<u32>, strip_prefix: String, what: String) {
         let Some(session) = self.session.borrow().clone() else { return };
-        let start = session.path.parent().unwrap_or(&session.path).to_path_buf();
+        let start = session.on_disk().parent().unwrap_or(&session.path).to_path_buf();
         match self.host().pick_folder(&t!("Extract {} to", what), &start) {
             Some(picked) => self.extract_into(which, strip_prefix, picked, what),
             None if self.one_task.get() => self.host().close_window(),
@@ -1356,13 +1391,21 @@ impl App {
         let Some((archive, model)) = self.open_model() else { return };
         let n = model.node(id);
         let Some(entry) = n.entry else { return };
+        if Self::is_image(&model, id) {
+            return self.look_inside(id);
+        }
+        if let Some(kind) = Self::closed_drive(&model, id) {
+            let why = t!("Furl can't read files on {} drives.", kind);
+            return self.say_closed(t!("Furl can't look into this drive"), &why, id);
+        }
         let Some(destination) = self.temporary_folder() else {
             return self.ui.toast(t!("Not enough disk space for temporary files."), Icon::Warning);
         };
         const FAILURE: &str = "The file could not be opened";
         let name = model.name(id).to_string();
         // the engine may have to call it something else there: "aux" is a device for Windows
-        let (me, file, from) = (self.me.clone(), local_path(&destination, &name), archive.clone());
+        let from = self.session.borrow().as_ref().map_or_else(|| archive.clone(), |s| s.on_disk().to_path_buf());
+        let (me, file) = (self.me.clone(), local_path(&destination, &name));
         let then = move |result: &Result<Stats>| {
             let (Some(app), Ok(stats)) = (me.upgrade(), result) else { return };
             if let Some(skipped) = stats.skipped.first() {
@@ -1392,6 +1435,51 @@ impl App {
             },
             ..Default::default()
         });
+    }
+    /// Whether this is the image of a disk that Furl can look into where it lies. That only goes in its own archives: in others nobody gets to a place in the middle without unpacking all that comes before.
+    pub fn is_image(model: &ArchiveModel, id: NodeId) -> bool {
+        let is_file = |entry: &Entry| !entry.is_folder() && !is_link(entry.attributes);
+        let entry = model.node(id).entry.and_then(|i| model.archive()?.entries().get(i as usize));
+        model.info().format == Format::Furl && is_disk_image(model.name(id)) && entry.is_some_and(is_file)
+    }
+    /// What kind of drive this is, if it is one in the image of a disk that Furl can't look into. See `CLOSED_DRIVES`.
+    pub fn closed_drive(model: &ArchiveModel, id: NodeId) -> Option<&'static str> {
+        let n = model.node(id);
+        let name = model.name(id).strip_suffix(".img").filter(|_| model.info().is_disk && n.parent == ROOT)?;
+        let is_it = |kind: &&str| {
+            let rest = name.strip_suffix(')').unwrap_or(name).strip_suffix(*kind);
+            rest.is_some_and(|rest| rest.ends_with([' ', '(']))
+        };
+        CLOSED_DRIVES.into_iter().find(is_it).filter(|_| !n.folder)
+    }
+    /// Opens the image of a disk in the open archive, as it is in the version on the screen. Nothing of it goes to the disk.
+    pub fn look_inside(&self, id: NodeId) {
+        let (Some((archive, model)), Some(session)) = (self.open_model(), self.session.borrow().clone()) else {
+            return;
+        };
+        if !self.working() {
+            let (path, password) = (path_within(&archive, model.path(id)), session.password.borrow().clone());
+            self.load(&path, &password, session.version.get(), Then::Browse, "");
+        }
+    }
+    /// The image with this path, if it lies in the open archive.
+    fn image_at(&self, path: &Path) -> Option<NodeId> {
+        let (archive, model) = self.open_model()?;
+        let is_it = |id: &NodeId| Self::is_image(&model, *id) && path_within(&archive, model.path(*id)) == path;
+        (1..model.len() as NodeId).find(is_it)
+    }
+    /// Nobody can look into this file of the open archive, but it can still be had as a whole.
+    fn say_closed(&self, title: &str, why: &str, id: NodeId) {
+        let Some((_, model)) = self.open_model() else { return };
+        let text = format!("{why} {}", t!("You can still unfurl the whole image."));
+        let dialog = Dialog::new(title, text, Dialog::WIDTH);
+        dialog.set_icon(Icon::Info, Tok::Accent);
+        let (entries, what) = (model.entries_of(&[id]), model.name(id).to_string());
+        let folder = model.path(model.node(id).parent).to_string();
+        let extract = when(&self.me, move |app: &Self| app.extract_to(entries.clone(), folder.clone(), what.clone()));
+        dialog.add_button(t!("Unfurl to..."), Look::Accent, extract).set_tag("unfurl-image");
+        dialog.add_button(t!("Close"), Look::Plain, || {}).set_tag("cancel");
+        self.ui.open(dialog);
     }
     pub fn drag_out(&self, nodes: Vec<NodeId>) {
         let Some((archive, model)) = self.open_model().filter(|_| !nodes.is_empty() && !self.working()) else { return };
@@ -1616,7 +1704,7 @@ impl App {
         } else if free && self.updates().is_some_and(|u| u.install()) {
             // It closes this window, and then Furl opens again where somebody has been.
             let session = self.session.borrow().clone().filter(|_| self.view_as::<ArchiveView>().is_some());
-            self.settings.borrow_mut().reopen = session.map(|s| s.path.clone());
+            self.settings.borrow_mut().reopen = session.map(|s| s.on_disk().to_path_buf());
             return self.flush_settings();
         }
         self.updating.set(false);

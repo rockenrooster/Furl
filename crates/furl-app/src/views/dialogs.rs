@@ -303,7 +303,9 @@ impl InfoBody {
                 [t!("No compression"), t!("Fast"), t!("Balanced"), t!("Maximum"), t!("Ultra")][info.level as usize];
             facts.push((t!("Level"), level.into()));
         }
-        let opens = engine::settings_of(path).open;
+        // Nothing else can have it, and to read it takes as long as the disk or the network does.
+        let is_program = info.format == Format::SelfExtracting;
+        let opens = if is_program { engine::settings_of(path).open } else { String::new() };
         if !opens.is_empty() {
             facts.push((t!("Opens after extraction"), visible_name(&opens)));
         }

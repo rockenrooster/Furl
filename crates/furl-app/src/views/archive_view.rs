@@ -37,7 +37,9 @@ const PATIENCE: f64 = 0.15;
 
 struct Part {
     name: String,
-    path: String,
+    /// None: the archive around this one.
+    path: Option<String>,
+    icon: Icon,
     button: Rc<Button>,
 }
 struct Breadcrumb {
@@ -49,6 +51,8 @@ struct Breadcrumb {
     hidden: Cell<usize>,
     /// Full path of the folder, "" for the top.
     on_go: Handler<str>,
+    /// To the archive around this one.
+    on_leave: Handler,
 }
 impl Breadcrumb {
     const GAP: f32 = 14.0;
@@ -61,44 +65,52 @@ impl Breadcrumb {
             more: Button::new("...", Icon::None, Look::Ghost),
             hidden: Cell::default(),
             on_go: Handler::default(),
+            on_leave: Handler::default(),
         });
         crumbs.more.set_label(t!("More folders"));
         crumbs.more.on_click(when(&crumbs.me, Self::open_more));
         crumbs
     }
-    fn go_to(&self, path: &str) -> impl Fn() + 'static {
-        let path = path.to_string();
-        when(&self.me, move |crumbs: &Self| crumbs.on_go.tell(&path))
+    fn go_to(&self, part: &Part) -> impl Fn() + 'static {
+        let path = part.path.clone();
+        when(&self.me, move |crumbs: &Self| match &path {
+            Some(path) => crumbs.on_go.tell(path),
+            None => crumbs.on_leave.call(),
+        })
     }
     fn open_more(&self) {
         let parts = self.parts.borrow();
-        let hidden = parts.iter().take(self.hidden.get()).enumerate();
-        let entries = hidden.map(|(i, part)| {
-            let icon = if i == 0 { Icon::Archive } else { Icon::Folder };
-            MenuItem::new(part.name.clone(), icon, self.go_to(&part.path))
-        });
+        let hidden = parts.iter().take(self.hidden.get());
+        let entries = hidden.map(|part| MenuItem::new(part.name.clone(), part.icon, self.go_to(part)));
         open_menu_under(&self.ui(), self.more.rect(), entries.collect(), 0);
     }
-    fn set(&self, archive: &str, folder: &str) {
+    /// `around`: the archive that this one lies in.
+    fn set(&self, around: Option<&str>, archive: &str, folder: &str) {
         self.clear();
         self.add(self.more.clone());
         let mut parts = Vec::new();
+        if let Some(around) = around {
+            let button = Button::new(around, Icon::Archive, Look::Ghost);
+            button.set_tooltip(t!("Back to {}", around));
+            parts.push(Part { name: around.into(), path: None, icon: Icon::Archive, button });
+        }
         // The archive itself is an icon: its name is already in large letters right above.
-        let top = Button::new("", Icon::Archive, Look::Ghost);
+        let icon = if around.is_some() { Icon::Drive } else { Icon::Archive };
+        let top = Button::new("", icon, Look::Ghost);
         top.set_label(archive);
         top.set_tooltip(t!("Root of {}", archive));
-        parts.push(Part { name: archive.into(), path: String::new(), button: top });
+        parts.push(Part { name: archive.into(), path: Some(String::new()), icon, button: top });
         let mut end = 0;
         for name in folder.split('/').filter(|name| !name.is_empty()) {
             end += name.len();
             let button = Button::new(name, Icon::None, Look::Ghost);
-            parts.push(Part { name: name.into(), path: folder[..end].into(), button });
+            parts.push(Part { name: name.into(), path: Some(folder[..end].into()), icon: Icon::Folder, button });
             end += 1;
         }
         let last = parts.len() - 1;
         for (i, part) in parts.iter().enumerate() {
             part.button.set_quiet(i != last);
-            part.button.on_click(self.go_to(&part.path));
+            part.button.on_click(self.go_to(part));
             self.add(part.button.clone());
         }
         *self.parts.borrow_mut() = parts;
@@ -156,6 +168,8 @@ struct Places {
     status: Rect,
     results: Rect,
     message: Rect,
+    /// What `Texts::hint` says, if there is room for it below the rows.
+    hint: [Rect; 2],
 }
 #[derive(Clone, Default)]
 struct Texts {
@@ -165,6 +179,8 @@ struct Texts {
     drag: String,
     /// What is being dragged over the window.
     held: String,
+    /// Below the rows: what to do with them, in large letters and in small ones. Empty if that goes without saying.
+    hint: [String; 2],
 }
 /// What is to be extracted: entries (none = everything), what goes from their paths, what they are called together.
 struct Choice {
@@ -189,6 +205,8 @@ pub struct ArchiveView {
     up: Rc<Button>,
     crumbs: Rc<Breadcrumb>,
     list: Rc<ArchiveList>,
+    /// Opens the only image in an archive that has nothing else in it.
+    look: Rc<Button>,
     bar: Rc<CompositionBar>,
     worker: LatestWorker,
     /// To the first result, as soon as there are any.
@@ -220,6 +238,7 @@ impl ArchiveView {
             up: Button::new("", Icon::Up, Look::Ghost),
             crumbs: Breadcrumb::new(),
             list: ArchiveList::new(),
+            look: Button::plain(t!("Look inside")),
             bar: CompositionBar::new(),
             worker: LatestWorker::default(),
             go_there: Cell::default(),
@@ -285,6 +304,7 @@ impl ArchiveView {
             view.stop_searching();
             view.browse(folder, true);
         }));
+        self.crumbs.on_leave.set(when(me, |view: &Self| view.app().leave()));
 
         WidgetExt::add(self, self.list.clone());
         {
@@ -301,6 +321,9 @@ impl ArchiveView {
         self.list.on_menu.set_with(when_told(me, |view: &Self, &(id, at): &(NodeId, Point)| view.row_menu(id, at)));
         self.list.on_drag.set(when(me, |view: &Self| view.app().drag_out(view.list.selection())));
         self.list.list().on_selection.set(when(me, Self::selection_changed));
+        WidgetExt::add(self, self.look.clone()).set_tag("look-inside");
+        self.look.show(false);
+        self.look.on_click(when(me, |view: &Self| view.list.rows().first().iter().for_each(|&&id| view.open_node(id))));
     }
     fn app(&self) -> Rc<App> {
         self.app.upgrade().expect("the app outlives its views")
@@ -349,7 +372,9 @@ impl ArchiveView {
         // What kind of archive it is goes without saying for Furl's own.
         let own = info.format == Format::Furl;
         let mut facts = if own { String::new() } else { format!("{}: ", info.format_name) };
-        let old = self.old_version(&model);
+        // of an image: the version of the archive around it
+        let around = s.around.as_ref().and_then(|around| around.model.borrow().clone());
+        let old = self.old_version(around.as_ref().unwrap_or(&model));
         if let Some(old) = &old {
             facts = t!("Version {} from {}: ", old.number, format::date(old.created));
         }
@@ -415,7 +440,7 @@ impl ArchiveView {
             self.list.swap_model(model);
         }
         // Looking around stays possible; everything that needs the file waits for model_ready().
-        let all = [&self.extract, &self.add, &self.delete, &self.test, &self.versions];
+        let all = [&self.extract, &self.add, &self.delete, &self.test, &self.versions, &self.look];
         all.iter().for_each(|b| b.enable(false));
     }
 
@@ -440,8 +465,9 @@ impl ArchiveView {
         if let Some(below) = below.filter(|below| !below.is_empty()) {
             *s.focus_name.borrow_mut() = below.split('/').next().unwrap_or("").into();
         }
-        self.crumbs.set(&self.title(), &found);
-        self.up.enable(!found.is_empty());
+        let around = s.around.as_ref().map(|around| name_of(&around.path));
+        self.crumbs.set(around.as_deref(), &self.title(), &found);
+        self.up.enable(!found.is_empty() || around.is_some());
         self.list.select_none();
         self.list.set_focus_row(None, false);
         self.refresh(Some(scroll));
@@ -521,6 +547,7 @@ impl ArchiveView {
         let files = rows.len() as u64 - folders;
         let name = s.focus_name.borrow().clone();
         let focus = rows.iter().position(|&id| !name.is_empty() && model.name(id) == name);
+        self.hint(&model, &rows, searching);
         self.list.set_rows(rows, searching, query, scroll.is_none());
         if let Some(scroll) = scroll.filter(|scroll| *scroll > 0.0) {
             self.list.layout();
@@ -550,6 +577,36 @@ impl ArchiveView {
             self.go_to_results();
         }
     }
+    /// A backup of a whole PC only has one large file for each disk, and whoever looks for a letter has to know that it is in there. It is the same the other way round if Furl can't look into what it shows.
+    fn hint(&self, model: &ArchiveModel, rows: &[NodeId], searching: bool) {
+        let all = |is_it: &dyn Fn(NodeId) -> bool| !searching && !rows.is_empty() && rows.iter().all(|&id| is_it(id));
+        // as Furl Backup makes them. Others may be anything, such as a collection of old floppy disks.
+        let is_image = all(&|id| model.name(id).ends_with(".vhdx") && App::is_image(model, id));
+        let one = rows.len() == 1;
+        let hint = if is_image {
+            let (title, note) = match one {
+                true => (
+                    t!("Your files are in this disk image"),
+                    t!("Double-click it to see them. You don't have to unfurl all of it."),
+                ),
+                false => (
+                    t!("Your files are in these disk images"),
+                    t!("Double-click one to see them. You don't have to unfurl all of it."),
+                ),
+            };
+            [title.into(), note.into()]
+        } else if all(&|id| App::closed_drive(model, id).is_some()) {
+            let kind = App::closed_drive(model, rows[0]).unwrap_or_default();
+            let why = t!("Furl can't read files on {} drives.", kind);
+            let title = t!("Furl can't look into this drive");
+            [title.into(), format!("{why} {}", t!("You can still unfurl the whole image."))]
+        } else {
+            Default::default()
+        };
+        self.texts.borrow_mut().hint = hint;
+        self.look.show(is_image && one);
+        self.look.enable(self.ready());
+    }
     fn step_history(&self, forward: bool) {
         let s = &self.session;
         let (from, to) = if forward { (&s.forward, &s.back) } else { (&s.back, &s.forward) };
@@ -561,6 +618,8 @@ impl ArchiveView {
         let folder = self.session.folder.borrow().clone();
         if !folder.is_empty() {
             self.browse(folder.rfind('/').map_or("", |slash| &folder[..slash]), true);
+        } else if self.session.around.is_some() {
+            self.app().leave();
         }
     }
     fn set_sort(&self, sort: Sort) {
@@ -612,7 +671,7 @@ impl ArchiveView {
         self.app().extract_to(entries, prefix, what);
     }
     fn extract_entries(&self) -> Vec<MenuItem> {
-        let archive = &self.session.path;
+        let archive = self.session.on_disk();
         let (beside, name) = (archive.parent().unwrap_or(archive).to_path_buf(), folder_name(&self.title()));
         let count = self.list.selected_count() as u64;
         let n = format::count(count);
@@ -722,6 +781,24 @@ impl ArchiveView {
         }
         open_menu(&self.ui(), at, entries);
     }
+    /// In the middle of what the rows leave free. Nothing if that isn't enough.
+    fn place_hint(&self, table: Rect) -> [Rect; 2] {
+        let (ui, t) = (self.ui(), self.texts.borrow());
+        let mut free = table;
+        free.cut_top(HEADER + self.list.count() as f32 * self.list.list().row_height(), 0.0);
+        let w = (free.w - 48.0).min(460.0 * ui.text().room());
+        let note = ui.text().measure_in(&t.hint[1], Type::Row.wrapped(), w).h;
+        let button = if self.look.visible() { 16.0 + 32.0 } else { 0.0 };
+        let high = 24.0 + 4.0 + note + button;
+        if t.hint[0].is_empty() || free.h < high + 24.0 {
+            self.look.place(Rect::default());
+            return Default::default();
+        }
+        let mut r = free.middle(w, high);
+        let places = [r.cut_top(24.0, 4.0), r.cut_top(note, 16.0)];
+        self.look.place(r.middle(self.look.measure(0.0).w, 32.0));
+        places
+    }
     fn open_node(&self, id: NodeId) {
         let Some(model) = self.model() else { return };
         if !model.node(id).folder {
@@ -827,6 +904,11 @@ impl View for ArchiveView {
             all.iter().for_each(|b| b.enable(false));
             self.versions.show(false); // nobody knows yet what it is
             self.search.enable(false);
+            if let Some(around) = &self.session.around {
+                // nobody has to wait for a large one
+                self.crumbs.set(Some(&name_of(&around.path)), &self.title(), "");
+                self.up.enable(true);
+            }
         }
         if !self.ready() {
             self.ui().after(
@@ -839,7 +921,7 @@ impl View for ArchiveView {
             );
         }
     }
-    /// One step at a time: the search, the selection, an old version, then the archive itself.
+    /// One step at a time: the search, the selection, an old version, then the archive itself. From an image back to the archive around it.
     fn back(&self) {
         if !self.search.is_empty() {
             self.search.set_text("");
@@ -851,7 +933,7 @@ impl View for ArchiveView {
         } else if self.model().is_some_and(|m| self.old_version(&m).is_some()) {
             self.app().show_version(None);
         } else {
-            self.app().show_home();
+            self.app().leave();
         }
     }
     fn forward(&self) {
@@ -967,6 +1049,7 @@ impl Widget for ArchiveView {
         // The table reaches a little into the margin so its text lines up with everything above.
         p.message = rect(r.x - 14.0, r.y, r.w + 28.0, r.h);
         self.list.place(p.message);
+        p.hint = self.place_hint(p.message);
         self.places.set(p);
     }
     fn paint(&self, c: &Canvas) {
@@ -1015,6 +1098,12 @@ impl Widget for ArchiveView {
             c.text(area.cut_top(20.0, 0.0), note, Type::Row.centre(), c[Tok::Text2]);
         }
 
+        let [title, note] = &t.hint;
+        if p.hint[0].h > 0.0 {
+            c.text(p.hint[0], title, Type::BodyStrong.centre(), c[Tok::Text1]);
+            c.text_top(p.hint[1], note, Type::Row.centre().wrapped(), c[Tok::Text2]);
+        }
+
         // Status line
         let l = self.list.rect();
         c.hline(l.x, l.right(), p.status.y, c[Tok::Line]);
@@ -1053,6 +1142,8 @@ impl Widget for ArchiveView {
         self.title()
     }
     fn value(&self) -> String {
-        self.texts.borrow().facts.clone()
+        let t = self.texts.borrow();
+        let hint = t.hint.iter().filter(|x| !x.is_empty()).map(|x| format!(". {}", x.trim_end_matches('.')));
+        t.facts.clone() + &hint.collect::<String>()
     }
 }
