@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use furl_engine::archive::index::LATEST_VERSION;
-use furl_engine::archive::io::drives::{Taken, drives_of_windows, drives_under};
+use furl_engine::archive::io::drives::{Drive, Taken, drives_of_windows, drives_under};
 use furl_engine::archive::io::{places_of, volumes};
 use furl_engine::{DriveInfo, Errc, StopToken, drives, is_blank};
 use serde_json::json;
@@ -125,6 +125,11 @@ fn is_as_told(now: &Seen, told: &Seen) -> bool {
         && now.drive.refused.is_none()
         && now.backups.iter().all(|x| told.backups.contains(x))
         && (now.unsure.is_none() || told.unsure.is_some())
+}
+/// Whether the drive with this number is still that one. Quick, for the last moment.
+fn is_still_there(usb: &UsbDrive) -> bool {
+    Drive::with_number(usb.number)
+        .is_ok_and(|x| (x.model, x.serial, x.size) == (usb.model.clone(), usb.serial.clone(), usb.size))
 }
 fn number_of(x: &DriveInfo) -> Option<u32> {
     x.path.to_str()?.rsplit_once("PhysicalDrive")?.1.parse().ok()
@@ -418,7 +423,14 @@ fn onto(told: &Seen, stays: &Stays, files: &Path, report: Report, stop: &StopTok
     }
     go_on(stop)?;
     report(Step::Writing, 0.0);
+    // that took a while, and for diskpart a drive is only a number
+    if !is_still_there(usb) {
+        return Err(CHANGED.into());
+    }
     tell("diskpart.exe", &["/s", &script.to_string_lossy()])?;
+    if !is_still_there(usb) {
+        return Err("The USB drive was unplugged while Furl Backup was writing to it. Plug it in and try again.".into());
+    }
     let root =
         root_on(usb.number).ok_or("Windows doesn't show the new partition on the USB drive. Try another one.")?;
     let all = all_files(files)?;
