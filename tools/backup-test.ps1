@@ -43,7 +43,7 @@ $tools = {
         @{ do = 'set'; profile = $p }
     }
 }
-$setUp = {
+$prepare = {
     Initialize-Disk -Number 1 -PartitionStyle GPT -PassThru | New-Partition -UseMaximumSize -DriveLetter E | Format-Volume -FileSystem NTFS -NewFileSystemLabel Backups | Out-Null
     New-LocalUser Anna -Password (ConvertTo-SecureString 'Anna-test-1' -AsPlainText -Force) | Out-Null; Add-LocalGroupMember Users Anna
     New-Item -ItemType Directory 'C:\Work\deep' | Out-Null
@@ -312,7 +312,7 @@ try {
     Wait-There
     Invoke-Command -Session $script:there { New-Item -ItemType Directory C:\furl | Out-Null }
     foreach ($name in 'FurlBackup.exe', 'furl.exe') { Copy-Item "$Programs\$name" C:\furl -ToSession $script:there }
-    Invoke-There $setUp
+    Invoke-There $prepare
     $script:anna = New-PSSession -VMId $script:pc.Id -Credential ([pscredential]::new('FURLTEST\Anna', (ConvertTo-SecureString 'Anna-test-1' -AsPlainText -Force)))
     Invoke-There $annaIsFirst $script:anna
     Invoke-There $services
