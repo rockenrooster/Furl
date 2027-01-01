@@ -623,6 +623,36 @@ pub fn disk_of(drive: &Path) -> Result<PathBuf> {
 pub fn image(
     archive: &Path, drives: &[PathBuf], options: &CreateOptions, progress: Option<ProgressFn<'_>>, stop: &StopToken,
 ) -> Result<(Stats, Vec<ImageInfo>)> {
+    image_since(archive, drives, Since::Nothing, options, progress, stop).map(|(stats, images, _)| (stats, images))
+}
+
+/// How much of a drive has to be read for another image of it. The bytes are `Known::bytes` of the image before, just as they were.
+#[derive(Clone, Copy, Debug)]
+pub enum Since<'a> {
+    /// All of it. For a first image, and whenever something could have changed the drive without leaving a trace, such as a power cut.
+    Nothing,
+    /// Only what may have changed. Whoever passes this vouches for it that Windows was shut down properly every time since then. What else has to be right, the engine finds out
+    /// by itself: if these bytes are damaged, or belong to anything but the newest version in this archive, it reads everything.
+    Before(&'a [u8]),
+    /// All of it, and `Known::missed` says whether `Before` would have missed something.
+    Check(&'a [u8]),
+}
+/// What the next image of the same drives can start from.
+#[derive(Clone, Default, Debug)]
+pub struct Known {
+    /// For `Since`, and only the engine understands them. They belong to the version that was just made, so they replace those from before, but not until `image_since` has come back
+    /// without an error. Empty: nothing is known, and the next image has to read everything.
+    pub bytes: Vec<u8>,
+    /// So many bytes were taken from the version before without reading them from the drive.
+    pub unread: u64,
+    /// After `Since::Check`: so many bytes had changed although nothing said so. Anything but 0 means that versions since the last full one may be damaged.
+    pub missed: u64,
+}
+/// `image()` for a drive that has an image in the archive already, which doesn't always have to read all of it.
+pub fn image_since(
+    archive: &Path, drives: &[PathBuf], _since: Since<'_>, options: &CreateOptions, progress: Option<ProgressFn<'_>>,
+    stop: &StopToken,
+) -> Result<(Stats, Vec<ImageInfo>, Known)> {
     let about = std::sync::Mutex::new(Vec::new());
     let look = || {
         let mut all = Vec::new();
@@ -652,7 +682,8 @@ pub fn image(
     if stats.stale.is_none() {
         stats.stale = in_use(&about);
     }
-    Ok((stats, about))
+    // nobody knows yet what has changed, so the next one reads everything as well
+    Ok((stats, about, Known::default()))
 }
 /// The first drive that others could write to while it was read. What is in this version of it may be damaged, so an earlier one may be the last good one.
 fn in_use(images: &[ImageInfo]) -> Option<PathBuf> {
