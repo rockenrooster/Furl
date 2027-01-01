@@ -108,6 +108,8 @@ pub struct Found {
     pub unreadable: Vec<(PathBuf, String)>,
     /// Drives that are locked with BitLocker, such as "E:". There may be backups on them.
     pub locked: Vec<String>,
+    /// Folders or drives with so many files that not all of them were looked at, as people know them: "E: (Photos)". There may be more backups deeper down, and whoever chooses their folder finds them.
+    pub not_all: Vec<String>,
 }
 impl Found {
     fn take(&mut self, archive: &Path, stop: &StopToken) {
@@ -124,26 +126,58 @@ impl Found {
 }
 /// Looks for backups of whole PCs in a folder and a little below it. What nobody may read is passed over: on the drive of another Windows there is a lot of that.
 pub fn look_in(folder: &Path, stop: &StopToken) -> Found {
+    look_at_some(folder, MOST_LOOKED_AT, stop)
+}
+fn look_at_some(folder: &Path, most: usize, stop: &StopToken) -> Found {
+    let mut found = Found::default();
+    let is_all = walk(folder, most, &mut || !stop.stopped(), &mut |file| {
+        if is_archive(file) {
+            found.take(file, stop);
+        }
+    });
+    // whoever has stopped it knows
+    if matches!(is_all, Walked::NotAll) && !stop.stopped() {
+        found.not_all.push(folder.to_string_lossy().into_owned());
+    }
+    found.sort();
+    found
+}
+fn is_archive(file: &Path) -> bool {
+    file.extension().is_some_and(|x| x.eq_ignore_ascii_case("furl"))
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Walked {
+    All,
+    /// There is too much on it, or it takes too long.
+    NotAll,
+    /// Nobody can open the folder itself.
+    Nowhere,
+}
+/// Shows all files in a folder and a little below it, as long as somebody wants to go on. `most`: so many files and folders.
+fn walk(folder: &Path, most: usize, goes_on: &mut dyn FnMut() -> bool, show: &mut dyn FnMut(&Path)) -> Walked {
     /// What lies at the top of every drive with a Windows, and has no backups of ours in it.
     const NOT_THERE: [&str; 6] =
         ["Windows", "Program Files", "Program Files (x86)", "ProgramData", "$Recycle.Bin", "System Volume Information"];
-    let (mut found, mut left) = (Found::default(), MOST_LOOKED_AT);
+    let mut left = most;
     // one level after the other, as most of them lie on top
     let mut level = vec![folder.to_path_buf()];
     for depth in 0..=DEEPEST {
         let mut next = Vec::new();
         for folder in std::mem::take(&mut level) {
-            let Ok(entries) = fs::read_dir(&folder) else { continue };
+            let entries = match fs::read_dir(&folder) {
+                Ok(entries) => entries,
+                Err(_) if depth == 0 => return Walked::Nowhere,
+                Err(_) => continue,
+            };
             for entry in entries.flatten() {
-                if left == 0 || stop.stopped() {
-                    found.sort();
-                    return found;
+                if left == 0 || !goes_on() {
+                    return Walked::NotAll;
                 }
                 left -= 1;
                 // not where a link leads
                 let (Ok(kind), path) = (entry.file_type(), entry.path()) else { continue };
-                if kind.is_file() && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("furl")) {
-                    found.take(&path, stop);
+                if kind.is_file() {
+                    show(&path);
                 } else if kind.is_dir() && depth < DEEPEST {
                     let name = entry.file_name();
                     if depth != 0 || !NOT_THERE.iter().any(|x| name.eq_ignore_ascii_case(x)) {
@@ -154,8 +188,7 @@ pub fn look_in(folder: &Path, stop: &StopToken) -> Found {
         }
         level = next;
     }
-    found.sort();
-    found
+    Walked::All
 }
 
 #[cfg(windows)]
@@ -469,7 +502,14 @@ mod tests {
         let disks = disks_in(&ours, 2, &stop).unwrap();
         assert_eq!(disks, [Disk { file: "C.vhdx".into(), name: "C".into() }]);
         assert!(look_in(&room.0.join("no such folder"), &stop).backups.is_empty());
+        // a drive with more on it than anybody wants to wait for says so, and the folder itself shows them
+        assert!(found.not_all.is_empty());
+        let some = look_at_some(&drive, 8, &stop);
+        assert_eq!((some.backups.len(), &some.not_all[..]), (1, &[drive.to_string_lossy().into_owned()][..]));
+        let folder = look_at_some(&drive.join("Backups"), 8, &stop);
+        assert!(folder.backups.len() == 1 && folder.not_all.is_empty());
         stop.stop();
-        assert!(look_in(&drive, &stop).backups.is_empty(), "whoever goes back doesn't wait");
+        let none = look_in(&drive, &stop);
+        assert!(none.backups.is_empty() && none.not_all.is_empty(), "whoever goes back doesn't wait");
     }
 }

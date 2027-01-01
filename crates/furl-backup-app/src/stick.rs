@@ -63,6 +63,7 @@ fn called(root: &Path) -> String {
 }
 fn put(found: &mut Found, place: &str) {
     found.backups.iter_mut().for_each(|x| x.place = place.into());
+    found.not_all.iter_mut().for_each(|x| *x = place.into());
 }
 impl Helper for Stick {
     fn on_drives(&self, stop: &StopToken) -> Found {
@@ -76,6 +77,7 @@ impl Helper for Stick {
             put(&mut found, &called(&root));
             all.backups.append(&mut found.backups);
             all.unreadable.append(&mut found.unreadable);
+            all.not_all.append(&mut found.not_all);
         }
         // somebody has typed a code for these, and they are as good as before
         if let Some(visit) = &*lock(&self.visit) {
