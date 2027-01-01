@@ -756,6 +756,12 @@ fn virtual_disks_in_several_files() {
     );
     let e = fails(open_with(around.join("a.vmdk"), ""), Errc::Unsupported, "two files in an archive");
     assert!(e.detail.contains("\"a-flat.vmdk\"") && e.path == around.join("a.vmdk"), "{e:?}");
+    // some names stand for devices, and nobody may open these
+    for name in ["nul", "AUX", "con", "com1", "LPT9", "a-flat.vmdk."].iter().filter(|_| cfg!(windows)) {
+        save(s.join("one/device.vmdk"), about(&format!("RW {all} FLAT \"{name}\" 0\n")));
+        let e = fails(open_with(s.join("one/device.vmdk"), ""), Errc::NotFound, name);
+        assert!(e.path.ends_with(name), "{e:?}");
+    }
     // one of them is not there, or somewhere where nobody looks
     let is_missing = |file: &str| {
         let e = fails(open_with(s.join("two/a.vmdk"), ""), Errc::NotFound, file);

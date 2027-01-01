@@ -201,7 +201,7 @@ its version and that of the format (`program::MARK`), because no other one is ce
   - It refuses a VHDX whose disk has an odd number of sectors, which is allowed and rare. It gets to see one sector more (`Odd`); the file itself, extracting the image and restoring don't change.
   - Where an image is damaged, the library gives up at the first file that lies there. `extract_from` goes on behind that one.
   - Two files with the same name are different files on a disk (`Catalog::all_stay`).
-  - An image can name other files that belong to it. Only their names count, next to the image (`Opening::stream`).
+  - An image can name other files that belong to it. Only their names count, next to the image, and never one that leads to a device (`Opening::stream`).
   - The library gives zeros for files that Windows has packed (`WofCompressedData`), and the encrypted bytes for those of EFS and of ext4. So their attributes decide (`why_not`), and people hear why such a file stays behind.
   - Images stay closed if the library is older than 26.01, on Windows: it could write where it should not (CVE-2026-48095).
 - `zpaq/` reads ZPAQ archives all by itself, see below.
