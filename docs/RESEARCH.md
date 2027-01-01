@@ -1110,6 +1110,16 @@ Furl needs shadow copies for the next backup. So 1/16 of what is used stays free
 
 Only what Windows itself writes into "System Volume Information" when it mounts a drive isn't counted.
 
+**Checked first.** Before anything on a drive is deleted, `furl restore` reads everything that it's going to write, through the same plan. So a damaged backup doesn't cost anybody the old contents of the drive. From one SSD to itself, with 16 threads:
+
+| | LTSC 2019, to 25.8 GB | Windows 11, to 34.4 GB |
+|---|---:|---:|
+| read and written | 10.1 GB | 18.4 GB |
+| check | 19 s | 34 s |
+| writing, and comparing | 25 and 3.5 s | not measured |
+
+The check takes 40% of the whole time. `--skip-check` leaves it out, for somebody who has just tested the archive.
+
 **Whole PCs.** In a virtual PC, a running Windows makes an image of its own disk (68.7 GB) while three programs work on it, and restores it to a second, smaller drive. Then a new PC starts from that drive (`tools/restore-test.ps1`).
 
 | LTSC 2019 | EFI, to 25.8 GB | EFI, to 14 GB | BIOS, to 25.8 GB |

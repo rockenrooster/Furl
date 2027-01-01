@@ -982,6 +982,74 @@ fn what_is_empty_takes_no_room() {
     assert!(stored < 2 * size * MB, "{stored} bytes for {size} MB");
 }
 
+/// A file that is there already only goes if the whole image is good. If it is damaged, or somebody cancels it while Furl is looking, the file has in it what it had before, byte for byte, and nothing else is left behind.
+#[test]
+fn the_image_is_checked_first() {
+    let s = Scratch::new("restore-checked");
+    let mut c = Content::new("restore-checked");
+    let volume = by_windows("clusters of 4096, sectors of 512");
+    let (size, noise) = ((volume.len() as u64).div_ceil(MB), c.make(Kind::Random, 12 * MB as usize));
+    let source = s.join("disk.img");
+    save(&source, disk(&[(disks::WINDOWS, &volume, size), (disks::LINUX, &noise, 12)], 0, size + 14, 512));
+    let archive = s.join("backup.furl");
+    let options = at_level(Level::Balanced);
+    good(image(&archive, std::slice::from_ref(&source), &options, NO_PROGRESS, &StopToken::new()), "an image");
+    fs::remove_file(&source).unwrap();
+    let good_one = load(&archive);
+    let mut damaged = good_one.clone();
+    // nearly all of it is the noise
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 1;
+
+    for name in ["new.img", "new.vhdx"] {
+        let to = s.join(name);
+        let old = c.any(5 * MB as usize);
+        save(&to, &old);
+        let files = || fs::read_dir(s.path()).unwrap().count();
+        let before = files();
+        // With the last step that it came to. Of those before only some are heard, but nobody begins to write and then goes back to the check.
+        let run = |archive: &[u8], skip_check: bool, cancels: bool| {
+            save(s.join("backup.furl"), archive);
+            let (last, stop) = (Mutex::new(Phase::Scanning), StopToken::new());
+            let report = |p: &Progress| {
+                *last.lock().unwrap() = p.phase;
+                if cancels && p.phase == Phase::Checking && p.bytes_done > 0 {
+                    stop.stop();
+                }
+            };
+            let options = RestoreOptions { skip_check, ..at_size(size + 14 - LESS) };
+            let r = restore(&s.join("backup.furl"), &to, &options, Some(&report), &stop);
+            (r, last.into_inner().unwrap())
+        };
+        let is_as_before = || load(&to) == old && files() == before;
+        for (skip_check, last) in [(false, Phase::Checking), (true, Phase::Extracting)] {
+            let (r, seen) = run(&damaged, skip_check, false);
+            let e = r.expect_err("it is damaged");
+            assert_eq!((e.code, &e.to_string()[..]), (Errc::Corrupt, "\"backup.furl\" is damaged."), "{name}");
+            assert_eq!(seen, last, "{name}: it was found in another step");
+            assert!(is_as_before(), "{name}: what was there is not what it was");
+        }
+        // a quick PC may be through before anybody has cancelled it
+        let is_cancelled = (0..50).any(|_| {
+            let (r, seen) = run(&good_one, false, true);
+            let Err(e) = r else {
+                save(&to, &old);
+                return false;
+            };
+            assert_eq!((e.code, seen), (Errc::Cancelled, Phase::Checking), "{name}: {e:?}");
+            assert!(is_as_before(), "{name}: what was there is not what it was");
+            true
+        });
+        assert!(is_cancelled, "{name}: nobody could cancel it");
+        good(run(&good_one, false, false).0, name);
+        assert!(load(&to) != old && files() == before);
+        // where there is nothing, nothing can go, and nobody has to look twice
+        fs::remove_file(&to).unwrap();
+        let (r, seen) = run(&damaged, false, false);
+        assert!(r.is_err() && seen == Phase::Extracting && files() == before - 1, "{name}: {seen:?}");
+    }
+}
+
 /// Nothing is written before somebody has agreed, and whoever stops it has the file that was there before.
 #[test]
 fn somebody_says_no() {

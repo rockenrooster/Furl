@@ -478,6 +478,8 @@ impl Level {
 pub enum Phase {
     #[default]
     Scanning,
+    /// Reads an image once before anything is deleted for it, see `RestoreOptions::skip_check`.
+    Checking,
     Compressing,
     Extracting,
     Testing,
@@ -826,13 +828,23 @@ pub struct RestoreOptions {
     pub free: Option<u64>,
     /// A file with the name of the new one goes. Otherwise the new one gets a number.
     pub replace: bool,
+    /// Before a drive is erased, or a file with the name of the new one goes, everything that will be written is read once. If anything is damaged, all stays as it was. For those who have tested the archive a moment ago: leaves that out, and saves the time that it takes to read everything once.
+    pub skip_check: bool,
     /// Hears what is going to happen before anything is written. If the answer is no, nothing does.
     pub confirm: Arc<dyn Fn(&RestoreInfo) -> bool + Send + Sync>,
 }
 impl Default for RestoreOptions {
     fn default() -> Self {
         let confirm = Arc::new(|_: &RestoreInfo| true);
-        Self { password: String::new(), version: None, size: None, free: None, replace: false, confirm }
+        Self {
+            password: String::new(),
+            version: None,
+            size: None,
+            free: None,
+            replace: false,
+            skip_check: false,
+            confirm,
+        }
     }
 }
 

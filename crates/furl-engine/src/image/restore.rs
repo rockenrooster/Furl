@@ -19,7 +19,7 @@ use super::{Disk, Framed, Image, MB, Section, behind_the_end, lay_over, new_ids,
 use crate::archive::inside;
 #[cfg(windows)]
 use crate::archive::io::drives::{Drive, Taken, drives_of_windows, drives_under, volumes_on};
-use crate::archive::io::{File, MadeUp, NewFile, There};
+use crate::archive::io::{DAMAGED, File, MadeUp, NewFile, There};
 use crate::archive::progress::{Status, reporting};
 use crate::base::hash::hash_bytes;
 use crate::base::heap::{self, Roomy};
@@ -355,6 +355,21 @@ impl Writing<'_> {
         }
         Writing { pieces, read }
     }
+    /// Reads all of it once without writing anything. Every block of an archive has a checksum, so whatever is damaged is found here, and nothing else has to be compared.
+    fn try_it(&self, status: &Status, stop: &StopToken) -> Res {
+        status.again(Phase::Checking);
+        status.bytes_total.store(self.pieces.iter().map(|p| p.1 as u64).sum(), Relaxed);
+        let mut data: Vec<u8> = heap::filled(0, Self::PIECE);
+        for &(at, size) in &self.pieces {
+            if stop.stopped() {
+                return Err(Fault::Cancelled);
+            }
+            (self.read)(at, &mut data[..size])?;
+            status.bytes_done.fetch_add(size as u64, Relaxed);
+        }
+        // whoever cancels it during the last piece wants to keep everything as well
+        if stop.stopped() { Err(Fault::Cancelled) } else { Ok(()) }
+    }
     /// Writes all of it, reads it back and compares.
     fn run(&self, file: &File, status: &Status, stop: &StopToken) -> Res {
         let sums = self.put(file, status, stop)?;
@@ -500,7 +515,7 @@ impl Left {
     }
     /// The error for people: what has happened, and what that means for the drive.
     fn with(self, e: Fault, path: &Path) -> Fault {
-        let e = e.into_error(path);
+        let e = as_told(e.into_error(path));
         match e.code {
             // whoever has cancelled it knows why
             Errc::Cancelled => Error::new(e.code, self.says(), path).into(),
@@ -509,7 +524,30 @@ impl Left {
     }
 }
 
-/// Asks whether everything on a drive may go, and puts the new disk there. `take` gets the drive for this process alone. Until the first byte is written, whoever changes their mind still has everything.
+/// What is written to a drive, in two parts.
+#[cfg(any(windows, test))]
+struct Parts {
+    /// Both ends. Both kinds of tables lie in the first block, and the second one of the newer kind ends with the last sector.
+    edges: [(u64, u64); 2],
+    /// What there is in between.
+    middle: Vec<(u64, u64)>,
+}
+#[cfg(any(windows, test))]
+impl Parts {
+    fn of(made: &Image) -> Self {
+        let size = Disk::size(&*made.disk);
+        let edges = [(0, BLOCK.min(size)), ((size - 1) / BLOCK * BLOCK, (size - 1) % BLOCK + 1)];
+        let mut middle = Vec::new();
+        for (from, size) in made.stretches(true) {
+            let (first, last) = (from.max(edges[0].1), (from + size).min(edges[1].0));
+            if first < last {
+                middle.add((first, last - first));
+            }
+        }
+        Self { edges, middle }
+    }
+}
+/// Asks whether everything on a drive may go, looks whether the image is good, and puts the new disk there. `take` gets the drive for this process alone. Until the first byte is written, whoever changes their mind still has everything.
 #[cfg(any(windows, test))]
 fn onto_drive_if_allowed<T: Target>(
     info: &RestoreInfo, made: &Image, options: &RestoreOptions, status: &Status, stop: &StopToken,
@@ -517,6 +555,15 @@ fn onto_drive_if_allowed<T: Target>(
 ) -> Res {
     if !(options.confirm)(info) || stop.stopped() {
         return Err(Fault::Cancelled);
+    }
+    if !options.skip_check {
+        let check = || {
+            let Parts { edges, mut middle } = Parts::of(made);
+            middle.add_each(edges);
+            Writing::of(&middle, &|at, to| made.disk.read(at, to)).try_it(status, stop)
+        };
+        let drive = info.drive.as_ref().map_or(Path::new(""), |d| &d.path);
+        attempt(check).map_err(|e| Left::Untouched.with(e, drive))?;
     }
     let target = take()?;
     onto_drive(&target, made, status, stop).map_err(|(left, e)| left.with(e, target.drive().path()))
@@ -529,9 +576,7 @@ fn onto_drive(
     /// The sector with which everybody begins who wants to know what is on a drive, whatever its size.
     const FIRST: u64 = 4096;
     let drive = target.drive();
-    let size = Disk::size(&*made.disk);
-    // both kinds of tables lie in the first block, and the second one of the newer kind ends with the last sector
-    let edges = [(0, BLOCK.min(size)), ((size - 1) / BLOCK * BLOCK, (size - 1) % BLOCK + 1)];
+    let Parts { edges, middle } = attempt(|| Ok(Parts::of(made))).map_err(|e| (Left::Untouched, e))?;
     let in_edges = || -> Res<Vec<u8>> {
         let mut all: Vec<u8> = heap::filled(0, (edges[0].1 + edges[1].1) as usize);
         let (first, last) = all.split_at_mut(edges[0].1 as usize);
@@ -539,17 +584,8 @@ fn onto_drive(
         Ok(all)
     };
     // all that can be done without writing comes first, memory included
-    let prepare = || {
-        let (before, zeros, mut middle) = (in_edges()?, heap::filled(0u8, BLOCK as usize), Vec::new());
-        for (from, size) in made.stretches(true) {
-            let (first, last) = (from.max(edges[0].1), (from + size).min(edges[1].0));
-            if first < last {
-                middle.add((first, last - first));
-            }
-        }
-        Ok((before, zeros, middle))
-    };
-    let (before, zeros, middle) = attempt(prepare).map_err(|e| (Left::Untouched, e))?;
+    let prepare = || Ok((in_edges()?, heap::filled(0u8, BLOCK as usize)));
+    let (before, zeros) = attempt(prepare).map_err(|e| (Left::Untouched, e))?;
     let read = |at: u64, to: &mut [u8]| made.disk.read(at, to);
     let write = |stretches: &[(u64, u64)]| {
         let all = Writing::of(stretches, &read);
@@ -634,7 +670,7 @@ fn about_drive(drive: &Drive, own: &[u32], its: &[u32]) -> Result<DriveInfo> {
 /// Brings back the disk in an image, and gives it another size if it has to have one: then the largest volume with NTFS gives what is missing, or gets what is left over. Everything else stays as it is, and a PC can start from it if it could before.
 ///
 /// `image`: the image itself, or one in an archive ("backup.furl/C.vhdx"). `to`: a new file, which is a virtual disk if its name ends with ".vhdx" and otherwise has the contents of the disk byte by byte, or a whole drive ("\\.\PhysicalDrive3", see `drives()`). That takes administrator rights, and everything
-/// on it is deleted. Before anything is written `RestoreOptions::confirm` hears what is going to happen, and can say no. What has been written is read back and compared.
+/// on it is deleted. Before anything is written `RestoreOptions::confirm` hears what is going to happen, and can say no. Then everything that will be written is read once, if something else is going to be deleted for it (`RestoreOptions::skip_check`). What has been written is read back and compared.
 pub fn restore(
     image: &Path, to: &Path, options: &RestoreOptions, progress: Option<ProgressFn<'_>>, stop: &StopToken,
 ) -> Result<RestoreInfo> {
@@ -659,23 +695,34 @@ pub fn restore(
         }
         let sector = table::look(&*disk)?.sector;
         let made = Image::made(disk, Vec::new(), sector, new_ids()?)?;
+        let is_there = to.exists();
         let new = NewFile::new(to)?;
+        let write = |all: Writing| -> Res {
+            if is_there && !options.skip_check {
+                all.try_it(&status, stop)?;
+            }
+            all.run(new.file(), &status, stop)
+        };
         if to.extension().is_some_and(|x| x.eq_ignore_ascii_case("vhdx")) {
             let read = |at: u64, to: &mut [u8]| match made.read_at(at, to)? {
                 n if n == to.len() => Ok(()),
                 _ => Err(behind_the_end(image)),
             };
-            Writing::of(&[(0, MadeUp::size(&made))], &read).run(new.file(), &status, stop)?;
+            write(Writing::of(&[(0, MadeUp::size(&made))], &read))?;
         } else {
             new.file().set_sparse();
             new.file().set_size(size)?;
-            Writing::of(&made.stretches(false), &|at, to| made.disk.read(at, to)).run(new.file(), &status, stop)?;
+            write(Writing::of(&made.stretches(false), &|at, to| made.disk.read(at, to)))?;
         }
         status.phase(Phase::Finishing);
         new.put_in_place(&[], if options.replace { There::Goes } else { There::Stays })?;
         Ok(RestoreInfo { seconds: status.seconds(), ..info })
     };
-    reporting(&status, progress, || attempt(work)).map_err(|e| e.into_error(image))
+    reporting(&status, progress, || attempt(work)).map_err(|e| as_told(e.into_error(image)))
+}
+/// If an archive is damaged, that is no fault of the disk on which it lies.
+fn as_told(e: Error) -> Error {
+    if e.os_code == DAMAGED { Error { code: Errc::Corrupt, os_code: 0, ..e } } else { e }
 }
 #[cfg(windows)]
 fn restore_to_drive(
@@ -723,7 +770,7 @@ const _: () = assert!(MB == BLOCK);
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicU32;
+    use std::sync::atomic::{AtomicU32, AtomicU64};
 
     use super::super::tests::Bytes;
     use super::*;
@@ -879,6 +926,80 @@ mod tests {
             assert_eq!(drive.writes.load(Relaxed), 100, "somebody has written to it");
             assert!(drive.data() == old && layout(&old) != Layout::Unknown);
         }
+    }
+
+    /// An image of which one megabyte cannot be read any more, and somebody who cancels when that is asked for.
+    struct Broken {
+        disk: Holes,
+        at: AtomicU64,
+        cancels: Option<StopToken>,
+    }
+    impl Disk for Broken {
+        fn size(&self) -> u64 {
+            self.disk.size()
+        }
+        fn sector(&self) -> u32 {
+            512
+        }
+        fn read(&self, at: u64, to: &mut [u8]) -> Result {
+            let bad = self.at.load(Relaxed);
+            match &self.cancels {
+                _ if bad >= at + to.len() as u64 || at >= bad.saturating_add(MB) => {}
+                Some(stop) => stop.stop(),
+                None => {
+                    return Err(Error { code: Errc::Io, os_code: DAMAGED, ..Error::new(Errc::Io, "", "backup.furl") });
+                }
+            }
+            self.disk.read(at, to)
+        }
+        fn is_empty(&self, at: u64, size: u64) -> bool {
+            self.disk.is_empty(at, size)
+        }
+        fn path(&self) -> &Path {
+            self.disk.path()
+        }
+    }
+
+    /// Wherever the image is damaged, nobody takes the drive, and not one byte of it is different. The same if somebody cancels it while the image is being checked. Whoever skips that learns of it too late.
+    #[test]
+    fn the_image_is_checked_first() {
+        let (old, new) = (disk(12, 20), disk(12, 90));
+        let try_it = |bad: u64, cancels: bool, skip_check: bool| {
+            let (drive, stop, mut taken) = (Memory::new(old.clone(), 100), StopToken::new(), false);
+            let image = Holes(Bytes(new.clone(), 512));
+            let image = Arc::new(Broken { disk: image, at: u64::MAX.into(), cancels: cancels.then(|| stop.clone()) });
+            let made = Image::of(image.clone(), false, true).ok().unwrap().0;
+            image.at.store(bad * MB, Relaxed);
+            let options = RestoreOptions { skip_check, ..Default::default() };
+            let status = Status::new(Phase::Scanning, &stop);
+            let r = onto_drive_if_allowed(&RestoreInfo::default(), &made, &options, &status, &stop, || {
+                taken = true;
+                Ok(Pretended::of(&drive))
+            });
+            (r.map_err(|e| e.into_error(Path::new(""))), taken, drive)
+        };
+        for bad in 0..12 {
+            let (r, taken, drive) = try_it(bad, false, false);
+            let e = r.expect_err("it is damaged");
+            assert_eq!(
+                e.to_string(),
+                "\"backup.furl\" is damaged. Nothing on this drive has changed.",
+                "megabyte {bad}"
+            );
+            assert!(!taken && drive.data() == old && drive.writes.load(Relaxed) == 100, "megabyte {bad}");
+
+            let (r, taken, drive) = try_it(bad, true, false);
+            let e = r.expect_err("it was cancelled");
+            assert_eq!((e.code, &e.detail[..]), (Errc::Cancelled, "Nothing on this drive has changed."));
+            assert!(!taken && drive.data() == old && drive.writes.load(Relaxed) == 100, "megabyte {bad}");
+
+            let (r, taken, drive) = try_it(bad, false, true);
+            let e = r.expect_err("it is damaged").to_string();
+            assert!(taken && drive.data() != old && e.ends_with(Left::Unfinished.says()), "megabyte {bad}: {e}");
+            assert_eq!(layout(&drive.data()), Layout::Unknown, "megabyte {bad}");
+        }
+        let (r, taken, drive) = try_it(12, false, false);
+        assert!(r.is_ok() && taken && drive.data() == new);
     }
 
     /// Wherever it breaks off, nobody takes the drive for one that is complete. Windows does not find partitions on it, and if Furl does, they have in them what they should. People hear what is known, and no more.

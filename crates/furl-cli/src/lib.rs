@@ -153,6 +153,8 @@ struct Options {
     size: Option<u64>,
     /// Whoever says so knows that nobody should rely on it yet.
     experimental: bool,
+    /// Restores without reading everything before.
+    skip_check: bool,
 }
 
 /// Whoever has it writes to the last line.
@@ -195,7 +197,18 @@ impl Options {
             if last.swap(now, Ordering::Relaxed) != now {
                 let speed = if p.seconds > 0.0 { p.bytes_done as f64 / p.seconds / 1e6 } else { 0.0 };
                 let (done, total) = (bytes(p.bytes_done), bytes(p.bytes_total));
-                show!("\r{:5.1}%  {done} of {total}  {speed:.0} MB/s   ", now as f64 / 10.0);
+                // a job of several steps, each of which begins at 0%
+                let step = match p.phase {
+                    _ if self.command != "restore" => "",
+                    Phase::Checking => "Checking the image: ",
+                    Phase::Extracting => "Writing: ",
+                    Phase::Testing => "Comparing: ",
+                    _ => "",
+                };
+                let line = format!("{step}{:5.1}%  {done} of {total}  {speed:.0} MB/s   ", now as f64 / 10.0);
+                // over what is left of the step before
+                let width = if step.is_empty() { 0 } else { 68 };
+                show!("\r{line:width$}");
             }
         }));
         self.clear_line();
@@ -634,6 +647,7 @@ fn restore_disk(o: &Options) -> Code {
         size: o.size,
         free: None,
         replace: o.replace,
+        skip_check: o.skip_check,
         confirm: Arc::new(move |i| {
             let _screen = SCREEN.lock();
             // a drive is always named, whoever wants to hear nothing
@@ -1167,6 +1181,7 @@ fn parse(o: &mut Options, mut arguments: impl Iterator<Item = OsString>) -> Opti
             "--test" => o.create.prove = true,
             "--disk" => o.whole_disk = true,
             "--experimental" => o.experimental = true,
+            "--skip-check" => o.skip_check = true,
             "--size" => {
                 let Some(v) = value() else { return Some(2) };
                 o.size = size_of(&text(v));
