@@ -267,6 +267,10 @@ fn the_same_as_on_this_pc() {
     let (s, o) = (Scratch::new("same-there"), at_level(Level::Balanced));
     let mut desk = Desk::new(s.join("in"), "same-there");
     some_files(&desk.folder, &mut desk.c, 20, 200_000);
+    // Of a file that was younger than two seconds nobody knows whether it still changed, so the next version reads it again. On a busy PC that went for one of the two archives and not for the other.
+    for p in desk.files() {
+        desk.touch(&p);
+    }
     let big = desk.c.make(Kind::Mixed, 5_000_000);
     desk.write(&desk.folder.join("big.dat"), &big);
     let (here, there, far) = (s.join("here.furl"), s.join("there.furl"), s.join("far.furl"));
@@ -282,7 +286,8 @@ fn the_same_as_on_this_pc() {
         let at = Mounted::to_change(&far, &there, |line| line.slow());
         let r = good(keep(&far, &desk.folder, &o), "there");
         drop(at);
-        // How much was read may differ: the search of Windows can have touched a file in between, and then one of them looks into it once more.
+        let read = |r: &Stats| r.version.as_ref().unwrap().read;
+        assert_eq!(read(&r), read(&made), "version {round}");
         assert_eq!((r.files, r.bytes_in), (made.files, made.bytes_in));
         is_as_it_was(&s, &there, round, "", &tree, "there");
         let (a, b) = (payloads(&here), payloads(&there));
