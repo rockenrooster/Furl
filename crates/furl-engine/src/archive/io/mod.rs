@@ -20,7 +20,7 @@ use linux as system;
 #[cfg(windows)]
 use windows as system;
 
-pub use elsewhere::{Around, How, is_elsewhere, mount, pretend_elsewhere, server_of, unmount};
+pub use elsewhere::{Around, How, is_elsewhere, lies_in, mount, pretend_elsewhere, server_of, unmount};
 pub use names::{lower, lower_wide, numbered, wildcard_match};
 pub use refused::{
     BadDisk, NOTHING, Refused, cannot_be_changed, is_about_refused, nothing_was_changed, pretend_bad, repair,
@@ -131,6 +131,10 @@ pub trait MadeUp: Send + Sync {
     /// What marks it as coming from the internet, like that of a file on the disk.
     fn web_mark(&self) -> Vec<u8> {
         Vec::new()
+    }
+    /// The file on the disk that it is a part of, if it lies in one.
+    fn lies_in(&self) -> Option<&Path> {
+        None
     }
 }
 fn only_to_be_read() -> Error {

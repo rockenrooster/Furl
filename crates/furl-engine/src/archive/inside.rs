@@ -140,6 +140,9 @@ impl MadeUp for Inside {
     fn web_mark(&self) -> Vec<u8> {
         io::web_mark(self.c.file.path())
     }
+    fn lies_in(&self) -> Option<&Path> {
+        Some(self.c.file.path())
+    }
 }
 
 /// As long as this is there, the path leads to that file.

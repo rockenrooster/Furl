@@ -159,6 +159,7 @@ been. It's mounted under a path of its own for as long as somebody has it open, 
 - `limit` in `Request` means that nobody checks the file as a whole. But every block of an archive has a checksum of its own, and `decode.rs` looks at it.
 - If something is damaged in the archive around it, the part that somebody wants is restored alone, as the rest may be good. What can't be restored looks like a bad place on a disk (`io::DAMAGED`), so everything else still comes out (`refused.rs`). `Within` translates all that people hear: the path, and that no disk is to blame.
 - Only a `.furl` can be around it: in other kinds nobody gets to a place in the middle without unpacking everything before it. Disks that consist of several files aren't found there, as only one of them is mounted.
+- The archive around it counts as the archive itself for whoever extracts (`MadeUp::lies_in`), so nothing replaces it.
 
 ## Self-extracting archives (`program.rs`)
 

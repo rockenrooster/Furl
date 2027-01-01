@@ -110,6 +110,10 @@ pub fn is_elsewhere(path: &Path) -> bool {
 pub fn server_of(path: &Path) -> Option<SocketAddr> {
     find(path).and_then(|(made, _)| made.server())
 }
+/// The file around it, see `MadeUp::lies_in`.
+pub fn lies_in(path: &Path) -> Option<PathBuf> {
+    find(path).and_then(|(made, _)| made.lies_in().map(Path::to_path_buf))
+}
 /// What the file says about where it comes from. None if it does not lie elsewhere: then the disk knows.
 pub(super) fn web_mark(path: &Path) -> Option<Vec<u8>> {
     find(path).map(|(made, _)| made.web_mark())

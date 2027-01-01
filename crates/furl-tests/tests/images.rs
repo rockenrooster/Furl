@@ -707,6 +707,32 @@ fn partitions_in_the_same_place() {
     assert_eq!(names, ["1 FURL", "1 FURL/a.txt", "2 FURL", "2 FURL/a.txt", "3.img"]);
     assert!(good(a.whole(4), "the third one") == fat, "it can be had all the same");
 }
+/// What lies in an archive in an archive never replaces the one around both, whatever somebody has answered.
+#[test]
+fn the_archive_around_it_stays() {
+    let s = Scratch::new("around-it");
+    save(s.join("in/around.furl"), "something else");
+    save(s.join("in/b.txt"), "b");
+    let mut kinds = vec!["a.furl", "a.zip"];
+    for name in &kinds {
+        good(pack(s.join(name), &s.join("in"), &at_level(Level::Fast)), name);
+    }
+    if with_7zip() {
+        kinds.push("a.img");
+        save(s.join("a.img"), fat_of(&files([("around.furl", "something else"), ("b.txt", "b")])));
+    }
+    for name in kinds {
+        let to = s.fresh();
+        let around = to.join("around.furl");
+        good(make(&around, &[s.join(name).into()], &at_level(Level::Fast)), name);
+        let before = load(&around);
+        let a = good(open_with(around.join(name), ""), name);
+        let r = good(a.extract(&[], &to, &ExtractOptions::default(), NO_PROGRESS, &never()), name);
+        assert!(load(&around) == before, "{name}: the archive is gone");
+        assert!(r.skipped.len() == 1 && r.skipped[0].reason.detail.contains("the archive itself"), "{name}: {r:?}");
+        assert_eq!(load(to.join("b.txt")), b"b", "{name}");
+    }
+}
 /// Something is missing or wrong. What comes out all the same is right, and the rest is named.
 #[test]
 fn disks_that_are_not_whole() {
