@@ -55,6 +55,9 @@ const ALL: &[(&str, fn(&Report))] = &[
     ("stick-keyboard-used", stick::keyboard_used_drive),
     ("stick-keyboard-elsewhere", stick::keyboard_elsewhere),
     ("stick-not-blank", stick::not_blank),
+    ("stick-other-version", stick::other_version),
+    ("stick-other-drives", stick::other_drives),
+    ("usb-stick-late", usb_stick_late),
     ("stick-asleep-server", |r| stick::asleep(r, "on-server")),
     ("stick-asleep-folder", |r| stick::asleep(r, "in-folder")),
     ("stick-asleep-drive", |r| stick::asleep(r, "locked")),
@@ -767,6 +770,27 @@ fn usb_stick(r: &Report) {
     t.do_it("stick");
     r.check(t.says("can't tell which drives your backups are on") && !t.modal(), "says why there are no drives");
     r.check(!t.find("next").enabled() && t.find("back-button").enabled(), "an ISO file is still possible");
+}
+
+/// Somebody looks again because a drive is missing, and the first answer comes after the second one.
+fn usb_stick_late(r: &Report) {
+    let t = Test::new(r, "A late answer about USB drives", pretended::usual_view());
+    let all = pretended::usb_drives();
+    // as the service says it if it couldn't look at everything
+    let unsure = crate::model::Seen { backups: Vec::new(), unsure: Some("It's locked.".into()), ..all[0].clone() };
+    *t.service.usb.lock().unwrap() = [(1500, vec![all[1].clone()]), (0, vec![unsure])].into();
+    t.go(Place::Stick);
+    t.pause(0.3);
+    r.check(t.says("Searching your USB drives") && !t.find("next").enabled(), "nothing can be chosen before that");
+    t.click("again");
+    t.until(5.0, || t.says("SanDisk Ultra"));
+    r.check(!t.find("next").enabled(), "the only drive isn't chosen by itself if nobody knows what is on it");
+    t.pause(2.0);
+    r.check(t.says("SanDisk Ultra") && !t.says("Kingston"), "the older answer doesn't take its place");
+    t.click("usb");
+    t.pause(0.1);
+    t.do_it("next");
+    r.check(t.modal() && t.says("It's locked."), "and whoever chooses it reads why");
 }
 
 fn silence(r: &Report) {

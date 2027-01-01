@@ -13,7 +13,7 @@ use furl_app::ui::text_field::TextField;
 use furl_app::ui::widget::{WidgetExt, key};
 use furl_engine::DriveInfo;
 
-use crate::rescue::{Failure, Found};
+use crate::rescue::{Disk, Failure, Found};
 use crate::window::create_rescue;
 use crate::window::rescue::{RescueApp, Step};
 use crate::window::rescue_dev::{PretendedPc, SCENES, stage};
@@ -584,6 +584,68 @@ pub fn not_blank(r: &Report) {
     t.pause(0.1);
     t.go("next", Step::Confirm);
     r.check(t.says("Something that Windows can't show") && !t.says("empty"), "nor at the end");
+}
+
+/// Nobody restores the disk of one version out of another one, however quick he is.
+pub fn other_version(r: &Report) {
+    let disk = |x: &str| Disk { file: format!("{x}.vhdx"), name: x.into() };
+    let t = Test::new(r, "Another version has other disks", |pc| {
+        *pc.disks.lock().unwrap() = vec![disk("C"), disk("D")];
+    });
+    r.check(t.find("next").enabled() && t.says("Drive in the backup"), "the newest version has two");
+    *t.pc.disks.lock().unwrap() = vec![disk("E")];
+    t.pc.lists_wait.store(true, Relaxed);
+    t.click("version");
+    t.pause(0.2);
+    t.app().ui().top().expect("the versions").invoke_item(5);
+    t.pause(0.5);
+    r.check(!t.find("next").enabled() && !t.says("Drive in the backup"), "the old ones are gone at once");
+    t.click_at(t.find("next").rect().centre());
+    t.key(key::ENTER);
+    t.pc.lists_wait.store(false, Relaxed);
+    t.until(5.0, || t.app().is_idle());
+    t.pause(0.3);
+    r.check(t.app().step() == Step::Backup, "neither the mouse nor Enter goes on with them");
+    t.to_the_plan();
+    t.go("next", Step::Working);
+    t.until(10.0, || !t.pc.wished.lock().unwrap().is_empty());
+    let wished = t.pc.wished.lock().unwrap().iter().map(|x| (x.version, x.disk.file.clone())).collect::<Vec<_>>();
+    r.check(wished == [(18, "E.vhdx".to_string())], format!("the disk of this version is restored: {wished:?}"));
+}
+
+/// What was there before is no answer: neither the drives, nor the backups.
+pub fn other_drives(r: &Report) {
+    let t = Test::new(r, "Drives that are gone", |pc| pc.drives.lock().unwrap().truncate(1));
+    t.go("next", Step::Drive);
+    r.check(t.says("Samsung SSD 990 PRO") && t.find("next").enabled(), "there is one, and it is chosen");
+    t.go("back-button", Step::Backup);
+    // somebody pulls it out, and Windows says nothing
+    *t.pc.no_drives.lock().unwrap() = Some("The disk failed.".into());
+    t.pc.lists_wait.store(true, Relaxed);
+    t.click("next");
+    t.pause(0.5);
+    r.check(t.app().step() == Step::Backup && !t.find("next").enabled(), "waits for the answer");
+    t.pc.lists_wait.store(false, Relaxed);
+    t.until(5.0, || t.modal());
+    t.pause(0.3);
+    r.check(t.dialog().contains("The disk failed."), "says that there is no answer");
+    t.key(key::ESCAPE);
+    t.pause(0.3);
+    r.check(t.app().step() == Step::Backup && !t.says("Samsung"), "and offers none of the old ones");
+    *t.pc.no_drives.lock().unwrap() = None;
+    t.pc.drives.lock().unwrap().clear();
+    t.go("next", Step::Drive);
+    r.check(t.says("No drive was found") && !t.find("next").enabled(), "the next answer counts");
+    t.go("back-button", Step::Backup);
+    // the same with the backups
+    t.pc.looks_for_long.store(true, Relaxed);
+    t.click("again");
+    t.pause(0.5);
+    r.check(!t.find("next").enabled() && !t.says("Desktop (Whole PC)"), "nor backups that may be gone");
+    t.pc.looks_for_long.store(false, Relaxed);
+    t.until(5.0, || t.app().is_idle());
+    t.pause(0.3);
+    r.check(t.says("Desktop (Whole PC)") && t.find("next").enabled(), "until they're found again");
 }
 
 /// Whoever waits for longer than a few seconds reads why, and only what is true there.

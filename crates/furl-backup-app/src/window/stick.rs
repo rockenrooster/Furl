@@ -28,6 +28,8 @@ pub struct StickPage {
     /// None: nobody has answered yet. An error is in words for people.
     drives: RefCell<Option<Result<Vec<Seen>, String>>>,
     chosen: Cell<Option<usize>>,
+    /// So often somebody has asked which drives there are. Only the last answer counts.
+    asked: Cell<u32>,
     /// Somebody has read that it's done, and wants another one.
     is_read: Cell<bool>,
 }
@@ -40,6 +42,7 @@ impl StickPage {
             sticks: RefCell::default(),
             drives: RefCell::default(),
             chosen: Cell::default(),
+            asked: Cell::default(),
             // what was before this page isn't news
             is_read: Cell::new(true),
         });
@@ -57,8 +60,10 @@ impl StickPage {
         let (Some(app), me) = (self.app.upgrade(), self.me()) else { return };
         self.drives.take();
         self.chosen.set(None);
+        let number = self.asked.get() + 1;
+        self.asked.set(number);
         app.act(Command::FindUsb, move |_, answer| {
-            let Some(page) = me.upgrade() else { return };
+            let Some(page) = me.upgrade().filter(|page| page.asked.get() == number) else { return };
             let found = match answer {
                 Answer::Usb(all) => Ok(all),
                 Answer::No(why) => Err(why),

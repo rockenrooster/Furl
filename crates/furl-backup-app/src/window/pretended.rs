@@ -24,6 +24,8 @@ pub struct Pretended {
     pub closed: Mutex<Option<String>>,
     /// How many times somebody has looked, and all that they have sent.
     pub looks: AtomicU32,
+    /// What the next ones hear who ask for USB drives, each after so many milliseconds. Empty: the usual ones.
+    pub usb: Mutex<std::collections::VecDeque<(u64, Vec<Seen>)>>,
     pub told: Mutex<Vec<Command>>,
 }
 impl Pretended {
@@ -35,6 +37,7 @@ impl Pretended {
             refuses: Mutex::default(),
             closed: Mutex::default(),
             looks: AtomicU32::default(),
+            usb: Mutex::default(),
             told: Mutex::default(),
         }
     }
@@ -77,6 +80,12 @@ impl Backend for Pretended {
             && matches!(&profile.target, Target::Folder(to) if to.starts_with(format!(r"\\{pc}\Backup")))
         {
             return Answer::SignIn { pc: pc.clone() };
+        }
+        if command == Command::FindUsb
+            && let Some((takes, all)) = { self.usb.lock().unwrap().pop_front() }
+        {
+            std::thread::sleep(std::time::Duration::from_millis(takes));
+            return Answer::Usb(all);
         }
         let mut view = self.view.lock().unwrap();
         let view = &mut *view;

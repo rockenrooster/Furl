@@ -41,6 +41,10 @@ pub struct PretendedPc {
     pub waits: std::sync::atomic::AtomicBool,
     /// Nobody answers as long as this is true: a server, a shared folder, a locked drive.
     pub sleeps: std::sync::atomic::AtomicBool,
+    /// As long as this is true, nobody hears which disks are in a version, or which drives there are.
+    pub lists_wait: std::sync::atomic::AtomicBool,
+    /// Why Windows doesn't say which drives there are.
+    pub no_drives: Mutex<Option<String>>,
     /// Looking through the drives takes until somebody stops it.
     pub looks_for_long: std::sync::atomic::AtomicBool,
     /// What is really restored, in the order in which somebody has agreed.
@@ -104,6 +108,8 @@ impl PretendedPc {
             slow: Mutex::default(),
             waits: Default::default(),
             sleeps: Default::default(),
+            lists_wait: Default::default(),
+            no_drives: Mutex::default(),
             looks_for_long: Default::default(),
             wished: Mutex::default(),
             at_work: AtomicU32::default(),
@@ -112,6 +118,11 @@ impl PretendedPc {
     }
     fn sleep(&self, stop: &StopToken) {
         while self.sleeps.load(Relaxed) && !stop.cancelled() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    fn wait_with_lists(&self) {
+        while self.lists_wait.load(Relaxed) {
             std::thread::sleep(Duration::from_millis(2));
         }
     }
@@ -186,10 +197,14 @@ impl Helper for PretendedPc {
         Ok(Found { backups: vec![backup("", "Whole PC", "Attic", &[at(0, 0, 4), at(1, 0, 4)])], ..Default::default() })
     }
     fn disks(&self, _: &Path, _: u32) -> Result<Vec<Disk>, String> {
-        Ok(self.disks.lock().unwrap().clone())
+        let all = self.disks.lock().unwrap().clone();
+        self.wait_with_lists();
+        Ok(all)
     }
     fn drives(&self, _: &Path) -> Result<Vec<DriveInfo>, String> {
-        Ok(self.drives.lock().unwrap().clone())
+        let all = self.no_drives.lock().unwrap().clone().map_or_else(|| Ok(self.drives.lock().unwrap().clone()), Err);
+        self.wait_with_lists();
+        all
     }
     fn restore(
         &self, wish: &Wish, ask: Ask<'_>, progress: ProgressFn<'_>, stop: &StopToken,

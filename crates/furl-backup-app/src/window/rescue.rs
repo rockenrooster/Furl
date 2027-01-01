@@ -210,6 +210,9 @@ impl RescueApp {
     pub fn look_again(&self) {
         self.drop_plan();
         self.is_looking.set(true);
+        // nobody goes on with what was there before: it may be gone
+        self.found.take();
+        self.disks.borrow_mut().clear();
         self.ask(|helper, stop| News::Found(helper.on_drives(stop)));
         self.show(Step::Backup);
     }
@@ -224,15 +227,18 @@ impl RescueApp {
                 self.show(self.step());
             }
             News::Disks(Err(why)) => {
-                self.disks.borrow_mut().clear();
                 self.say(t!("This version can't be read"), &why);
                 self.show(self.step());
             }
             News::Drives(all) => {
-                match all {
-                    Ok(all) => *self.drives.borrow_mut() = all,
-                    Err(why) => self.say(t!("Windows doesn't say which drives there are"), &why),
-                }
+                let all = match all {
+                    Ok(all) => all,
+                    Err(why) => {
+                        self.say(t!("Windows doesn't say which drives there are"), &why);
+                        return self.show(Step::Backup);
+                    }
+                };
+                *self.drives.borrow_mut() = all;
                 let drives = self.drives.borrow();
                 let mut usable = drives.iter().enumerate().filter(|x| x.1.refused.is_none());
                 // The only one is meant if it is empty, and it still has to be confirmed. One with something on it may be there because Windows has no driver for the one that is meant.
@@ -276,14 +282,19 @@ impl RescueApp {
     fn choose(&self, i: usize) {
         self.backup.set(i);
         let newest = self.found.borrow().backups.get(i).and_then(|x| x.versions.first().map(|v| v.number));
-        self.disks.borrow_mut().clear();
         match newest {
             Some(number) => self.choose_version(number),
-            None => self.show(Step::Backup),
+            None => {
+                self.disks.borrow_mut().clear();
+                self.show(Step::Backup);
+            }
         }
     }
+    /// Nobody goes on before it is clear which disks are in this version, as those of another one can be different.
     fn choose_version(&self, number: u32) {
         self.version.set(number);
+        self.disks.borrow_mut().clear();
+        self.disk.set(0);
         let Some(backup) = self.chosen() else { return };
         self.ask(move |helper, _| News::Disks(helper.disks(&backup.archive, number)));
         self.show(Step::Backup);
@@ -297,8 +308,11 @@ impl RescueApp {
     fn go_on(&self) {
         match self.step() {
             Step::Backup => {
-                let Some(backup) = self.chosen() else { return };
+                let Some(backup) = self.chosen().filter(|_| !self.disks.borrow().is_empty()) else { return };
                 self.page.next.iter().for_each(|next| next.enable(false));
+                // one that was there before can be another one by now
+                self.drives.borrow_mut().clear();
+                self.drive.set(None);
                 self.ask(move |helper, _| News::Drives(helper.drives(&backup.archive)));
             }
             Step::Drive => self.begin(),
@@ -570,7 +584,7 @@ impl RescueApp {
         // nearly every PC has one disk with Windows on it, and then there is nothing to choose
         if disks.len() > 1 {
             let chosen = DropDown::new(t!("Drive in the backup"), true);
-            chosen.set(disks[self.disk.get()].name.clone());
+            chosen.set(disks.get(self.disk.get()).map(|x| x.name.clone()).unwrap_or_default());
             let (names, me, now) = (disks.clone(), self.me.clone(), self.disk.get());
             let menu = Rc::downgrade(&chosen);
             chosen.on_open.set(move || {
