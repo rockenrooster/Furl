@@ -582,6 +582,8 @@ struct Extraction {
     receiver: *mut dyn Receiver,
     trouble: Arc<Trouble>,
     current: Option<u32>,
+    /// The last one that it has begun with.
+    begun: Option<u32>,
     /// It lives for longer.
     part: *const Part,
 }
@@ -619,7 +621,7 @@ impl Extraction {
             }
             let item = (*o.part).item(index);
             (*o.receiver).begin(item)?;
-            o.current = Some(index);
+            (o.current, o.begun) = (Some(index), Some(index));
             if *lock(&o.trouble.refused_is) != Meaning::LossOfTheRest {
                 o.trouble.is_doubtful.store(false, Ordering::Relaxed);
             }
@@ -1245,12 +1247,42 @@ impl Opened {
         }
         result
     }
+    /// A file that lies where the disk image is damaged ends all of it for the library. Then this goes on behind that one: first with a single file, and as long as that goes well with twice as many each time. Whoever began with all
+    /// that are left every time would never come to an end if there are many.
     fn extract_from(&self, part: &Part, items: &[u32], receiver: &mut dyn Receiver, stop: &StopToken) -> Res {
-        if items.is_empty() {
-            return Ok(());
+        let (mut left, mut some) = (items, items.len());
+        while !left.is_empty() {
+            let (now, later) = left.split_at(some.min(left.len()));
+            let (done, begun) = self.extract_some(part, now, receiver, stop);
+            match done {
+                Err(Fault::Damaged) if self.is_disk => {
+                    // it has stopped in this one, unless that was over already: then the next one cannot even be begun
+                    let (bad, is_over) = begun.unwrap_or((now[0], true));
+                    let mut behind = now.partition_point(|&i| i <= bad);
+                    if !is_over {
+                        receiver.end(bad, Some(&Errc::Corrupt.into()))?;
+                    } else if begun.is_none() {
+                        receiver.begin(bad)?;
+                        receiver.end(bad, Some(&Errc::Corrupt.into()))?;
+                    }
+                    behind = behind.max(1);
+                    (left, some) = (&left[behind..], 1);
+                }
+                done => {
+                    done?;
+                    (left, some) = (later, some.saturating_mul(2));
+                }
+            }
         }
+        Ok(())
+    }
+    /// Also returns which one of ours it has begun with last, and whether that came to its end.
+    fn extract_some(
+        &self, part: &Part, items: &[u32], receiver: &mut dyn Receiver, stop: &StopToken,
+    ) -> (Res, Option<(u32, bool)>) {
         let Some(layer) = part.layers.last() else {
-            return items.iter().try_for_each(|&i| receiver.begin(i).and_then(|()| receiver.end(i, None)));
+            let done = items.iter().try_for_each(|&i| receiver.begin(i).and_then(|()| receiver.end(i, None)));
+            return (done, None);
         };
         let numbers: Vec<u32> = heap::gather(items.iter().map(|&i| part.number(i)));
         *lock(&self.trouble.stop) = stop.clone();
@@ -1264,17 +1296,20 @@ impl Opened {
             receiver,
             trouble: self.trouble.clone(),
             current: None,
+            begun: None,
             part,
         });
         let (a, n) = (&layer.archive, numbers.len() as u32);
         let r = unsafe { (a.table::<ArchiveTable>().extract)(a.0, numbers.as_ptr(), n, 0, callback.0) };
         *lock(&self.trouble.stop) = StopToken::new();
-        self.trouble.check()?;
-        match r {
+        let o = unsafe { object::<Extraction, 0>(callback.0) };
+        let begun = o.begun.map(|number| (part.item(number), o.current.is_none()));
+        let done = match r {
             S_OK => Ok(()),
             E_OUTOFMEMORY => Err(Fault::NoMemory),
             _ => Err(Fault::Damaged),
-        }
+        };
+        (self.trouble.check().and(done), begun)
     }
 }
 

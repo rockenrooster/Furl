@@ -607,6 +607,14 @@ fn virtual_disks_in_several_files() {
     let both = format!("RW {one} FLAT \"a-f001.vmdk\" 0\nRW {two} FLAT \"a-f002.vmdk\" 0\n");
     save(s.join("two/a.vmdk"), about(&both));
     expect_at(&s, &s.join("two/a.vmdk"), &files, &[], "a disk in two files");
+    // in an archive nobody finds the other one
+    let around = s.join("around.furl");
+    good(
+        make(&around, &[s.join("one/a.vmdk").into(), s.join("one/a-flat.vmdk").into()], &at_level(Level::Fast)),
+        "both",
+    );
+    let e = fails(open_with(around.join("a.vmdk"), ""), Errc::Unsupported, "two files in an archive");
+    assert!(e.detail.contains("\"a-flat.vmdk\"") && e.path == around.join("a.vmdk"), "{e:?}");
     // one of them is not there, or somewhere where nobody looks
     let is_missing = |file: &str| {
         let e = fails(open_with(s.join("two/a.vmdk"), ""), Errc::NotFound, file);
@@ -760,6 +768,41 @@ fn many_partitions() {
     assert!(a.entries().len() == MANY && users < 20, "{} partitions, open {users} times", a.entries().len());
     drop(a);
     unmount(&path);
+}
+/// A file that lies where the image is damaged costs no other one. The library gives up at the first one.
+#[test]
+fn damage_within_a_packed_disk() {
+    if !with_7zip() {
+        return;
+    }
+    let (s, mut c) = (Scratch::new("damage-within"), Content::new("damage-within"));
+    let files: Files = (0..40).map(|i| (format!("{i}.txt"), c.make(Kind::Text, 40_000))).collect();
+    let fat = fat_of(&files);
+    let part = [disks::partition(disks::WINDOWS, "", &fat)];
+    for name in ["packed.qcow2", "packed.vmdk"] {
+        let image = disks::virtual_disk(name, &disks::gpt(&part, 512));
+        let path = s.join(name);
+        // in front of that stand the lists of one of them
+        let (first, mut seen) = (5 << 16, 0);
+        for k in 0..24 {
+            let mut bytes = image.clone();
+            let at = first + (image.len() - first) / 24 * k + 700;
+            bytes[at..at + 40].iter_mut().for_each(|b| *b ^= 0x5a);
+            save(&path, &bytes);
+            let Ok(a) = open_with(&path, "") else { continue };
+            if a.entries().len() != files.len() {
+                continue;
+            }
+            let alone = a.entries().iter().enumerate().filter_map(|(i, e)| Some((e.path.clone(), a.whole(i).ok()?)));
+            let alone: Files = alone.collect();
+            let to = s.fresh();
+            let r = good(a.extract_all(&to), "damaged");
+            same_files(&files_in(&to), &alone, &format!("{name}, {k}: all at once"));
+            assert_eq!(r.skipped.len(), files.len() - alone.len(), "{name}, {k}: {:?}", r.skipped);
+            seen += usize::from(alone.len() != files.len());
+        }
+        assert!(seen > 8, "{name}: {seen}");
+    }
 }
 /// Whoever copies a virtual disk while it is in use gets one whose last changes only stand in its log. What comes out may be older, and people hear that.
 #[test]
