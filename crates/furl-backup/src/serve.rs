@@ -187,11 +187,11 @@ fn pair(visit: &Visit, pc: &Fingerprint, own: &Fingerprint, body: &[u8]) -> Res<
     visit.server().pair(pc, own, said, str::from_utf8(name).unwrap_or_default())
 }
 
-/// False if the two do not understand each other. The PC knows that as well by now, and tells people.
-fn greet(line: &mut (impl Read + Write)) -> io::Result<bool> {
+/// Who the PC is, and whether the two understand each other. If not, the PC knows that as well by now, and tells people.
+fn greet(line: &mut (impl Read + Write)) -> io::Result<(Hello, bool)> {
     let pc = Hello::receive(line)?;
     Hello::send(line)?;
-    Ok(Hello::obstacle(&pc, &Hello::OWN).is_none())
+    Ok((pc, Hello::obstacle(&pc, &Hello::OWN).is_none()))
 }
 /// Makes a no of whatever the answer was going to be.
 fn refuse(answer: &mut Message, why: Fault, folder: &Path) -> io::Result<()> {
@@ -204,7 +204,7 @@ fn refuse(answer: &mut Message, why: Fault, folder: &Path) -> io::Result<()> {
 pub fn meet(
     line: &mut (impl Read + Write), visit: &Visit, pc: &Fingerprint, own: &Fingerprint, is_certain: bool,
 ) -> io::Result<()> {
-    if !greet(line)? {
+    if !greet(line)?.1 {
         return Ok(());
     }
     let (mut asked, mut answer) = (Message::default(), Message::default());
@@ -223,7 +223,9 @@ pub fn meet(
 }
 /// Answers a PC that the server knows until it ends the connection, or until that breaks. In its folder are its backups, and nothing of any other. `own`: the certificate of this server.
 pub fn serve(line: &mut (impl Read + Write), visit: &Visit, pc: &Pc, own: &Fingerprint) -> io::Result<()> {
-    if !greet(line)? {
+    let (hello, is_understood) = greet(line)?;
+    visit.server().has_met(hello.program);
+    if !is_understood {
         return Ok(());
     }
     let mut session = Session { visit, pc, own, open: Open::Nothing };

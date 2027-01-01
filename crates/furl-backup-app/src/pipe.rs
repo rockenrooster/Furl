@@ -42,6 +42,8 @@ const MOST_ANSWER: usize = 16 << 20;
 const MOST_ASKED: usize = 1 << 20;
 /// Whoever says nothing for so long has to come again.
 const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+/// So long does a window wait if all ends are in use.
+const FOR_A_TURN: Duration = Duration::from_secs(10);
 /// So many can be connected at a time.
 const MOST: u32 = 16;
 
@@ -224,7 +226,7 @@ fn receive(from: &mut impl Read, most: usize) -> io::Result<Value> {
 
 /// Waits a while for its turn if many others are there.
 fn enter(name: &str) -> io::Result<File> {
-    let until = Instant::now() + PATIENCE;
+    let until = Instant::now() + FOR_A_TURN;
     let mut how = OpenOptions::new();
     how.access_mode(RIGHTS).security_qos_flags(SECURITY_IDENTIFICATION);
     loop {

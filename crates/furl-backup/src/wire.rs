@@ -25,6 +25,9 @@ pub const HEAD: usize = 5;
 /// Of what is said to people.
 const MOST_WORDS: usize = 1000;
 
+/// What people hear if only an update of this PC helps.
+pub const PC_TOO_OLD: &str = "Furl Backup on this PC is too old for the backup server. Update Furl on this PC.";
+
 /// The first thing that either side says. These 16 bytes stay as they are in all versions of the protocol, so that a new Furl and an old one can still find out which of them needs an update.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Hello {
@@ -70,7 +73,7 @@ impl Hello {
         let common = pc.protocol.min(server.protocol);
         let is_understood = common >= pc.oldest.max(server.oldest);
         if !is_understood && pc.protocol < server.protocol {
-            return Some("Furl Backup on this PC is too old for the backup server. Update it on this PC.");
+            return Some(PC_TOO_OLD);
         }
         // it has to understand whatever the PC adds to an archive
         let is_known = pc.format <= server.format;

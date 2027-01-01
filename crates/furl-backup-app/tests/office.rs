@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use furl_backup::{Identity, Server, listen};
 use furl_backup_app::keeper::Now;
-use furl_backup_app::model::{Answer, Backend, Command, Drive, Keeps, Pc, State, View, Warning};
+use furl_backup_app::model::{Answer, Backend, Command, Drive, Keeps, Pc, State, Update, View, Warning};
 use furl_backup_app::office::{Around, Neighbour, Office, time};
 use furl_backup_app::pipe::Desk;
 use furl_backup_app::profile::{Profile, Target, What};
@@ -151,6 +151,34 @@ fn a_backup_from_the_window() {
     fs::rename(room.0.join("away.furl"), &archive).unwrap();
     assert_eq!(act(&office, Command::Remove { id: 1 }), Answer::Done);
     assert!(finish(&office).backups.is_empty() && archive.exists(), "what there is stays");
+}
+
+/// What people want, and when there is time for it.
+#[test]
+fn updates() {
+    let room = Room::new("updates");
+    let office = || room.office().with_server(Store::new(&room.0.join("settings")), Box::new(Server2::default()));
+    let one = office();
+    assert!(!one.look(true).updates_itself, "only if somebody wants that");
+    let quiet = one.seen(5, true);
+    assert!(
+        !quiet.always && !quiet.now && !quiet.is_idle && quiet.newest == 0,
+        "a window has asked just now: {quiet:?}"
+    );
+    let some = Update { version: "9.0.0".into(), is_coming: false, why: None };
+    one.note_update(Some(some.clone()));
+    assert_eq!(one.look(false).update, Some(some.clone()));
+    // whoever wants it now has the window open, and that is fine
+    assert_eq!(act(&one, Command::UpdateNow), Answer::Done);
+    assert!(one.seen(5, true).now && one.seen(5, true).is_idle && !one.seen(5, false).is_idle);
+    one.note_update(Some(Update { why: Some("no internet".into()), ..some }));
+    assert!(!one.seen(5, true).now, "it isn't tried for ever");
+    assert_eq!(act(&one, Command::UpdateItself { on: true }), Answer::Done);
+    drop(one);
+    let one = office();
+    assert!(one.seen(5, true).always && one.seen(5, true).is_idle && one.look(true).updates_itself);
+    assert_eq!(act(&one, Command::UpdateItself { on: false }), Answer::Done);
+    assert!(!one.seen(5, true).always);
 }
 
 #[test]

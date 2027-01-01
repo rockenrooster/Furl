@@ -33,6 +33,17 @@ impl Store {
     fn profiles(&self) -> PathBuf {
         self.folder.join("profiles.json")
     }
+    fn updates(&self) -> PathBuf {
+        self.folder.join("updates.json")
+    }
+    /// Whether updates are installed without anybody being asked. Not if nobody can read that.
+    pub fn updates_itself(&self) -> bool {
+        let text = read(&self.updates()).ok().flatten().unwrap_or_default();
+        serde_json::from_str::<Value>(&text).is_ok_and(|v| v["automatic"] == true)
+    }
+    pub fn set_updates_itself(&self, on: bool) -> io::Result<()> {
+        write(&self.updates(), &format!("{:#}\n", json!({ "automatic": on })))
+    }
     fn kept(&self) -> PathBuf {
         self.folder.join("server.json")
     }

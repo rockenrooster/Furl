@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use furl_backup::{About, Identity, Link, connect, from_text};
+use furl_backup::{About, Identity, Link, PC_TOO_OLD, connect, from_text};
 use furl_engine::{Errc, Error, Result, mount, unmount};
 use serde_json::{Value, json};
 
@@ -38,9 +38,14 @@ impl Way {
     }
 }
 
-/// What the server says about itself: see `About`.
-pub fn about(way: &Way) -> Result<About> {
-    enter(way, false)?.about()
+/// What the server says about itself: see `About`, and which Furl it has, like `VERSION_NUMBER`. That one is known as well if the two don't understand each other any more.
+pub fn about(way: &Way) -> (Option<About>, u32) {
+    match enter(way, false) {
+        Ok(mut link) => (link.about().ok(), link.program),
+        // so it is a newer one, whichever that is
+        Err(e) if e.detail == PC_TOO_OLD => (None, u32::MAX),
+        Err(_) => (None, 0),
+    }
 }
 /// `look_for_it`: asks the whole network if it isn't where it was.
 fn enter(way: &Way, look_for_it: bool) -> Result<Link> {

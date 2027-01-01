@@ -6,7 +6,7 @@ pub(crate) mod furl_window;
 pub(crate) mod old_copy;
 pub(crate) mod package;
 pub mod platform;
-pub(crate) mod processes;
+pub mod processes;
 pub(crate) mod selection;
 pub mod window;
 

@@ -15,6 +15,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use furl_app::shell::processes::running;
+use furl_app::update::updates::RealUpdates;
 use furl_engine::{Rank, StopToken};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::Authorization::*;
@@ -33,6 +35,7 @@ use crate::model::{self, Answer, Backend, Keeps, View};
 use crate::network::PORT;
 use crate::office::{Around, Neighbour, Office, time};
 use crate::pipe::{Desk, NAME, Pipe, SERVER as SERVER_NAME, listen, stop_listening};
+use crate::renew::Renewal;
 use crate::store::{self, Store};
 use crate::tell::tell;
 
@@ -498,11 +501,17 @@ pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
                 std::thread::sleep(Duration::from_secs(10));
             }
         });
+        let updates = settings_folder().map(|x| Renewal::new(Box::new(RealUpdates::of_service(x.join("Updates")))));
+        let mut updates = updates.ok();
         let mut round = 0u32;
         loop {
             let mut news = office.tick(now()).unwrap_or_default();
             if round.is_multiple_of(30) {
                 news.extend(office.watch_server());
+                if let Some(updates) = &mut updates {
+                    updates.step(office.seen(time(), nobody_uses_furl()));
+                    office.note_update(updates.update());
+                }
             }
             news.iter().for_each(|text| tell(text));
             round = round.wrapping_add(1);
@@ -512,6 +521,11 @@ pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
         }
         office.end();
     });
+}
+/// The installer would end these in the middle of something.
+fn nobody_uses_furl() -> bool {
+    let Ok(program) = std::env::current_exe() else { return false };
+    ["FurlApp.exe", "furl.exe"].iter().all(|name| running(&program.with_file_name(name)).is_empty())
 }
 /// Keeps the backups of other PCs in the folder that the other service has said.
 pub fn keep_backups(words: &[OsString], stop: &Stop) {

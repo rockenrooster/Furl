@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 
 use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
-use super::installer::{is_installed_copy, start_installer};
+use super::installer::{WITH_WINDOW, WITHOUT_WINDOW, is_installed_copy, start_installer};
 use super::key::RELEASE_KEY;
 use super::release::{INSTALLER, PROJECT, Release, Verdict, newest_release};
 use super::trust::Sha256;
@@ -35,6 +35,8 @@ struct Shared {
     changed: Changed,
     state: Mutex<State>,
     stop: AtomicBool,
+    /// What the installer is told.
+    how: &'static str,
 }
 pub struct RealUpdates {
     shared: Arc<Shared>,
@@ -147,8 +149,13 @@ impl Shared {
 impl RealUpdates {
     /// Everything exchangeable, for tests.
     pub fn with(web: Box<dyn Web>, key: &str, current: Version, folder: PathBuf, changed: Changed) -> Self {
+        Self::told(web, key, current, folder, changed, WITH_WINDOW)
+    }
+    fn told(
+        web: Box<dyn Web>, key: &str, current: Version, folder: PathBuf, changed: Changed, how: &'static str,
+    ) -> Self {
         let (state, stop) = Default::default();
-        let shared = Shared { web, key: key.into(), current, folder, changed, state, stop };
+        let shared = Shared { web, key: key.into(), current, folder, changed, state, stop, how };
         // what an update has left behind; while its installer is still running that stays until the next time
         for old in [shared.installer(), shared.partial()] {
             _ = fs::remove_file(old);
@@ -160,6 +167,11 @@ impl RealUpdates {
         // %LOCALAPPDATA%\Furl\Updates
         let folder = crate::core::settings::local_folder().unwrap_or_default().join("Updates");
         Self::with(Box::new(web), RELEASE_KEY, Version::current(), folder, changed)
+    }
+    /// For a service. `folder`: nobody but administrators may write there, as what comes there is started with all rights.
+    pub fn of_service(folder: PathBuf) -> Self {
+        let web = WindowsWeb::new(format!("Furl/{}", furl_engine::VERSION));
+        Self::told(Box::new(web), RELEASE_KEY, Version::current(), folder, Box::new(|| {}), WITHOUT_WINDOW)
     }
     fn begin(&self, stage: Stage, may: impl Fn(&State) -> bool, work: fn(&Shared)) {
         let shared = &self.shared;
@@ -221,7 +233,8 @@ impl Updates for RealUpdates {
             state.release.clone().filter(|_| state.status.stage == Stage::Ready)
         };
         let Some(wanted) = wanted else { return false };
-        let (mut process, checked) = match start_installer(&shared.installer(), wanted.size, &wanted.sha256) {
+        let (mut process, checked) = match start_installer(&shared.installer(), wanted.size, &wanted.sha256, shared.how)
+        {
             Ok(started) => started,
             Err(why) => {
                 shared.fail(why);

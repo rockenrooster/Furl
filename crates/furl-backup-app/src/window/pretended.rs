@@ -85,6 +85,8 @@ impl Backend for Pretended {
             view.backups.iter_mut().filter(|b| b.profile.id == id).for_each(f);
         };
         match command {
+            Command::UpdateNow => view.update.iter_mut().for_each(|x| x.is_coming = true),
+            Command::UpdateItself { on } => view.updates_itself = on,
             Command::BackUpNow { id } => change(view, id, &|b| b.state = State::Running { done: 0, total: 0 }),
             Command::Stop { id } => {
                 change(view, id, &|b| b.state = if b.last_good.is_some() { State::Good } else { State::New });
@@ -284,6 +286,8 @@ pub fn many(n: u32) -> View {
             Drive { as_image: false, ..drive(r"D:\", "Data", 19 * TB / 10, 4 * TB) },
             drive(r"G:\", "Games", 640 * GB, 2 * TB),
         ],
+        update: None,
+        updates_itself: false,
         keeps: None,
         may_change: true,
     }
@@ -315,6 +319,8 @@ fn attic() -> Keeps {
             pc("Workshop", 1, 180 * GB, at(6, 21, 0), Some(Warning::Missing { days: 6 })),
         ],
         code: Some(("K7QF-2MXR".into(), 581)),
+        is_busy: false,
+        newest: 0,
         tested: Some((at(17, 3, 0), 0)),
     }
 }

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use windows::Win32::Security::Cryptography::*;
 use windows::core::PSTR;
 
-use super::installer::{is_installed_copy, start_installer};
+use super::installer::{WITHOUT_WINDOW, is_installed_copy, start_installer};
 use super::key::RELEASE_KEY;
 use super::release::{Release, Verdict, newest_release};
 use super::trust::{Sha256, is_signed};
@@ -401,18 +401,21 @@ fn downloads() {
     // it is no program, so nothing happens here
     let (size, sum) = (installer().len() as u64, sha256_of(&installer()));
     let why = |r: Result<(std::process::Child, std::fs::File), String>| r.err().unwrap_or_default();
-    assert!(why(start_installer(&there, size, &sum)).starts_with("Windows did not allow"));
-    assert!(why(start_installer(&there, size + 1, &sum)).starts_with("Furl couldn't verify the installer"));
+    assert!(why(start_installer(&there, size, &sum, WITHOUT_WINDOW)).starts_with("Windows did not allow"));
+    assert!(
+        why(start_installer(&there, size + 1, &sum, WITHOUT_WINDOW)).starts_with("Furl couldn't verify the installer")
+    );
     // somebody exchanges it on the disk
     std::fs::write(&there, vec![b'z'; size as usize]).unwrap();
     assert!(!updates.install() && updates.status().stage == Stage::Failed, "an exchanged one is not started");
     std::fs::remove_file(&there).unwrap();
-    assert!(why(start_installer(&there, 1, "")).starts_with("Furl couldn't open the installer"));
+    assert!(why(start_installer(&there, 1, "", WITHOUT_WINDOW)).starts_with("Furl couldn't open the installer"));
 
     // One that starts. Nobody can put something else in its place as long as it runs.
     let program = std::fs::read("C:\\Windows\\System32\\where.exe").unwrap();
     std::fs::write(&there, &program).unwrap();
-    let (mut process, checked) = start_installer(&there, program.len() as u64, &sha256_of(&program)).unwrap();
+    let (mut process, checked) =
+        start_installer(&there, program.len() as u64, &sha256_of(&program), WITHOUT_WINDOW).unwrap();
     process.wait().unwrap();
     let away = there.with_extension("away");
     assert!(std::fs::rename(&there, &away).is_err() && std::fs::write(&there, "x").is_err());

@@ -13,7 +13,7 @@ pub mod gfx;
 pub mod shell;
 pub mod ui;
 #[cfg_attr(feature = "mock", allow(dead_code))]
-mod update;
+pub mod update;
 mod views;
 
 use std::cell::{Cell, RefCell};

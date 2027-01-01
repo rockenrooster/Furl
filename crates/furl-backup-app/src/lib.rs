@@ -14,6 +14,8 @@ pub mod office;
 #[cfg(windows)]
 pub mod pipe;
 pub mod profile;
+#[cfg(windows)]
+pub mod renew;
 pub mod run;
 pub mod said;
 pub mod service;

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -82,6 +83,8 @@ pub struct Server {
     /// How many bytes each PC may have here, see `set_limits`.
     limits: Mutex<Limits>,
     about: Mutex<Option<About>>,
+    /// See `newest`.
+    newest: AtomicU32,
 }
 /// What a server says about itself to the PCs that it knows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -106,6 +109,7 @@ impl Server {
             news: Mutex::default(),
             limits: Mutex::default(),
             about: Mutex::default(),
+            newest: AtomicU32::new(0),
         })
     }
     /// All PCs that the server knows.
@@ -181,6 +185,17 @@ impl Server {
     /// PCs hear this from now on. It is only for their windows.
     pub fn say(&self, about: About) {
         *lock(&self.about) = Some(about);
+    }
+    /// The newest Furl that a PC has that the server knows, like `VERSION_NUMBER`. Somebody who has taken one over can say anything here.
+    pub fn newest(&self) -> u32 {
+        self.newest.load(Relaxed)
+    }
+    pub(crate) fn has_met(&self, program: u32) {
+        self.newest.fetch_max(program, Relaxed);
+    }
+    /// Whether a PC has an archive open just now.
+    pub fn is_busy(&self) -> bool {
+        lock(&self.guests).all.iter().any(|x| x.archive.is_some())
     }
     pub(crate) fn about(&self) -> Option<About> {
         *lock(&self.about)

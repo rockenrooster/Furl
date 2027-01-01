@@ -311,6 +311,8 @@ impl Host {
             pcs,
             code: code.map(|(code, until)| (code, until.saturating_duration_since(Instant::now()).as_secs() as u32)),
             tested,
+            is_busy: self.server.is_busy(),
+            newest: self.server.newest(),
         }
     }
     /// Somebody has looked at this backup.

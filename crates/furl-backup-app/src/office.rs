@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -12,10 +13,11 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use crate::keeper::Now;
-use crate::model::{Answer, Backend, Backup, Command, Drive, Keeps, Server, State, View, Warning};
+use crate::model::{Answer, Backend, Backup, Command, Drive, Keeps, Server, State, Update, View, Warning};
 use crate::network::{PORT, Way};
 use crate::pipe::Desk;
 use crate::profile::{Profile, Target, Unreadable, What, is_whole};
+use crate::renew::Seen;
 use crate::run::archive_in;
 use crate::service::{self, Last, Refusal, Service};
 use crate::store::{Store, Trouble as StoreTrouble};
@@ -75,7 +77,11 @@ pub struct Office {
     /// Only one key for this PC, also if somebody connects to two servers at once.
     connecting: Mutex<()>,
     /// What the servers of this PC have said last, by their fingerprints, and when somebody asked. None if they don't answer.
-    abouts: Mutex<BTreeMap<String, (Instant, Option<About>)>>,
+    abouts: Mutex<BTreeMap<String, (Instant, Option<About>, u32)>>,
+    /// A newer Furl, if there is one, whether somebody wants it now, and when a window has asked last.
+    update: Mutex<Option<Update>>,
+    wants_update: AtomicBool,
+    asked: Mutex<Option<Instant>>,
     kept: Option<Mutex<Kept>>,
     /// Why no backups can be made at the moment, such as a disk that is full.
     problem: Mutex<Option<String>>,
@@ -92,6 +98,9 @@ impl Office {
             drives,
             connecting,
             abouts: Mutex::default(),
+            update: Mutex::default(),
+            wants_update: AtomicBool::new(false),
+            asked: Mutex::default(),
             kept: None,
             problem: Mutex::default(),
             told: Mutex::default(),
@@ -123,6 +132,37 @@ impl Office {
         *told = now;
         news
     }
+    /// For whoever looks after updates. `is_free`: nobody uses Furl on this PC just now.
+    pub fn seen(&self, time: u64, is_free: bool) -> Seen {
+        let keeps = self.keeps();
+        let of_servers = lock(&self.abouts).values().map(|x| x.2).max().unwrap_or(0);
+        let is_backing_up = match &*self.service() {
+            Ok(service) => service.states().iter().any(|x| x.progress.is_some()),
+            Err(_) => false,
+        };
+        let now = self.wants_update.load(Relaxed);
+        // somebody may be in the middle of a new backup, unless it is he who wants the update
+        let has_window = lock(&self.asked).is_some_and(|x| x.elapsed() < Duration::from_secs(60));
+        Seen {
+            time,
+            newest: keeps.as_ref().map_or(0, |x| x.newest).max(of_servers),
+            always: self.kept.as_ref().is_some_and(|x| lock(x).store.updates_itself()),
+            now,
+            is_idle: is_free && !is_backing_up && !keeps.is_some_and(|x| x.is_busy) && (now || !has_window),
+        }
+    }
+    pub fn note_update(&self, update: Option<Update>) {
+        // whoever wanted it can read why it didn't work, and try again
+        if update.as_ref().is_none_or(|x| x.why.is_some()) {
+            self.wants_update.store(false, Relaxed);
+        }
+        *lock(&self.update) = update;
+    }
+    fn update_itself(&self, on: bool) -> Answer {
+        let Some(kept) = &self.kept else { return Answer::No("Furl Backup can't do that here.".into()) };
+        let done = lock(kept).store.set_updates_itself(on);
+        done.map_or_else(|e| Answer::No(in_words(&StoreTrouble::Disk(e))), |()| Answer::Done)
+    }
     /// Asks the servers that this PC is connected to how they are. Nobody has to wait for that.
     pub fn ask_servers(&self) {
         let ways: Vec<Way> = match &*self.service() {
@@ -132,8 +172,8 @@ impl Office {
         for way in &ways {
             let last = lock(&self.abouts).get(&way.fingerprint).map(|x| x.0);
             if last.is_none_or(|last| last.elapsed() >= ASK_AGAIN) {
-                let about = crate::network::about(way).ok();
-                lock(&self.abouts).insert(way.fingerprint.clone(), (Instant::now(), about));
+                let (about, program) = crate::network::about(way);
+                lock(&self.abouts).insert(way.fingerprint.clone(), (Instant::now(), about, program));
             }
         }
         lock(&self.abouts).retain(|x, _| ways.iter().any(|way| way.fingerprint == *x));
@@ -260,15 +300,23 @@ impl Office {
 impl Desk for Office {
     fn look(&self, may_change: bool) -> View {
         // before anybody has to wait for the service
+        *lock(&self.asked) = Some(Instant::now());
         let (drives, keeps, now) = (self.drives(), self.keeps(), time());
+        let update = lock(&self.update).clone();
+        let updates_itself = self.kept.as_ref().is_some_and(|x| lock(x).store.updates_itself());
         match &*self.service() {
-            Err(why) => View { problem: Some(why.clone()), keeps, may_change, ..Default::default() },
+            Err(why) => {
+                let problem = Some(why.clone());
+                View { problem, keeps, may_change, update, updates_itself, ..Default::default() }
+            }
             Ok(service) => View {
                 problem: lock(&self.problem).clone(),
                 pc: service.pc().into(),
                 backups: service.states().iter().map(|x| backup(x, service.pc(), now)).collect(),
                 servers: servers(service, &lock(&self.abouts)),
                 drives,
+                update,
+                updates_itself,
                 keeps,
                 may_change,
             },
@@ -280,6 +328,11 @@ impl Desk for Office {
             Command::Disconnect { fingerprint } => return self.disconnect(&fingerprint),
             Command::KeepForOthers { folder } => return self.keep_for_others(folder, who),
             Command::FindServers => return Answer::Found((self.around.servers)(LISTEN)),
+            Command::UpdateNow => {
+                self.wants_update.store(true, Relaxed);
+                return Answer::Done;
+            }
+            Command::UpdateItself { on } => return self.update_itself(on),
             Command::SignIn { folder, user, password } => {
                 let done = (self.around.sign_in)(Path::new(&folder), &user, &password);
                 return done.map_or_else(Answer::No, |()| Answer::Done);
@@ -448,7 +501,7 @@ fn backup(x: &service::State, pc: &str, now: u64) -> Backup {
     }
 }
 /// As people call them: that is in the backups that go there, and otherwise there is only the address.
-fn servers(service: &Service, abouts: &BTreeMap<String, (Instant, Option<About>)>) -> Vec<Server> {
+fn servers(service: &Service, abouts: &BTreeMap<String, (Instant, Option<About>, u32)>) -> Vec<Server> {
     let names: BTreeMap<String, String> = service
         .states()
         .iter()

@@ -150,7 +150,7 @@ fn pc(v: &Value) -> Option<Pc> {
 fn keeps_to_json(x: &Keeps) -> Value {
     json!({
         "folder": x.folder, "problem": x.problem, "used": x.used, "free": x.free, "keep": keep_to_json(&x.keep), "limit": x.limit, "pcs": x.pcs.iter().map(pc_to_json).collect::<Vec<_>>(),
-        "code": x.code, "tested": x.tested,
+        "code": x.code, "tested": x.tested, "isBusy": x.is_busy, "newest": x.newest,
     })
 }
 fn keeps(v: &Value) -> Option<Keeps> {
@@ -163,14 +163,20 @@ fn keeps(v: &Value) -> Option<Keeps> {
         limit: v["limit"].as_u64()?,
         pcs: list(&v["pcs"], pc)?,
         code: maybe(v, "code", |v| Some((text(v.get(0)?)?, small(v.get(1)?)?)))?,
+        is_busy: v["isBusy"].as_bool()?,
+        newest: small(&v["newest"])?,
         tested: maybe(v, "tested", |v| Some((v.get(0)?.as_u64()?, small(v.get(1)?)?)))?,
     })
 }
 pub fn view_to_json(x: &View) -> Value {
     json!({
         "problem": x.problem, "pc": x.pc, "backups": x.backups.iter().map(backup_to_json).collect::<Vec<_>>(), "servers": x.servers.iter().map(server_to_json).collect::<Vec<_>>(),
-        "drives": x.drives.iter().map(drive_to_json).collect::<Vec<_>>(), "keeps": x.keeps.as_ref().map(keeps_to_json), "mayChange": x.may_change,
+        "drives": x.drives.iter().map(drive_to_json).collect::<Vec<_>>(), "updatesItself": x.updates_itself,
+        "update": x.update.as_ref().map(|x| json!({ "version": x.version, "isComing": x.is_coming, "why": x.why })), "keeps": x.keeps.as_ref().map(keeps_to_json), "mayChange": x.may_change,
     })
+}
+fn update(v: &Value) -> Option<Update> {
+    Some(Update { version: text(&v["version"])?, is_coming: v["isComing"].as_bool()?, why: maybe(v, "why", text)? })
 }
 pub fn view(v: &Value) -> Option<View> {
     Some(View {
@@ -179,6 +185,8 @@ pub fn view(v: &Value) -> Option<View> {
         backups: list(&v["backups"], backup)?,
         servers: list(&v["servers"], server)?,
         drives: list(&v["drives"], drive)?,
+        update: maybe(v, "update", update)?,
+        updates_itself: v["updatesItself"].as_bool()?,
         keeps: maybe(v, "keeps", keeps)?,
         may_change: v["mayChange"].as_bool()?,
     })
@@ -193,6 +201,8 @@ pub fn command_to_json(x: &Command) -> Value {
         Command::SignIn { folder, user, password } => {
             json!({ "do": "sign in", "folder": folder, "user": user, "password": password })
         }
+        Command::UpdateNow => json!({ "do": "update now" }),
+        Command::UpdateItself { on } => json!({ "do": "update itself", "on": on }),
         Command::FindServers => json!({ "do": "find servers" }),
         Command::Connect { address, code } => json!({ "do": "connect", "address": address, "code": code }),
         Command::Disconnect { fingerprint } => json!({ "do": "disconnect", "fingerprint": fingerprint }),
@@ -216,6 +226,8 @@ pub fn command(v: &Value) -> Option<Command> {
         "sign in" => {
             Command::SignIn { folder: text(&v["folder"])?, user: text(&v["user"])?, password: text(&v["password"])? }
         }
+        "update now" => Command::UpdateNow,
+        "update itself" => Command::UpdateItself { on: v["on"].as_bool()? },
         "find servers" => Command::FindServers,
         "connect" => Command::Connect { address: text(&v["address"])?, code: text(&v["code"])? },
         "disconnect" => Command::Disconnect { fingerprint: fingerprint()? },
@@ -317,6 +329,8 @@ pub(crate) mod tests {
                 is_system: true,
                 as_image: false,
             }],
+            update: Some(Update { version: "1.9.0".into(), is_coming: true, why: Some("z".into()) }),
+            updates_itself: true,
             keeps: Some(Keeps {
                 folder: "F:\\".into(),
                 problem: Some("y".into()),
@@ -326,6 +340,8 @@ pub(crate) mod tests {
                 limit: 0,
                 pcs: warnings.into_iter().map(Some).chain([None]).map(pc).collect(),
                 code: Some(("K7QF-2MXR".into(), 581)),
+                is_busy: true,
+                newest: 7,
                 tested: Some((8, 0)),
             }),
             may_change: true,
@@ -337,6 +353,8 @@ pub(crate) mod tests {
             Command::BackUpNow { id: 1 },
             Command::Stop { id: 2 },
             Command::FindServers,
+            Command::UpdateNow,
+            Command::UpdateItself { on: true },
             Command::SignIn { folder: r"\\NAS\x".into(), user: "u".into(), password: " \"p\" ".into() },
             Command::Set(Box::new(profile(0))),
             Command::Remove { id: 3 },

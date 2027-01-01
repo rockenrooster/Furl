@@ -60,15 +60,22 @@ pub struct Link {
     line: Option<Box<dyn Line>>,
     message: Message,
     pace: Pace,
+    /// Which Furl the server has, like `VERSION_NUMBER`.
+    pub program: u32,
 }
 impl Link {
     /// Finds out whether the two understand each other.
     pub fn new(line: impl Read + Write + Send + 'static) -> Result<Self> {
         let mut line: Box<dyn Line> = Box::new(line);
-        let hello = Hello::send(&mut line).and_then(|()| Hello::receive(&mut line));
-        match Hello::obstacle(&Hello::OWN, &hello.map_err(|_| lost())?) {
+        let hello = Hello::send(&mut line).and_then(|()| Hello::receive(&mut line)).map_err(|_| lost())?;
+        match Hello::obstacle(&Hello::OWN, &hello) {
             Some(why) => Err(Error::new(Errc::Unsupported, why, "")),
-            None => Ok(Self { line: Some(line), message: Message::default(), pace: Pace::default() }),
+            None => Ok(Self {
+                line: Some(line),
+                message: Message::default(),
+                pace: Pace::default(),
+                program: hello.program,
+            }),
         }
     }
     /// From now on no more than so many bytes a second go through, both ways together. 0: as many as there can be.

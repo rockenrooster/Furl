@@ -16,10 +16,22 @@ pub struct View {
     pub servers: Vec<Server>,
     /// Drives of this PC, for a new backup.
     pub drives: Vec<Drive>,
+    /// There is a newer Furl.
+    pub update: Option<Update>,
+    /// Updates are installed without anybody being asked.
+    pub updates_itself: bool,
     /// If this PC keeps the backups of others.
     pub keeps: Option<Keeps>,
     /// Whether whoever has opened the window may change something, or only look and start backups.
     pub may_change: bool,
+}
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Update {
+    pub version: String,
+    /// It is downloaded, or waits until nothing else is going on, or is being installed.
+    pub is_coming: bool,
+    /// Why it couldn't be installed, in words for people.
+    pub why: Option<String>,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct Backup {
@@ -93,6 +105,10 @@ pub struct Keeps {
     pub pcs: Vec<Pc>,
     /// The code to type on another PC, and for how many seconds it still works.
     pub code: Option<(String, u32)>,
+    /// A PC is connected and has a backup open.
+    pub is_busy: bool,
+    /// The newest Furl that one of the PCs has, like `furl_engine::VERSION_NUMBER`, or 0.
+    pub newest: u32,
     /// When all backups were tested last, and how many were not as they should be.
     pub tested: Option<(u64, u32)>,
 }
@@ -140,6 +156,12 @@ pub enum Command {
         folder: String,
         user: String,
         password: String,
+    },
+    /// Installs the newer Furl that there is, as soon as nothing else is going on.
+    UpdateNow,
+    /// From now on without anybody being asked, or not any more.
+    UpdateItself {
+        on: bool,
     },
     /// Looks for servers on the network. They come as `Answer::Found`.
     FindServers,

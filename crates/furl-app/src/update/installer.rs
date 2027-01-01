@@ -19,7 +19,9 @@ use crate::shell::processes::{running, same_place};
 pub const ENTRY: &str =
     "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{E6A8C772-4A80-4EC4-AA5F-BCE8049E0667}_is1";
 /// It asks nothing and only shows how far it is, so that the moment between closing and opening is not a blank.
-const ARGUMENTS: &str = "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS";
+pub const WITH_WINDOW: &str = "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS";
+/// For a service. Nobody sees anything, and no window opens afterwards.
+pub const WITHOUT_WINDOW: &str = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS";
 
 fn own_folder() -> PathBuf {
     own_path().parent().map(PathBuf::from).unwrap_or_default()
@@ -33,7 +35,7 @@ pub fn is_installed_copy() -> bool {
 /// Checks size and SHA-256 once more, while nobody can change the file any more, and starts it. One sentence when that does
 /// not work. The installer starts the same file again when Windows has asked for administrator rights, and until then it
 /// has to stay what it is: so whoever calls keeps it open as long as the process runs.
-pub fn start_installer(file: &Path, size: u64, sha256: &str) -> Result<(Child, File), String> {
+pub fn start_installer(file: &Path, size: u64, sha256: &str, how: &str) -> Result<(Child, File), String> {
     if !running(&own_folder().join("furl.exe")).is_empty() {
         // the installer would end it in the middle of its work
         return Err(t!("The furl command is still running. Try again when it finishes.").into());
@@ -49,7 +51,7 @@ pub fn start_installer(file: &Path, size: u64, sha256: &str) -> Result<(Child, F
     if got != size || sha.finish() != sha256 {
         return Err(t!("Furl couldn't verify the installer. Download it again.").into());
     }
-    match Command::new(file).raw_arg(ARGUMENTS).spawn() {
+    match Command::new(file).raw_arg(how).spawn() {
         Ok(process) => Ok((process, held)),
         Err(_) => Err(t!("Windows did not allow the installer to start.").into()),
     }
