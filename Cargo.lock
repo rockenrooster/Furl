@@ -189,6 +189,8 @@ dependencies = [
 name = "furl-backup-app"
 version = "1.7.2"
 dependencies = [
+ "embed-resource",
+ "furl-app",
  "furl-backup",
  "furl-engine",
  "serde_json",

@@ -70,7 +70,7 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           cargo clippy --locked --workspace --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit 1 }
-          cargo clippy --locked --workspace --all-targets --features furl-app/mock,furl-tests/fuzz -- -D warnings
+          cargo clippy --locked --workspace --all-targets --features furl-app/mock,furl-backup-app/dev,furl-tests/fuzz -- -D warnings
           if ($LASTEXITCODE) { exit 1 }
           cargo clippy --locked -p furl-app --all-targets --features extractor -- -D warnings
           if ($LASTEXITCODE) { exit 1 }

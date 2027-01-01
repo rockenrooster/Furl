@@ -33,7 +33,7 @@ For parts of that:
 |---|---|
 | `python tools/suite.py` | All tests side by side. `--only NAME,...` runs some of them, `--seeds 2-41` repeats them with other contents, once for each number |
 | `cargo test --profile sizes -p furl-tests --test formats rar` | A single test, like `tools/suite.py --only rar`. Don't use the dev profile, it's too slow for the codecs |
-| `python tools/app-test.py` | The app's self-test, in 30 seconds. Run it after every change to the app. Names of parts run only those |
+| `python tools/app-test.py` | The app's self-test, in 30 seconds. Run it after every change to the app. Names of parts run only those. `--backup` runs that of the window of Furl Backup |
 | `python tools/no_avx2.py test` | All tests with the build for [CPUs without AVX2](#cpus-without-avx2) |
 | `python tools/fuzz.py` | All stages of the fuzzer side by side, 40 seconds each. With `--guard`, every block of memory ends at a page that nobody may touch |
 | `cargo fuzz [--quick] [--seconds N] [--seed N] [--only STAGE] [--guard]` | The stages one after the other: `attacks`, `codecs`, `archives`, `leftovers`, `folders`, `versions`, `server`, `images`, `formats`. A failure prints the command that repeats it |

@@ -1,7 +1,8 @@
 """The app's self-test, its parts side by side: 40 seconds instead of more than two minutes, and exactly the same checks.
 
-    python tools/app-test.py [--no-avx2] [NAME...]
+    python tools/app-test.py [--backup | --no-avx2] [NAME...]
 
+--backup: the window of Furl Backup instead, on a pretended service.
 --no-avx2: as on a processor without AVX2, where the app has its library FurlNoAVX2.dll do everything.
 Builds the app with its fake engine first (profile `quick`). The parts, or those given by name, get a process each; what the app itself lists is
 what is run, so none can be forgotten. Those that look for other windows of Furl come last, one by one. What fails is run once more by itself,
@@ -14,11 +15,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import benchlock, no_avx2, suite
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FOLDER = os.path.join(ROOT, "crates", "furl-app")
-BUILT = os.path.join(ROOT, "target", "quick", "FurlApp.exe")
+PACKAGE, PROGRAM, FEATURE = ("furl-backup-app", "FurlBackup.exe", "dev") if "--backup" in sys.argv else ("furl-app", "FurlApp.exe", "mock")
+FOLDER = os.path.join(ROOT, "crates", PACKAGE)
+BUILT = os.path.join(ROOT, "target", "quick", PROGRAM)
 LIBRARY = os.path.join(ROOT, "target", "no-avx2", "quick", "FurlNoAVX2.dll")
 ALONE = ("two-windows", "desktop")
-LONG = ("idling", "pausing", "closing", "extracting", "changing", "accessibility", "labels", "small-window")  # first, so that nothing waits for them
+LONG = ("idling", "pausing", "resting", "closing", "extracting", "changing", "accessibility", "labels", "small-window")  # first, so that nothing waits for them
 AT_ONCE = 8
 
 
@@ -73,20 +75,21 @@ def run_all(only, by_library=False):
 
 def main():
     sys.stdout.reconfigure(errors="replace")  # what fails may have a name that the console cannot show
-    by_library = "--no-avx2" in sys.argv
-    if by_library:
-        sys.argv.remove("--no-avx2")
+    by_library, backup = "--no-avx2" in sys.argv, ["--backup"] if "--backup" in sys.argv else []
+    if by_library and backup:
+        sys.exit("there is no library for Furl Backup")
+    sys.argv = [x for x in sys.argv if x not in ("--no-avx2", "--backup")]
     if sys.argv[1:2] == ["--run"]:
         sys.exit(run_all(sys.argv[2:], by_library))
     if {"-h", "--help"} & set(sys.argv):
         sys.exit(__doc__)
-    build = ["cargo", "build", "-q", "--message-format", "short", "--profile", "quick", "-p", "furl-app", "--features", "mock"]
+    build = ["cargo", "build", "-q", "--message-format", "short", "--profile", "quick", "-p", PACKAGE, "--features", f"{PACKAGE}/{FEATURE}"]
     library = [*build[:-4], *suite.NO_AVX2, "-p", "furl-no-avx2", "--features", "furl-app/mock"]
     for command in [build, library] if by_library else [build]:
         if subprocess.run(command, cwd=ROOT).returncode:
             sys.exit(1)
     more = ["--no-avx2"] if by_library else []
-    sys.exit(benchlock.run_alone([sys.executable, os.path.abspath(__file__), "--run", *more, *sys.argv[1:]], 900.0, 24.0, False))
+    sys.exit(benchlock.run_alone([sys.executable, os.path.abspath(__file__), "--run", *more, *backup, *sys.argv[1:]], 900.0, 24.0, False))
 
 
 if __name__ == "__main__":

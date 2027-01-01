@@ -418,3 +418,47 @@ Alt+Enter info, Ctrl+F3 / F4 / F5 / F6 sort by name, type, date, size (as in 7-Z
 the results, typing in the list jumps to a name, the menu key opens the context menu. In an archive Esc first ends the
 search, then the selection, then closes the archive. Enter in New archive creates it. Down on a button with an arrow
 opens its menu, on the current entry if it has one; a letter jumps to the next entry that starts with it.
+
+## 9. Furl Backup
+
+`FurlBackup.exe` has a window of its own, with the same look: colours, type, controls, title bar, motion and keys are those of Furl, and so are the words where both say the same. It is simple on purpose: three pages, no settings. Theme, language and `Compact UI`
+are those that somebody has chosen in Furl. Its icon stands in the title bar, the gear opens a small menu with "About", and the title is always "Furl Backup".
+
+The window only shows what the service says and sends what people want. It asks once a second while it can be seen, and not at all while it is minimized. It never waits: a button that was pressed is off until the service has answered, and everything else goes on.
+
+### Backups
+One card for each backup: a sign for what it is, its name, what goes where ("Drive C: and everything Windows needs to start → server "Attic""), on the right how it is, and the buttons `Back up now`, `Open` and "...", with Edit, Pause and Remove. While a backup runs or waits the first one is `Stop`, and for a paused one `Resume`.
+
+| State | In bold | Below |
+|---|---|---|
+| good | Backed up today at 9:04 PM (green) | 23 versions, 214 GB |
+| running | Backing up, 41% (accent), and a bar | 1.2 GB of 2.9 GB |
+| waits for another one | Waiting | Starts when the other backup is done |
+| failed once | The last backup failed (yellow) | why |
+| failed several times | The last backups failed (red) | why |
+| none for days | No backup for 4 days (yellow), or "No backup yet" (red) if there never was one | why |
+| paused | Paused | Last backup on December 20, 88 GB |
+
+A reason that is too long for the right end has the full width below. Skipped files are a quiet button on the card, "3 files skipped", which opens a list with the reasons. The line at the bottom leads to "Backups of other PCs", with a warning sign if something is wrong there,
+and says which backup comes next. Before a backup is removed, people hear that the backup files stay, and where.
+
+Without any backup the page has one sentence and the button `New backup`. If the service doesn't answer there is never an empty list, which would look like that, but "The backup service isn't answering" and `Try again`. It goes back by itself as soon as there is an answer. What
+somebody is typing into a form stays meanwhile. If something is wrong with all of Furl Backup, a red frame above every page says so.
+
+### New backup, Edit
+One page, with good answers filled in: the whole PC, the first server, every day at 9:00 PM. On the left what to back up: `Whole PC` with the drives, or `Files and folders` with a list. On the right the name, where to, when, old versions, and "Speed and priority". The name follows what was chosen until
+somebody types one. A time can be typed ("21:30", "9 pm") or chosen. Drives that Windows can't back up as a whole are off and say what to do instead. A speed limit is only there for a server, and there the server decides about old versions.
+
+A mistake is said in red where it is, but only after somebody has been there. What is still missing stands above the button, and in its tooltip. If a backup gets another place, a line says that it saves everything again there.
+
+"Connect to another server..." in the list of servers opens a dialog: the servers that were found, or an address, and the code that the server shows. A wrong code is said in there, and what was typed stays. The same list has "Disconnect from Attic", which asks first and says that the backups stay there.
+
+If a backup goes to a shared folder of another PC that doesn't let the service in, `Create backup` and `Save` first ask for a user name and a password: "Sign in to NAS". With the right ones the backup is saved by itself, and after Cancel the form is as it was.
+
+### Backups of other PCs
+A switch, the code for another PC in large letters, the space with the rule for old versions, and the PCs. What is wrong comes first, always with what it means and what to do. "Unusual backup" is the most important: somebody may have encrypted the files on that PC.
+It offers `Look at it`, and `It's fine` asks once more, because old versions are deleted again after that. `OK, I've seen it` puts a damaged backup aside. If no PC can save anything at all, a red frame above everything else says why.
+
+### Without administrator rights
+The window normally has none. People can look, and start and stop backups then. Opening one is up to Windows: only administrators and whoever has set it up can do that, and the window says so to everyone else. What they can't do is off and says why, and `Continue as administrator` opens the same window with these rights, after Windows has asked. Names of skipped files and the code for other PCs
+are not there without them, and the window says so instead of showing nothing.

@@ -24,13 +24,15 @@ pub mod store;
 pub mod tell;
 pub mod when;
 #[cfg(windows)]
+pub mod window;
+#[cfg(windows)]
 pub mod windows;
 
-/// What the program does. Without any word it shows the window, which is not there yet.
+/// What the program does. Without any word it shows the window.
 pub fn main() {
     let word = std::env::args().nth(1).unwrap_or_default();
     if word == job::BACK_UP {
-        job::work(std::io::BufReader::new(std::io::stdin()), std::io::stdout());
+        return job::work(std::io::BufReader::new(std::io::stdin()), std::io::stdout());
     }
     #[cfg(windows)]
     {
@@ -42,7 +44,10 @@ pub fn main() {
             "--install" => windows::install(),
             "--stop" => windows::stop(),
             "--remove" => windows::remove(),
-            _ => Ok(()),
+            "" | window::SETTINGS => window::open(std::sync::Arc::new(pipe::Pipe::to_service())),
+            #[cfg(feature = "dev")]
+            _ if window::is_known(&word) => window::open(std::sync::Arc::new(pipe::Pipe::to_service())),
+            _ => Err(std::io::ErrorKind::InvalidInput.into()),
         };
         if let Err(e) = done {
             std::process::exit(e.raw_os_error().filter(|x| *x != 0).unwrap_or(1));

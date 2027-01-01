@@ -1,0 +1,621 @@
+# The window of Furl Backup in Simplified Chinese. What both programs say is in crates/furl-app/languages, where it also stands how these files are written.
+
+Menu
+菜单
+
+OK
+确定
+
+Backs up drives and folders on a schedule. Furl opens the backups like any other archive.
+按计划备份驱动器和文件夹。Furl 可以像打开其他压缩包一样打开这些备份。
+
+More
+更多
+
+Back up now
+立即备份
+
+Look inside and restore files
+查看内容并恢复文件
+
+There is no backup to open yet
+还没有可以打开的备份
+
+The server can't be reached right now
+目前无法连接到服务器
+
+The backup can't be reached right now
+目前无法访问此备份
+
+More for {}
+{} 的更多选项
+
+The backup didn't start
+备份未能开始
+
+The backup didn't stop
+备份未能停止
+
+The backup wasn't paused
+未能暂停备份
+
+The backup wasn't resumed
+未能恢复备份计划
+
+{} can't be reached. Connect the drive or the network folder and try again.
+无法访问 {}。请连接该驱动器或网络文件夹，然后重试。
+
+The backup can't be opened
+无法打开备份
+
+Needs administrator rights
+需要管理员权限
+
+Edit
+编辑
+
+There will be no backups of it. Nothing has been backed up so far.
+以后不会再备份它。到目前为止还没有备份过任何内容。
+
+There will be no more backups of it. The backup files stay in {}.
+以后不会再备份它。已有的备份文件会保留在 {}。
+
+There will be no more backups of it. The backup files stay on the server "{}".
+以后不会再备份它。已有的备份文件会保留在服务器“{}”上。
+
+The backup wasn't removed
+未能移除备份
+
+Remove "{}"?
+移除“{}”？
+
+These files couldn't be read this time. If they were backed up before, the last saved version is still in the backup. Furl Backup tries them again the next time. Here are the first {}.
+这次无法读取这些文件。如果以前备份过，上次保存的版本仍在备份中。Furl Backup 下次会重试。下面是前 {} 个。
+
+These files couldn't be read this time. If they were backed up before, the last saved version is still in the backup. Furl Backup tries them again the next time.
+这次无法读取这些文件。如果以前备份过，上次保存的版本仍在备份中。Furl Backup 下次会重试。
+
+These files couldn't be read this time. If they were backed up before, the last saved version is still in the backup. Some of them may belong to other people, so you need administrator rights to see which ones they are.
+这次无法读取这些文件。如果以前备份过，上次保存的版本仍在备份中。其中一些可能属于其他人，因此需要管理员权限才能查看具体是哪些文件。
+
+Disconnect from {}
+断开与 {} 的连接
+
+Disconnect from {}?
+断开与 {} 的连接？
+
+Disconnect
+断开连接
+
+The server wasn't disconnected
+未能断开服务器连接
+
+This PC can't back up to {} or restore from it until you connect it again with a new code. The backups on {} stay there.
+在您使用新代码重新连接之前，这台电脑无法备份到 {} 或从中恢复。{} 上的备份会保留。
+
+Continue as administrator
+以管理员身份继续
+
+{}. {}, to {}. {}.{}
+{}。{}，备份到 {}。{}。{}
+
+Backups
+备份
+
+Everyone can start and stop backups. To change them, you need administrator rights.
+所有人都可以开始和停止备份。要更改备份，需要管理员权限。
+
+Only administrators and the person who set up this backup can open it.
+只有管理员和设置此备份的人可以打开它。
+
+New backup
+新建备份
+
+Looking at your backups...
+正在查看您的备份...
+
+No backups yet. Choose what to save, and Furl Backup does the rest.
+还没有备份。选择要保存的内容，其余的交给 Furl Backup。
+
+Keep backups for other PCs
+为其他电脑保存备份
+
+Backups of other PCs
+其他电脑的备份
+
+{}, something needs a look
+{}，有问题需要查看
+
+Backups run in the background, even when this window is closed.
+即使关闭此窗口，备份也会在后台运行。
+
+Looking for servers on your network...
+正在网络中查找服务器...
+
+Address
+地址
+
+Name or address of the server, such as 192.168.1.20
+服务器的名称或地址，例如 192.168.1.20
+
+Such as K7QF-2MXR
+例如 K7QF-2MXR
+
+On the server, open Furl Backup and choose "Backups of other PCs". Type the code you see there:
+在服务器上打开 Furl Backup，选择“其他电脑的备份”，然后输入那里显示的代码：
+
+No servers were found on your network. Type the address of one:
+在网络中未找到服务器。请输入服务器的地址：
+
+Choose a server, or type the address of another one:
+选择一个服务器，或输入其他服务器的地址：
+
+Connecting...
+正在连接...
+
+Choose a server first.
+请先选择服务器。
+
+Type the code that the server shows.
+请输入服务器显示的代码。
+
+Connect
+连接
+
+Connect to a backup server
+连接到备份服务器
+
+Folder or USB drive
+文件夹或 U 盘
+
+Network
+网络
+
+Edit backup
+编辑备份
+
+What do you want to back up?
+要备份什么？
+
+Whole PC
+整台电脑
+
+Restore everything, even to a new drive
+可恢复所有内容，甚至恢复到新硬盘
+
+Files and folders
+文件和文件夹
+
+Just the ones you choose
+仅限您选择的内容
+
+Name of the backup
+备份的名称
+
+Where should it go?
+保存到哪里？
+
+Backup server
+备份服务器
+
+The next backup saves everything again at the new place. The old backup stays where it is.
+下次备份会在新位置重新保存所有内容。旧备份会留在原处。
+
+When?
+何时备份？
+
+Time of day
+时间
+
+Choose a time of day
+选择时间
+
+How often
+频率
+
+If your PC is off then, the backup starts soon after you turn it on.
+如果届时电脑处于关机状态，开机后不久就会开始备份。
+
+Old versions
+旧版本
+
+Speed and priority
+速度和优先级
+
+Disk
+磁盘
+
+Create backup
+创建备份
+
+Save
+保存
+
+Choose a folder for the backup
+选择备份文件夹
+
+Keep all versions
+保留所有版本
+
+Drive {}
+驱动器 {}
+
+Not connected
+未连接
+
+Connect to another server...
+连接到其他服务器...
+
+The first backup saves everything. After that, each backup only adds what's new.
+首次备份会保存所有内容。之后每次备份只添加新内容。
+
+The first backup saves everything. After that, each backup only adds what's new. You can still get single files back.
+首次备份会保存所有内容。之后每次备份只添加新内容。您仍然可以恢复单个文件。
+
+Choose a server
+选择服务器
+
+{} free
+可用 {}
+
+The server decides: {}
+由服务器决定：{}
+
+The server decides
+由服务器决定
+
+"{}" already has this name at the same place. Choose another name.
+“{}”已在同一位置使用此名称。请选择其他名称。
+
+The backup service isn't answering.
+备份服务没有响应。
+
+{} was created
+已创建 {}
+
+{} was saved
+已保存 {}
+
+The backup wasn't saved
+未能保存备份设置
+
+OK, I've seen it
+好的，我知道了
+
+Look at it
+查看
+
+It's fine
+没有问题
+
+That didn't work
+操作未成功
+
+Only say so if you know where the new data on {} came from. Old versions of "{}" will be deleted again when their time has come. If the files were encrypted, the old versions are the only good ones.
+只有在您知道 {} 上的新数据来自哪里时才这样选择。之后，“{}”的旧版本到期后会再次被删除。如果文件已被加密，那么只有旧版本是完好的。
+
+Is this backup fine?
+这个备份没有问题吗？
+
+Remove {}?
+移除 {}？
+
+{} can't add or restore backups here any more, unless you add it again with a new code. Its backups stay on this PC.
+除非使用新代码重新添加，否则 {} 无法再在此处添加或恢复备份。它的备份会保留在这台电脑上。
+
+The PC wasn't removed
+未能移除电脑
+
+Remove this PC
+移除这台电脑
+
+To change anything here, you need administrator rights.
+要更改此处的任何内容，需要管理员权限。
+
+Choose a folder for the backups of other PCs
+选择用于保存其他电脑备份的文件夹
+
+Other PCs can't back up to this PC or restore from it any more. Their backups stay in {}.
+其他电脑将无法再备份到这台电脑或从中恢复。它们的备份会保留在 {}。
+
+Stop keeping backups for other PCs?
+不再为其他电脑保存备份？
+
+The rule wasn't changed
+未能更改规则
+
+This PC is called "{}" on your network.
+这台电脑在网络中的名称是“{}”。
+
+Turn this on, and other PCs on your network can back up to this one. They can add and restore backups, but never delete them.
+开启后，网络中的其他电脑可以备份到这台电脑。它们可以添加和恢复备份，但绝不能删除备份。
+
+Once a month, this PC tests all backups.
+这台电脑每月测试一次所有备份。
+
+Keep versions from
+保留版本
+
+Space for each PC
+每台电脑的空间
+
+Add a PC
+添加电脑
+
+Show a code
+显示代码
+
+Storage
+存储空间
+
+PCs
+电脑
+
+Open Furl Backup on the other PC, choose "{}" and type this code:
+在另一台电脑上打开 Furl Backup，选择“{}”并输入此代码：
+
+The other PC needs a code from here, so that nobody else can use your space.
+另一台电脑需要这里的代码，这样其他人就无法使用您的空间。
+
+The other PC needs a code from here. To see one, you need administrator rights.
+另一台电脑需要这里的代码。要查看代码，需要管理员权限。
+
+Works once, for another {} minutes
+仅可使用一次，剩余 {} 分钟
+
+{} used
+已用 {}
+
+No PC has been added yet.
+尚未添加任何电脑。
+
+These PCs can add and restore backups, but never delete them.
+这些电脑可以添加和恢复备份，但绝不能删除备份。
+
+Remove {}
+移除 {}
+
+Next: {}, in a moment
+下一个：{}，即将开始
+
+Next: {}, today at {}
+下一个：{}，今天 {}
+
+Next: {}, tomorrow at {}
+下一个：{}，明天 {}
+
+Next: {}, on {} at {}
+下一个：{}，{} {}
+
+No backup yet
+尚未备份
+
+{} so far
+目前 {}
+
+Backing up...
+正在备份...
+
+Backing up, {}%
+正在备份，{}%
+
+Waiting
+正在等待
+
+Starts when the other backup is done
+另一个备份完成后开始
+
+The last backup failed
+上次备份失败
+
+The last backups failed
+最近几次备份都失败了
+
+No backup for a day
+已有 1 天未备份
+
+No backup for {} days
+已有 {} 天未备份
+
+Drive {} and everything Windows needs to start
+驱动器 {} 以及 Windows 启动所需的一切
+
+Drives {}, and everything Windows needs to start
+驱动器 {}，以及 Windows 启动所需的一切
+
+Drives {}
+驱动器 {}
+
+{} items on {}
+{1} 上的 {0} 项
+
+server "{}"
+服务器“{}”
+
+No limit
+无限制
+
+Every hour
+每小时
+
+Every {} hours
+每 {} 小时
+
+{} used of {}. Windows can't back up this drive as a whole. Choose folders instead.
+已用 {}，共 {}。Windows 无法整体备份此驱动器，请改为选择文件夹。
+
+{} used of {}, and the hidden partitions that Windows needs to start
+已用 {}，共 {}，以及 Windows 启动所需的隐藏分区
+
+{} used of {}
+已用 {}，共 {}
+
+No backups
+没有备份
+
+Check that {} is turned on and connected to your network.
+请检查 {} 是否已开机并连接到网络。
+
+Unusual backup
+异常备份
+
+The last backup of "{}" has far more new data than usual. Somebody may have encrypted the files on {}. Nothing was deleted here, and nothing will be until you say it's fine.
+“{}”的上次备份包含的新数据远多于平时。{} 上的文件可能已被他人加密。此处没有删除任何内容，在您确认没有问题之前也不会删除。
+
+Out of space
+空间不足
+
+{} has used all the space it may have here. Give each PC more space above.
+{} 已用完它在此处可用的全部空间。请在上方为每台电脑分配更多空间。
+
+Problem with a backup
+备份有问题
+
+"{}": {} Check {}, then start a new backup there.
+“{}”：{} 请检查 {}，然后在那里开始新的备份。
+
+The last test on {} found problems: {}.
+{} 的上次测试发现问题：{}。
+
+User name
+用户名
+
+Signing in...
+正在登录...
+
+Type a user name.
+请输入用户名。
+
+Sign in
+登录
+
+{} doesn't let Furl Backup into its shared folder yet. Use an account that can save files there. Windows keeps the password, Furl Backup doesn't.
+{} 尚未允许 Furl Backup 访问其共享文件夹。请使用可以在那里保存文件的帐户。密码由 Windows 保存，Furl Backup 不会保存。
+
+Sign in to {}
+登录到 {}
+
+Your backup files are still there, but scheduled backups may not run until it answers again.
+您的备份文件仍然存在，但在服务恢复响应之前，计划的备份可能不会运行。
+
+The backup service isn't answering
+备份服务没有响应
+
+Trying...
+正在重试...
+
+# ---- texts that the program puts together in other ways
+
+You need administrator rights to change this.
+需要管理员权限才能更改此项。
+
+Backed up today at {}
+今天 {} 已备份
+
+Backed up yesterday at {}
+昨天 {} 已备份
+
+Backed up on {}
+{} 已备份
+
+Last backup today at {}
+上次备份：今天 {}
+
+Last backup yesterday at {}
+上次备份：昨天 {}
+
+Last backup on {}
+上次备份：{}
+
+Once a month, this PC tests all backups. Last test: today at {}, everything OK.
+这台电脑每月测试一次所有备份。上次测试：今天 {}，一切正常。
+
+Once a month, this PC tests all backups. Last test: yesterday at {}, everything OK.
+这台电脑每月测试一次所有备份。上次测试：昨天 {}，一切正常。
+
+Once a month, this PC tests all backups. Last test: {}, everything OK.
+这台电脑每月测试一次所有备份。上次测试：{}，一切正常。
+
+{} files skipped
+跳过了 {} 个文件
+
+{} newest versions
+最新的 {} 个版本
+
+{} days
+{} 天
+
+{} weeks
+{} 周
+
+{} months
+{} 个月
+
+{} years
+{} 年
+
+{} backups
+{} 个备份
+
+{} damaged backups
+{} 个备份已损坏
+
+Lowest
+最低
+
+Low
+低
+
+Normal
+正常
+
+Every day
+每天
+
+Monday to Friday
+周一至周五
+
+On some days
+在某几天
+
+Every few hours
+每隔几小时
+
+There is no code
+没有代码
+
+Give the backup a name that can also be the name of a file.
+请为备份指定一个也可以用作文件名的名称。
+
+Choose what to back up.
+请选择要备份的内容。
+
+One of the files, folders or drives has no complete path.
+某个文件、文件夹或驱动器没有完整路径。
+
+Choose how many hours to wait between two backups.
+请选择两次备份之间间隔几小时。
+
+Choose at least one day of the week.
+请至少选择一周中的一天。
+
+Choose a time of day.
+请选择时间。
+
+Choose how many old versions to keep.
+请选择要保留多少个旧版本。
+
+A speed limit only works with a backup server.
+速度限制仅适用于备份服务器。
+
+Choose a folder for the backup.
+请选择备份文件夹。
+
+The backup can't be on a drive that it contains. Choose another drive.
+备份不能位于它所包含的驱动器上。请选择其他驱动器。
+
+The backup can't be in a folder that it contains. Choose another folder.
+备份不能位于它所包含的文件夹中。请选择其他文件夹。
+
+Choose a server for the backup.
+请选择备份服务器。

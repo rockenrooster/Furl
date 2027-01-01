@@ -5,6 +5,7 @@ use std::{env, fs};
 fn main() {
     let of = |name: &str| env::var(name).unwrap();
     let is_app = of("CARGO_PKG_NAME") == "furl-app";
+    let is_backup = of("CARGO_PKG_NAME") == "furl-backup-app";
     let is_menu = of("CARGO_PKG_NAME") == "furl-menu";
     let is_without_avx2 = of("CARGO_PKG_NAME") == "furl-no-avx2";
     let is_library = is_menu || is_without_avx2;
@@ -34,6 +35,7 @@ fn main() {
         _ if is_menu => ("FurlMenu.dll", of("CARGO_PKG_DESCRIPTION")),
         _ if is_without_avx2 => ("FurlNoAVX2.dll", of("CARGO_PKG_DESCRIPTION")),
         _ if is_extractor => ("Furl.sfx", "Furl self-extracting archive".into()),
+        _ if is_backup => ("FurlBackup.exe", of("CARGO_PKG_DESCRIPTION")),
         _ if is_app => ("FurlApp.exe", of("CARGO_PKG_DESCRIPTION")),
         _ => ("furl.exe", of("CARGO_PKG_DESCRIPTION")),
     };
@@ -98,12 +100,18 @@ END
     println!("cargo:rustc-link-arg-bins=/MANIFESTUAC:NO"); // it says so itself
     // Windows is to take libraries from its own folder only, and not from whatever lies beside the program.
     println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    if is_backup {
+        // The service and the process that makes a backup are the same program and never have a window. They do without all this.
+        delay(&["comctl32", "d2d1", "d3d11", "dcomp", "dwmapi", "dwrite", "mpr", "uiautomationcore"]);
+    }
     if is_extractor {
         // It is started where downloads lie, beside whatever else has come there. Some of the libraries look beside the program for
         // others in turn, so they have to wait until `main()` has forbidden that.
-        for library in ["comctl32", "d2d1", "d3d11", "dcomp", "dwmapi", "dwrite", "uiautomationcore"] {
-            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}.dll");
-        }
-        println!("cargo:rustc-link-arg-bins=delayimp.lib");
+        delay(&["comctl32", "d2d1", "d3d11", "dcomp", "dwmapi", "dwrite", "uiautomationcore"]);
     }
+}
+/// These are only loaded when somebody needs them.
+fn delay(libraries: &[&str]) {
+    libraries.iter().for_each(|library| println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}.dll"));
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
 }

@@ -1,0 +1,356 @@
+//! A service that is none: for pictures, for tests, and to look at the window without one (`FurlBackup.exe --pretend`). It does what it is told, in its own memory.
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use furl_engine::{Keep, local_date};
+
+use crate::model::*;
+use crate::profile::{Profile, Target, What};
+use crate::when::{DAY, HOUR, MINUTE, Trouble};
+
+const GB: u64 = 1 << 30;
+const TB: u64 = 1 << 40;
+pub const ATTIC: &str = "a771c0";
+
+pub struct Pretended {
+    pub view: Mutex<View>,
+    /// It does not answer.
+    pub is_silent: AtomicBool,
+    /// It takes so many milliseconds to answer.
+    pub patience: AtomicU32,
+    /// What it says to the next command, if that is not to go well.
+    pub refuses: Mutex<Option<String>>,
+    /// The name of a PC that wants a name and a password ("right") before anything is saved in its folders.
+    pub closed: Mutex<Option<String>>,
+    /// How many times somebody has looked, and all that they have sent.
+    pub looks: AtomicU32,
+    pub told: Mutex<Vec<Command>>,
+}
+impl Pretended {
+    pub fn new(view: View) -> Self {
+        Self {
+            view: Mutex::new(view),
+            is_silent: AtomicBool::default(),
+            patience: AtomicU32::default(),
+            refuses: Mutex::default(),
+            closed: Mutex::default(),
+            looks: AtomicU32::default(),
+            told: Mutex::default(),
+        }
+    }
+    pub fn change(&self, f: impl FnOnce(&mut View)) {
+        f(&mut self.view.lock().unwrap());
+    }
+    fn take_time(&self) {
+        std::thread::sleep(std::time::Duration::from_millis(self.patience.load(Ordering::Relaxed).into()));
+    }
+}
+impl Backend for Pretended {
+    fn look(&self) -> Option<View> {
+        self.looks.fetch_add(1, Ordering::Relaxed);
+        self.take_time();
+        if self.is_silent.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut view = self.view.lock().unwrap().clone();
+        if !view.may_change {
+            // as the service does it: these can be names of other people's files, and the code is for administrators
+            view.backups.iter_mut().for_each(|b| b.skipped.clear());
+            view.keeps.iter_mut().for_each(|k| k.code = None);
+        }
+        Some(view)
+    }
+    fn act(&self, command: Command) -> Answer {
+        self.told.lock().unwrap().push(command.clone());
+        self.take_time();
+        if self.is_silent.load(Ordering::Relaxed) {
+            return Answer::No("The backup service isn't answering.".into());
+        }
+        if let Some(why) = self.refuses.lock().unwrap().take() {
+            return Answer::No(why);
+        }
+        if let Some(pc) = &*self.closed.lock().unwrap()
+            && let Command::Set(profile) = &command
+            && matches!(&profile.target, Target::Folder(to) if to.starts_with(format!(r"\\{pc}\Backup")))
+        {
+            return Answer::SignIn { pc: pc.clone() };
+        }
+        let mut view = self.view.lock().unwrap();
+        let view = &mut *view;
+        let anybody = matches!(command, Command::BackUpNow { .. } | Command::Stop { .. });
+        if !view.may_change && !anybody {
+            return Answer::No("Only administrators can change backups.".into());
+        }
+        let change = |view: &mut View, id: u32, f: &dyn Fn(&mut Backup)| {
+            view.backups.iter_mut().filter(|b| b.profile.id == id).for_each(f);
+        };
+        match command {
+            Command::BackUpNow { id } => change(view, id, &|b| b.state = State::Running { done: 0, total: 0 }),
+            Command::Stop { id } => {
+                change(view, id, &|b| b.state = if b.last_good.is_some() { State::Good } else { State::New });
+            }
+            Command::Set(profile) if profile.id == 0 => {
+                let id = view.backups.iter().map(|b| b.profile.id).max().unwrap_or(0) + 1;
+                view.backups.push(one(Profile { id, owner: id.into(), ..*profile }, State::New));
+            }
+            Command::Set(profile) => change(view, profile.id, &|b| {
+                b.state = match (profile.paused, &b.state) {
+                    (true, _) => State::Paused,
+                    (false, State::Paused) => State::Good,
+                    (false, state) => state.clone(),
+                };
+                b.profile = (*profile).clone();
+            }),
+            Command::Remove { id } => view.backups.retain(|b| b.profile.id != id),
+            Command::FindServers => {
+                let of = |name: &str, address: &str| (name.to_string(), address.to_string());
+                return Answer::Found(vec![of("Attic", "192.168.1.20:47820"), of("Office", "192.168.1.31:47820")]);
+            }
+            Command::SignIn { password, .. } => {
+                if password != "right" {
+                    return Answer::No("The user name or the password isn't right.".into());
+                }
+                *self.closed.lock().unwrap() = None;
+            }
+            Command::Connect { code, .. } if !code.to_uppercase().starts_with('K') => {
+                return Answer::No("This code isn't right. Look at the other PC and type it again.".into());
+            }
+            Command::Connect { address, .. } => {
+                let fingerprint = format!("{:06x}", view.servers.len() + 0xb0);
+                let name = if address.contains(".31") { "Office" } else { "New server" }.into();
+                view.servers.push(Server { name, fingerprint, free: Some(900 * GB), keep: Some(usual()) });
+            }
+            Command::Disconnect { fingerprint } => view.servers.retain(|s| s.fingerprint != fingerprint),
+            Command::KeepForOthers { folder } => {
+                view.keeps = folder.map(|folder| Keeps { folder, pcs: vec![], code: None, tested: None, ..attic() });
+            }
+            Command::SetRule { keep, limit } => view.keeps.iter_mut().for_each(|k| (k.keep, k.limit) = (keep, limit)),
+            Command::Invite => view.keeps.iter_mut().for_each(|k| k.code = Some(("K7QF-2MXR".into(), 600))),
+            Command::StopInviting => view.keeps.iter_mut().for_each(|k| k.code = None),
+            Command::Forget { fingerprint } => {
+                view.keeps.iter_mut().for_each(|k| k.pcs.retain(|pc| pc.fingerprint != fingerprint));
+            }
+            Command::Confirm { fingerprint, .. } => {
+                let pcs = view.keeps.iter_mut().flat_map(|k| &mut k.pcs);
+                pcs.filter(|pc| pc.fingerprint == fingerprint).for_each(|pc| pc.warning = None);
+            }
+        }
+        Answer::Done
+    }
+}
+
+fn usual() -> Keep {
+    Keep { days: 7, weeks: 4, months: 12, ..Default::default() }
+}
+/// At this time of the day, so many days ago, or to come if that is below 0.
+pub fn at(days_ago: i64, hour: u64, minute: u64) -> u64 {
+    let now = furl_app::base::format::now();
+    let [.., h, m] = local_date(now).unwrap_or_default();
+    let midnight = now - u64::from(h) * HOUR - u64::from(m) * MINUTE;
+    midnight.wrapping_add_signed(-days_ago * DAY as i64) + hour * HOUR + minute * MINUTE
+}
+fn one(profile: Profile, state: State) -> Backup {
+    Backup {
+        profile,
+        state,
+        last_good: None,
+        versions: None,
+        size: None,
+        next: Some(at(-1, 21, 0)),
+        skipped: Vec::new(),
+        unread: 0,
+        archive: None,
+    }
+}
+fn on_attic() -> Target {
+    Target::Server { fingerprint: ATTIC.into(), name: "Attic".into() }
+}
+fn files(all: &[&str]) -> What {
+    What::Files(all.iter().map(Into::into).collect())
+}
+fn drive(root: &str, label: &str, used: u64, size: u64) -> Drive {
+    Drive { root: root.into(), label: label.into(), used, size, is_system: false, as_image: true }
+}
+
+/// The four of the first sketch.
+pub fn usual_view() -> View {
+    let whole = Backup {
+        last_good: Some(at(0, 0, 4)),
+        versions: Some(23),
+        size: Some(214 * GB),
+        archive: Some(r"\\Attic\Desktop\Whole PC.furl".into()),
+        ..one(Profile::new(1, 1, "Whole PC", What::Drives(vec![r"C:\".into()]), on_attic()), State::Good)
+    };
+    let documents = Backup {
+        last_good: Some(at(1, 21, 0)),
+        versions: Some(41),
+        size: Some(31 * GB),
+        next: Some(at(-1, 21, 30)),
+        archive: Some(r"\\Attic\Desktop\Documents and photos.furl".into()),
+        ..one(
+            Profile::new(2, 2, "Documents and photos", files(&[r"D:\Documents", r"D:\Photos"]), on_attic()),
+            State::Running { done: 12 * GB / 10, total: 29 * GB / 10 },
+        )
+    };
+    let projects = Backup {
+        last_good: Some(at(4, 21, 0)),
+        versions: Some(9),
+        size: Some(12 * GB),
+        next: Some(at(-1, 22, 0)),
+        ..one(
+            Profile::new(
+                3,
+                3,
+                "Projects on the USB drive",
+                files(&[r"D:\Projects"]),
+                Target::Folder(r"E:\Backups".into()),
+            ),
+            State::Failed {
+                why: "Drive E: isn't connected".into(),
+                trouble: Some(Trouble::Missing { since: Some(at(4, 21, 0)) }),
+            },
+        )
+    };
+    let music = Profile {
+        paused: true,
+        ..Profile::new(4, 4, "Music", files(&[r"D:\Music"]), Target::Folder(r"\\NAS\Backup".into()))
+    };
+    let music = Backup {
+        last_good: Some(at(11, 21, 0)),
+        versions: Some(3),
+        size: Some(88 * GB),
+        next: None,
+        archive: Some(r"\\NAS\Backup\Music.furl".into()),
+        ..one(music, State::Paused)
+    };
+    View { backups: vec![whole, documents, projects, music], ..many(0) }
+}
+/// So many, in turn in every state there is, and some with long names.
+pub fn many(n: u32) -> View {
+    let states = [
+        State::New,
+        State::Good,
+        State::Running { done: 0, total: 0 },
+        State::Running { done: 700 << 20, total: 0 },
+        State::Waiting,
+        State::Failed { why: "The network connection was lost.".into(), trouble: None },
+        State::Failed {
+            why: "\\\\NAS\\Backup\\Photos and films of the whole family.furl: There is not enough space on the disk. Free up space or choose another place for this backup.".into(),
+            trouble: Some(Trouble::Failed),
+        },
+        State::Failed { why: "Server \"Attic\" didn't answer".into(), trouble: Some(Trouble::Missing { since: None }) },
+        State::Paused,
+        State::Good,
+    ];
+    let backups = (1..=n).map(|id| {
+        let state = states[(id as usize - 1) % states.len()].clone();
+        let (name, to) = match id % 5 {
+            0 => (
+                format!("Photos and films of the whole family, sorted by year and by who took them, number {id}"),
+                Target::Folder(r"\\NAS-in-the-basement\Backups of everybody\Photos and films\2026 and before".into()),
+            ),
+            1 => (format!("港の写真と歌 {id}"), on_attic()),
+            _ => (format!("Backup {id}"), Target::Folder(r"E:\Backups".into())),
+        };
+        let what =
+            files(if id % 3 == 0 { &[r"D:\Photos", r"D:\Films", r"F:\Camera"] } else { &[r"C:\Users\Mara\Documents"] });
+        let has_any =
+            !matches!(state, State::New | State::Failed { trouble: Some(Trouble::Missing { since: None }), .. });
+        let unread = if id % 10 == 0 { 214 } else { 0 };
+        let paused = state == State::Paused;
+        let mut b = one(Profile { paused, ..Profile::new(id, id.into(), &name, what, to) }, state);
+        if has_any {
+            (b.last_good, b.versions, b.size) =
+                (Some(at(i64::from(id) % 40, 9, 30)), Some(id), Some(u64::from(id) * 7 * GB));
+            b.archive = Some(format!(r"E:\Backups\{}.furl", b.profile.file));
+        }
+        b.next = b.next.filter(|_| !paused);
+        b.unread = unread;
+        b.skipped = (0..unread.min(100)).map(skipped).collect();
+        b
+    });
+    View {
+        problem: None,
+        pc: "Desktop".into(),
+        backups: backups.collect(),
+        servers: vec![Server {
+            name: "Attic".into(),
+            fingerprint: ATTIC.into(),
+            free: Some(31 * TB / 10),
+            keep: Some(usual()),
+        }],
+        drives: vec![
+            Drive { is_system: true, ..drive(r"C:\", "Windows", 412 * GB, TB) },
+            Drive { as_image: false, ..drive(r"D:\", "Data", 19 * TB / 10, 4 * TB) },
+            drive(r"G:\", "Games", 640 * GB, 2 * TB),
+        ],
+        keeps: None,
+        may_change: true,
+    }
+}
+fn skipped(i: u32) -> (String, String) {
+    let why = ["Another program is using this file.", "You don't have permission to read this file."];
+    (format!(r"C:\Users\Mara\AppData\Local\Mail\Store\message {i}.db"), why[i as usize % 2].into())
+}
+
+fn attic() -> Keeps {
+    let pc = |name: &str, backups, size, last, warning| Pc {
+        name: name.into(),
+        fingerprint: format!("f-{name}"),
+        backups,
+        size,
+        last: Some(last),
+        warning,
+    };
+    Keeps {
+        folder: r"F:\Backups".into(),
+        problem: None,
+        used: 29 * TB / 10,
+        free: 31 * TB / 10,
+        keep: usual(),
+        limit: 0,
+        pcs: vec![
+            pc("Desktop", 2, 21 * TB / 10, at(0, 0, 4), None),
+            pc("Laptop", 1, 640 * GB, at(1, 19, 30), None),
+            pc("Workshop", 1, 180 * GB, at(6, 21, 0), Some(Warning::Missing { days: 6 })),
+        ],
+        code: Some(("K7QF-2MXR".into(), 581)),
+        tested: Some((at(17, 3, 0), 0)),
+    }
+}
+/// A PC that keeps the backups of others, as in the third sketch.
+pub fn keeps_others() -> View {
+    View { pc: "Attic".into(), keeps: Some(attic()), ..usual_view() }
+}
+/// The same with everything that can be wrong.
+pub fn keeps_others_with_trouble() -> View {
+    let mut view = keeps_others();
+    let keeps = view.keeps.as_mut().unwrap();
+    let of = |name: &str, warning| Pc {
+        name: name.into(),
+        fingerprint: format!("f-{name}"),
+        warning,
+        ..keeps.pcs[1].clone()
+    };
+    let more = [
+        of("Reception", Some(Warning::Full)),
+        of(
+            "Laptop of the new colleague",
+            Some(Warning::Damaged { backup: "Documents".into(), why: "The newest version can't be read.".into() }),
+        ),
+        of(
+            "Accounting",
+            Some(Warning::Unusual {
+                backup: "Shared files".into(),
+                version: 31,
+                archive: Some(r"F:\Backups\Accounting\Shared files.furl".into()),
+            }),
+        ),
+        Pc { backups: 0, size: 0, last: None, ..of("New PC", None) },
+    ];
+    keeps.pcs.extend(more);
+    keeps.problem =
+        Some("Windows has closed the door for other PCs. Allow Furl Backup in the Windows firewall.".into());
+    (keeps.code, keeps.limit, keeps.tested) = (None, 500 * GB, Some((at(3, 3, 0), 1)));
+    view
+}

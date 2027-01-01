@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+build = "../resources.rs"
 
 [lib]
 name = "furl_backup_app"
@@ -17,6 +18,10 @@ name = "FurlBackup"
 path = "src/main.rs"
 test = false
 
+[features]
+# `--shot`, `--selftest` and other tools for work on the window, on a pretended service
+dev = ["furl-app/dev"]
+
 [dependencies]
 furl-backup = { path = "../furl-backup" }
 furl-engine.workspace = true
@@ -26,6 +31,7 @@ serde_json.workspace = true
 workspace = true
 features = [
     "Win32_Foundation",
+    "Win32_NetworkManagement_WNet",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Credentials",
@@ -44,6 +50,13 @@ features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+# The window is made of the parts of Furl's own app.
+[target.'cfg(windows)'.dependencies.furl-app]
+path = "../furl-app"
+
+[build-dependencies]
+embed-resource.workspace = true
 
 [lints]
 workspace = true
