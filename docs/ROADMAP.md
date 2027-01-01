@@ -34,7 +34,7 @@ Still to come, these first:
   4. Furl Backup stays quiet unless a backup fails or hasn't run for days.
   5. Backups stay out of your way. Each backup profile has its own CPU and disk priority, both at the lowest setting by default, and a speed limit for the network if you want one. Restoring runs at normal priority.
 
-  The groundwork is done: Furl's engine can save to an archive on another PC, include open files, and keep fewer old versions over time. The server is next.
+  Built so far: the backups themselves, the server, and the service that runs them in the background. The window is nearly finished, and so is restoring a whole PC. Still missing are the USB stick, the installer, the guide, and trying all of it on whole PCs.
 
   Every backup is a normal `.furl` archive that Furl opens.
 - [ ] **Full support for ZPAQ archives** (the owner on 29 December), including those made with [zpaqfranz](https://github.com/fcorbelli/zpaqfranz):
@@ -156,7 +156,6 @@ Still to come, these first:
 
 ## Open decisions
 
-- **A backup app of its own, "Furl Backup"** (the owner on 30 December): it would back up whole PCs on a schedule, as a replacement for Veeam. Should each PC write to a shared folder by itself, or should there be a server that keeps the backups of all PCs? Should it be a separate app?
 - For how many cores is the goal meant? Balanced packs as quickly as zstd with 16 cores, but takes longer for most data with 12 or fewer ([numbers](BENCHMARKS.md)). More speed would cost size.
 - `furl.exe` alone, without the `7z.dll` that comes with it, takes the one of an installed 7-Zip. Version 22.01 crashes with some damaged ZIP files, and Furl with it. Is Furl to refuse old ones?
 - A signature for the programs, so that Windows does not warn: SignPath signs open source for nothing if they accept the project, Certum takes from 69 euros a year.
