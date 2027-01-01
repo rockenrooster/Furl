@@ -566,7 +566,7 @@ impl From<Error> for Failure {
         let is_damaged = e.code == Errc::Corrupt || e.detail.contains(" is damaged.");
         let is_untouched = e.drive_left() == Some(DriveLeft::Untouched);
         // people know the drive that they have chosen, and not by this name
-        let path = if e.path.starts_with(r"\\.\") { PathBuf::new() } else { e.path };
+        let path = if e.path.to_string_lossy().starts_with(r"\\.\") { PathBuf::new() } else { e.path };
         let e = Error { detail: without_file(&of_backups(&e.detail)).into(), path, ..e };
         let why = if e.code == Errc::Cancelled && !e.detail.is_empty() { e.detail } else { e.to_string() };
         Self { why, is_damaged, is_untouched }
@@ -695,6 +695,16 @@ mod tests {
         println!("all {entries}, {files} of them files, after {:.1} s: {missed:?}", began.elapsed().as_secs_f64());
     }
 
+    /// What people read after a failure: what has happened, and what that means for the drive that they have chosen.
+    #[test]
+    fn without_what_helps_nobody() {
+        let detail = format!("\"Whole PC.furl\": It is gone. {}", DriveLeft::Unfinished.says());
+        let failure = Failure::from(Error::new(Errc::Io, detail, r"\\.\PhysicalDrive0"));
+        assert_eq!(failure.why, format!("It is gone. {}", DriveLeft::Unfinished.says()));
+        assert!(!failure.is_untouched && !failure.is_damaged);
+        let damaged = Failure::from(Error::new(Errc::Corrupt, "", r"E:\PC\Whole PC.furl"));
+        assert!(damaged.why.contains("\"Whole PC.furl\" is damaged.") && damaged.is_damaged);
+    }
     /// Nobody in front of the stick has ever made an image.
     #[test]
     fn nobody_hears_of_images() {

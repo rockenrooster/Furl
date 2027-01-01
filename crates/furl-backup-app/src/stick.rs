@@ -13,7 +13,7 @@ use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, GetVolumeInforma
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::make::look_through;
-use crate::reach::{Opened, Typed, volume_of};
+use crate::reach::{Opened, Typed, away_of, volume_of};
 use crate::rescue::{
     Ask, Away, Disk, Failure, Found, Helper, Own, Plan, Visit, Wish, disks_in, is_the_stick, look_in, of_backups,
 };
@@ -100,7 +100,7 @@ impl Stick {
         if let Some(visit) = visit {
             return visit.open(archive, stop);
         }
-        *lock(&self.place) = Some(if archive.starts_with(r"\\") { Away::Folder } else { Away::Drive });
+        *lock(&self.place) = Some(away_of(archive));
         let how = Persistence { is_trying: self.is_waiting.clone(), ..Persistence::new(stop) };
         Opened::lasting(archive, lock(&self.typed).clone(), how)
     }

@@ -144,6 +144,13 @@ impl Place {
         }
     }
 }
+/// A path that begins with "\\" is no such thing for `Path::starts_with`, which looks at whole parts.
+pub fn away_of(path: &Path) -> Away {
+    match path.components().next() {
+        Some(Component::Prefix(x)) if matches!(x.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)) => Away::Folder,
+        _ => Away::Drive,
+    }
+}
 /// The name of the volume with this letter ("E:"), for `Typed::Drive`.
 pub fn volume_of(letter: &str) -> Option<String> {
     name_of_volume(Path::new(&format!("{letter}\\"))).ok()
@@ -448,6 +455,9 @@ mod tests {
         assert!(place.root.to_string_lossy().starts_with(r"\\?\Volume{"), "{:?}", place.root);
         assert!(place.file.starts_with(&place.root) && fs::read(&place.file).unwrap() == t.data);
         let share = Place::of(Path::new(r"\\NAS\Backups\PC\Daily.furl")).unwrap();
+        assert_eq!((place.away, away_of(&t.file), away_of(&place.file)), (Away::Drive, Away::Drive, Away::Drive));
+        assert_eq!((share.away, away_of(&share.file)), (Away::Folder, Away::Folder));
+        assert_eq!(away_of(Path::new(r"\\NAS\Backups\PC\Daily.furl")), Away::Folder);
         assert_eq!(share.root, Path::new(r"\\?\UNC\NAS\Backups\"));
         assert_eq!(share.file, Path::new(r"\\?\UNC\NAS\Backups\PC\Daily.furl"));
         // whoever closes it first doesn't take it away from the other one
