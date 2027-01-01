@@ -712,7 +712,8 @@ impl RescueApp {
         ];
         fields[2].field.set_password();
         let title = t!("Backups in a shared folder");
-        self.open_dialog(title, t!("Show backups"), fields, |helper, [folder, user, password], _| {
+        let still = t!("Still looking. A PC or NAS that was asleep can take a minute to answer.");
+        self.open_dialog(title, t!("Show backups"), still, fields, |helper, [folder, user, password], _, _| {
             helper.in_folder(&folder, &user, &password).map(if_any)
         });
     }
@@ -724,7 +725,8 @@ impl RescueApp {
         fields[0].field.set_password();
         let title = t!("Unlock drive {}", drive);
         let drive = drive.to_string();
-        self.open_dialog(&title, t!("Unlock"), fields, move |helper, [secret], stop| {
+        let still = t!("Furl unlocks the drive and then looks for backups on it. That can take a moment.");
+        self.open_dialog(&title, t!("Unlock"), still, fields, move |helper, [secret], _, stop| {
             helper.unlock(&drive, &secret)?;
             // whatever is on it
             Ok(Some(helper.on_drives(stop)))
@@ -740,8 +742,9 @@ impl RescueApp {
         ];
         let (address, found) = (Rc::downgrade(&fields[0].field), Rc::downgrade(&fields[0].found));
         let title = t!("Backups on a backup server");
-        self.open_dialog(title, t!("Show backups"), fields, |helper, [address, code], stop| {
-            helper.on_server(&address, &code, stop).map(if_any)
+        let still = t!("Still looking. A backup server that was asleep can take a minute to answer.");
+        self.open_dialog(title, t!("Show backups"), still, fields, |helper, [address, code], unknown, stop| {
+            helper.on_server(&address, &code, unknown, stop).map(if_any)
         });
         // what is found on the network meanwhile
         let helper = self.helper.clone();
@@ -760,10 +763,13 @@ impl RescueApp {
             |work| std::thread::Builder::new().name("furl servers".into()).spawn(work).map(drop),
         );
     }
-    /// Fields, and a button that looks there. It stays open until there is something, or somebody gives up.
+    /// Fields, and a button that looks there. It stays open until there is something, or somebody gives up. `still`: what people read if that takes longer, as nobody should think that it hangs. `open`: also gets what it calls if there is no PC with that name so far.
     fn open_dialog<const N: usize>(
-        &self, title: &str, button: &str, fields: [Field; N],
-        open: impl Fn(&dyn Helper, [String; N], &StopToken) -> Result<Option<Found>, String> + Clone + Send + 'static,
+        &self, title: &str, button: &str, still: &'static str, fields: [Field; N],
+        open: impl Fn(&dyn Helper, [String; N], &dyn Fn(), &StopToken) -> Result<Option<Found>, String>
+        + Clone
+        + Send
+        + 'static,
     ) {
         let dialog = Dialog::new(title, "", 480.0);
         let (body, wrong) = (Stack::new(6.0), Words::new("", Type::Row.wrapped(), Tok::Bad));
@@ -779,11 +785,19 @@ impl RescueApp {
         dialog.set_body(body);
         let (me, shown, worker) = (self.me.clone(), Rc::downgrade(&dialog), Rc::new(LatestWorker::default()));
         let look: Rc<RefCell<Option<Rc<Button>>>> = Rc::default();
+        // somebody may have made a typing mistake, and that says more than that it takes longer
+        let is_unknown = Rc::new(Cell::new(false));
+        let (says, knows) = (wrong.clone(), is_unknown.clone());
+        let news = Inbox::new(move |()| {
+            knows.set(true);
+            says.set(t!("No PC with this name was found so far. Furl is still looking."), Tok::Text2);
+        });
         let (its, typed) = (look.clone(), fields.each_ref().map(|x| x.field.clone()));
         let go = move || {
             let Some(app) = me.upgrade() else { return };
             let values = typed.each_ref().map(|x| x.text().trim().to_string());
             wrong.set(t!("Looking for backups..."), Tok::Text2);
+            is_unknown.set(false);
             if let Some(button) = &*its.borrow() {
                 button.enable(false);
             }
@@ -806,15 +820,13 @@ impl RescueApp {
                     button.enable(true);
                 }
             };
-            worker.run(&*app.host(), move |stop: &StopToken| Some(open(&*helper, values, stop)), done);
-            // nobody should think that it hangs
-            let (busy, wrong) = (Rc::downgrade(&worker), wrong_too.clone());
+            let unknown = news.sender(&*app.host());
+            let work = move |stop: &StopToken| Some(open(&*helper, values, &|| unknown.send(()), stop));
+            worker.run(&*app.host(), work, done);
+            let (busy, wrong, is_unknown) = (Rc::downgrade(&worker), wrong_too.clone(), is_unknown.clone());
             app.ui.after(6.0, next_id(), move || {
-                if busy.upgrade().is_some_and(|worker| worker.busy()) {
-                    wrong.set(
-                        t!("Still looking. A backup server that was asleep can take a minute to answer."),
-                        Tok::Text2,
-                    );
+                if busy.upgrade().is_some_and(|worker| worker.busy()) && !is_unknown.get() {
+                    wrong.set(still, Tok::Text2);
                 }
             });
         };

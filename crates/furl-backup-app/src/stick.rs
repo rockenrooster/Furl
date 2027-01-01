@@ -6,6 +6,7 @@ use std::process::{Child, Command};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use furl_backup::AT_FIRST;
 use furl_engine::{DriveInfo, Errc, Error, ProgressFn, RestoreInfo, RestoreOptions, StopToken, drives, restore};
 use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, GetVolumeInformationW};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -172,8 +173,8 @@ impl Helper for Stick {
         put(&mut found, folder);
         Ok(found)
     }
-    fn on_server(&self, address: &str, code: &str, stop: &StopToken) -> Result<Found, String> {
-        let mut visit = Visit::new(address, code, stop)?;
+    fn on_server(&self, address: &str, code: &str, unknown: &dyn Fn(), stop: &StopToken) -> Result<Found, String> {
+        let mut visit = Visit::within(AT_FIRST, address, code, unknown, stop)?;
         put(&mut visit.found, host_in(address));
         let found = visit.found.clone();
         *lock(&self.visit) = Some(Arc::new(visit));

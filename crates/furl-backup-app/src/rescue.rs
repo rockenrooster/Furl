@@ -325,11 +325,11 @@ mod server {
     impl Visit {
         /// `address`: a name or a number, with a port if it is another one. `code`: as somebody has typed it. An error is in words for people.
         pub fn new(address: &str, code: &str, stop: &StopToken) -> std::result::Result<Self, String> {
-            Self::within(AT_FIRST, address, code, stop)
+            Self::within(AT_FIRST, address, code, &|| {}, stop)
         }
-        /// `patience`: as long as nobody answers there.
+        /// `patience`: as long as nobody answers there. `unknown` is called once if there is no PC with this name at first: it may be a typing mistake, and somebody can look at it while this goes on trying.
         pub fn within(
-            patience: Duration, address: &str, code: &str, stop: &StopToken,
+            patience: Duration, address: &str, code: &str, unknown: &dyn Fn(), stop: &StopToken,
         ) -> std::result::Result<Self, String> {
             let code = Code::typed(code).ok_or("A code has 8 letters and digits, such as R4WN-8TCH.")?;
             let address = match address.parse::<IpAddr>() {
@@ -343,7 +343,7 @@ mod server {
             let key = format!("Furl Backup Stick {:016x}", u64::from_le_bytes(random));
             let me = Arc::new(Identity::make(&key).map_err(|e| e.to_string())?);
             let how = Persistence { patience, ..Persistence::new(stop) };
-            let (at, server) = match say_the_code(&address, &me, &code, &how) {
+            let (at, server) = match say_the_code(&address, &me, &code, unknown, &how) {
                 Ok(there) => there,
                 Err(why) => {
                     drop(me);
@@ -416,12 +416,21 @@ mod server {
         }
     }
     /// A name can stand for several addresses of the same server, and the code has only so many tries. So whoever can be reached hears it, and nobody after him.
-    fn say_the_code(address: &str, me: &Identity, code: &Code, how: &Persistence) -> Result<(SocketAddr, Fingerprint)> {
+    fn say_the_code(
+        address: &str, me: &Identity, code: &Code, unknown: &dyn Fn(), how: &Persistence,
+    ) -> Result<(SocketAddr, Fingerprint)> {
+        let mut unknown = Some(unknown);
         how.try_to(|patience| {
             let name = address.to_string();
             // also every time: a server that is asleep has no name on the network
             let places = aside(&how.stop, move || name.to_socket_addrs().map(Iterator::collect::<Vec<_>>));
             let places = places.and_then(|places| places).unwrap_or_default();
+            if let Some(unknown) = unknown.take()
+                && places.is_empty()
+                && !how.stop.cancelled()
+            {
+                unknown();
+            }
             let mut why = Error::new(Errc::NotFound, "This PC can't find the backup server on the network.", "");
             for place in places {
                 match visit(place, me, code, patience, &how.stop) {
@@ -466,8 +475,10 @@ pub trait Helper: Send + Sync {
     /// Names and addresses of backup servers on the network.
     fn servers(&self) -> Vec<(String, String)>;
     fn in_folder(&self, folder: &str, user: &str, password: &str) -> std::result::Result<Found, String>;
-    /// They can be read until the next time.
-    fn on_server(&self, address: &str, code: &str, stop: &StopToken) -> std::result::Result<Found, String>;
+    /// They can be read until the next time. `unknown`: see `Visit::within`.
+    fn on_server(
+        &self, address: &str, code: &str, unknown: &dyn Fn(), stop: &StopToken,
+    ) -> std::result::Result<Found, String>;
     /// The connection to the server is gone, in the middle of a restore or of anything else, and this tries to get a new one. As soon as it has one, all goes on where it was. After ten minutes that ends with an error, and somebody can try the same again
     /// without a new code.
     fn is_trying_again(&self) -> bool {

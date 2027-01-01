@@ -39,6 +39,8 @@ pub struct PretendedPc {
     /// Working out what would be on this drive takes as long as `waits` is true.
     pub slow: Mutex<Option<PathBuf>>,
     pub waits: std::sync::atomic::AtomicBool,
+    /// Nobody answers as long as this is true: a server, a shared folder, a locked drive.
+    pub sleeps: std::sync::atomic::AtomicBool,
     /// Looking through the drives takes until somebody stops it.
     pub looks_for_long: std::sync::atomic::AtomicBool,
     /// What is really restored, in the order in which somebody has agreed.
@@ -101,10 +103,16 @@ impl PretendedPc {
             restarts: AtomicU32::default(),
             slow: Mutex::default(),
             waits: Default::default(),
+            sleeps: Default::default(),
             looks_for_long: Default::default(),
             wished: Mutex::default(),
             at_work: AtomicU32::default(),
             breaks: Default::default(),
+        }
+    }
+    fn sleep(&self, stop: &StopToken) {
+        while self.sleeps.load(Relaxed) && !stop.cancelled() {
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
     fn plan(&self, wish: &Wish) -> RestoreInfo {
@@ -148,6 +156,7 @@ impl Helper for PretendedPc {
         self.found.lock().unwrap().clone()
     }
     fn unlock(&self, _: &str, secret: &str) -> Result<(), String> {
+        self.sleep(&StopToken::new());
         if secret != "right" {
             return Err("The password or the recovery key isn't right.".into());
         }
@@ -160,12 +169,17 @@ impl Helper for PretendedPc {
         vec![("Attic".into(), "192.168.1.20:47820".into())]
     }
     fn in_folder(&self, folder: &str, _: &str, password: &str) -> Result<Found, String> {
+        self.sleep(&StopToken::new());
         if password == "wrong" {
             return Err("NAS doesn't know this name, or the password is wrong.".into());
         }
         Ok(Found { backups: vec![backup("Desktop", "Whole PC", folder, &[at(1, 21, 0)])], ..Default::default() })
     }
-    fn on_server(&self, _: &str, code: &str, _: &StopToken) -> Result<Found, String> {
+    fn on_server(&self, address: &str, code: &str, unknown: &dyn Fn(), stop: &StopToken) -> Result<Found, String> {
+        if address == "Atic" {
+            unknown();
+        }
+        self.sleep(stop);
         if code != "R4WN-8TCH" {
             return Err("This isn't the code that the backup server shows.".into());
         }

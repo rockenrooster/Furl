@@ -61,8 +61,16 @@ fn a_pc_without_a_drive() {
     assert!(no("R4WN").contains("8 letters and digits"));
     assert!(no("R4WN-8TCH").contains("doesn't work any more"), "the server shows no code");
     assert!(no(&server.invite().unwrap().to_string()).contains("connects a new PC"));
-    let nobody = Visit::within(Duration::from_millis(100), "127.0.0.1:9", "R4WN-8TCH", &stop);
-    assert!(nobody.err().unwrap().contains("can't reach the backup server"));
+    // whoever has made a typing mistake hears of it after the first try, and only once. An address that is right is no mistake.
+    for (address, why, unknown) in
+        [("127.0.0.1:9", "can't reach the backup server", 0), ("furl test.invalid", "can't find the backup server", 1)]
+    {
+        let heard = AtomicUsize::new(0);
+        let hear = || _ = heard.fetch_add(1, Relaxed);
+        let nobody = Visit::within(Duration::from_millis(300), address, "R4WN-8TCH", &hear, &stop);
+        assert!(nobody.err().unwrap().contains(why), "{address}");
+        assert_eq!(heard.load(Relaxed), unknown, "{address}");
+    }
 
     let visit = Visit::new(&address, &server.invite_reader(&pc).unwrap().to_string().to_lowercase(), &stop).unwrap();
     assert_eq!(server.news(), [News::Reader { folder: laptop.clone() }]);

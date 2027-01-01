@@ -1559,6 +1559,15 @@ Windows 无法准备 U 盘。{} 已结束，错误代码 {}：{}
 Still looking. A backup server that was asleep can take a minute to answer.
 仍在查找。处于睡眠状态的备份服务器可能需要一分钟才能响应。
 
+Still looking. A PC or NAS that was asleep can take a minute to answer.
+仍在查找。处于睡眠状态的电脑或 NAS 可能需要一分钟才能响应。
+
+Furl unlocks the drive and then looks for backups on it. That can take a moment.
+Furl 会先解锁驱动器，然后在其中查找备份。这可能需要一些时间。
+
+No PC with this name was found so far. Furl is still looking.
+到目前为止未找到使用此名称的电脑。Furl 仍在查找。
+
 {} can't be changed.
 无法更改 {}。
 

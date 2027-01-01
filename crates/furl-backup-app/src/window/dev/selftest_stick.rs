@@ -586,6 +586,43 @@ pub fn not_blank(r: &Report) {
     r.check(t.says("Something that Windows can't show") && !t.says("empty"), "nor at the end");
 }
 
+/// Whoever waits for longer than a few seconds reads why, and only what is true there.
+pub fn asleep(r: &Report, where_to: &str) {
+    let t = Test::new(r, "It takes longer", |pc| {
+        pc.sleeps.store(true, Relaxed);
+        pc.found.lock().unwrap().locked.push("K:".into());
+    });
+    t.click(where_to);
+    t.until(5.0, || t.modal());
+    t.pause(0.3);
+    let all = ["A backup server that was asleep", "A PC or NAS that was asleep", "Furl unlocks the drive"];
+    let (field, text, mine) = match where_to {
+        "on-server" => ("code", "R4WN-8TCH", 0),
+        "in-folder" => ("folder", r"\\NAS\Backups", 1),
+        _ => ("secret", "right", 2),
+    };
+    t.fill(field, text);
+    t.click("look");
+    r.check(t.until(12.0, || t.says(all[mine])), "says after a few seconds what it is doing");
+    r.check((0..3).all(|i| i == mine || !t.says(all[i])), "and nothing that is meant for another place");
+    if mine == 0 {
+        t.click("cancel");
+        r.check(t.until(3.0, || !t.modal()), "nobody has to wait for the end of it");
+        t.click(where_to);
+        t.until(5.0, || t.says("Attic"));
+        t.pause(0.3);
+        t.fill("address", "Atic");
+        t.fill("code", "R4WN-8TCH");
+        t.click("look");
+        let unknown = || t.says("No PC with this name was found so far");
+        r.check(t.until(3.0, unknown), "a typing mistake is said right away");
+        t.pause(7.0);
+        r.check(unknown() && !t.says(all[0]), "and that stays");
+    }
+    t.pc.sleeps.store(false, Relaxed);
+    r.check(t.until(10.0, || !t.modal()), "and as soon as there is an answer, it goes on");
+}
+
 /// Somebody is asked whether to stop, and while he thinks about it, Furl begins to write.
 pub fn stop_too_late(r: &Report) {
     let t = Test::new(r, "A question that isn't true any more", |pc| pc.stops_at.store(200, Relaxed));
