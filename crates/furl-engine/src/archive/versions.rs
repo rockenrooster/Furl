@@ -1292,6 +1292,9 @@ impl Work<'_> {
                     continue;
                 }
                 f.older = (x.size != 0).then_some((x.start, x.size));
+                if let Some(made) = &f.made {
+                    made.comes_after(x.size, x.checksum);
+                }
                 if is_latest && x.size != 0 && self.options.skip_unreadable {
                     older.reserve(x.start);
                 }

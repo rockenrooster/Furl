@@ -34,6 +34,8 @@ mod histories;
 mod on_another_pc;
 #[path = "versions/recheck.rs"]
 mod recheck;
+#[path = "versions/unread.rs"]
+mod unread;
 
 /// One test at a time: some change how the engine goes about its work.
 fn alone() -> MutexGuard<'static, ()> {

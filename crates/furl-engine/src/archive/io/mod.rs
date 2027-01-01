@@ -115,13 +115,15 @@ pub trait MadeUp: Send + Sync {
     }
     /// Nobody can change what it is made of. Of a file that is mounted: nobody else does so while somebody has it open, and if that is not certain any more, because a connection was lost for example, all that comes afterwards has to fail.
     fn is_still(&self) -> bool;
-    /// If the megabyte with this number (`HASH_LEAF`) is for certain the same as in the version before, its checksum there. Then nobody has to read it. In doubt, and if there is anything in
-    /// it that has to be read, None.
-    fn as_before(&self, _leaf: u64) -> Option<u64> {
+    /// Hears which contents the version before has, by their size and checksum. Only then, and only if it knows these very contents, may `as_before` say anything.
+    fn comes_after(&self, _size: u64, _checksum: u64) {}
+    /// If the megabyte with this number (`HASH_LEAF`) is for certain the same as some megabyte in the file's version before: the number of that one, and its checksum. Then nobody has to read it.
+    /// In doubt, and if there is anything in it that has to be read, None.
+    fn as_before(&self, _leaf: u64) -> Option<(u64, u64)> {
         None
     }
-    /// Hears the checksums of all megabytes once the version with this file counts.
-    fn is_kept(&self, _leaves: &[u64]) {}
+    /// Hears the checksums of all megabytes as soon as all of them are known. Whether the version with them will count, nobody knows yet.
+    fn has_leaves(&self, _leaves: &[u64]) {}
     /// Writes all of it, also behind the end.
     fn write_at(&self, _offset: u64, _from: &[u8]) -> Result {
         Err(only_to_be_read())

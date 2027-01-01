@@ -20,7 +20,7 @@ use super::ledger::Sheet;
 use super::progress::Status;
 use super::read::{Kept, decode_items, restore};
 use crate::base::bytes::{ByteReader, ByteWriter};
-use crate::base::hash::fold_multiply;
+use crate::base::hash::{HASH_LEAF, fold_multiply};
 use crate::base::heap::{self, Roomy, RoomyTable};
 use crate::base::pool::{Pool, Priority, lock};
 use crate::base::sha256::sha256;
@@ -218,6 +218,8 @@ impl Prints {
 /// A file, or the part of it that lies in the group, and what is known about it before it is looked at.
 pub struct NewPart {
     pub at: FilePart,
+    /// Stretches of it that nobody has read, see `Older::unread`. There is nothing but zeros in memory.
+    pub unread: Vec<Repeat>,
     /// Its older self in the stream, if there was one: beginning and size.
     pub older: Option<(u64, u64)>,
     /// If this is the whole file: its size and checksum.
@@ -370,6 +372,60 @@ impl<'a> Older<'a> {
         self.prints.into_inner().and_then(Res::ok)
     }
 
+    /// What does not have to be read of a part of a file, because it is as in the version before (`MadeUp::as_before`): copies from older groups, sorted, every megabyte covered from its first byte
+    /// to its last. `older`: that file in the stream. `ask`: the number of the same megabyte there. What is damaged, not there, or torn to shreds is left out, so that it is read.
+    pub fn unread(
+        &self, at: &FilePart, held: u64, older: (u64, u64), ask: impl Fn(u64) -> Option<u64>, hands: Hands,
+    ) -> Res<Vec<Repeat>> {
+        /// Of so many copies a megabyte may consist. With more of them it is read, because each takes its place in the index.
+        const MOST: usize = 64;
+        let (groups, leaf) = (self.groups(), HASH_LEAF as u64);
+        let mut all: Vec<(u64, Vec<Segment>)> = Vec::new();
+        for n in at.file_offset.div_ceil(leaf)..(at.file_offset + at.size) / leaf {
+            let Some(from) = ask(n).and_then(|old| old.checked_mul(leaf)) else { continue };
+            if from.checked_add(leaf).is_none_or(|to| to > older.1) {
+                continue;
+            }
+            let (mut own, mut next, mut is_whole) = (Vec::new(), from, true);
+            self.each_segment(older.0, from, from + leaf, &mut |s, is_content| {
+                // holes leave gaps, and what is made again has no place of its own
+                is_whole &= !is_content && s.at == next && own.len() < MOST;
+                next = s.at + s.size;
+                own.add(s);
+            });
+            if is_whole && next == from + leaf {
+                all.add((at.offset + n * leaf - at.file_offset, own));
+            }
+        }
+        let mut wanted: Vec<(usize, Ranges)> = Vec::new();
+        all.iter().flat_map(|x| &x.1).for_each(|s| note(&mut wanted, s.group, s.from, s.size));
+        let checks = &mut *lock(&self.checks);
+        for (g, which) in wanted {
+            self.check(g, which, checks, hands)?;
+        }
+        let mut out: Vec<Repeat> = Vec::new();
+        for (to, own) in all.iter().filter(|x| x.1.iter().all(|s| self.is_good(s, checks))) {
+            let mut to = *to;
+            for s in own {
+                let from = (groups[s.group].held + s.from) as i64 - held as i64;
+                match out.last_mut() {
+                    // a source lies in one group
+                    Some(c) if s.from != 0 && c.end() == to && c.from + c.size as i64 == from => c.size += s.size,
+                    _ => out.add(Repeat { to, from, size: s.size }),
+                }
+                to += s.size;
+            }
+        }
+        Ok(out)
+    }
+    /// Whether nobody has found damage in the blocks with it.
+    fn is_good(&self, s: &Segment, checks: &Checks) -> bool {
+        let mut own = Ranges::default();
+        own.add(s.from, s.size);
+        !checks.bad.contains(&s.group)
+            || blocks_for(&self.groups()[s.group], own).iter().all(|&b| checks.known.get(&(s.group, b)) != Some(&false))
+    }
+
     /// Finds files that some version has as a whole, under whatever name: where they begin in the stream. The new version can have them
     /// from there. Size and checksum say which these may be, but only a comparison tells.
     pub fn find_whole(&self, raw: RawBytes, parts: &[NewPart], hands: Hands) -> Res<Vec<Option<u64>>> {
@@ -378,7 +434,8 @@ impl<'a> Older<'a> {
         let mut maybe: Vec<(u64, usize)> = Vec::new();
         {
             let mut taken = lock(&self.taken);
-            for (i, p) in parts.iter().enumerate() {
+            // what nobody has read cannot be compared, and it is known anyway
+            for (i, p) in parts.iter().enumerate().filter(|(_, p)| p.unread.is_empty()) {
                 if let Some(&start) = p.whole.and_then(|w| self.same.get(&w)).filter(|start| !taken.contains(start)) {
                     if self.reserved(start) && p.older.is_none_or(|(own, _)| own != start) {
                         continue;
@@ -449,7 +506,11 @@ impl<'a> Older<'a> {
     pub fn compare(
         &self, raw: RawBytes, held: u64, parts: &[NewPart], pieces: &[Vec<Piece>], knife: &Knife, hands: Hands,
     ) -> Res<Compared> {
-        let (found, new) = self.find_large_pieces(raw, parts, hands)?;
+        let (mut found, new) = self.find_large_pieces(raw, parts, hands)?;
+        // These are known as well. Otherwise somebody would look for their old selves.
+        let unread = parts.iter().flat_map(|p| &p.unread);
+        found.add_each(unread.map(|c| Run { at: c.to, size: c.size, place: Some((held as i64 + c.from) as u64) }));
+        found.sort_unstable_by_key(|r| r.at);
         let mut out = Compared { new, ..Default::default() };
         let groups = self.groups();
         if groups.is_empty() {
@@ -529,8 +590,13 @@ impl<'a> Older<'a> {
     pub fn compare_contents(
         &self, contents: RawBytes, streams: &[FilePart], pieces: &[Vec<Piece>], hands: Hands,
     ) -> Res<Compared> {
-        let parts: Vec<NewPart> =
-            heap::gather(streams.iter().map(|at| NewPart { at: *at, older: None, whole: None, ends: true }));
+        let parts: Vec<NewPart> = heap::gather(streams.iter().map(|at| NewPart {
+            at: *at,
+            unread: Vec::new(),
+            older: None,
+            whole: None,
+            ends: true,
+        }));
         let (found, new) = self.find_large_pieces(contents, &parts, hands)?;
         let mut out = Compared { new, ..Default::default() };
         let runs = self.parts_of_runs(&found, &parts);
@@ -549,11 +615,12 @@ impl<'a> Older<'a> {
     fn find_large_pieces(&self, raw: RawBytes, parts: &[NewPart], hands: Hands) -> Res<(Vec<Run>, Vec<NewPrint>)> {
         let mut slices: Vec<(u64, u64)> = Vec::new();
         for p in parts.iter().filter(|p| p.at.size >= LEAST) {
-            let mut at = 0;
-            while at < p.at.size {
-                let n = (STEP - (p.at.file_offset + at) % STEP).min(p.at.size - at);
-                slices.add((p.at.offset + at, n));
-                at += n;
+            for (mut at, end) in beside(&p.unread, p.at.offset, p.at.offset + p.at.size) {
+                while at < end {
+                    let n = (STEP - (p.at.file_offset + at - p.at.offset) % STEP).min(end - at);
+                    slices.add((at, n));
+                    at += n;
+                }
             }
         }
         if slices.is_empty() {
@@ -611,12 +678,7 @@ impl<'a> Older<'a> {
             let Seen::There(p) = *seen else { continue };
             let mut is_good = true;
             look(p, &mut |s| {
-                if is_good && checks.bad.contains(&s.group) {
-                    let mut own = Ranges::default();
-                    own.add(s.from, s.size);
-                    let blocks = blocks_for(&groups[s.group], own);
-                    is_good = blocks.iter().all(|&b| checks.known.get(&(s.group, b)) != Some(&false));
-                }
+                is_good = is_good && self.is_good(&s, checks);
             });
             if !is_good {
                 *seen = Seen::New(p.digest);
@@ -759,6 +821,20 @@ impl<'a> Older<'a> {
     }
 }
 
+/// What lies between two places and in none of these copies, which are sorted: beginnings and ends.
+pub fn beside(copies: &[Repeat], from: u64, to: u64) -> Vec<(u64, u64)> {
+    let (mut all, mut at) = (Vec::new(), from);
+    for c in copies[copies.partition_point(|c| c.end() <= from)..].iter().take_while(|c| c.to < to) {
+        if at < c.to {
+            all.add((at, c.to));
+        }
+        at = at.max(c.end());
+    }
+    if at < to {
+        all.add((at, to));
+    }
+    all
+}
 /// The same byte all the way.
 fn is_plain(bytes: &[u8]) -> bool {
     bytes[1..] == bytes[..bytes.len() - 1]
