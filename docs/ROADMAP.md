@@ -36,7 +36,7 @@ Still to come, these first:
 
   6. It comes with Furl's installer, as a checkbox that's off by default, and Furl's updates bring it up to date as well (the owner on 1 January). It looks for updates once a day and shows a banner. If you turn on automatic updates, it installs them by itself when nothing is running, and a PC and its backup server keep each other up to date.
 
-  Built so far: the backups themselves, the server, and the service that runs them in the background. The window is nearly finished, and so is restoring a whole PC. Still missing are the USB stick, the installer, the guide, and trying all of it on whole PCs.
+  Built so far: the app with its window, the service that makes the backups, the server, the installer and the updates. All of it has been tried in a real Windows on a virtual PC, except for the newest parts of the installer. Restoring a whole PC works there as well, also onto a smaller drive. Still missing are the USB stick and a restore on a real PC. [How to use it](FURL-BACKUP.md).
 
   Every backup is a normal `.furl` archive that Furl opens.
 - [ ] **Full support for ZPAQ archives** (the owner on 29 December), including those made with [zpaqfranz](https://github.com/fcorbelli/zpaqfranz):
