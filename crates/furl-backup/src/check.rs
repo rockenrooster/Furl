@@ -35,9 +35,8 @@ pub fn check(old: &Container, page: &[u8; PAGE], end: u64) -> Res<Container> {
     // A sheet never changes, so one that the old page knows is as it was. All others are new.
     let known = sheets_of(was);
     let mut new: Vec<Sheet> = sheets_of(&now).into_iter().filter(|s| !known.contains(s)).collect();
-    // nobody has unpacked these so far, and a few bytes can claim to be terabytes
-    has_room_for(&new, 8)?;
-    // Groups take 15 times as much memory as they have bytes, and now they are there twice. Those from before count as well, or a PC could add some more each time until nobody can open its archive any more.
+    // Nobody has unpacked the new ones so far, and a few bytes can claim to be terabytes. Groups take 15 times as much memory as they have bytes, and now they are there twice. Those from before count as well, or a PC could add some more each
+    // time until nobody can open its archive any more.
     has_room_for(now.versions.iter().chain(&now.groups), 32)?;
     let c = Container::of_ledger(&old.file, old.header.clone(), &now, &None).map_err(unreadable)?;
     let book = book_of(&c);

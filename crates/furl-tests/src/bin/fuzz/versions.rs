@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::panic;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 
 use furl_backup::{Kept, pages_of};
@@ -18,7 +19,7 @@ use furl_engine::base::memory;
 use furl_engine::base::pool::attempt;
 use furl_engine::*;
 use furl_tests::elsewhere::{self, Everywhere};
-use furl_tests::server::as_the_server;
+use furl_tests::server::{KEEPS_NOTES, as_the_server};
 use furl_tests::{Content, Kind, Packer, Quietly, Rng, SmallGroups, Wrap, fingerprints, inputs_in, open_with, save};
 
 use crate::damage::{odd_number, spoil_bytes};
@@ -422,6 +423,62 @@ pub fn failing_system(desk: &Desk, rng: &mut Rng) {
     };
     let blames = |c: Errc| matches!(c, Errc::Corrupt | Errc::NotAnArchive | Errc::Cancelled);
     attempts(desk, rng, "call", &begin, &end, &|c| !blames(c));
+}
+/// The same while a version goes to a backup server, on either side. Whatever is left of that, the server goes on by itself when somebody comes again.
+pub fn failing_server(desk: &Desk, rng: &mut Rng) {
+    KEEPS_NOTES.store(true, Relaxed);
+    {
+        let _served = Everywhere::served(true);
+        let (before, start) = (story(), Instant::now());
+        (0..if options().quick { 4 } else { 40 }).for_each(|round| failures_of(desk, rng, round, &before, start));
+    }
+    KEEPS_NOTES.store(false, Relaxed);
+    print_tally();
+}
+fn failures_of(desk: &Desk, rng: &mut Rng, round: usize, before: &str, start: Instant) {
+    let _small = (round % 2 == 1).then(|| SmallGroups::of(1));
+    let mut diary = Diary::new(desk, rng);
+    let notes = pages_of(&diary.archive);
+    _ = fs::remove_file(&notes);
+    for _ in 0..3 {
+        check(diary.snapshot().is_ok(), "a version fails without a reason");
+        diary.change();
+    }
+    let Some(known) = check_versions(&diary.archive) else { return };
+    let was = [&diary.archive, &notes].map(|path| fs::read(path).unwrap());
+    faults::begin(READ, Fault::None);
+    check(diary.snapshot().is_ok(), "a version fails without a reason");
+    let all = faults::end().calls.max(1);
+    for _ in 0..if options().quick { 25 } else { 150 } {
+        if is_over(start) {
+            return;
+        }
+        fs::write(&diary.archive, &was[0]).unwrap();
+        fs::write(&notes, &was[1]).unwrap();
+        let (which, twice) = (rng.below(all as usize) as i64, rng.one_in(3));
+        begin_story(&format!("{before}; round {round}, call {which} of {all} fails, twice: {twice}"));
+        memory::trim();
+        begin_case();
+        faults::begin(READ, if twice { Fault::Twice(which) } else { Fault::Call(which) });
+        let r = panic::catch_unwind(panic::AssertUnwindSafe(|| diary.snapshot()));
+        note(faults::end().failed);
+        end_case();
+        let Ok(r) = r else {
+            check(false, "a panic gets out");
+            continue;
+        };
+        let next = attempt(|| as_the_server(|| Kept::begin(&diary.archive).map(|_| ())));
+        check(next.is_ok(), "the server does not go on");
+        check(!is_flawed(&diary.archive), "the server leaves something that nobody can read");
+        is_whole(&diary.archive, &known, None, &[]);
+        let there = versions_in(&diary.archive).map_or(0, |x| x.len());
+        check(r.is_err() || there > known.len(), "says that it has worked, but nothing has changed");
+        count(match (r.is_ok(), there > known.len()) {
+            (true, _) => "works all the same",
+            (false, true) => "gives up, but the version is there",
+            (false, false) => "gives up",
+        });
+    }
 }
 /// A disk that puts something else down than it was given. Whatever says that it has worked must have noticed that it has not.
 pub fn lying_disk(desk: &Desk, rng: &mut Rng) {

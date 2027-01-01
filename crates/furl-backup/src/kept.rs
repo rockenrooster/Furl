@@ -78,6 +78,8 @@ impl Kept {
         // Everything that the page tells of has to be on the disk before the page is.
         self.file.flush()?;
         remember(self.file.path(), page)?;
+        // If the page doesn't come to the disk as a whole, the next one who begins puts it back, and needs all that was added.
+        self.undo.iter_mut().for_each(|undo| undo.size = self.written);
         turn(&self.file, &book_of(&new).ledger, page)?;
         (self.end, self.undo) = (self.written, Undo::new(&self.file, book_of(&new)));
         Ok(self.end)

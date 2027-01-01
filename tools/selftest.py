@@ -163,8 +163,9 @@ def linux(work):
     for crate in "furl-cli", "furl-tests":
         folder = os.path.join(ROOT, "crates", crate, "tests")
         there |= {x.name.removesuffix(".rs") for x in os.scandir(folder) if x.name.endswith(".rs") or os.path.exists(os.path.join(x.path, "main.rs"))}
-    if any("#[test]" in x.read_text(encoding="utf-8") for x in pathlib.Path(ROOT, "crates", "furl-cli", "src").rglob("*.rs")):
-        there.add("furl_cli")
+    for crate in "furl-cli", "furl-backup":
+        if any("#[test]" in x.read_text(encoding="utf-8") for x in pathlib.Path(ROOT, "crates", crate, "src").rglob("*.rs")):
+            there.add(crate.replace("-", "_"))
     check(f"tests.sh runs {sorted(listed)}, and there are {sorted(there)}", set(listed) == there and len(listed) == len(there))
 
 

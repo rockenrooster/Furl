@@ -308,7 +308,8 @@ impl Ledger {
 /// of a page or by unwinding, and whoever cuts off what a page knows of has destroyed the archive. So the file itself has to say.
 pub struct Undo {
     file: Arc<File>,
-    size: u64,
+    /// Where it ends then.
+    pub size: u64,
     count: u64,
 }
 impl Undo {

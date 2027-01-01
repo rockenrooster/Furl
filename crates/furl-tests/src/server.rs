@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -168,7 +168,18 @@ pub fn serve_for(server: &Arc<Server>, mut end: End, folder: &Path) -> JoinHandl
     let visit = server.enter(end.hang_up()).expect("there is room for one more");
     let pc = Pc { fingerprint: [7; 32], folder: folder.to_path_buf() };
     assert!(visit.is_from(&pc.fingerprint));
-    std::thread::spawn(move || as_the_server(|| serve(&mut end, &visit, &pc, &[8; 32])))
+    spawn(move || as_the_server(|| serve(&mut end, &visit, &pc, &[8; 32])))
+}
+/// This one belongs to the test, so it has to begin even if the system is failing at the moment.
+fn spawn<T: Send + 'static>(act: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
+    let act = Arc::new(Mutex::new(Some(act)));
+    loop {
+        let same = act.clone();
+        let act = move || lock(&same).take().expect("only one of them begins");
+        if let Ok(thread) = std::thread::Builder::new().spawn(move || act()()) {
+            return thread;
+        }
+    }
 }
 
 /// What a PC wants to do with an archive.
@@ -274,10 +285,12 @@ pub(crate) fn around(file: File, how: How) -> Result<std::result::Result<Arc<dyn
         if how == How::Change { Wants::ToAdd } else { Wants::ToRead }
     };
     let mut served = Served::new(folder, name, wants)?;
-    served.leaves = Some(pages_of(&path));
+    served.leaves = (!KEEPS_NOTES.load(Relaxed)).then(|| pages_of(&path));
     *lock(&OPENED).entry(path).or_default() += 1;
     Ok(Ok(Arc::new(served)))
 }
+/// Whether the pages of the past stay beside the archives, for whoever wants to go on with them.
+pub static KEEPS_NOTES: AtomicBool = AtomicBool::new(false);
 static OPENED: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
 /// How often a server has opened this archive for the tests of `served.rs`. Others may run in the same process.
 pub fn count(archive: &Path) -> usize {

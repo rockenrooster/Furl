@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use furl_backup::*;
@@ -1026,6 +1026,56 @@ fn half_a_page() {
         assert_eq!(numbers_in(&archive), [1, 3, 4], "{what}");
         save(pages_of(&archive), &notes);
     }
+}
+
+/// A disk that writes only a part of a page and says so, and goes on afterwards as if nothing had happened.
+struct Stumbles {
+    file: io::File,
+    at_a_page: AtomicBool,
+}
+impl MadeUp for Stumbles {
+    fn size(&self) -> u64 {
+        self.file.size().unwrap()
+    }
+    fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
+        self.file.read_at(offset, to)
+    }
+    fn is_still(&self) -> bool {
+        true
+    }
+    fn write_at(&self, offset: u64, from: &[u8]) -> Result {
+        let stumbles = offset < FIRST_DATA && self.at_a_page.swap(false, Relaxed);
+        self.file.write_at(offset, if stumbles { &from[..50] } else { from })?;
+        if stumbles { Err(Error { os_code: io::DAMAGED, ..Errc::Io.into() }) } else { Ok(()) }
+    }
+    fn flush(&self) -> Result {
+        self.file.flush()
+    }
+    fn set_size(&self, size: u64) -> Result {
+        self.file.set_size(size)
+    }
+}
+/// The server is still there to cut off what does not count, but the page that it has noted needs all of that. So it stays, and the next one who adds something goes on from there.
+#[test]
+fn a_disk_that_fails_at_a_page() {
+    let s = Scratch::new("stumbles");
+    let b = base(&s, "stumbles", 2, &[]);
+    let v = Victim::new(&s, &b);
+    let parcel = v.honest.put_together();
+    save(&v.archive, &v.was);
+    let file = io::File::open_to_change(&v.archive, false).unwrap();
+    mount(&v.archive, Arc::new(Stumbles { file, at_a_page: true.into() }));
+    let said = send(&v.server, "Documents", &parcel, &parcel.page());
+    unmount(&v.archive);
+    assert!(said.is_err_and(|e| e.contains("disk")), "the PC hears that something is wrong");
+    let (left, place) = (load(&v.archive), parcel.ledger.place() as usize);
+    let page = &left[place..][..PAGE];
+    assert!(*page != parcel.page() && *page != v.was[place..][..PAGE], "no page is torn, so this says nothing");
+    let mut rogue = Rogue::new(&v.server);
+    assert_eq!(rogue.try_to(Ask::Begin, b"Documents"), Ok(parcel.ledger.end.to_le_bytes().to_vec()));
+    _ = rogue.hang_up();
+    assert_eq!(numbers_in(&v.archive), [1, 2, 3]);
+    assert!(versions_of(&s, &v.archive)[&3] == files_in(&b.folder));
 }
 
 /// What the server does not go on with: it says why, and leaves everything as it is.
