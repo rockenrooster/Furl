@@ -715,5 +715,7 @@ pub fn broken_restore(r: &Report) {
     t.to_the_plan();
     t.go("next", Step::Working);
     let ends = t.until(10.0, || t.app().step() != Step::Working);
+    t.pause(0.3);
+    r.check(t.says("Your backup is unharmed, so you can try again."), "and what people can do now");
     r.check(ends, format!("says that it isn't going on. Restores at work: {}", t.pc.at_work.load(Relaxed)));
 }

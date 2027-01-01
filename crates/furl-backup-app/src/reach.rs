@@ -275,7 +275,7 @@ impl MadeUp for Readers {
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use std::fs;
-    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
     use std::time::Instant;
 
     use furl_engine::archive::io::{BadDisk, pretend_bad, repair};
@@ -345,9 +345,9 @@ mod tests {
         let t = Pretended::new("bytes", 24 << 20);
         let there = t.open(LONG).unwrap();
         assert_eq!(there.size(), t.data.len() as u64);
-        let is_over = AtomicBool::new(false);
+        let (is_over, reads) = (AtomicBool::new(false), [const { AtomicU32::new(0) }; 4]);
         std::thread::scope(|scope| {
-            let (t, there, is_over) = (&t, &there, &is_over);
+            let (t, there, is_over, reads) = (&t, &there, &is_over, &reads);
             let work: Vec<_> = (0..4)
                 .map(|k: usize| {
                     scope.spawn(move || {
@@ -358,6 +358,7 @@ mod tests {
                             let n = there.read_at(at as u64, &mut to).unwrap();
                             assert_eq!(n, size.min(t.data.len() - at));
                             assert!(to[..n] == t.data[at..at + n], "{size} bytes at {at}");
+                            reads[k].fetch_add(1, Relaxed);
                             (at, size) = (at + n, (size * 3 + 7) % 3_000_000 + 1);
                             if at == t.data.len() {
                                 (at, rounds) = (0, rounds + 1);
@@ -368,6 +369,10 @@ mod tests {
                 .collect();
             // not connected, no such network name, an unexpected network error, the device does not work, a timeout
             for code in [1167, 64, 59, 1117, 121] {
+                // all of them are at it again since the last time
+                reads.iter().for_each(|x| x.store(0, Relaxed));
+                let busy = || reads.iter().all(|x| x.load(Relaxed) > 2) && !t.is_trying.load(Relaxed);
+                assert!((0..4000).any(|_| busy() || (std::thread::sleep(Duration::from_millis(5)), false).1), "{code}");
                 t.goes(code);
                 assert!(t.waits(), "{code}: people hear that it's gone");
                 std::thread::sleep(Duration::from_millis(150));
@@ -392,7 +397,10 @@ mod tests {
             assert_eq!(there.read_at(1_000_512, &mut to).unwrap(), 4096);
             assert!(to == t.data[1_000_512..][..4096]);
         }
+        // three times the first answer, and nobody has opened the file again and again
         assert!(began.elapsed() < Duration::from_secs(5) && !t.is_trying.load(Relaxed), "{:?}", began.elapsed());
+        let asked = repair(&t.file).unwrap().refused.len();
+        assert_eq!(asked, 3, "a bad disk takes its time for every answer");
         // something else that Windows says again and again, although the file is there, is an answer as well
         let places = vec![1_000_000..1_000_512];
         pretend_bad(BadDisk { file: t.file.clone(), places, code: 5, ..Default::default() });
@@ -422,6 +430,20 @@ mod tests {
             let e = there.read_at(500_000, &mut [0; 100]).unwrap_err();
             assert!(e.to_string().contains(says) && began.elapsed() < Duration::from_secs(10), "{name}: {e}");
         }
+    }
+    /// Windows can take a minute before it says that a network is gone.
+    #[test]
+    fn nobody_waits_for_windows() {
+        let ((ask, _asked), (_say, answers)) = (channel(), channel());
+        let mut reader = Reader { ask, answers, room: Vec::new() };
+        let stop = StopToken::new();
+        std::thread::scope(|scope| {
+            let reads = scope.spawn(|| reader.read(0, &mut [0; 10], &stop).is_none());
+            std::thread::sleep(Duration::from_millis(50));
+            let began = Instant::now();
+            stop.stop();
+            assert!(reads.join().unwrap() && began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+        });
     }
     /// It doesn't come back, or nobody wants to wait any longer.
     #[test]
