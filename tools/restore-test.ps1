@@ -1,0 +1,362 @@
+# A whole PC comes back on a smaller drive, for real: a virtual PC makes an image of its own disk while it is in use, restores it to a second, smaller drive, and goes off. Then another virtual PC starts from that drive. It looks at all files and at the file system, somebody works
+# there, the power fails, and it starts once more.
+# Needs an elevated PowerShell 7, Hyper-V, furl.exe, 4 GB of memory, 40 GB on a disk and 20 minutes. The first time with an ISO takes five more and keeps 8 to 17 GB. Nobody has to sit in front of it.
+#
+#   .\tools\restore-test.ps1 -Iso FILE [-Bios] [-Size 24GB] [-Furl target\quick\furl.exe] [-Index 1] [-Base FOLDER] [-Work FOLDER] [-Log FOLDER]
+#
+# -Iso: see windows-test.ps1. -Bios: a PC of the older kind, with a BIOS and the older table of partitions. -Size: of the smaller drive. The disk of the PC has 64 GB.
+# -Base: where the disks with a finished Windows are kept.
+#
+# Nothing is attached to this PC, and no real drive is ever touched: the drives that are erased in there are files that this script has made. In the end they are gone, whatever has happened. What was said stays in a new folder in -Log, with a picture of the recovery system, which nobody can ask anything.
+param([Parameter(Mandatory)][string]$Iso, [switch]$Bios, [long]$Size = 24GB, [string]$Furl, [int]$Index = 1, [string]$Base, [string]$Work = (Join-Path ([IO.Path]::GetTempPath()) "furl-restore-test-$PID"), [string]$Log)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$root = Split-Path $PSScriptRoot
+. "$PSScriptRoot\virtual-pc.ps1"
+$script:olderPc = [bool]$Bios
+Assert-HyperV
+if (!$Furl) { $Furl = Join-Path $root 'target\quick\furl.exe' }
+$Furl, $Iso = (Resolve-Path $Furl).Path, (Resolve-Path $Iso).Path
+if (Test-Path $Work) { throw "There is a folder $Work already." }
+if (!$Base) { $Base = Join-Path $root 'target\windows-test\disks' }
+if (!$Log) { $Log = Join-Path $root 'target\restore-test' }
+$Log = Join-Path $Log "$(Get-Date -Format 'yyyy-MM-dd HH-mm-ss') $PID"
+
+# ---- what happens in there, in the PowerShell that every Windows has
+
+$other = @'
+param([string]$Part)
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+$furl, $archive, $test = 'E:\furl.exe', 'E:\pc.furl', 'C:\furl-test'
+Add-Type @"
+using System; using System.Collections.Generic; using System.IO; using System.Linq; using System.Runtime.InteropServices; using System.Security.Cryptography; using System.Text; using System.Threading; using System.Threading.Tasks;
+public static class Files {
+    delegate bool Found(IntPtr window, IntPtr nothing);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Found found, IntPtr nothing);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    static List<string> Titles() {
+        var all = new List<string>(); var text = new StringBuilder(300);
+        EnumWindows((w, x) => { if (IsWindowVisible(w) && GetWindowText(w, text, 300) > 0) all.Add(text.ToString()); return true; }, IntPtr.Zero);
+        return all;
+    }
+    // Writes down the titles of all windows that open, until there is a file.
+    public static void Watch(string to, string until) {
+        var known = new HashSet<string>(Titles()); File.WriteAllText(to, "");
+        while (!File.Exists(until)) { foreach (var t in Titles()) if (known.Add(t)) File.AppendAllText(to, t + "\r\n"); Thread.Sleep(100); }
+    }
+    // Everything that can be read, without following links: name, date, size, checksum.
+    public static void List(string[] roots, string to) {
+        var names = new List<string>(); var open = new Stack<string>(roots);
+        while (open.Count != 0) {
+            try {
+                foreach (var x in new DirectoryInfo(open.Pop()).EnumerateFileSystemInfos()) {
+                    if ((x.Attributes & FileAttributes.ReparsePoint) != 0 && x is DirectoryInfo) continue;
+                    if (x is DirectoryInfo) open.Push(x.FullName); else names.Add(x.FullName);
+                }
+            } catch (UnauthorizedAccessException) { } catch (IOException) { }
+        }
+        var lines = new string[names.Count];
+        Parallel.For(0, names.Count, new ParallelOptions { MaxDegreeOfParallelism = 8 }, i => {
+            try {
+                var f = new FileInfo(names[i]);
+                using (var s = new FileStream(names[i], FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20, FileOptions.SequentialScan))
+                using (var h = SHA256.Create())
+                    lines[i] = names[i] + "|" + f.LastWriteTimeUtc.Ticks + "|" + f.Length + "|" + BitConverter.ToString(h.ComputeHash(s), 0, 16);
+            } catch (Exception) { }
+        });
+        File.WriteAllLines(to, lines.Where(x => x != null).OrderBy(x => x, StringComparer.Ordinal));
+    }
+    // Somebody who makes, changes, moves and deletes files until the PC goes off. Every line in them says to which one it belongs.
+    public static void Work(string folder, int seed) {
+        var r = new Random(seed); var all = new List<string>(); Directory.CreateDirectory(folder);
+        for (int n = 0; ; n++) {
+            try {
+                string path = Path.Combine(folder, seed + " " + n + ".txt");
+                if (all.Count < 400 || r.Next(3) == 0) { File.WriteAllLines(path, Enumerable.Range(0, r.Next(r.Next(2) == 0 ? 20 : 3000)).Select(i => path + ":" + i)); all.Add(path); }
+                int k = r.Next(all.Count);
+                switch (r.Next(4)) {
+                    case 0: File.Delete(all[k]); all.RemoveAt(k); break;
+                    case 1: File.Move(all[k], path + ".moved"); all[k] = path + ".moved"; break;
+                    default: File.AppendAllText(all[k], path + "\r\n"); break;
+                }
+            } catch (IOException) { }
+        }
+    }
+}
+"@
+function Check([string]$What, [bool]$Good, $Seen) { "  $(if ($Good) { 'ok   ' } else { 'WRONG' })   $What$(if (!$Good -and $null -ne $Seen) { ": $Seen" })" }
+# What a program says, complaints as well: with 'Stop' the old PowerShell takes the first one for a mistake of the script.
+function Ask([string]$Program) { $ErrorActionPreference = 'Continue'; (& $Program @args 2>&1 | ForEach-Object { "$_" }) -join "`n" }
+function Order([string]$Text) { $Text | Out-File "$env:TEMP\orders.txt" -Encoding ascii; $said = Ask diskpart.exe /s "$env:TEMP\orders.txt"; if ($LASTEXITCODE) { throw "diskpart: $said" } }
+# What is there of everything that nobody has changed since
+function Compare-Lists([string]$Was, [string]$Is) {
+    $now = @{}; foreach ($line in [IO.File]::ReadAllLines($Is)) { $p = $line.Split('|'); $now[$p[0]] = $line }
+    $same = $changed = 0; $wrong = $odd = @()
+    foreach ($line in [IO.File]::ReadAllLines($Was)) {
+        $p = $line.Split('|'); $there = $now[$p[0]]
+        if ($there -eq $line) { $same++ }
+        elseif (!$there) { if ($p[0] -match '^C:\\(furl-test|Program Files|Windows\\(System32|SysWOW64|WinSxS|Fonts|Boot)\\.*\.(dll|exe|sys|ttf|mui)$)') { $wrong += "gone: $($p[0])" } else { $changed++ } }
+        elseif ($there.Split('|')[1] -eq $p[1]) { $odd += $p[0] } # the same date, and something else in it
+        else { $changed++ }
+    }
+    Check "$same files are what they were, $changed have been changed or deleted since" (!$wrong -and $same -gt 5000) "$($wrong.Count) are not: $($wrong | Select-Object -First 3)"
+    # Windows writes into some of its databases without giving them a new date. Whether it was that, Test-Untouched finds out.
+    Check "$($odd.Count) files have the same date and other contents" ($odd.Count -le 30) "$($odd | Select-Object -First 5)"
+    $odd | ForEach-Object { "  look at $_" }
+}
+function Check-Volume { $said = "$(Repair-Volume -DriveLetter C -Scan)"; Check 'Windows finds no errors in the file system' ($said -eq 'NoErrorsFound') $said }
+# Asks for the recovery system at the next start, and with -TakeBack not after all. If that does not work, Windows has written down why.
+function Order-Recovery([string]$What, [switch]$TakeBack) {
+    $said = Ask reagentc.exe /boottore
+    $good = $LASTEXITCODE -eq 0
+    Check $What $good $said
+    if (!$good) {
+        Ask reagentc.exe /info; Ask bcdedit.exe /enum all
+        Get-Content C:\Windows\Logs\ReAgent\ReAgent.log -Tail 60 -ErrorAction SilentlyContinue
+    }
+    if ($TakeBack) {
+        [void](Ask bcdedit.exe /deletevalue '{bootmgr}' bootsequence)
+        $said = Ask bcdedit.exe /enum '{bootmgr}'
+        Check 'the next start is an ordinary one' ($said -notmatch 'bootsequence') $said
+    }
+}
+function Start-Work { 1..3 | ForEach-Object { Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File E:\there.ps1 `"work $_`"" -WindowStyle Hidden } }
+
+trap { "  WRONG   it has ended early: $_ $($_.InvocationInfo.PositionMessage)"; exit 1 }
+switch -Regex ($Part) {
+    '^work (\d)' { [Files]::Work("C:\furl-work $($Matches[1])", [int]$Matches[1]) }
+    '^watch' { [Files]::Watch('E:\windows.txt', 'E:\enough') }
+    'a PC that people use' {
+        $v = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+        $d = Get-Disk -Number 0
+        "  $($v.ProductName) $($v.CurrentBuild).$($v.UBR), $($d.PartitionStyle), $([math]::Round($d.Size / 1GB)) GB"
+        # as the setup of Windows leaves it: the recovery system has a partition of its own, behind C:
+        [void](Ask reagentc.exe /disable)
+        $c = Get-Partition -DriveLetter C
+        Resize-Partition -DriveLetter C -Size ($c.Size - 1GB)
+        $r = New-Partition -DiskNumber 0 -UseMaximumSize -DriveLetter R
+        $r | Format-Volume -FileSystem NTFS -NewFileSystemLabel Recovery -Confirm:$false | Out-Null
+        New-Item -ItemType Directory R:\Recovery\WindowsRE | Out-Null
+        Copy-Item C:\Windows\System32\Recovery\Winre.wim R:\Recovery\WindowsRE -Force
+        [void](Ask reagentc.exe /setreimage /path R:\Recovery\WindowsRE); [void](Ask reagentc.exe /enable)
+        Order "select disk 0`nselect partition $($r.PartitionNumber)`nremove letter=R`nset id=$(if ($d.PartitionStyle -eq 'GPT') { 'de94bba4-06d1-4d40-a16a-bfd50179d6ac' } else { '27' }) override"
+        $said = Ask reagentc.exe /info
+        Check 'the recovery system lies in a partition behind C:' ($said -match "Enabled" -and $said -match "partition$($r.PartitionNumber)\\") $said
+        Order-Recovery 'Windows would start it, before Furl has done anything' -TakeBack
+        # files of all kinds
+        New-Item -ItemType Directory $test, "$test\packed", "$test\many" | Out-Null
+        $lines = 1..40000 | ForEach-Object { "a line that is the same in many files, number $_" }
+        [IO.File]::WriteAllLines("$test\packed\lines.txt", [string[]]$lines); [void](Ask compact.exe /c "$test\packed\lines.txt")
+        [IO.File]::WriteAllLines("$test\holes.txt", [string[]]$lines); [void](Ask fsutil.exe sparse setflag "$test\holes.txt"); [void](Ask fsutil.exe sparse setrange "$test\holes.txt" 131072 1048576)
+        1..3000 | ForEach-Object { [IO.File]::WriteAllText("$test\many\$_.txt", "file number $_" * ($_ % 300)) }
+        1..40 | ForEach-Object { Set-Content "$test\holes.txt" -Stream "stream $_" "content $_"; [void](Ask fsutil.exe hardlink create "$test\another name $_.txt" "$test\many\7.txt") }
+        [void](Ask cmd.exe /c mklink /j "$test\junction" "$test\many"); [void](Ask cmd.exe /c mklink "$test\link.txt" "$test\holes.txt")
+        # restore points, which cannot come along
+        Enable-ComputerRestore -Drive 'C:\'; [void](Ask vssadmin.exe resize shadowstorage /For=C: /On=C: /MaxSize=4GB)
+        foreach ($n in 1, 2) { $made = ([wmiclass]'Win32_ShadowCopy').Create('C:\', 'ClientAccessible').ReturnValue; Copy-Item C:\Windows\System32\drivers "C:\furl-more $n" -Recurse -ErrorAction SilentlyContinue }
+        Check 'there are restore points' ($made -eq 0 -and @(Get-CimInstance Win32_ShadowCopy).Count -ge 2)
+        # what is on the drive that will go
+        $f = Get-Disk -Number 2
+        if ($f.PartitionStyle -eq 'RAW') { Initialize-Disk -Number 2 -PartitionStyle MBR }
+        New-Partition -DiskNumber 2 -UseMaximumSize -DriveLetter F | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'Old things' -Confirm:$false | Out-Null
+        [IO.File]::WriteAllText('F:\letter.txt', 'an old letter')
+    }
+    'an image while it is in use' {
+        [Files]::List(@('C:\Windows', 'C:\Program Files', 'C:\Program Files (x86)', 'C:\ProgramData', $test), 'E:\before.txt')
+        "  $([IO.File]::ReadAllLines('E:\before.txt').Count) files listed"
+        Start-Work; Start-Sleep 15
+        $said = Ask $furl m $archive C: --disk
+        Check 'an image of the whole disk' ($LASTEXITCODE -eq 0) $said
+        "  $([math]::Round((Get-Item $archive).Length / 1GB, 1)) GB"
+    }
+    'drives that nobody may erase' {
+        $said = Ask $furl restore $archive --experimental
+        $all = $said -split "`n"
+        Check 'the drive with Windows is named as such' ([bool]($all -match 'PhysicalDrive0 .*C:.*Windows is running from this drive')) $said
+        Check 'and the one with the image' ([bool]($all -match 'PhysicalDrive1 .*E:.*The image is on this drive')) $said
+        Check 'and what people know on the third one' ([bool]($all -match 'PhysicalDrive2 .*F: \(Old things\)$')) $said
+        Check 'partitions without a drive letter are named as well' ([bool]($all -match 'PhysicalDrive0 .*"Recovery" without a drive letter')) $said
+        foreach ($n in 0, 1) {
+            $said = Ask $furl restore $archive "\\.\PhysicalDrive$n" --experimental -y
+            Check "nothing is restored to drive $n" ($LASTEXITCODE -eq 1 -and $said -match "Furl can't restore to it") $said
+        }
+        $said = Ask $furl restore $archive '\\.\PhysicalDrive2' --experimental
+        Check 'nobody who cannot be asked loses anything' ($LASTEXITCODE -ne 0 -and $said -match 'Everything on this drive will be deleted' -and $said -match 'Old things' -and $said -match 'add -y') $said
+        # the same without administrator rights, as Windows starts programs for everybody
+        $orders = "/c E:\furl.exe restore $archive \\.\PhysicalDrive2 --experimental -y > E:\limited.txt 2>&1 & echo done > E:\limited.done"
+        Register-ScheduledTask limited -Action (New-ScheduledTaskAction -Execute cmd.exe -Argument $orders) -Principal (New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Limited) | Out-Null
+        Start-ScheduledTask limited
+        for ($i = 0; $i -lt 180 -and !(Test-Path E:\limited.done); $i++) { Start-Sleep 1 }
+        "  an answer after $i s"
+        $said = "$(Get-Content E:\limited.txt -ErrorAction SilentlyContinue) $(if (!(Test-Path E:\limited.done)) { Get-ScheduledTask limited | Get-ScheduledTaskInfo | Out-String })"
+        Check 'nobody is asked who has no administrator rights' ($said -match 'Run Furl as administrator' -and $said -notmatch 'will be deleted') $said
+        $open = [IO.File]::OpenRead('F:\letter.txt')
+        $said = Ask $furl restore $archive '\\.\PhysicalDrive2' --experimental -y
+        Check 'a drive that somebody uses' ($LASTEXITCODE -eq 1 -and $said -match 'Another program is using F:') $said
+        $open.Close()
+        Check 'all that is on it is still there' ([IO.File]::ReadAllText('F:\letter.txt') -eq 'an old letter')
+    }
+    'onto the smaller drive' {
+        # Whatever asks people something opens on their screen, and this here has none. So somebody over there watches it.
+        Register-ScheduledTask watch -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File E:\there.ps1 watch') -Principal (New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive) | Out-Null
+        Start-ScheduledTask watch
+        for ($i = 0; $i -lt 60 -and !(Test-Path E:\windows.txt); $i++) { Start-Sleep 1 }
+        Check 'somebody watches the screen' (Test-Path E:\windows.txt) "$(Get-ScheduledTask watch | Get-ScheduledTaskInfo | Out-String)"
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $said = Ask $furl restore $archive '\\.\PhysicalDrive2' --experimental -y
+        Check 'it is restored' ($LASTEXITCODE -eq 0) $said
+        ($said -split "`n") | ForEach-Object { "    $_" }
+        "  $([int]$clock.Elapsed.TotalSeconds) s"
+        [IO.File]::WriteAllText('E:\restored.txt', $said)
+        Check 'the old drive is gone' (!(Test-Path F:\letter.txt))
+        # Windows itself keeps the two apart, as they have the same numbers, and switches the new one off. Somebody may restore to it once more all the same.
+        Start-Sleep 5
+        $d = Get-Disk -Number 2
+        Check 'Windows has switched the new drive off' $d.IsOffline "$($d.OperationalStatus) $($d.OfflineReason)"
+        $said = Ask $furl restore $archive '\\.\PhysicalDrive2' --experimental -y
+        Check 'it is restored a second time' ($LASTEXITCODE -eq 0) $said
+        Start-Sleep 5
+        [IO.File]::WriteAllText('E:\enough', '')
+        $opened = @(Get-Content E:\windows.txt -ErrorAction SilentlyContinue | Where-Object { $_ })
+        "  windows that have opened: $(if ($opened) { $opened -join ', ' } else { 'none' })"
+        Check 'Windows asks nobody to format the drive' (!($opened -eq 'Microsoft Windows'))
+        Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object CommandLine -match 'there\.ps1 "work \d' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    }
+    'the smaller PC' {
+        $d = Get-Disk -Number 0
+        $parts = Get-Partition -DiskNumber 0 | Sort-Object Offset
+        "  $([math]::Round($d.Size / 1GB, 1)) GB: $(($parts | ForEach-Object { "$($_.Type) $([math]::Round($_.Size / 1GB, 2)) GB" }) -join ', ')"
+        Check 'this is the small drive, and C: fills it' ($d.Size -lt 64GB -and $parts[-1].Offset + $parts[-1].Size -gt $d.Size - 3MB)
+        Check 'no restore points' (!(Get-CimInstance Win32_ShadowCopy))
+        [Files]::List(@('C:\Windows', 'C:\Program Files', 'C:\Program Files (x86)', 'C:\ProgramData', $test), 'E:\after.txt')
+        Compare-Lists E:\before.txt E:\after.txt
+        Check 'streams, holes, packed files, links' ((Get-Content "$test\holes.txt" -Stream 'stream 17') -eq 'content 17' -and (Ask fsutil.exe sparse queryflag "$test\holes.txt") -match 'is set as sparse' -and
+            (Get-Item "$test\packed\lines.txt").Attributes -match 'Compressed' -and @(Ask fsutil.exe hardlink list "$test\many\7.txt").Split("`n").Count -eq 41 -and (Test-Path "$test\junction\9.txt") -and (Get-Item "$test\link.txt").Target -eq "$test\holes.txt")
+        Check-Volume
+        # With the older kind of table, Windows looks for its recovery system by the place of that partition, and switches it off if it has moved. Furl has said so, and what to do about it.
+        $orders = @([IO.File]::ReadAllLines('E:\restored.txt') | Where-Object { $_ -match '^ +reagentc ' })
+        if ($d.PartitionStyle -eq 'GPT') { Check 'nobody has to do anything about the recovery system' (!$orders) "$orders" }
+        else {
+            $said = Ask reagentc.exe /info
+            Check 'Windows has switched its recovery system off, and Furl has said what to do about that' ($said -match 'Disabled' -and $orders.Count -eq 2) "$orders $said"
+            foreach ($order in $orders) { "   $order"; $said = Ask cmd.exe /c $order.Trim(); Check 'that works' ($LASTEXITCODE -eq 0) $said }
+        }
+        $said = Ask reagentc.exe /info
+        Check 'the recovery system is known' ($said -match 'Enabled' -and $said -match "partition$($parts[-1].PartitionNumber)\\") $said
+        Order-Recovery 'Windows would start it' -TakeBack
+        $made = ([wmiclass]'Win32_ShadowCopy').Create('C:\', 'ClientAccessible').ReturnValue
+        Check 'a new restore point' ($made -eq 0 -and @(Get-CimInstance Win32_ShadowCopy).Count -eq 1) $made
+        Start-Work
+    }
+    'after a power failure' {
+        Check-Volume
+        [Files]::List(@('C:\Windows', 'C:\Program Files', 'C:\Program Files (x86)', 'C:\ProgramData', $test), 'E:\after.txt')
+        Compare-Lists E:\before.txt E:\after.txt
+        $bad = Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Ntfs', 'Microsoft-Windows-Ntfs', 'volsnap', 'disk' } -ErrorAction SilentlyContinue | Where-Object Level -in 1, 2
+        Check 'no complaints about the drive' (!$bad) "$($bad | Select-Object -First 3 | ForEach-Object { "$($_.Id) $($_.Message)" })"
+        $said = Ask reagentc.exe /info
+        Check 'the recovery system is still known' ($said -match 'Enabled') $said
+        Order-Recovery 'the next start is that of the recovery system'
+    }
+    default { "  WRONG   nobody knows what '$Part' is" }
+}
+'@
+
+# ---- the virtual PCs
+
+$script:bad = 0
+$script:odd = @() # files that somebody has to look at
+# Runs a part of that and shows what it says.
+function Do-There([string]$Part) {
+    Write-Host $Part
+    # line by line, so that it is known how far it has come if the connection breaks off
+    $said = [Collections.Generic.List[string]]::new()
+    Invoke-Command -Session $there -ArgumentList $Part { param($part) powershell.exe -NoProfile -ExecutionPolicy Bypass -File E:\there.ps1 $part 2>&1 | ForEach-Object { "$_" } } |
+        Where-Object { $_.Trim() } | ForEach-Object { $said.Add($_); Write-Host $_ }
+    if (!($said -match '^  (ok|WRONG) ')) { $said.Add('  WRONG   it says nothing'); Write-Host $said[-1] }
+    $script:bad += @($said -match '^  WRONG ').Count
+    $script:odd += $said -match '^  look at ' -replace '^  look at '
+}
+function Start-Pc([string]$Name, [string[]]$Disks) {
+    New-Pc "$Name-$PID" $Disks[0] $Work
+    foreach ($disk in $Disks | Select-Object -Skip 1) { Add-VMHardDiskDrive -VM $script:pc -ControllerType SCSI -Path $disk }
+    Start-VM -VM $script:pc
+    Write-Host (Wait-There)
+}
+
+# Compares these files of C: as they are in the image with those on the new drive, as it was before anybody started from it. Furl opens both without attaching them.
+function Test-Untouched([string[]]$Files) {
+    if (!$Files) { return }
+    $ErrorActionPreference = 'Continue'
+    & $Furl x "$Work\backup.vhdx" pc.furl -y -q -o "$Work\seen"
+    $archive = (Get-ChildItem "$Work\seen" -Recurse -Filter pc.furl).FullName
+    $image = & $Furl l $archive | Where-Object { $_ -match '^\S+ \S+ +\d+ +\d+ +(.+\.vhdx)$' } | ForEach-Object { "$archive/$($Matches[1])" } | Select-Object -First 1
+    $c = & $Furl l $image | Where-Object { $_ -match ' (\d+ [^/]*)/Windows/$' } | ForEach-Object { $Matches[1] } | Select-Object -First 1
+    foreach ($file in $Files) {
+        $path = "$c/$($file.Substring(3).Replace('\', '/'))"
+        & $Furl x $image $path -y -q -o "$Work\seen\image"
+        & $Furl x "$Work\small.vhdx" $path -y -q -o "$Work\seen\drive"
+        $one, $two = 'image', 'drive' | ForEach-Object { (Get-FileHash -LiteralPath "$Work\seen\$_\$path" -ErrorAction SilentlyContinue).Hash }
+        $good = $one -and $one -eq $two
+        Write-Host "  $(if ($good) { 'ok      Windows has changed it later, it came back as it is in the image' } else { $script:bad++; 'WRONG   it is not as in the image' }): $file"
+    }
+}
+
+New-Item -ItemType Directory $Log, $Work | Out-Null
+Start-Transcript (Join-Path $Log 'said.txt') | Out-Null
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$finished = $false
+try {
+    New-Disk "$Work\pc.vhdx" (Get-Base $Iso $Index $Base $Log)
+    New-VHD -Path "$Work\backup.vhdx" -SizeBytes 100GB -Dynamic | Out-Null
+    New-VHD -Path "$Work\small.vhdx" -SizeBytes $Size -Dynamic | Out-Null
+    Start-Pc 'furl-restore' "$Work\pc.vhdx", "$Work\backup.vhdx", "$Work\small.vhdx"
+    $style = (Invoke-Command -Session $there { (Get-Disk -Number 0).PartitionStyle }).ToString()
+    if ($style -ne $(if ($Bios) { 'MBR' } else { 'GPT' })) { throw "This is a PC of the wrong kind, with $style." }
+    Invoke-Command -Session $there {
+        Get-Disk | Where-Object IsOffline | Set-Disk -IsOffline $false; Get-Disk | Where-Object { $_.Number -ne 0 -and $_.IsReadOnly } | Set-Disk -IsReadOnly $false
+        Initialize-Disk -Number 1 -PartitionStyle GPT
+        New-Partition -DiskNumber 1 -UseMaximumSize -DriveLetter E | Format-Volume -FileSystem NTFS -NewFileSystemLabel Backups -Confirm:$false | Out-Null
+        icacls.exe E:\ /grant '*S-1-1-0:(OI)(CI)F' | Out-Null # also whoever has no administrator rights there
+    }
+    Copy-Item $Furl E:\furl.exe -ToSession $there
+    Invoke-Command -Session $there -ArgumentList $other { param($text) [IO.File]::WriteAllText('E:\there.ps1', $text, [Text.UTF8Encoding]::new($true)) }
+    foreach ($part in 'a PC that people use', 'an image while it is in use', 'drives that nobody may erase', 'onto the smaller drive') { Do-There $part }
+    Save-Screen "$Log\the old PC after that.png"
+    if ($script:bad) { throw 'There is nothing to start from.' }
+    # Only the backup and the new drive are left. What the new PC writes goes somewhere else, so that the drive stays as Furl has left it.
+    Remove-PSSession $there; $script:there = $null
+    Stop-VM -VM $script:pc -Force; Wait-Off 10 'Shutting down'
+    Remove-Pc
+    New-Disk "$Work\started.vhdx" "$Work\small.vhdx"
+    Start-Pc 'furl-restored' "$Work\started.vhdx", "$Work\backup.vhdx"
+    Do-There 'the smaller PC'
+    Start-Sleep 20
+    Write-Host 'the power fails while somebody works'
+    Remove-PSSession $there; $script:there = $null
+    Stop-VM -VM $script:pc -TurnOff -Force -WarningAction SilentlyContinue
+    Start-VM -VM $script:pc
+    Write-Host (Wait-There)
+    Do-There 'after a power failure'
+    # Nobody can ask it anything, so there is a picture. Hyper-V would wait forever for a sign of life from it, so the PC restarts itself.
+    Invoke-Command -Session $there { shutdown.exe /r /f /t 3 }
+    Remove-PSSession $there; $script:there = $null
+    Start-Sleep 90
+    Save-Screen "$Log\the recovery system.png"
+    Write-Host "  a picture of the recovery system: $Log\the recovery system.png"
+    Remove-Pc
+    Write-Host 'files that Windows may have changed without a new date'
+    Test-Untouched ($script:odd | Select-Object -Unique)
+    $finished = $true
+} catch {
+    $script:bad++
+    if ($script:pc) { try { Save-Screen "$Log\the screen when it failed.png" } catch { } }
+    "  WRONG   the test has ended early: $_"; $_.ScriptStackTrace
+} finally {
+    Remove-Pc
+    Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
+    "$(if ($finished -and !$script:bad) { 'Good' } else { "WRONG, $script:bad" }), after $([math]::Round($clock.Elapsed.TotalMinutes, 1)) minutes. $Log"
+    Stop-Transcript | Out-Null
+}
+exit [int]($script:bad -ne 0)

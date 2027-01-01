@@ -5,12 +5,13 @@
 #
 # That takes about five minutes, so the finished disk stays, write-protected, as a base. Every run gets a disk of its own that only has what is different from it, and is gone in the end.
 #
-# Whoever wants other answers or another user sets $answers and $who after that, and gets a base of his own.
+# Whoever wants other answers or another user sets $answers and $who after that, and gets a base of his own. With $script:olderPc it is a PC of the older kind, with a BIOS and the older table of partitions.
 #
 # Needs an elevated PowerShell 7, Hyper-V, 4 GB of memory, and 8 to 17 GB on a disk for every Windows. The virtual PCs have no network, and no window comes up here.
 
 $ErrorActionPreference = 'Stop'
 $who = [pscredential]::new('FURLTEST\Furl', [Net.NetworkCredential]::new('', 'furl-test-1').SecurePassword) # of a PC that nobody can reach
+$script:olderPc = $false
 $script:pc = $null    # the virtual PC that this script has made, and no other that is called like it
 $script:there = $null # the way into it
 
@@ -61,11 +62,11 @@ $setupAnswers = @'
 # Runs in there, where disk 0 is the empty file that this script has made. If something goes wrong it stays on the screen, and Install-Windows takes a picture of that.
 $install = @'
 @echo off
-(echo select disk 0& echo clean& echo convert gpt& echo create partition efi size=200& echo format quick fs=fat32& echo assign letter=S& echo create partition primary& echo format quick fs=ntfs& echo assign letter=W)> X:\disk.txt
+(echo select disk 0& echo clean& TABLE& echo assign letter=S& echo create partition primary& echo format quick fs=ntfs& echo assign letter=W)> X:\disk.txt
 diskpart /s X:\disk.txt || goto wrong
 for %%d in (C D E F G H) do for %%k in (wim esd) do if exist %%d:\sources\install.%%k set image=%%d:\sources\install.%%k
 dism /English /Apply-Image /ImageFile:%image% /Index:INDEX /ApplyDir:W:\ || goto wrong
-W:\Windows\System32\bcdboot.exe W:\Windows /s S: /f UEFI || goto wrong
+W:\Windows\System32\bcdboot.exe W:\Windows /s S: /f FIRMWARE || goto wrong
 md W:\Windows\Panther
 copy "%~dp0unattend.xml" W:\Windows\Panther\ || goto wrong
 wpeutil shutdown
@@ -118,7 +119,7 @@ public static class IsoFile {
 # Makes a virtual PC with that disk, switched off.
 function New-Pc([string]$Name, [string]$Disk, [string]$Folder) {
     if (Get-VM -Name $Name -ErrorAction SilentlyContinue) { throw "There is a virtual PC called $Name already." }
-    $script:pc = $vm = New-VM -Name $Name -Generation 2 -MemoryStartupBytes 4GB -VHDPath $Disk -Path $Folder
+    $script:pc = $vm = New-VM -Name $Name -Generation $(if ($script:olderPc) { 1 } else { 2 }) -MemoryStartupBytes 4GB -VHDPath $Disk -Path $Folder
     Set-VM -VM $vm -ProcessorCount 4 -StaticMemory -AutomaticCheckpointsEnabled $false -CheckpointType Disabled -AutomaticStartAction Nothing
     Get-VMNetworkAdapter -VM $vm | Remove-VMNetworkAdapter
     Set-VMVideo -VM $vm -ResolutionType Single -HorizontalResolution 1280 -VerticalResolution 800
@@ -181,7 +182,8 @@ function Save-Screen([string]$File) {
 
 # The disk with a finished Windows from this ISO, which has to be an English one for x64. If it is not in the folder yet, it is made now. `$Log`: where a picture of the screen goes if that fails.
 function Get-Base([string]$Iso, [int]$Index, [string]$Folder, [string]$Log) {
-    $texts = @{ 'Autounattend.xml' = $setupAnswers; 'unattend.xml' = $answers; 'furl-install.cmd' = $install.Replace('INDEX', "$Index") }
+    $table, $firmware = if ($script:olderPc) { 'echo convert mbr& echo create partition primary size=200& echo active& echo format quick fs=ntfs', 'BIOS' } else { 'echo convert gpt& echo create partition efi size=200& echo format quick fs=fat32', 'UEFI' }
+    $texts = @{ 'Autounattend.xml' = $setupAnswers; 'unattend.xml' = $answers; 'furl-install.cmd' = $install.Replace('INDEX', "$Index").Replace('TABLE', $table).Replace('FIRMWARE', $firmware) }
     # another one if anything about it changes
     $all = "$((Get-Item -LiteralPath $Iso).Length) " + (($texts.Keys | Sort-Object | ForEach-Object { $texts[$_] }) -join ' ')
     $key = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($all))).Substring(0, 8)
@@ -195,9 +197,11 @@ function Get-Base([string]$Iso, [int]$Index, [string]$Folder, [string]$Log) {
         New-Iso $second $texts
         New-VHD -Path $disk -SizeBytes 64GB -Dynamic | Out-Null # an empty file
         New-Pc $name $disk $Folder
-        $first = Add-VMDvdDrive -VM $script:pc -Path $Iso -Passthru
+        if ($script:olderPc) {
+            # the one that is there already is the first that it looks into
+            Get-VMDvdDrive -VM $script:pc | Set-VMDvdDrive -Path $Iso
+        } else { Set-VMFirmware -VM $script:pc -FirstBootDevice (Add-VMDvdDrive -VM $script:pc -Path $Iso -Passthru) }
         Add-VMDvdDrive -VM $script:pc -Path $second
-        Set-VMFirmware -VM $script:pc -FirstBootDevice $first
         Start-VM -VM $script:pc
         Send-Space 12
         Wait-Off 25 'Putting Windows on the disk'
