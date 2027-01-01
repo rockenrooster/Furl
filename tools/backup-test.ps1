@@ -216,6 +216,16 @@ $more = {
     Say ((Get-Acl C:\Elsewhere).Sddl -eq $before -and !(Get-ChildItem C:\Elsewhere)) 'and what it leads to stays as it is'
     Act @{ do = 'remove'; id = $id } | Out-Null
 
+    'another folder'
+    $x = New-Profile 'Moves' @{ folder = 'E:\Backups' } 'C:\Work\deep'
+    Act $x | Out-Null; $id = Get-Number 'Moves'; $x = Save-Now $id
+    $old = "E:\Backups\$env:COMPUTERNAME\Moves.furl"; $before = (Get-FileHash $old).Hash
+    $profile = (Get-Backup $id).profile; $profile.to = @{ folder = 'E:\New place' }
+    Act @{ do = 'set'; profile = $profile } | Out-Null
+    Say ($x -eq 'good' -and (Wait-For 120 { Test-Path "E:\New place\$env:COMPUTERNAME\Moves.furl" }) -and (Wait-For 60 { (Get-Backup $id).state -eq 'good' })) "a backup goes there by itself: $((Get-Backup $id).state | ConvertTo-Json -Compress)"
+    Say ((Get-FileHash $old).Hash -eq $before) 'and the old archive stays as it is'
+    Act @{ do = 'remove'; id = $id } | Out-Null
+
     'the whole drive'
     Say ((Act (New-Profile 'Drive' @{ folder = 'E:\Backups' } $null 'C:\')) -eq 'done') 'a backup of C:'
     $id = Get-Number 'Drive'
