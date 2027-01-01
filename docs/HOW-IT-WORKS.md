@@ -287,7 +287,8 @@ An archive can keep every state of a folder, like a backup that you make again a
 - On Windows, `--shadow-copy` has Windows make a copy of each drive as it is at one moment. That takes a few seconds and hardly any space, because Windows only sets aside what changes on the drive from then on. Furl reads all files from there, so none of them is locked, and none changes while it's being read. For a program that has its files open, they look as if the power had failed at that moment. The copies are gone as soon as Furl is done.
 - Changed files are compared with their earlier versions. Furl also remembers a fingerprint (SHA-256) of every piece of about 64 KB, so it recognizes contents again if a file has moved or has a new name. That also makes it quick to add a new version of a large file, such as a virtual disk: Furl only reads the file, and hardly anything from the archive.
 - When you go back to an earlier version, Furl only writes the files that differ. It unpacks that version and compares it with the files on your disk.
-- From the second version on, Furl reads new files back and checks them before the version counts, if they have no more than 2 GB in total.
+- From the second version on, Furl checks a new version before it counts, and reads up to 2 GB for that. First come the parts of older versions that the new and changed files use again: if one is damaged, Furl stores those contents once more and tells you. Then it reads back the new files themselves, as far as they fit.
+- What doesn't fit into these 2 GB isn't checked, and neither are files that haven't changed. `--test` checks everything in the new version, and `furl t` the whole archive.
 
 In the source: [`versions.rs`](../crates/furl-engine/src/archive/versions.rs), [`ledger.rs`](../crates/furl-engine/src/archive/ledger.rs), [`older.rs`](../crates/furl-engine/src/archive/older.rs).
 

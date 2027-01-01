@@ -149,6 +149,29 @@ pub fn needed(group: &Group, wanted: Ranges) -> (Ranges, Vec<Repeat>) {
     (all, far)
 }
 
+/// Which blocks it takes at most to restore some parts of a group, in order. Only what is in an LZ block tells from which others it copies, so these are all before it.
+pub fn blocks_for(group: &Group, wanted: Ranges) -> Vec<usize> {
+    let (all, _) = needed(group, wanted);
+    let live = LiveMap::new(&group.repeats, group.whole());
+    let touches = |p: &Piece| {
+        let mut any = false;
+        live.each(p.offset, p.size.into(), |at, n| any = any || all.touches(at, n));
+        any
+    };
+    let blocks = &group.blocks;
+    let mut take: Vec<bool> = heap::gather(blocks.iter().map(|b| b.pieces.iter().any(touches)));
+    for lane in [Lane::Code, Lane::Text] {
+        let is_in = |b: &Block| b.codec.is_in_stream() && b.lane == lane;
+        let last = (0..blocks.len()).rfind(|&i| take[i] && is_in(&blocks[i]) && blocks[i].codec != Codec::Foretold);
+        (0..last.unwrap_or(0)).filter(|&i| is_in(&blocks[i])).for_each(|i| take[i] = true);
+    }
+    let has_words = |(b, take): (&Block, &bool)| *take && b.pieces.iter().any(|p| p.transform & WORDS != 0);
+    if blocks.iter().zip(&take).any(has_words) {
+        blocks.iter().zip(&mut take).filter(|(b, _)| b.codec == Codec::Dictionary).for_each(|(_, take)| *take = true);
+    }
+    heap::gather((0..blocks.len()).filter(|&i| take[i]))
+}
+
 /// Restores the parts of the group that lie in `wanted` (sorted, disjoint stretches; empty = everything). `chained`: whether
 /// LZ blocks probably need earlier ones, a guess that only decides on the order of work. `help`: from the graphics card.
 pub fn decode_group(

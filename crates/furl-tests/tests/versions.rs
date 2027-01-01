@@ -14,7 +14,7 @@ use furl_engine::archive::group::PATIENCE;
 use furl_engine::archive::index::{Group, Index, LATEST_VERSION, Repeat};
 use furl_engine::archive::io::{self, BadDisk, Found, HAS_LINKS, IN_USE, never_map, pretend_bad, repair};
 use furl_engine::archive::ledger::{Book, Edition, Ledger, PAGE, Scribe, Sheet, VERSIONS};
-use furl_engine::archive::older::{Print, Prints, write_prints};
+use furl_engine::archive::older::{Print, Prints, READ_AT_MOST, write_prints};
 use furl_engine::archive::versions::keeps_versions;
 use furl_engine::base::bytes::ByteWriter;
 use furl_engine::base::hash::hash_leaf;
@@ -1713,6 +1713,89 @@ fn a_version_with_damaged_contents_goes() {
     assert_ne!(all_gone, 0, "none of these places is in what would have stayed, so this says nothing");
 }
 
+/// So much of an archive is looked at for every version, for as long as this is there.
+struct ReadAtMost(u64);
+impl ReadAtMost {
+    fn bytes(n: u64) -> Self {
+        Self(READ_AT_MOST.swap(n, Relaxed))
+    }
+}
+impl Drop for ReadAtMost {
+    fn drop(&mut self) {
+        READ_AT_MOST.store(self.0, Relaxed);
+    }
+}
+/// A new version finds contents by their fingerprints in an older one, and the place is damaged by now. Up to 1.7.2 it was refused, every day anew, and with more than 2 GB of new files it took over the damage without a word. The file on the disk is fine, so its
+/// contents are stored once more. Where there is too much to look at, nobody finds that out. But then the older version has the same place, and nothing gets worse when it is deleted.
+#[test]
+fn contents_in_a_damaged_place() {
+    let _alone = alone();
+    let much = READ_AT_MOST.load(Relaxed);
+    for (level, password) in [(Level::Balanced, ""), (Level::Fast, "secret"), (Level::Maximum, ""), (Level::Store, "")]
+    {
+        // all is read back; what is new is too much for that, but not what it takes from the older version; there is no time for anything
+        for most in [much, 4 << 20, 1000] {
+            let _most = ReadAtMost::bytes(most);
+            let s = Scratch::new("damaged-place");
+            let (archive, mut desk) = (s.join("a.furl"), Desk::new(s.join("in"), "damaged-place"));
+            let o = CreateOptions { password: password.into(), ..at_level(level) };
+            let what = format!("{level:?}, password {password:?}, {most} bytes");
+            let data = [desk.c.make(Kind::Random, 1_500_000), desk.c.make(Kind::Program, 700_000)].concat();
+            let (image, moved) = (desk.folder.join("image"), desk.folder.join("moved"));
+            desk.write(&image, &data);
+            desk.settle();
+            good(keep(&archive, &desk.folder, &o), &what);
+            let mut bytes = load(&archive);
+            let at = bytes.len() / 3;
+            bytes[at] ^= 1;
+            save(&archive, &bytes);
+            fs::remove_file(&image).unwrap();
+            desk.write(&moved, [&data[..1_900_000], b"something new", &data[1_900_000..]].concat());
+            desk.write(&desk.folder.join("zeros"), vec![0; 5 << 20]);
+            let tree = desk.settle();
+            let r = good(keep(&archive, &desk.folder, &o), &what);
+            let is_intact = |n: u32| good(open_at(&archive, n, password), &what).check().is_ok();
+            assert!(!is_intact(1), "{what}: nothing is damaged, so this says nothing");
+            if most == 1000 {
+                // it can turn up by chance, and then people hear that more may be wrong
+                let is_told = r.skipped.iter().all(|x| x.reason.detail.contains("in the new version as well"));
+                assert!(is_told && r.skipped.len() == usize::from(r.stale.is_some()), "{what}: {:?}", r.skipped);
+                assert!(!is_intact(2), "{what}: somebody has looked after all");
+                good(drop_versions(&archive, &[1], &o), &what);
+                // what is left of the file is what the older version had left of it
+                let a = good(open_at(&archive, 2, password), &what);
+                let to = s.fresh();
+                let named = good(a.extract_all(&to), &what).skipped;
+                let there = files_in(&to);
+                assert!(named.len() == 1 && there["zeros"] == vec![0; 5 << 20], "{what}: {named:?}");
+                continue;
+            }
+            is_as_it_was(&s, &archive, 2, password, &tree, &what);
+            // people hear of it, and no older version goes this time
+            assert_eq!((r.skipped.len(), &r.skipped[0].path), (1, &archive), "{what}");
+            assert!(r.skipped[0].reason.detail.contains("damaged"), "{what}: {:?}", r.skipped);
+            assert_eq!(r.stale.as_ref(), Some(&archive), "{what}");
+            the_next_one_is_quiet(&archive, password, &desk, &o, &what);
+            good(drop_versions(&archive, &[1], &o), &what);
+            is_as_it_was(&s, &archive, 2, password, &tree, &what);
+        }
+    }
+}
+/// The same contents under one more name come from the good place now, and nobody hears of the damage again.
+#[track_caller]
+fn the_next_one_is_quiet(archive: &Path, password: &str, desk: &Desk, o: &CreateOptions, what: &str) {
+    let before = load(archive);
+    let more = desk.folder.join("once more");
+    save(&more, [&load(desk.folder.join("moved"))[..], b"!"].concat());
+    let r = good(keep(archive, &desk.folder, o), what);
+    let v = r.version.unwrap();
+    assert!(r.skipped.is_empty() && v.added < 200_000, "{what}: stored again, {:?}", r.skipped);
+    // the older version is still damaged
+    good(open_at(archive, v.number, password).and_then(|a| a.check()), what);
+    fs::remove_file(more).unwrap();
+    save(archive, before);
+}
+
 /// What only a version had that is deleted goes with it, also in the middle of a piece of which all else is still needed. That it could be found by its fingerprint then is no reason to keep it.
 #[test]
 fn what_only_a_deleted_version_had() {
@@ -1980,7 +2063,7 @@ fn numbers_at_their_limits() {
     }
 }
 
-/// What a new version has in common with older ones is copied from there, and if that is damaged nobody can read the new one either. That is neither a mistake of Furl nor of the disk.
+/// What a new version has in common with older ones is copied from there. If that is damaged, and there was too much of it to look at before, reading back the new files still finds it, and nothing changes. That is neither a mistake of Furl nor of the disk.
 #[test]
 fn a_new_version_of_what_is_damaged() {
     let _alone = alone();
@@ -2001,9 +2084,14 @@ fn a_new_version_of_what_is_damaged() {
     let mut bad = sound.clone();
     bad[place] ^= 1;
     save(&archive, &bad);
+    // enough for the new file, and not for what it takes from there
+    let most = ReadAtMost::bytes(2_500_000);
     let e = fails(keep(&archive, &folder, &options), Errc::Corrupt, "damaged before");
     assert!(!e.is_internal(), "{e}");
     assert!(load(&archive)[..] == bad[..], "the archive is not what it was");
+    drop(most);
+    good(keep(&archive, &folder, &options), "and with more time");
+    assert_eq!(good(open_at(&archive, 2, "").and_then(|a| a.whole(0)), "the new one"), new);
 }
 
 /// The page that says that nobody has written a state there so far, as Furl writes it for this archive.

@@ -11,15 +11,16 @@ use std::sync::{Mutex, OnceLock};
 use super::container::Container;
 use super::contents::{Request, Target};
 use super::crypto::random;
-use super::decode::Ranges;
+use super::decode::{Ranges, blocks_for};
 use super::earlier::{Knife, Known, Piece, cut_by};
 use super::group::{FilePart, Job, RawBytes};
 use super::index::{Group, Item, MOST_RAW, Repeat, any_between, group_at};
+use super::io::is_about_refused;
 use super::ledger::Sheet;
 use super::progress::Status;
 use super::read::{Kept, decode_items, restore};
 use crate::base::bytes::{ByteReader, ByteWriter};
-use crate::base::hash::fold_multiply;
+use crate::base::hash::{fold_multiply, hash_leaf};
 use crate::base::heap::{self, Roomy, RoomyTable};
 use crate::base::pool::{Pool, Priority, lock};
 use crate::base::sha256::sha256;
@@ -36,6 +37,10 @@ pub const STEP: u64 = 4 << 20;
 const LARGEST: usize = 16 * AVERAGE;
 /// So many parts can a piece have that lie in different groups. Each of them is a copy of its own when the piece is found again. Among a thousand that have some, two have more than 256 of them.
 pub const MOST_PARTS: usize = 512;
+
+/// So much is read for every version to find out whether it will come out again: first what it takes from older ones and nobody has read for it yet, as it is stored, and then its new files (`versions.rs`). For whole drives
+/// all of it would take too long. Tests make it small.
+pub static READ_AT_MOST: AtomicU64 = AtomicU64::new(2 << 30);
 
 /// The first 24 bytes of SHA-256. Nobody can make two contents that have the same.
 type Digest = [u64; 3];
@@ -272,6 +277,18 @@ pub struct Hands<'a> {
     pub priority: Priority,
 }
 
+/// What is known of the blocks of older groups, by group and number.
+#[derive(Default)]
+struct Checks {
+    /// Whether each of them is as it was written.
+    known: HashMap<(usize, usize), bool>,
+    /// Groups of which some are not.
+    bad: HashSet<usize>,
+    /// Bytes that were read only for that.
+    read: u64,
+    is_full: bool,
+}
+
 pub struct Older<'a> {
     /// None if there is no archive yet.
     c: Option<&'a Container>,
@@ -282,10 +299,21 @@ pub struct Older<'a> {
     taken: Mutex<HashSet<u64>>,
     /// A file that still has to be read may need its own previous copy if reading fails.
     reserved: HashSet<u64>,
+    checks: Mutex<Checks>,
+    /// Somebody has come upon a damaged place.
+    is_damaged: AtomicBool,
 }
 impl<'a> Older<'a> {
     pub fn new(c: Option<&'a Container>) -> Self {
-        Self { c, prints: OnceLock::new(), same: HashMap::new(), taken: Mutex::default(), reserved: HashSet::new() }
+        Self {
+            c,
+            prints: OnceLock::new(),
+            same: HashMap::new(),
+            taken: Mutex::default(),
+            reserved: HashSet::new(),
+            checks: Mutex::default(),
+            is_damaged: AtomicBool::new(false),
+        }
     }
     pub fn reserve(&mut self, start: u64) {
         self.reserved.make_room();
@@ -293,6 +321,23 @@ impl<'a> Older<'a> {
     }
     pub fn reserved(&self, start: u64) -> bool {
         self.reserved.contains(&start)
+    }
+    /// Whether something in the archive was damaged that a new file could have taken from there. Its contents are stored once more then.
+    pub fn is_damaged(&self) -> bool {
+        self.is_damaged.load(Ordering::Relaxed)
+    }
+    /// How much was read only to find that out.
+    pub fn checked(&self) -> u64 {
+        lock(&self.checks).read
+    }
+    /// Whether the new version takes more from older ones than somebody has looked at.
+    pub fn is_unchecked(&self) -> bool {
+        lock(&self.checks).is_full
+    }
+    fn note_damage(&self, e: &Fault) {
+        if e.is_damage() || matches!(e, Fault::Error(e) if is_about_refused(e)) {
+            self.is_damaged.store(true, Ordering::Relaxed);
+        }
     }
     /// Whether the new version has a file there already.
     pub fn taken(&mut self, start: u64) -> bool {
@@ -381,7 +426,10 @@ impl<'a> Older<'a> {
             Ok(()) => true,
             Err(e @ (Fault::Cancelled | Fault::NoMemory)) => return Err(e),
             // Something there is damaged. Then nobody relies on any of it.
-            Err(_) => false,
+            Err(e) => {
+                self.note_damage(&e);
+                false
+            }
         };
         for (&(start, i), other) in maybe.iter().zip(&compare.1) {
             if good && !other.load(Ordering::Relaxed) {
@@ -449,7 +497,7 @@ impl<'a> Older<'a> {
             }
         }
         // Where there is damage nobody should copy from. The new files are stored as a whole, as if they were the first ones.
-        let old = Restored::new(self.c.unwrap(), wanted, hands)?;
+        let old = self.restore(wanted, hands)?;
         let pieces: Vec<&Piece> = heap::gather(pieces.iter().flatten());
         let mut found: Vec<Vec<Run>> = heap::gather(open.iter().map(|_| Vec::new()));
         hands.pool.each_of(&mut found, hands.priority, |i, found| {
@@ -529,6 +577,7 @@ impl<'a> Older<'a> {
             });
             Ok(())
         })?;
+        self.leave_out_damaged(&mut found, hands)?;
         self.leave_out_wrong(&mut found, raw, hands)?;
         let (mut runs, mut new) = (Vec::new(), Vec::new());
         for (at, size, seen) in found.into_iter().flatten() {
@@ -539,6 +588,88 @@ impl<'a> Older<'a> {
             }
         }
         Ok((runs, new))
+    }
+    /// A fingerprint says what was stored somewhere, and not that it is still there. So nobody relies on a damaged place, and the contents are stored once more. Blocks are only looked at, and not unpacked, as far as `READ_AT_MOST` allows.
+    fn leave_out_damaged(&self, found: &mut [Vec<Found>], hands: Hands) -> Res {
+        let groups = self.groups();
+        let look = |p: &Print, f: &mut dyn FnMut(Segment)| each_part(groups, p.at, p.size.into(), &mut |s| f(s));
+        let mut wanted: Vec<(usize, Ranges)> = Vec::new();
+        for (_, _, seen) in found.iter().flatten() {
+            if let Seen::There(p) = seen {
+                look(p, &mut |s| note(&mut wanted, s.group, s.from, s.size));
+            }
+        }
+        // groups are read one after the other, so it is the same blocks every time
+        let checks = &mut *lock(&self.checks);
+        for (g, which) in wanted {
+            self.check(g, which, checks, hands)?;
+        }
+        if checks.bad.is_empty() {
+            return Ok(());
+        }
+        for (_, _, seen) in found.iter_mut().flatten() {
+            let Seen::There(p) = *seen else { continue };
+            let mut is_good = true;
+            look(p, &mut |s| {
+                if is_good && checks.bad.contains(&s.group) {
+                    let mut own = Ranges::default();
+                    own.add(s.from, s.size);
+                    let blocks = blocks_for(&groups[s.group], own);
+                    is_good = blocks.iter().all(|&b| checks.known.get(&(s.group, b)) != Some(&false));
+                }
+            });
+            if !is_good {
+                *seen = Seen::New(p.digest);
+            }
+        }
+        Ok(())
+    }
+    fn check(&self, g: usize, which: Ranges, checks: &mut Checks, hands: Hands) -> Res {
+        if checks.is_full {
+            return Ok(());
+        }
+        let (c, group) = (self.c.unwrap(), &self.groups()[g]);
+        let mut open: Vec<(usize, bool)> = Vec::new();
+        for b in blocks_for(group, which).into_iter().filter(|&b| !checks.known.contains_key(&(g, b))) {
+            let read = checks.read + u64::from(group.blocks[b].size);
+            if read > READ_AT_MOST.load(Ordering::Relaxed) {
+                checks.is_full = true;
+                break;
+            }
+            checks.read = read;
+            open.add((b, false));
+        }
+        hands.pool.each_of(&mut open, hands.priority, |_, (b, is_good)| {
+            let _span = trace::span("check older blocks");
+            if hands.stop.stopped() {
+                return Err(Fault::Cancelled);
+            }
+            *is_good = match c.read(group, *b) {
+                Ok(x) if hash_leaf(&x, 0) as u32 == group.blocks[*b].check => true,
+                Ok(_) => {
+                    self.note_damage(&Fault::Damaged);
+                    false
+                }
+                Err(e @ (Fault::Cancelled | Fault::NoMemory)) => return Err(e),
+                Err(e) => {
+                    self.note_damage(&e);
+                    false
+                }
+            };
+            Ok(())
+        })?;
+        for (b, is_good) in open {
+            checks.known.make_room();
+            checks.known.insert((g, b), is_good);
+            if !is_good {
+                checks.bad.make_room();
+                checks.bad.insert(g);
+            }
+        }
+        Ok(())
+    }
+    fn restore(&self, wanted: Vec<(usize, Ranges)>, hands: Hands) -> Res<Restored<'a>> {
+        Restored::new(self.c.unwrap(), wanted, hands, &|e| self.note_damage(e))
     }
     /// Up to Furl 1.7.1 a fingerprint could stay although the place that it tells of had got other contents, see `Group::unsure`. Nothing about it says so. So where that is possible for some part of a piece, what the archive has there is compared before anybody relies on it.
     fn leave_out_wrong(&self, found: &mut [Vec<Found>], raw: RawBytes, hands: Hands) -> Res {
@@ -564,7 +695,7 @@ impl<'a> Older<'a> {
         if wanted.is_empty() {
             return Ok(());
         }
-        let there = Restored::new(self.c.unwrap(), wanted, hands)?;
+        let there = self.restore(wanted, hands)?;
         for (at, _, seen) in found.iter_mut().flatten() {
             let Seen::There(p) = *seen else { continue };
             let mut is_right = true;
@@ -784,7 +915,8 @@ struct Restored<'a> {
     kept: Vec<Option<Kept>>,
 }
 impl<'a> Restored<'a> {
-    fn new(c: &'a Container, wanted: Vec<(usize, Ranges)>, hands: Hands) -> Res<Self> {
+    /// `fails`: hears why something is not there.
+    fn new(c: &'a Container, wanted: Vec<(usize, Ranges)>, hands: Hands, fails: &dyn Fn(&Fault)) -> Res<Self> {
         let groups = &c.index.groups[..];
         let mut kept = heap::list(wanted.len());
         for (g, which) in &wanted {
@@ -793,7 +925,10 @@ impl<'a> Restored<'a> {
             kept.push(match restore(c, &groups[*g], which, job, false) {
                 Ok(x) => Some(x),
                 Err(e @ (Fault::Cancelled | Fault::NoMemory)) => return Err(e),
-                Err(_) => None,
+                Err(e) => {
+                    fails(&e);
+                    None
+                }
             });
         }
         Ok(Self { groups, wanted, kept })

@@ -126,10 +126,12 @@ An archive that keeps versions grows in place.
 - `older.rs`: `Older` says what earlier versions have of these files: whole files under any name (`find_whole` unpacks the old one and compares), large pieces by
   fingerprints, and what lies in between by comparing it with the older self of the file byte by byte (`OldFile`). What is packed in files is looked up by its
   large pieces (`see_contents`).
+  **No new version relies on a place that is damaged, as far as somebody has time to look** (`READ_AT_MOST`): a fingerprint only says what was stored there. So `leave_out_damaged` looks at the checksums of the blocks before anything is copied from them, and
+  whatever lies in a damaged one counts as new. What is left of the limit goes to reading back the new files, which `finish` in `versions.rs` does. Whoever finds damage calls `note_damage`, so that people hear of it and `--keep` deletes nothing this time.
 - `forget.rs` takes versions out: `what_is_needed` goes through the groups from the last one on, `renew` packs one once more in place, `close_gaps` moves payloads.
 
 Whatever such an archive is changed by, `turn_page` is the only thing that makes it count, and before that it reads back the page itself (a number beyond its limit would make the whole page unreadable) and what is `Fresh`: new sheets, and the files of a new
-version if they have 2 GB or less. It also has the header say that the archive takes this version of the format (`renew_header`), before the page counts: an older Furl
+version as far as `READ_AT_MOST` goes. It also has the header say that the archive takes this version of the format (`renew_header`), before the page counts: an older Furl
 would take what it cannot read for damage and write over it. A header that is only half written would cost all versions, so its copy goes to the disk before it. Whoever wants the header of a file asks `Header::read`, which knows the copies. `renew` compares checksums before and after, because the only other copy is about to go. Whoever opens an archive says how versions
 are read (`container::Versions`): `open_own` does without, so `Furl.sfx` does not have any of that inside.
 

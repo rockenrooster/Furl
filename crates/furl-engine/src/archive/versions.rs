@@ -21,7 +21,7 @@ use super::ledger::{
     Book, Edition, FIRST_DATA, Fresh, Ledger, MOST_SCATTERED, MOST_SHEETS, Scribe, Undo, VERSIONS, begin, begun,
     nothing_yet, put_in_order, settle, turn_page,
 };
-use super::older::{Older, Prints, Shelf, write_prints};
+use super::older::{Older, Prints, READ_AT_MOST, Shelf, write_prints};
 use super::progress::{Status, reporting};
 use super::same::{self, Content};
 use super::writer::{Place, Writer, Written};
@@ -31,8 +31,6 @@ use crate::base::{Fault, Res, trace};
 use crate::image::Moment;
 use crate::*;
 
-/// So many bytes of new files, and no more, are read back before a version counts. For whole drives that would take too long.
-const READ_BACK: u64 = 2 << 30;
 /// In so many versions somebody looks for files that look like others, see `Twins`. A hard disk can take a hundredth of a second for each of them.
 const LOOKS_BACK: usize = 100;
 /// A list of files with more bytes than that is one of many thousands.
@@ -1465,6 +1463,20 @@ impl Work<'_> {
         })?;
         self.complain(&stats.skipped[known..])?;
         drop(moment); // everything has been read
+        if older.is_damaged() {
+            // a damaged place can turn up by chance as well, when there was no time to look at the others
+            let why = match older.is_unchecked() {
+                false => {
+                    "Part of this archive is damaged. Furl saved the contents it needed from there again, from your files. Unchanged files and earlier versions may still be damaged, so test the archive."
+                }
+                true => {
+                    "Part of this archive is damaged, and Furl couldn't check everything that the new version uses from it. Test the archive to see which files are damaged, in the new version as well."
+                }
+            };
+            stats.skipped.push(Skipped { path: target.into(), reason: Error::new(Errc::Unsupported, why, target) });
+            stats.stale.get_or_insert_with(|| target.into());
+        }
+        let checked = older.checked();
         let written = w.stop_here();
         if known != stats.skipped.len()
             && !matches!(self.what, What::Changes(_))
@@ -1536,7 +1548,8 @@ impl Work<'_> {
         let base = sorted.base.as_ref().map(|(k, list)| (*k, &list[..]));
         let edition = Edition { about, level: options.level, by: VERSION_NUMBER, proven, ..Default::default() };
         let prove = options.prove.then_some(status);
-        let finished = finish(&mut there, original, written, kept, edition, &items, base, prints, &pool, stop, prove)?;
+        let finished =
+            finish(&mut there, original, written, kept, edition, &items, base, prints, checked, &pool, stop, prove)?;
         let v = finished.version;
         (stats.files, stats.folders, stats.bytes_in) = (v.files, v.folders, v.bytes);
         (stats.archive, stats.bytes_packed) = (finished.archive, finished.size);
@@ -1554,12 +1567,12 @@ struct Finished {
 }
 /// Writes down what there is now, and lets it count. `there`: the archive so far; it is closed if another file takes its place, which only happens if it is still the `original`. `kept`: how
 /// many of the groups come from there in that case. `prove`: everything in the new version is read back before it counts, also what older ones have stored, and that is shown there. Otherwise `--keep` could delete the
-/// last version that still works.
+/// last version that still works. `checked`: how much was read already to find out whether what comes from older versions is in order.
 #[expect(clippy::too_many_arguments)]
 fn finish(
     there: &mut Option<Container>, original: Original, mut written: Written, kept: usize, mut edition: Edition,
-    items: &[Item], base: Option<(usize, &[Item])>, prints: Option<Prints>, pool: &Pool, stop: &StopToken,
-    prove: Option<&Status>,
+    items: &[Item], base: Option<(usize, &[Item])>, prints: Option<Prints>, checked: u64, pool: &Pool,
+    stop: &StopToken, prove: Option<&Status>,
 ) -> Res<Finished> {
     let _span = trace::span("(finish version)");
     let mut groups: Vec<Group> = Vec::new();
@@ -1628,14 +1641,25 @@ fn finish(
     }
     // The first version of an archive is made like any other archive. From then on what is new may consist of what is old.
     let size_of = |files: &[Item]| files.iter().map(|x| x.size).sum::<u64>();
+    let most = READ_AT_MOST.load(Ordering::Relaxed);
+    // If there is more, as many files as there is time for.
+    let mut left = if size_of(&written.items) <= most { most } else { most.saturating_sub(checked) };
+    let mut some: Vec<Item> = Vec::new();
+    if there.is_some() && prove.is_none() {
+        for x in &written.items {
+            if let Some(rest) = left.checked_sub(x.size) {
+                left = rest;
+                some.add(x.clone());
+            }
+        }
+    }
     let files = match prove {
         Some(status) => {
             status.again(Phase::Testing);
             status.bytes_total.store(size_of(items), Ordering::Relaxed);
             items
         }
-        None if there.is_some() && size_of(&written.items) <= READ_BACK => &written.items[..],
-        None => &[],
+        None => &some[..],
     };
     let fresh = Fresh { from: end, files, pool, stop, status: prove, is_next };
     let archive = match written.out.settle()? {
