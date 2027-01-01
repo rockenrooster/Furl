@@ -87,6 +87,19 @@ public static class Files {
 "@
 function Check([string]$What, [bool]$Good, $Seen) { "  $(if ($Good) { 'ok   ' } else { 'WRONG' })   $What$(if (!$Good -and $null -ne $Seen) { ": $Seen" })" }
 # What a program says, complaints as well: with 'Stop' the old PowerShell takes the first one for a mistake of the script.
+# Checking, writing and comparing, told apart by the first and the last moment at which it has written much.
+function Show-Parts($Lines) {
+    $all = @($Lines | ForEach-Object { $t, $r, $w = "$_".Split(' ') | ForEach-Object { [double]$_ }; [pscustomobject]@{ T = $t / 1e7; R = $r; W = $w } })
+    if ($all.Count -lt 3) { '    nobody has seen where the time goes'; return }
+    $first = ($all | Where-Object { $_.W -gt 50MB } | Select-Object -First 1), $all[-1] | Where-Object { $_ } | Select-Object -First 1
+    $last = $all | Where-Object { $_.W -ge $all[-1].W - 50MB } | Select-Object -First 1
+    $from = $all[0]
+    foreach ($part in ('checking', $first), ('writing', $last), ('comparing', $all[-1])) {
+        $to = $part[1]; $s = [math]::Max($to.T - $from.T, 1)
+        "    $($part[0]): $([int]($to.T - $from.T)) s, read $([math]::Round(($to.R - $from.R) / 1GB, 1)) GB, written $([math]::Round(($to.W - $from.W) / 1GB, 1)) GB, $([int](($to.R - $from.R + $to.W - $from.W) / 1MB / $s)) MB/s"
+        $from = $to
+    }
+}
 function Ask([string]$Program) { $ErrorActionPreference = 'Continue'; (& $Program @args 2>&1 | ForEach-Object { "$_" }) -join "`n" }
 function Order([string]$Text) { $Text | Out-File "$env:TEMP\orders.txt" -Encoding ascii; $said = Ask diskpart.exe /s "$env:TEMP\orders.txt"; if ($LASTEXITCODE) { throw "diskpart: $said" } }
 # What is there of everything that nobody has changed since
@@ -266,11 +279,21 @@ switch -Regex ($Part) {
         # Whatever asks people something opens on their screen, and this here has none. So somebody over there watches it.
         Register-ScheduledTask watch -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File E:\there.ps1 watch') -Principal (New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive) | Out-Null
         Start-ScheduledTask watch
-        for ($i = 0; $i -lt 60 -and !(Test-Path E:\windows.txt); $i++) { Start-Sleep 1 }
+        # a Windows 11 that has just been started for the first time needs more than a minute for that on a slow disk
+        for ($i = 0; $i -lt 300 -and !(Test-Path E:\windows.txt); $i++) { Start-Sleep 1 }
         Check 'somebody watches the screen' (Test-Path E:\windows.txt) "$(Get-ScheduledTask watch | Get-ScheduledTaskInfo | Out-String)"
+        # where the time goes: what it has read and written so far, every two seconds
+        $watch = Start-Job {
+            while ($true) {
+                $p = Get-CimInstance Win32_Process -Filter "Name = 'furl.exe'" | Select-Object -First 1
+                if ($p) { "$([DateTime]::UtcNow.Ticks) $($p.ReadTransferCount) $($p.WriteTransferCount)" }
+                Start-Sleep 2
+            }
+        }
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $said = Ask $furl restore $archive '\\.\PhysicalDrive2' --experimental -y
         Check 'it is restored' ($LASTEXITCODE -eq 0) $said
+        Show-Parts (Receive-Job $watch); Remove-Job $watch -Force
         ($said -split "`n") | ForEach-Object { "    $_" }
         "  $([int]$clock.Elapsed.TotalSeconds) s"
         [IO.File]::WriteAllText('E:\restored.txt', $said)

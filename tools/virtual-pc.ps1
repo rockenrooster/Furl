@@ -170,12 +170,16 @@ function Send-Space([int]$Seconds) {
 function Save-Screen([string]$File) {
     $settings = Get-Inside Msvm_VirtualSystemSettingData | Where-Object VirtualSystemType -eq 'Microsoft:Hyper-V:System:Realized'
     $service = Get-CimInstance -Namespace root\virtualization\v2 -ClassName Msvm_VirtualSystemManagementService
-    $dots = (Invoke-CimMethod $service -MethodName GetVirtualSystemThumbnailImage -Arguments @{ TargetSystem = $settings; WidthPixels = [uint16]1280; HeightPixels = [uint16]800 }).ImageData
+    # Hyper-V gives no picture in any other size than that of the screen, and a recovery environment has another one than Windows
+    $screen = Get-Inside Msvm_VideoHead | Select-Object -First 1
+    $wide, $high = [int]$screen.CurrentHorizontalResolution, [int]$screen.CurrentVerticalResolution
+    if (!$wide) { return }
+    $dots = (Invoke-CimMethod $service -MethodName GetVirtualSystemThumbnailImage -Arguments @{ TargetSystem = $settings; WidthPixels = [uint16]$wide; HeightPixels = [uint16]$high }).ImageData
     if (!$dots) { return }
     Add-Type -AssemblyName System.Drawing
-    $picture = [Drawing.Bitmap]::new(1280, 800, [Drawing.Imaging.PixelFormat]::Format16bppRgb565)
-    $all = $picture.LockBits([Drawing.Rectangle]::new(0, 0, 1280, 800), 'WriteOnly', $picture.PixelFormat)
-    [Runtime.InteropServices.Marshal]::Copy([byte[]]$dots, 0, $all.Scan0, [Math]::Min($dots.Length, 1280 * 800 * 2))
+    $picture = [Drawing.Bitmap]::new($wide, $high, [Drawing.Imaging.PixelFormat]::Format16bppRgb565)
+    $all = $picture.LockBits([Drawing.Rectangle]::new(0, 0, $wide, $high), 'WriteOnly', $picture.PixelFormat)
+    [Runtime.InteropServices.Marshal]::Copy([byte[]]$dots, 0, $all.Scan0, [Math]::Min($dots.Length, $wide * $high * 2))
     $picture.UnlockBits($all)
     $picture.Save($File); $picture.Dispose()
 }
