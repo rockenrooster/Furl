@@ -478,7 +478,12 @@ fn backup(x: &service::State, pc: &str, now: u64) -> Backup {
         _ if x.is_waiting => State::Waiting,
         _ if *paused => State::Paused,
         (_, last) if past.failed != 0 || x.trouble.is_some() => {
-            let why = if let Some(Last::Failed(why)) = last { why.clone() } else { String::new() };
+            let why = match last {
+                Some(Last::Failed(why)) => why.clone(),
+                // none was even tried for days
+                _ if past.failed == 0 => "Your PC was on battery. Plug it in, or click \"Back up now\".".into(),
+                _ => String::new(),
+            };
             State::Failed { why, trouble: x.trouble }
         }
         _ if past.good.is_none() => State::New,

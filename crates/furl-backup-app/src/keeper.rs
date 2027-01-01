@@ -101,7 +101,7 @@ impl Keeper {
         for x in profiles.iter().filter(|x| !x.paused) {
             let Some(past) = self.pasts.get(&x.id) else { continue };
             let is_running = self.running == Some(x.id);
-            match past.trouble(&x.often, is_running, now.time, calendar) {
+            match past.trouble(&x.often, is_running, !now.on_battery, now.time, calendar) {
                 // It is about to be tried again. That is no news, neither good nor bad.
                 None if past.failed != 0 || past.is_due(&x.often, now.time, calendar) => {}
                 None => _ = self.told.remove(&x.id),
@@ -305,6 +305,24 @@ mod tests {
             k.end(false, START + time);
         }
         assert_eq!(k.hears(&all, 31 * DAY), [(1, Trouble::Missing { since: Some(START) })]);
+    }
+    /// A laptop that is only plugged in while it is off. No backup begins, and nobody would know of it.
+    #[test]
+    fn always_on_battery() {
+        let (all, mut k) = (two()[..1].to_vec(), Keeper::default());
+        k.at(&all, 0);
+        k.end(true, START);
+        let mut heard = Vec::new();
+        for hour in 0..20 * 24 {
+            let now = Now { on_battery: true, ..at(hour * HOUR) };
+            assert_eq!(k.next(&all, now, &nobody_knows), None);
+            heard.extend(k.news(&all, now, &nobody_knows).into_iter().map(|(_, x)| (hour, x)));
+        }
+        assert_eq!(heard, [(96, Trouble::Missing { since: Some(START) })]);
+        // plugged in, it begins, and all is well again
+        assert_eq!((k.at(&all, 20 * DAY), k.hears(&all, 20 * DAY)), (Some(1), vec![]));
+        k.end(true, START + 20 * DAY);
+        assert!(k.hears(&all, 20 * DAY).is_empty() && k.trouble(1).is_none());
     }
     /// Somebody pauses a backup that fails, makes one by hand, and lets it go on later. When it fails again, that is news.
     #[test]
