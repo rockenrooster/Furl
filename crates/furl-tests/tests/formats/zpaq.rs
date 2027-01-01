@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use furl_engine::archive::io::{BadDisk, HAS_LINKS, HAS_MODES, pretend_bad, repair};
 use furl_engine::base::sha1::sha1;
-use furl_engine::codec::zpaq::{Known, Machine, Plan, Reader};
+use furl_engine::codec::zpaq::{Known, Machine, Plan, Reader, Source};
 use furl_engine::*;
 use furl_tests::zpaq::*;
 use furl_tests::*;
@@ -1364,6 +1364,89 @@ fn sectors_that_cannot_be_read() {
         repair(&path);
         assert!(found[0] == found[1], "{what}: {:?} and {:?}", found[0].keys(), found[1].keys());
     });
+}
+
+/// What is packed in a block says how long it is. If that is damaged, it can lead past everything behind it, up to the end of the archive. What comes later is found all the same.
+#[test]
+fn lengths_that_lead_too_far() {
+    let s = Scratch::new("zpaq-far");
+    let mut j = Journal { block: 3000, piece: 1000, ..Default::default() };
+    let data = |v: usize| text(50 * v, 300);
+    let names = ["one", "two", "three", "four"];
+    for (v, name) in names.iter().enumerate() {
+        j.version(&[Step::Put(name, &data(v))]);
+    }
+    let of_version = |i: usize| j.blocks[..=i].iter().filter(|x| x.0 == b'c').count() - 1;
+    for (i, (kind, range)) in j.blocks.iter().enumerate() {
+        // behind the comment, which ends with this mark
+        let at = range.start + 6 + j.bytes[range.clone()].windows(4).position(|x| x == MARK.as_bytes()).unwrap();
+        for length in [u32::MAX, 50_000, 3] {
+            let mut bytes = j.bytes.clone();
+            bytes[at..at + 4].copy_from_slice(&length.to_be_bytes());
+            let (path, what) = (s.fresh().join("a.zpaq"), format!("block {i} ({}), {length}", char::from(*kind)));
+            save(&path, &bytes);
+            let a = good(open_with(&path, ""), &what);
+            let (there, complaint) = salvage(&s, &*a);
+            assert!(complaint || a.check().is_err(), "{what}: nobody hears of it");
+            for (v, name) in names.iter().enumerate() {
+                let found = there.get(*name);
+                assert!(found.is_none_or(|x| *x == data(v)), "{what}: {name} is wrong");
+                // the lists of pieces can be made again from the data
+                let is_hit = v == of_version(i) && *kind != b'h' && *kind != b'c';
+                assert!(found.is_some() || is_hit, "{what}: {name} is gone");
+            }
+        }
+    }
+    // the other kind, where files just stand one behind the other
+    let all: Vec<Vec<u8>> = (0..4).map(|v| block(names[v], "15000", &data(v), &How::default())).collect();
+    let bytes = all.concat();
+    let at = bytes.windows(8).position(|x| x == b"15000\0\0\0").unwrap();
+    for length in [u32::MAX, 30_000] {
+        let mut bytes = bytes.clone();
+        bytes[at + 8..at + 12].copy_from_slice(&length.to_be_bytes());
+        save(s.join("b.zpaq"), &bytes);
+        let (there, complaint) = salvage(&s, &*good(open_with(s.join("b.zpaq"), ""), "without versions"));
+        assert!(complaint && (1..4).all(|v| there.get(names[v]) == Some(&data(v))), "{length}: {:?}", there.keys());
+    }
+}
+/// Somebody makes an archive of beginnings, each of which says that all the rest belongs to it. Nobody reads that again and again.
+#[test]
+fn beginnings_without_an_end() {
+    struct Counted<'a> {
+        all: &'a [u8],
+        at: usize,
+        read: &'a AtomicUsize,
+    }
+    impl Source for Counted<'_> {
+        fn next(&mut self, piece: &mut Vec<u8>) -> furl_engine::base::Res {
+            let n = (self.all.len() - self.at).min(4096);
+            piece.clear();
+            piece.extend_from_slice(&self.all[self.at..self.at + n]);
+            self.at += n;
+            self.read.fetch_add(n, Ordering::Relaxed);
+            Ok(())
+        }
+        fn pass(&mut self, bytes: u64) -> furl_engine::base::Res {
+            self.at = self.all.len().min(self.at.saturating_add(bytes as usize));
+            Ok(())
+        }
+        fn go_to(&mut self, at: u64) -> furl_engine::base::Res<bool> {
+            self.at = at as usize;
+            Ok(true)
+        }
+    }
+    let one = block("a", "9", &[7; 300], &How::default());
+    // only its end is missing, so each leads into the next one
+    let all = one[..one.len() - 200].repeat(5000);
+    let read = AtomicUsize::new(0);
+    let mut r = Reader::new(Counted { all: &all, at: 0, read: &read });
+    let mut count = 0;
+    while !matches!(r.block(), Ok(false)) {
+        count += 1;
+        while r.segment().and_then(|x| r.unpack(&mut |_| Ok(())).map(|()| x)).is_ok_and(|x| x.is_some()) {}
+    }
+    let read = read.load(Ordering::Relaxed) >> 20;
+    assert!(count > 20 && read < 40, "{count} blocks, {read} MB of {} KB", all.len() >> 10);
 }
 
 /// Without checksums nobody but the disk knows that something is wrong.

@@ -134,7 +134,7 @@ $services = {
     $x = Get-Backup 1
     Say ($x.unread -eq 0 -and $x.versions -eq 1 -and $x.archive -eq "E:\Backups\$env:COMPUTERNAME\Work.furl") "nothing was left out: $($x.unread), $($x.archive)"
     & 'C:\Program Files\Furl Backup\furl.exe' x $x.archive -o C:\out -q
-    $same = @(Get-ChildItem C:\Work -Recurse -File | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash ($_.FullName -replace '^C:\\', 'C:\out\')).Hash }).Count
+    $same = @(Get-ChildItem C:\Work, C:\Work\deep -File | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash ($_.FullName -replace '^C:\\', 'C:\out\')).Hash }).Count
     Say ($LASTEXITCODE -eq 0 -and $same -eq 0) "all of it comes out again, $same files are different"
     Say ($x.unfollowed -eq 1 -and "$($x.links[0])" -eq 'C:\Work\away C:\Windows\Web') "a link that leads out is not followed, and that is said: $($x.links[0])"
 

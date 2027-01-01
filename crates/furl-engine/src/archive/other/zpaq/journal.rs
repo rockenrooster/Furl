@@ -361,6 +361,7 @@ impl Reading<'_> {
     fn go_on(&mut self, from: u64, ends: &[u64], is_known: &mut bool) -> Res<Option<u64>> {
         let mut r = Reader::new(self.whole.stretch(from, u64::MAX, self.stop));
         loop {
+            r.give_up()?;
             let before = from + r.input.position();
             let is_border = before != self.whole.size() && ends.contains(&before);
             let Some(is_there) = unless_damaged(r.block())? else {

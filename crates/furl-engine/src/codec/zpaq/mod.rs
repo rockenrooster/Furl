@@ -25,6 +25,10 @@ pub trait Source {
     fn next(&mut self, piece: &mut Vec<u8>) -> Res;
     /// Passes over so many bytes, or as many as there are.
     fn pass(&mut self, bytes: u64) -> Res;
+    /// Goes to this place, counted from where it began. False if it can only go on.
+    fn go_to(&mut self, _at: u64) -> Res<bool> {
+        Ok(false)
+    }
 }
 /// A source that somebody reads byte by byte.
 pub struct Input<S> {
@@ -33,10 +37,12 @@ pub struct Input<S> {
     at: usize,
     /// Bytes in front of this piece.
     before: u64,
+    /// How many the source had to read, without those that were passed over.
+    fetched: u64,
 }
 impl<S: Source> Input<S> {
     pub fn new(source: S) -> Self {
-        Self { source, piece: Vec::new(), at: 0, before: 0 }
+        Self { source, piece: Vec::new(), at: 0, before: 0, fetched: 0 }
     }
     pub fn source(&mut self) -> &mut S {
         &mut self.source
@@ -52,6 +58,7 @@ impl<S: Source> Input<S> {
             self.before += self.piece.len() as u64;
             self.at = 0;
             self.source.next(&mut self.piece)?;
+            self.fetched += self.piece.len() as u64;
         }
         Ok(&self.piece[self.at..])
     }
@@ -77,6 +84,14 @@ impl<S: Source> Input<S> {
         if there != bytes {
             self.source.pass(bytes - there)?;
             self.before += bytes - there;
+        }
+        Ok(())
+    }
+    /// Goes back to this position, if the source can do that.
+    fn go_back(&mut self, to: u64) -> Res {
+        if self.source.go_to(to)? {
+            self.piece.clear();
+            (self.at, self.before) = (0, to);
         }
         Ok(())
     }
@@ -350,7 +365,13 @@ pub struct Reader<S> {
     expected: Option<u64>,
     /// Every program does its own work, also if it is a known one.
     by_itself: bool,
+    /// Behind the signature of this block, as long as nobody has seen its end.
+    open: Option<u64>,
+    /// The last place that somebody has come to.
+    furthest: u64,
 }
+/// What is wrong in a block can say that the next 4 GB belong to it. So the next block is looked for behind the beginning of this one. But if that goes on and on somebody has made the archive for it. So nobody goes back any more once so much has been read: all of it so many times, and some megabytes for small archives.
+const MOST_READ: (u64, u64) = (16, 16 << 20);
 impl<S: Source> Reader<S> {
     pub fn new(source: S) -> Self {
         Self {
@@ -362,12 +383,25 @@ impl<S: Source> Reader<S> {
             segments: 0,
             expected: None,
             by_itself: false,
+            open: None,
+            furthest: 0,
         }
     }
     /// Lets every program do its own work, also those that are known. For tests, which compare both.
     pub fn without_shortcuts(mut self) -> Self {
         self.by_itself = true;
         self
+    }
+    /// If the last block has not come to its end, something in it is damaged. Then this goes back to where it began, as nobody knows where it ends.
+    pub fn give_up(&mut self) -> Res {
+        self.place = Place::Outside;
+        if let Some(begin) = self.open.take() {
+            self.furthest = self.furthest.max(self.input.position());
+            if self.input.fetched <= self.furthest.saturating_mul(MOST_READ.0).saturating_add(MOST_READ.1) {
+                self.input.go_back(begin)?;
+            }
+        }
+        Ok(())
     }
     /// Goes to the next block, whatever is in front of it. False if there is none.
     pub fn block(&mut self) -> Res<bool> {
@@ -379,7 +413,7 @@ impl<S: Source> Reader<S> {
             }
             all
         };
-        self.place = Place::Outside;
+        self.give_up()?;
         self.work = None;
         self.segments = 0;
         // Right here a block may begin without its tag.
@@ -399,6 +433,7 @@ impl<S: Source> Reader<S> {
                 break;
             }
         }
+        self.open = Some(self.input.position());
         self.begin = self.input.position() - SIGNATURE.len() as u64;
         let level = self.input.byte()?;
         if !matches!(level, 1 | 2) || self.input.byte()? != 1 {
@@ -428,6 +463,7 @@ impl<S: Source> Reader<S> {
             1 => {}
             255 => {
                 self.place = Place::Outside;
+                self.open = None;
                 return Ok(None);
             }
             _ => return Err(Fault::Damaged),

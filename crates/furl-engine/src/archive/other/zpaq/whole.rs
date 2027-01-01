@@ -77,7 +77,7 @@ impl Whole {
     }
     /// What stands from `at` to `end`, piece by piece.
     pub fn stretch<'a>(&'a self, at: u64, end: u64, stop: &'a StopToken) -> Stretch<'a> {
-        Stretch { whole: self, at, end: end.min(self.size()), step: FIRST_STEP, most: MOST, seen: None, stop }
+        Stretch { whole: self, from: at, at, end: end.min(self.size()), step: FIRST_STEP, most: MOST, seen: None, stop }
     }
 }
 /// An encrypted archive begins with 32 bytes that were made by chance. 30 of them are different on average, and never less than 20. In a text or in the head of another kind of file they are.
@@ -88,6 +88,7 @@ fn is_by_chance(salt: &[u8; ZpaqCipher::SALT]) -> bool {
 }
 pub struct Stretch<'a> {
     whole: &'a Whole,
+    from: u64,
     at: u64,
     end: u64,
     step: usize,
@@ -130,5 +131,10 @@ impl Source for Stretch<'_> {
     fn pass(&mut self, bytes: u64) -> Res {
         self.at = self.at.saturating_add(bytes).min(self.end);
         Ok(())
+    }
+    fn go_to(&mut self, at: u64) -> Res<bool> {
+        self.at = self.from.saturating_add(at).min(self.end);
+        self.step = FIRST_STEP;
+        Ok(true)
     }
 }
