@@ -122,11 +122,11 @@ $services = {
     $before = (Get-Acl "E:\Anna first\$env:COMPUTERNAME").Sddl
     Act (New-Profile 'First' @{ folder = 'E:\Anna first' } 'C:\Work') | Out-Null; $id = Get-Number 'First'
     Act @{ do = 'back up'; id = $id } | Out-Null
-    Say (Wait-For 60 { "$((Get-Backup $id).state.why)" -like '*no administrator*' }) "Anna's folder is not used: $((Get-Backup $id).state.why)"
+    Say (Wait-For 60 { "$((Get-Backup $id).state.why)" -like '*made by an administrator*' }) "Anna's folder is not used: $((Get-Backup $id).state.why)"
     Say ((Get-Acl "E:\Anna first\$env:COMPUTERNAME").Sddl -eq $before -and !(Get-ChildItem "E:\Anna first\$env:COMPUTERNAME")) 'and stays as it is'
     Act @{ do = 'remove'; id = $id } | Out-Null
     $x = Act @{ do = 'keep for others'; folder = 'E:\Anna first\Furl Backups' }
-    Say ("$($x.no)" -like '*no administrator*') "nor for the backups of other PCs: $($x.no)"
+    Say ("$($x.no)" -like '*made by an administrator*') "nor for the backups of other PCs: $($x.no)"
 
     'the other service keeps backups'
     Say ((Act @{ do = 'keep for others'; folder = 'E:\' }) -eq 'done') 'it starts'

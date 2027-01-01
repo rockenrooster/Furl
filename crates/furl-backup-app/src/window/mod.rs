@@ -25,7 +25,9 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use furl_app::base::words;
 use furl_app::core::settings::Settings;
+use furl_app::shell::platform;
 use furl_app::shell::window::{Options, WindowOf};
 
 use crate::model::Backend;
@@ -49,6 +51,14 @@ fn create_rescue(
 ) -> Option<std::rc::Rc<WindowOf<rescue::RescueApp>>> {
     rescue::helped_by(helper);
     WindowOf::create(options)
+}
+
+/// The service only speaks English. This is what it says in the language of whoever is signed in.
+pub fn in_their_language(text: &str) -> String {
+    words::also_speaks(CHINESE);
+    let settings = Settings::load(Settings::default_file().as_deref());
+    words::speak(settings.language.unwrap_or_else(platform::language));
+    words::of_any(text)
 }
 
 /// "--settings FILE": those of Furl, for trying things out without touching the real ones.
@@ -113,9 +123,61 @@ mod tests {
             assert_eq!(braces(pair[0]), braces(pair[1]), "{}", pair[0]);
             assert!(!app.iter().step_by(2).any(|x| *x == pair[0]), "{}: the app has it already", pair[0]);
         }
-        let known = |text: &String| own.chunks(2).chain(app.chunks(2)).any(|pair| pair[0] == text);
+        let known = |text: &String| own.chunks(2).chain(app.chunks(2)).any(|pair| unescaped(pair[0]) == *text);
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/window");
         let missing: Vec<String> = texts_in(&folder).into_iter().filter(|text| !known(text)).collect();
         assert!(missing.is_empty(), "no Chinese for {missing:#?}");
+    }
+    /// The same for what the service, the server and the stick say: the window translates whole sentences, with braces where something is filled in.
+    #[test]
+    fn what_the_service_says() {
+        // for whoever works on Furl, for the log, or never to be seen
+        const NOT_FOR_PEOPLE: [&str; 3] =
+            ["Furl Backup can't do that", "The backup server can't do that.", "Windows shows no messages now."];
+        let lines = |file: &'static str| file.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).step_by(2);
+        let app = lines(include_str!("../../../furl-app/languages/zh-CN.txt"));
+        let known: std::collections::HashSet<String> = lines(CHINESE).chain(app).map(unescaped).collect();
+        let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut missing, mut count) = (Vec::new(), 0);
+        for folder in [own.clone(), own.join("../../furl-backup/src")] {
+            for file in std::fs::read_dir(folder).unwrap().map(|x| x.unwrap().path()).filter(|x| x.is_file()) {
+                for text in sentences_in(&std::fs::read_to_string(&file).unwrap()) {
+                    count += 1;
+                    let is_known = known.contains(&text) || NOT_FOR_PEOPLE.iter().any(|x| text.starts_with(x));
+                    if !is_known {
+                        missing.push(format!("{}: {text}", file.file_name().unwrap().to_string_lossy()));
+                    }
+                }
+            }
+        }
+        assert!(count > 100, "{count}");
+        assert!(missing.is_empty(), "no Chinese for {missing:#?}");
+    }
+    /// As the program reads it: a backslash stands twice in these files.
+    fn unescaped(line: &str) -> String {
+        line.replace("\\\\", "\\")
+    }
+    /// All texts in a source that are sentences, without those of its tests. "{}" stands where "{name}" does.
+    fn sentences_in(source: &str) -> Vec<String> {
+        let source = source.split("mod tests {").next().unwrap_or_default();
+        let lines = source.lines().filter(|l| !l.trim_start().starts_with("//"));
+        let source =
+            lines.collect::<Vec<_>>().join("\n").replace("'\"'", "").replace("\\\\", "\u{1}").replace("\\\"", "\u{2}");
+        let texts = source.split('"').skip(1).step_by(2).map(|x| x.replace('\u{1}', "\\").replace('\u{2}', "\""));
+        let whole = |text: String| {
+            let mut all = String::new();
+            for (i, part) in text.split('{').enumerate() {
+                all += if i == 0 { part } else { part.split_once('}').map_or(part, |x| x.1) };
+                all += "{}";
+            }
+            all.truncate(all.len() - 2);
+            all
+        };
+        let is_sentence = |text: &String| {
+            text.starts_with(|c: char| c.is_uppercase() || "{\"".contains(c))
+                && text.matches(' ').count() > 2
+                && (text.ends_with('.') || text.ends_with(": {}") || text.ends_with(". {}"))
+        };
+        texts.map(whole).filter(is_sentence).collect()
     }
 }

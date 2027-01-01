@@ -3,6 +3,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use furl_app::base::geom::*;
+use furl_app::base::words;
 use furl_app::gfx::canvas::Canvas;
 use furl_app::gfx::icons::Icon;
 use furl_app::gfx::text::Type;
@@ -155,7 +156,9 @@ impl Card {
         self.open.set_tooltip(match (archive, target) {
             (Some(_), _) => t!("Look inside and restore files"),
             _ if backup.last_good.is_none() => t!("There is no backup to open yet"),
-            (None, Target::Server { .. }) => t!("The server can't be reached right now"),
+            (None, Target::Server { .. }) => {
+                t!("To get files out of this backup, open it on the PC that keeps your backups")
+            }
             (None, Target::Folder(_)) => t!("The backup can't be reached right now"),
         });
         let words = Self::words_for(backup, view);
@@ -259,6 +262,7 @@ impl Card {
         let secret = t!(
             "These files couldn't be read this time. If they were backed up before, the last saved version is still in the backup. Some of them may belong to other people, so you need administrator rights to see which ones they are."
         );
+        let all = all.into_iter().map(|(path, why)| (path, words::of_any(&why))).collect();
         self.show_list(&say::skipped(unread as u32), &text, secret, t!("Skipped files"), all);
     }
     fn show_links(&self) {

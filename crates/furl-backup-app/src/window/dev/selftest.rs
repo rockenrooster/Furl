@@ -196,7 +196,7 @@ fn basics(r: &Report) {
         "Whole PC. Drive C: and everything Windows needs to start, to server \"Attic\". Backed up today at",
         "23 versions, 214 GB",
         "Backing up, 41%. 1.2 GB of 2.9 GB",
-        "No backup for 4 days. Drive E: isn't connected",
+        "No backup for 4 days. The backup isn't there any more. If it's on another drive, connect that drive",
         "Paused. Last backup on",
         "Next: Whole PC, tomorrow at",
     ] {
@@ -657,7 +657,10 @@ fn others(r: &Report) {
         version: 0,
     };
     r.check(t.told() == [seen] && !t.says("Problem with a backup"), "a damaged backup can be put aside");
-    r.check(t.says("Allow Furl Backup in the Windows firewall."), "what keeps all PCs from saving stands there");
+    r.check(
+        t.says("The Windows firewall didn't let the backup server in."),
+        "what keeps all PCs from saving stands there",
+    );
     t.do_it("invite");
     r.check(
         t.told() == [Command::Invite] && t.says("K 7 Q F - 2 M X R") && t.says("for another 10:00 minutes"),

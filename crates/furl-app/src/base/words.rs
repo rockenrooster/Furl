@@ -92,6 +92,9 @@ pub fn of(english: &'static str) -> &'static str {
 /// The same for a text that is not known before, such as one of the engine. Some of these have something filled in: a number, or the name of a file.
 pub fn of_any(english: &str) -> String {
     let Some(table) = table() else { return english.into() };
+    look_up(table, english)
+}
+fn look_up(table: &Table, english: &str) -> String {
     if let Some(other) = table.get(english) {
         return (*other).into();
     }
@@ -99,11 +102,17 @@ pub fn of_any(english: &str) -> String {
     let fits = table.iter().filter_map(|(from, to)| Some((from.len(), from, to, parts_of(english, from)?)));
     match fits.max_by_key(|x| (x.0, x.1)) {
         Some((_, _, to, parts)) => {
-            let parts: Vec<&dyn Display> = parts.iter().map(|x| x as &dyn Display).collect();
-            fill(to, &parts)
+            let parts: Vec<String> =
+                parts.iter().map(|x| if is_said(x) { look_up(table, x) } else { (*x).into() }).collect();
+            fill(to, &parts.iter().map(|x| x as &dyn Display).collect::<Vec<_>>())
         }
         None => english.into(),
     }
+}
+/// Whether what was filled in may have a translation of its own: a sentence, or a reason such as "its file system has errors". Names stay as they are, also if a backup is called "Files and folders".
+fn is_said(part: &str) -> bool {
+    let words = part.split(' ').count();
+    part.ends_with('.') || words > 4 || words > 1 && part.starts_with(|c: char| c.is_ascii_lowercase())
 }
 /// What stands where the braces are, if this is such a text.
 fn parts_of<'a>(text: &'a str, pattern: &str) -> Option<Vec<&'a str>> {
@@ -111,8 +120,9 @@ fn parts_of<'a>(text: &'a str, pattern: &str) -> Option<Vec<&'a str>> {
     let mut rest = text.strip_prefix(words.next()?)?;
     let mut parts = Vec::new();
     let words: Vec<&str> = words.collect();
-    // a sentence, not "{} of {}"
-    if words.is_empty() || !pattern.ends_with('.') || pattern.len() < 12 {
+    // a sentence, or one with a reason at its end, and not "{} of {}"
+    let is_sentence = [".", ": {}", ". {}"].iter().any(|end| pattern.ends_with(end));
+    if words.is_empty() || !is_sentence || pattern.len() < 12 {
         return None;
     }
     for (i, word) in words.iter().enumerate() {
@@ -241,6 +251,7 @@ mod tests {
             Some(vec!["3"])
         );
         assert_eq!((parts_of("damaged", "{} is damaged."), parts_of("x", "{}")), (None, None));
+        assert_eq!((parts_of("No: a", "No: {}"), parts_of("1 of 2 of them", "{} of {} of them")), (None, None));
         for (code, language) in [
             ("zh-CN", Language::Chinese),
             ("zh-Hans-SG", Language::Chinese),
@@ -250,6 +261,24 @@ mod tests {
             ("", Language::English),
         ] {
             assert_eq!(Language::of_code(code), language, "{code}");
+        }
+    }
+
+    /// A reason within a sentence is translated as well, and names never are.
+    #[test]
+    fn sentences_within_others() {
+        let table = read(
+            "It can't be done now. {}\nNOT NOW: {}\n\n{} can't be read: {}\nUNREAD {}: {}\n\n{} is damaged.\nBAD {}\n\nNo room, because {}.\nNO ROOM: {}\n\nits disk is full\nFULL\n\nFiles and folders\nFILES\n",
+        );
+        for (english, other) in [
+            ("It can't be done now. \"a\" is damaged.", "NOT NOW: BAD \"a\""),
+            ("It can't be done now. Access is denied. (os error 5)", "NOT NOW: Access is denied. (os error 5)"),
+            ("Files and folders can't be read: \"a b\" is damaged.", "UNREAD Files and folders: BAD \"a b\""),
+            ("No room, because its disk is full.", "NO ROOM: FULL"),
+            ("Files and folders", "FILES"),
+            ("Something else.", "Something else."),
+        ] {
+            assert_eq!(look_up(&table, english), other);
         }
     }
 

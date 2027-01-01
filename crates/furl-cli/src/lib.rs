@@ -52,7 +52,7 @@ Options
                   last 7 days, 4 weeks and 12 months. Days without a version don't count
   --read-all      read every file again, even if its size and date haven't changed
   --shadow-copy   for s, on Windows: also save files that are open in other programs, and all files as they are at
-                  one moment. Takes administrator rights
+                  one moment. Needs administrator rights
   --disk          for m: save the whole disk that the drive is on, with everything a PC needs to start from it
   --test          test a new archive before it replaces the old one. If anything is wrong, nothing changes
   --links-outside <what>

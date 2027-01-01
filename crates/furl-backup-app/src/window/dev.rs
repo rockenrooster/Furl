@@ -101,7 +101,8 @@ fn only(f: impl Fn(&crate::model::Backup) -> bool) -> View {
     view
 }
 
-const PROBLEM: &str = "The settings of Furl Backup can't be read, so nothing is backed up at the moment. A newer version of Furl Backup may have written them. Install that version again.";
+const PROBLEM: &str =
+    "The settings are from a newer version of Furl Backup, so nothing is backed up. Please install the newest version.";
 fn newer(is_coming: bool, why: Option<&str>) -> Update {
     Update { version: "1.9.0".into(), is_coming, why: why.map(Into::into) }
 }

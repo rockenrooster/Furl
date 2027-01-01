@@ -119,7 +119,7 @@ impl Host {
         server.set_limits(limit_of(&settings), Default::default());
         // what the last test has found is still so
         let damaged = settings.tested.iter().filter(|x| !x.1.1);
-        let damaged = damaged.map(|x| (x.0.clone(), "The last test has found damage in it.".into())).collect();
+        let damaged = damaged.map(|x| (x.0.clone(), "The last test found damage in it.".into())).collect();
         let (settings, seen) = (Mutex::new(settings), Mutex::new(Seen { damaged, ..Default::default() }));
         let host = Arc::new(Self { folder: folder.into(), server, settings, seen });
         host.say();
@@ -279,12 +279,9 @@ impl Host {
             Err(e) if is_for_later(&e) => return,
             Err(e) => Some(format!("A test of this backup failed: {e}")),
             Ok((flaw, _)) if !flaw.is_empty() => Some(flaw),
-            Ok((_, damaged)) => damaged.first().map(|first| {
-                let more = match damaged.len() - 1 {
-                    0 => String::new(),
-                    n => format!(", and in {n} more"),
-                };
-                format!("A test has found damage in {}{more}.", first.path.display())
+            Ok((_, damaged)) => damaged.first().map(|first| match (first.path.display(), damaged.len() - 1) {
+                (path, 0) => format!("A test has found damage in {path}."),
+                (path, n) => format!("A test has found damage in {path} and {n} more."),
             }),
         };
         let (name, is_good) = (self.name_of(archive), flaw.is_none());

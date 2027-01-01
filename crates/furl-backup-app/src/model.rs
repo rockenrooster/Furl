@@ -109,7 +109,7 @@ pub struct Backup {
     /// Links that lead out of what is backed up, and where to. Nobody follows them, so that is not in the backup. `unfollowed` is how many there were.
     pub links: Vec<(String, String)>,
     pub unfollowed: u32,
-    /// The archive, for "Open". None if it is on a server that can't be reached.
+    /// The archive, for "Open". None if it is on a server, where only the PC with the backups opens it, or if there is none yet.
     pub archive: Option<String>,
     /// Whoever has opened the window is an administrator or has set it up.
     pub may_stop: bool,

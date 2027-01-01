@@ -21,8 +21,8 @@ Look inside and restore files
 There is no backup to open yet
 还没有可以打开的备份
 
-The server can't be reached right now
-目前无法连接到服务器
+To get files out of this backup, open it on the PC that keeps your backups
+要从此备份中取出文件，请在保存备份的电脑上打开它
 
 The backup can't be reached right now
 目前无法访问此备份
@@ -341,6 +341,7 @@ Somebody has typed a code from here and can read the backups of {} until tomorro
 
 Start the PC from the USB stick, choose "On a backup server" and type this code. With it, somebody can read all files in the backups of {}, and nothing else.
 用 U 盘启动那台电脑，选择“在备份服务器上”，然后输入此代码。有了它，就可以读取 {} 的备份中的所有文件，但仅此而已。
+
 Remove this PC
 移除这台电脑
 
@@ -759,8 +760,8 @@ yesterday at {}
 Backups in a shared folder
 共享文件夹中的备份
 
-Such as \\NAS\Backups
-例如 \\NAS\Backups
+Such as \\\\NAS\\Backups
+例如 \\\\NAS\\Backups
 
 Backups on a backup server
 备份服务器上的备份
@@ -977,9 +978,6 @@ Keep it in a safe place. If this PC doesn't start any more, or gets a new drive,
 The USB stick couldn't be made
 无法制作 U 盘
 
-That didn't work
-操作未成功
-
 # What the stick and the service say when something doesn't work.
 
 This image needs a drive with at least {}.
@@ -1101,3 +1099,537 @@ The connection to the backup server is gone. Furl is trying to connect again.
 
 There is so much on {} that Furl hasn't looked through all of it. If your backup isn't in the list, choose its folder with "In a shared folder...".
 {} 上的内容过多，Furl 未能全部查看。如果列表中没有您的备份，请使用“在共享文件夹中...”选择其所在的文件夹。
+
+# What the service and the backup server say: in the window, and as messages of Windows. A test looks whether one is missing.
+
+Its newest version can't be read, so nothing more is added or deleted. The older ones are still there.
+无法读取它的最新版本，因此不再添加或删除任何内容。较早的版本仍然存在。
+
+Its newest version can't be read, so nothing more is added or deleted. The older ones are still there. {}
+无法读取它的最新版本，因此不再添加或删除任何内容。较早的版本仍然存在。{}
+
+The folder with the backups can't be read: {}
+无法读取存放备份的文件夹：{}
+
+"{}" in the folder with the backups is damaged, or from a newer Furl Backup. Nothing is added or deleted there.
+存放备份的文件夹中的“{}”已损坏，或来自较新版本的 Furl Backup。那里不会添加或删除任何内容。
+
+This PC doesn't have the key for these backups, perhaps because they come from another PC ({}). To go on with them here, delete "{}" in their folder and connect your other PCs again.
+这台电脑没有这些备份的密钥，它们可能来自另一台电脑（{}）。要在这里继续使用这些备份，请删除其文件夹中的“{}”，然后重新连接您的其他电脑。
+
+The last test found damage in it.
+上次测试发现其中有损坏。
+
+Other PCs can't connect any more: {}. Please restart this PC.
+其他电脑无法再连接：{}。请重新启动这台电脑。
+
+The settings of the backup server can't be saved: {}
+无法保存备份服务器的设置：{}
+
+The PC has sent something that Furl Backup never sends, so somebody may have hacked it. The backups are as they were. {}
+那台电脑发送了 Furl Backup 绝不会发送的内容，因此可能已被他人入侵。备份保持原样。{}
+
+A test of this backup failed: {}
+此备份未能通过测试：{}
+
+A test has found damage in {}.
+测试发现 {} 已损坏。
+
+A test has found damage in {} and {} more.
+测试发现 {} 和另外 {} 个文件已损坏。
+
+This backup isn't there any more.
+此备份已不存在。
+
+This backup has changed in the meantime. Please look at it once more.
+此备份在此期间发生了变化。请再查看一次。
+
+This PC isn't there any more.
+列表中已没有这台电脑。
+
+Nothing can be written to the folder for the backups: {}
+无法写入用于存放备份的文件夹：{}
+
+{} couldn't be read, so an older version may be the last good one.
+无法读取 {}，因此较早的版本可能是最后一个完好的版本。
+
+Furl Backup and its service are from different versions. Please restart your PC.
+Furl Backup 与其服务的版本不同。请重新启动电脑。
+
+{} is a link, so Furl Backup doesn't use it. Choose the folder that it leads to.
+{} 是一个链接，因此 Furl Backup 不会使用它。请选择它所指向的文件夹。
+
+{} wasn't made by an administrator, so Furl Backup doesn't use it. Rename or delete this folder, then try again.
+{} 不是由管理员创建的，因此 Furl Backup 不会使用它。请重命名或删除此文件夹，然后重试。
+
+{} Then restart this PC.
+{}然后重新启动这台电脑。
+
+Somebody without administrator rights has put files into {}. Delete this folder, restart this PC and set up your backups again. The backups you have stay where they are.
+有人在没有管理员权限的情况下将文件放入了 {}。请删除此文件夹，重新启动这台电脑，然后重新设置备份。已有的备份会保留在原处。
+
+The settings for the backup server are damaged. Connect to it again.
+备份服务器的连接设置已损坏。请重新连接。
+
+This PC can't find the backup server on the network.
+这台电脑在网络中找不到备份服务器。
+
+Furl Backup can't tell which drives your backups are on, so it can't make a USB stick now. {}
+Furl Backup 无法确定您的备份在哪些驱动器上，因此现在无法制作 U 盘。{}
+
+A USB stick is being made already.
+已在制作 U 盘。
+
+Something unexpected went wrong in Furl Backup.
+Furl Backup 发生了意外错误。
+
+Your other PCs can't be backed up to this PC. {}
+您的其他电脑无法备份到这台电脑。{}
+
+The backup server is starting.
+备份服务器正在启动。
+
+Choose a folder for the backups of your other PCs.
+请选择用于保存其他电脑备份的文件夹。
+
+This can't be the code. It has 8 letters and digits, such as K7QF-2MXR.
+代码不正确。代码由 8 个字母和数字组成，例如 K7QF-2MXR。
+
+A code has 8 letters and digits, such as R4WN-8TCH.
+代码由 8 个字母和数字组成，例如 R4WN-8TCH。
+
+This PC doesn't keep backups for other PCs.
+这台电脑不为其他电脑保存备份。
+
+The folder with their backups isn't there any more. If it's on another drive, connect that drive. Otherwise, turn "Keep backups for other PCs" off and on again.
+存放其备份的文件夹已不存在。如果它在另一个驱动器上，请连接该驱动器。否则，请先关闭再重新开启“为其他电脑保存备份”。
+
+The backup "{}" has been running for {} days. Open Furl Backup to see how far it is. If it doesn't get any further, stop it and start it again.
+备份“{}”已运行 {} 天。请打开 Furl Backup 查看进度。如果没有进展，请停止备份，然后重新开始。
+
+The backup "{}" has failed several times.
+备份“{}”已多次失败。
+
+The backup "{}" has never worked so far.
+备份“{}”至今从未成功。
+
+The backup "{}" is {} days old.
+备份“{}”是 {} 天前的。
+
+{} Open Furl Backup to see why.
+{}请打开 Furl Backup 查看原因。
+
+There has been no backup of {} for more than a week. Check that it's turned on and connected to your network.
+{} 已超过一周没有备份。请检查它是否已开机并连接到网络。
+
+More than half of the files are gone from the backup "{}" of {}.
+{1} 的备份“{0}”中，超过一半的文件已消失。
+
+Unusually many files have changed in the backup "{}" of {}.
+{1} 的备份“{0}”中，发生变化的文件异常多。
+
+{} If you don't know why, check that PC for ransomware. All old versions stay until you say that it's fine.
+{}如果您不知道原因，请检查那台电脑是否感染了勒索软件。在您确认没有问题之前，所有旧版本都会保留。
+
+{} has used up its space on this PC, so it isn't backed up any more. Open Furl Backup to give it more space.
+{} 已用完它在这台电脑上的空间，因此不再备份。请打开 Furl Backup 为它分配更多空间。
+
+Something is wrong with the backup "{}" of {}. Open Furl Backup to see what.
+{1} 的备份“{0}”有问题。请打开 Furl Backup 查看详情。
+
+Old versions of the backup "{}" of {} can't be deleted. Open Furl Backup to see why.
+无法删除 {1} 的备份“{0}”的旧版本。请打开 Furl Backup 查看原因。
+
+The settings are from a newer version of Furl Backup, so nothing is backed up. Please install the newest version.
+这些设置来自较新版本的 Furl Backup，因此目前不会进行备份。请安装最新版本。
+
+The settings of Furl Backup are damaged, so nothing is backed up. The backups you have are still there. To start again, delete the folder %ProgramData%\\Furl Backup, restart this PC and set up your backups again.
+Furl Backup 的设置已损坏，因此目前不会进行备份。已有的备份仍然存在。要重新开始，请删除文件夹 %ProgramData%\\Furl Backup，重新启动这台电脑，然后重新设置备份。
+
+Furl Backup can't read or write its settings, so nothing is backed up: {}
+Furl Backup 无法读取或写入其设置，因此目前不会进行备份：{}
+
+Another backup has been running for days, and this one waits for it.
+另一个备份已运行数天，此备份正在等待它完成。
+
+Your PC was on battery. Plug it in, or click "Back up now".
+电脑一直在使用电池。请接通电源，或点击“立即备份”。
+
+Administrators can see what's wrong.
+管理员可以查看问题所在。
+
+Only administrators can change backups.
+只有管理员可以更改备份。
+
+The Furl Backup service doesn't answer. Please restart your PC.
+Furl Backup 服务没有响应。请重新启动电脑。
+
+The backup isn't there any more. If it's on another drive, connect that drive.
+备份已不存在。如果它在另一个驱动器上，请连接该驱动器。
+
+This archive belongs to another backup, so nothing was changed. Choose another name or folder.
+此压缩包属于另一个备份，因此没有进行任何更改。请选择其他名称或文件夹。
+
+This PC isn't connected to the backup server {}. Connect to it again.
+这台电脑未连接到备份服务器 {}。请重新连接。
+
+The backup ended unexpectedly.
+备份意外结束。
+
+Another backup with this name is in the same place. Choose another name.
+同一位置已有使用此名称的备份。请选择其他名称。
+
+This backup was changed in the meantime. Please try again.
+此备份在此期间已被更改。请重试。
+
+There are still backups that go to this server. Remove them first. What is on the server stays.
+仍有备份保存到此服务器。请先移除这些备份。服务器上的内容会保留。
+
+This folder isn't on another PC.
+此文件夹不在其他电脑上。
+
+{} doesn't know this name, or the password is wrong.
+{} 上没有此用户名，或密码错误。
+
+{} may not open this folder on {}.
+{0} 无权打开 {1} 上的此文件夹。
+
+{} doesn't let Furl Backup in: {}
+{} 不允许 Furl Backup 访问：{}
+
+Windows didn't save the password: {}
+Windows 未能保存密码：{}
+
+Windows can't open this folder: {}
+Windows 无法打开此文件夹：{}
+
+The Windows firewall didn't let the backup server in.
+Windows 防火墙未允许备份服务器通过。
+
+Backs up your drives and folders on a schedule.
+按计划备份您的驱动器和文件夹。
+
+Keeps the backups of your other PCs, if you turn that on in Furl Backup.
+保存您其他电脑的备份（需在 Furl Backup 中开启）。
+
+The backup server isn't installed.
+未安装备份服务器。
+
+The backup server doesn't start: {}
+备份服务器无法启动：{}
+
+The backup server doesn't stop: {}
+备份服务器无法停止：{}
+
+Other PCs can't connect: {}
+其他电脑无法连接：{}
+
+{}: Reading or writing failed.
+{}：读取或写入失败。
+
+# What the backup server says to a PC, and what goes wrong on the way there.
+
+The backup server refused the new version because {}. All earlier versions are unchanged.
+备份服务器拒绝了新版本，原因是：{}。所有较早的版本均未更改。
+
+The backup server doesn't have enough memory to check the new version. All earlier versions are unchanged.
+备份服务器内存不足，无法检查新版本。所有较早的版本均未更改。
+
+The connection to the backup server was lost.
+与备份服务器的连接已断开。
+
+The name of this PC is too long for the backup server.
+这台电脑的名称过长，备份服务器无法使用。
+
+This backup server doesn't know its own code, so somebody may be pretending to be yours. This PC won't use it.
+此备份服务器不知道自己的代码，因此可能有人在冒充您的服务器。这台电脑不会使用它。
+
+This name is too long for a backup.
+此备份名称过长。
+
+Only the backup server can write the start of this archive.
+只有备份服务器可以写入此压缩包的开头部分。
+
+Only the backup server can make this archive smaller.
+只有备份服务器可以缩小此压缩包。
+
+Windows has no key store.
+Windows 没有密钥存储。
+
+The key of this PC is gone from Windows' key store.
+这台电脑的密钥已不在 Windows 密钥存储中。
+
+Windows didn't make a key for this PC.
+Windows 未能为这台电脑创建密钥。
+
+This key can't be kept safe.
+无法安全保存此密钥。
+
+The certificate of this PC is damaged.
+这台电脑的证书已损坏。
+
+The certificate of this PC can't be used.
+无法使用这台电脑的证书。
+
+Windows didn't delete the key of this PC.
+Windows 未能删除这台电脑的密钥。
+
+Windows didn't make a certificate for this PC.
+Windows 未能为这台电脑创建证书。
+
+Windows has no random numbers.
+Windows 无法生成随机数。
+
+This backup had versions, but its archive is gone from the backup server. To start again, choose another name, or delete its .pages file on the server.
+此备份曾有多个版本，但其压缩包已不在备份服务器上。要重新开始，请选择其他名称，或删除服务器上对应的 .pages 文件。
+
+The backup server only takes new data right behind the last. Nothing else was changed.
+备份服务器只接受紧接在已有数据之后的新数据。其他内容均未更改。
+
+Something else on the backup server has this name. Choose another one for the backup.
+备份服务器上已有其他内容使用此名称。请为备份选择其他名称。
+
+The backup server doesn't have this backup, or not any more.
+备份服务器上没有此备份，或此备份已不存在。
+
+This backup has changed on the backup server in the meantime. Choose it again.
+备份服务器上的此备份在此期间发生了变化。请重新选择。
+
+This PC can't reach the backup server.
+这台电脑无法连接到备份服务器。
+
+There's another backup server at this address, or somebody pretends to be yours. Nothing was sent to it.
+此地址上是另一台备份服务器，或有人在冒充您的服务器。没有向它发送任何内容。
+
+The backup server can't use the name of this PC.
+备份服务器无法使用这台电脑的名称。
+
+This isn't the code that the backup server shows.
+此代码与备份服务器显示的代码不符。
+
+This code connects a new PC. To restore a PC, choose "Restore this PC" on the backup server.
+此代码用于连接新电脑。要恢复电脑，请在备份服务器上选择“恢复这台电脑”。
+
+This code is for restoring a PC. To connect a new PC, use the code under "Add a PC" on the backup server.
+此代码用于恢复电脑。要连接新电脑，请使用备份服务器上“添加电脑”下的代码。
+
+This code doesn't work any more. Let the backup server show a new one.
+此代码已失效。请在备份服务器上显示新代码。
+
+The backup server can't look into the folder of this PC.
+备份服务器无法查看这台电脑的文件夹。
+
+A backup can't have this name on the backup server.
+备份服务器上的备份不能使用此名称。
+
+This PC can only read the backups here.
+这台电脑只能读取这里的备份。
+
+The backup server knows this PC already.
+备份服务器已认识这台电脑。
+
+This PC has too many different backups on the backup server.
+这台电脑在备份服务器上的备份过多。
+
+No backup is open on the backup server.
+备份服务器上没有打开任何备份。
+
+This PC has used all the space that it may have on the backup server. The server's owner can change that.
+这台电脑已用完它在备份服务器上可用的全部空间。服务器的所有者可以更改此限制。
+
+The backup server can't say that now.
+备份服务器目前无法提供此信息。
+
+Nobody has asked the backup server to add to a backup.
+没有人请求备份服务器向备份中添加内容。
+
+The backup server didn't understand this request.
+备份服务器无法理解此请求。
+
+The backup server can't read which PCs it knows. Check its disk.
+备份服务器无法读取已添加电脑的列表。请检查它的磁盘。
+
+The backup server doesn't know this PC. Connect it again with a new code.
+备份服务器不认识这台电脑。请使用新代码重新连接。
+
+Furl Backup on this PC is too old for the backup server. Update Furl on this PC.
+这台电脑上的 Furl Backup 版本过旧，无法使用此备份服务器。请更新这台电脑上的 Furl。
+
+The backup server is too old for this PC. Update Furl on the server.
+备份服务器的版本过旧，无法用于这台电脑。请更新服务器上的 Furl。
+
+This backup is in use on the backup server. Try again later.
+此备份正在备份服务器上使用。请稍后重试。
+
+The backup server has a backup with this name already.
+备份服务器上已有使用此名称的备份。
+
+The backup server's disk is full.
+备份服务器的磁盘已满。
+
+The backup server doesn't have enough memory for this.
+备份服务器内存不足，无法执行此操作。
+
+The backup server's disk can't read this.
+备份服务器的磁盘无法读取此内容。
+
+This archive is damaged on the backup server.
+备份服务器上的此压缩包已损坏。
+
+The backup server can't add to this archive. It has no versions, or it's from another version of Furl.
+备份服务器无法向此压缩包添加内容。它没有版本，或来自其他版本的 Furl。
+
+This archive has a password, so the backup server can't check what is added to it.
+此压缩包设有密码，因此备份服务器无法检查向其中添加的内容。
+
+its page isn't one that Furl writes
+其索引页不是由 Furl 写入的
+
+it isn't the next one
+它不是紧接着的下一个版本
+
+the numbers of versions don't go on
+版本号不连续
+
+it doesn't end where the data ends that was sent
+它的结尾与已发送数据的结尾不一致
+
+it goes back behind earlier versions
+它退回到了较早的版本之前
+
+something in it lies where something else is
+其中某些内容的位置已被占用
+
+it has no versions
+它没有版本
+
+an earlier version is missing or different
+某个较早的版本缺失或不同
+
+the new version has the wrong number
+新版本的编号不正确
+
+contents of earlier versions are missing or different
+较早版本的内容缺失或不同
+
+it uses places that belong to earlier versions
+它占用了属于较早版本的位置
+
+something new in it lies in front of the data that was sent
+其中某些新内容位于已发送数据之前
+
+the numbers of its sheets don't go on
+其索引表的编号不连续
+
+its list of files builds on too many others
+其文件列表依赖的其他列表过多
+
+it can't be read
+无法读取它
+
+# What the page that makes the stick, and the stick itself, say besides that.
+
+Windows couldn't make the ISO file: {}
+Windows 无法创建 ISO 文件：{}
+
+This Windows lacks the files that a disc starts with.
+此 Windows 缺少启动光盘所需的文件。
+
+Windows ended the ISO file too early.
+Windows 过早结束了 ISO 文件的写入。
+
+There are backups of this PC on this drive.
+此驱动器上有这台电脑的备份。
+
+It's locked with BitLocker, so Furl can't tell whether there are backups on it.
+它已用 BitLocker 锁定，因此 Furl 无法确定其中是否有备份。
+
+There's so much on it that Furl hasn't looked at all of it. There may be backups further down.
+其中的内容过多，Furl 未能全部查看。更深层的文件夹中可能还有备份。
+
+Windows can't read everything on it, so Furl can't tell whether there are backups on it.
+Windows 无法读取其中的全部内容，因此 Furl 无法确定其中是否有备份。
+
+Not only administrators can change {}, so Furl Backup makes no stick from it.
+{} 不仅管理员可以更改，因此 Furl Backup 不会用它制作 U 盘。
+
+{} can't be changed.
+无法更改 {}。
+
+The image is on this drive.
+映像就在此驱动器上。
+
+Furl can't tell whether the image is on this drive.
+Furl 无法确定映像是否在此驱动器上。
+
+The USB drive was unplugged while Furl Backup was writing to it. Plug it in and try again.
+Furl Backup 正在写入时，U 盘被拔出。请重新插入并重试。
+
+Windows doesn't show the new partition on the USB drive. Try another one.
+Windows 未显示 U 盘上的新分区。请换一个 U 盘。
+
+There is no drive {}.
+没有驱动器 {}。
+
+There is no drive {} any more.
+驱动器 {} 已不存在。
+
+Windows couldn't unlock this drive (error {}).
+Windows 无法解锁此驱动器（错误 {}）。
+
+Windows couldn't unlock this drive: {}
+Windows 无法解锁此驱动器：{}
+
+Furl can't restore to this drive. {}
+Furl 无法恢复到此驱动器。{}
+
+Furl doesn't know the partitions on this disk, so it needs a drive with at least {}.
+Furl 不认识此磁盘上的分区，因此需要容量至少为 {} 的驱动器。
+
+Furl can't move the partitions on this disk, so it needs a drive with at least {}.
+Furl 无法移动此磁盘上的分区，因此需要容量至少为 {} 的驱动器。
+
+This image {}, so it needs a drive with at least {}.
+此映像{}，因此需要容量至少为 {} 的驱动器。
+
+is from a dynamic disk
+来自动态磁盘
+
+is from a drive in Storage Spaces
+来自存储空间中的驱动器
+
+has a boot loader of Linux
+包含 Linux 引导加载程序
+
+has two kinds of partition tables
+包含两种分区表
+
+its file system comes from another version of Windows
+其文件系统来自其他版本的 Windows
+
+Windows still had changes to write when the image was made
+创建映像时 Windows 仍有更改尚未写入
+
+it keeps room for the updates of Windows in a way that Furl doesn't know
+它以 Furl 不了解的方式为 Windows 更新预留了空间
+
+the PC
+电脑
+
+the Windows on it
+其中的 Windows
+
+a Windows that may be on it
+其中可能存在的 Windows
+
+There is no image of a drive in this archive.
+此压缩包中没有驱动器映像。
+
+What was written is not what can be read there now. The drive or the memory of this PC may be faulty.
+写入的内容与现在读取到的内容不一致。驱动器或这台电脑的内存可能有故障。
+
+This drive belongs together with others, for example as a dynamic disk. Furl can't erase it.
+此驱动器与其他驱动器关联，例如作为动态磁盘。Furl 无法清除它。
+
+Another program is using {}. Close everything that uses this drive, and try again.
+其他程序正在使用 {}。请关闭所有正在使用此驱动器的程序，然后重试。

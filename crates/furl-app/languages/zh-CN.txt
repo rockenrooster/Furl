@@ -2257,3 +2257,15 @@ The download was interrupted. Try again.
 
 An update is already in progress in another Furl window.
 另一个 Furl 窗口正在更新。
+
+There's nothing in this archive yet, because its first version was never finished.
+此压缩包中还没有任何内容，因为它的第一个版本未能完成。
+
+This archive is in another archive, where Furl can only read it. Extract it first to change it.
+此压缩包位于另一个压缩包中，Furl 只能读取它。要更改它，请先将其解压。
+
+Furl can only look into files that are in a .furl archive. Extract this one first.
+Furl 只能查看 .furl 压缩包中的文件。请先解压此文件。
+
+This link was changed during the backup, so Furl left out what it leads to.
+此链接在备份期间发生了变化，因此 Furl 跳过了它指向的内容。

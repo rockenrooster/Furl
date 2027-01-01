@@ -30,6 +30,6 @@ cargo run --profile quick -p furl-backup-app --features furl-backup-app/dev -- -
 - **`may_change` is only for the look of things.** The service decides who may do what, and the window must be of no help to whoever wants to get around it.
 - **A profile that is changed goes back with everything that it had**, also with what the form doesn't show, such as `exclude`. `Draft` keeps it for that.
 - **A password goes to the service and nowhere else.** The field is empty again after every try, and no message, log or setting ever has it.
-- **Every new text needs a Chinese one** in `languages/zh-CN.txt` of this crate, unless Furl's own file has it; a unit test says which are missing. What comes from the service is still only in English.
+- **Every new text needs a Chinese one** in `languages/zh-CN.txt` of this crate, unless Furl's own file has it. The service only speaks English, and so do the server and the stick's helpers: `words::of_any` looks up their whole sentences, also those within others, here and for messages of Windows (`in_their_language`). So they need a Chinese one too. Two unit tests say which are missing.
 - The clicker draws with the processor. It makes a graphics device for every run, and the driver of a graphics card can crash after some hundreds of them.
 - Whatever has a new state gets a scene in `dev.rs`. The parts `words...` of the self-test take all scenes at every scale and find words that have no room.

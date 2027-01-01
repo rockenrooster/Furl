@@ -258,11 +258,11 @@ impl App {
             Strip::Nothing => self.ui.hide_strip(),
             Strip::Problem(problem) => {
                 self.ui.show_strip(Problem::new(problem));
-                self.ui.announce(problem);
+                self.ui.announce(&words::of_any(problem));
             }
             Strip::Update(update, may_change, problem) => {
                 self.ui.show_strip(NewVersion::new(&self.me, update, *may_change, problem.as_deref()));
-                problem.iter().for_each(|x| self.ui.announce(x));
+                problem.iter().for_each(|x| self.ui.announce(&words::of_any(x)));
                 self.ui.announce(&t!("Furl {} is available", update.version));
             }
         }

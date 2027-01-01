@@ -180,7 +180,7 @@ impl Office {
     /// What must not be erased: where the backups of this PC go, and those that it keeps for others. An error if nobody can say that, for then the drive with the backups would look like any other.
     fn stays(&self) -> Result<Stays, String> {
         let unknown = |why: &str| {
-            format!("Furl Backup can't tell which drives your backups are on, so it makes no USB stick now. {why}")
+            format!("Furl Backup can't tell which drives your backups are on, so it can't make a USB stick now. {why}")
         };
         let (mut folders, mut own) = (Vec::new(), Own::default());
         {
@@ -603,7 +603,7 @@ fn news_of(name: &str, trouble: Trouble, since: Option<u64>, now: u64) -> String
             );
         }
         Trouble::Failed => format!("The backup \"{name}\" has failed several times."),
-        Trouble::Missing { since: None } => format!("The backup \"{name}\" has never been made so far."),
+        Trouble::Missing { since: None } => format!("The backup \"{name}\" has never worked so far."),
         Trouble::Missing { since: Some(since) } => {
             format!("The backup \"{name}\" is {} days old.", now.saturating_sub(since) / DAY)
         }
@@ -613,18 +613,22 @@ fn news_of(name: &str, trouble: Trouble, since: Option<u64>, now: u64) -> String
 /// Always the same as long as nothing else has happened.
 fn about(pc: &str, warning: &Warning) -> String {
     match warning {
-        Warning::Missing { .. } => format!("There has been no backup of {pc} for more than a week."),
+        Warning::Missing { .. } => format!(
+            "There has been no backup of {pc} for more than a week. Check that it's turned on and connected to your network."
+        ),
         Warning::Unusual { backup, is_less, .. } => {
             let what = if *is_less {
-                "More than half of the files are gone from"
+                format!("More than half of the files are gone from the backup \"{backup}\" of {pc}.")
             } else {
-                "Unusually many files have changed in"
+                format!("Unusually many files have changed in the backup \"{backup}\" of {pc}.")
             };
             format!(
-                "{what} the backup \"{backup}\" of {pc}. If you don't know why, check that PC for ransomware. All old versions stay until you say that it's fine."
+                "{what} If you don't know why, check that PC for ransomware. All old versions stay until you say that it's fine."
             )
         }
-        Warning::Full => format!("{pc} has used up its space on this PC, so it isn't backed up any more."),
+        Warning::Full => format!(
+            "{pc} has used up its space on this PC, so it isn't backed up any more. Open Furl Backup to give it more space."
+        ),
         Warning::Damaged { backup, .. } => {
             format!("Something is wrong with the backup \"{backup}\" of {pc}. Open Furl Backup to see what.")
         }
@@ -640,7 +644,7 @@ fn in_words(why: &StoreTrouble) -> String {
             "The settings are from a newer version of Furl Backup, so nothing is backed up. Please install the newest version.".into()
         }
         StoreTrouble::Profiles(Unreadable::Damaged) => {
-            "The settings of Furl Backup are damaged, so nothing is backed up. The backups you have are still there.".into()
+            "The settings of Furl Backup are damaged, so nothing is backed up. The backups you have are still there. To start again, delete the folder %ProgramData%\\Furl Backup, restart this PC and set up your backups again.".into()
         }
         StoreTrouble::Disk(e) => format!("Furl Backup can't read or write its settings, so nothing is backed up: {e}"),
     }

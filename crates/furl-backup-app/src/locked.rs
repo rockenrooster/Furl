@@ -86,7 +86,7 @@ pub fn lock_up(folder: &Path, readers: &[&str], writers: &[&str], anew: bool) ->
     let (is_ours, is_locked) = whose(&there, readers)?;
     if !is_ours {
         return refused(
-            "was made by somebody who is no administrator, so Furl Backup doesn't use it. Delete or rename this folder, then try again.",
+            "wasn't made by an administrator, so Furl Backup doesn't use it. Rename or delete this folder, then try again.",
         );
     }
     if is_locked && !anew {
@@ -304,7 +304,7 @@ mod tests {
         // whoever runs this with the rights of an administrator has made one of theirs
         if !whose(&open(&room.join("PC")), &[]).unwrap().0 {
             let why = lock_up(&room.join("PC"), &[], &[], true).unwrap_err().to_string();
-            assert!(why.contains("no administrator"), "{why}");
+            assert!(why.contains("made by an administrator"), "{why}");
         }
         assert_eq!(are_all_ours(&room).unwrap(), whose(&open(&room.join("PC")), &[]).unwrap().0);
         std::fs::remove_dir_all(room.join("PC")).unwrap();

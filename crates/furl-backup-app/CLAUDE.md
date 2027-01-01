@@ -8,7 +8,7 @@ One program, `FurlBackup.exe`. What it does depends on its first word:
 | `--service` | the system | schedule, backups, settings |
 | `--back-up` | the system, one process for each backup | one backup; the service tells it which one through a pipe |
 | `--server` | an account of its own with few rights | keeps the backups of other PCs ([furl-backup](../furl-backup/CLAUDE.md)) |
-| `--tell TEXT` | whoever is signed in | shows one message from the service |
+| `--tell TEXT` | whoever is signed in | shows one message from the service, in the language that they have chosen in Furl |
 | `--ask` | anybody | one message to the service from stdin, for `tools/backup-test.ps1` |
 | `--stick` | the system, in Windows' recovery environment | the window of the USB stick, which restores a PC |
 | `--install`, `--stop`, `--remove` | an administrator | for the installer |

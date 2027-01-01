@@ -185,7 +185,8 @@ pub fn open(app: &Rc<App>, then: impl Fn(&Server) + 'static) {
             match answer {
                 Answer::No(why) => {
                     body.is_busy.set(false);
-                    body.wrong.set(words::of_any(&why), Tok::Bad);
+                    let why = words::of_any(&why);
+                    body.wrong.set(&why, Tok::Bad);
                     body.ui().announce(&why);
                     body.changed();
                 }

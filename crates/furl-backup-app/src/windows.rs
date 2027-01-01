@@ -160,7 +160,7 @@ pub fn settings_folder() -> io::Result<PathBuf> {
         Ok(true) => Ok(path),
         Ok(false) => {
             let why = format!(
-                "Somebody who is no administrator has put files into {}. Delete this folder, then restart this PC.",
+                "Somebody without administrator rights has put files into {}. Delete this folder, restart this PC and set up your backups again. The backups you have stay where they are.",
                 path.display()
             );
             Err(io::Error::new(io::ErrorKind::PermissionDenied, why))
@@ -228,7 +228,7 @@ fn let_others_in(on: bool) -> io::Result<()> {
         for protocol in ["protocol=TCP", "protocol=UDP"] {
             let words = ["add", "rule", "name=Furl Backup Server", "dir=in", "action=allow", "profile=private,domain"];
             if !netsh(&[&words[..], &[protocol, &port, &service, &program]].concat())? {
-                return Err(io::Error::other("The firewall of Windows didn't let Furl Backup Server in."));
+                return Err(io::Error::other("The Windows firewall didn't let the backup server in."));
             }
         }
     }

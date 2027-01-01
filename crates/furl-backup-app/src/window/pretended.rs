@@ -255,7 +255,7 @@ pub fn usual_view() -> View {
                 Target::Folder(r"E:\Backups".into()),
             ),
             State::Failed {
-                why: "Drive E: isn't connected".into(),
+                why: "The backup isn't there any more. If it's on another drive, connect that drive.".into(),
                 trouble: Some(Trouble::Missing { since: Some(at(4, 21, 0)) }),
             },
         )
@@ -282,12 +282,16 @@ pub fn many(n: u32) -> View {
         State::Running { done: 0, total: 0 },
         State::Running { done: 700 << 20, total: 0 },
         State::Waiting,
-        State::Failed { why: "The network connection was lost.".into(), trouble: None },
+        State::Failed { why: "The connection to the backup server was lost.".into(), trouble: None },
         State::Failed {
-            why: "\\\\NAS\\Backup\\Photos and films of the whole family.furl: There is not enough space on the disk. Free up space or choose another place for this backup.".into(),
+            why: "This archive belongs to another backup, so nothing was changed. Choose another name or folder."
+                .into(),
             trouble: Some(Trouble::Failed),
         },
-        State::Failed { why: "Server \"Attic\" didn't answer".into(), trouble: Some(Trouble::Missing { since: None }) },
+        State::Failed {
+            why: "This PC can't find the backup server on the network.".into(),
+            trouble: Some(Trouble::Missing { since: None }),
+        },
         State::Paused,
         State::Good,
     ];
@@ -348,8 +352,11 @@ fn link(name: &str) -> (String, String) {
     (format!(r"C:\Users\Mara\Documents\{name}"), format!(r"D:\{name}"))
 }
 fn skipped(i: u32) -> (String, String) {
-    let why = ["Another program is using this file.", "You don't have permission to read this file."];
-    (format!(r"C:\Users\Mara\AppData\Local\Mail\Store\message {i}.db"), why[i as usize % 2].into())
+    let why = match i % 2 {
+        0 => format!("\"message {i}.db\" is open in another program."),
+        _ => format!("Windows does not allow access to \"message {i}.db\"."),
+    };
+    (format!(r"C:\Users\Mara\AppData\Local\Mail\Store\message {i}.db"), why)
 }
 
 fn attic() -> Keeps {
@@ -399,7 +406,7 @@ pub fn keeps_others_with_trouble() -> View {
         of("Reception", Some(Warning::Full)),
         of(
             "Laptop of the new colleague",
-            Some(Warning::Damaged { backup: "Documents".into(), why: "The newest version can't be read.".into() }),
+            Some(Warning::Damaged { backup: "Documents".into(), why: "The last test found damage in it.".into() }),
         ),
         of(
             "Accounting",
@@ -413,17 +420,14 @@ pub fn keeps_others_with_trouble() -> View {
         of("Kitchen", Some(Warning::Unusual { backup: "Recipes".into(), version: 8, is_less: true, archive: None })),
         of(
             "Garage",
-            Some(Warning::Untidy {
-                backup: "Plans".into(),
-                why: r"F:\Backups\Garage\Plans.furl: There is not enough space on the disk.".into(),
-            }),
+            Some(Warning::Untidy { backup: "Plans".into(), why: "There is not enough space on the disk.".into() }),
         ),
         Pc { backups: 0, size: 0, last: None, ..of("New PC", None) },
     ];
     keeps.pcs.extend(more);
     keeps.pcs[0].is_read = true;
     keeps.problem =
-        Some("Windows has closed the door for other PCs. Allow Furl Backup in the Windows firewall.".into());
+        Some("The backup server doesn't start: The Windows firewall didn't let the backup server in.".into());
     (keeps.code, keeps.limit, keeps.tested) = (None, 500 * GB, Some((at(3, 3, 0), 1)));
     view
 }
