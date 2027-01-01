@@ -259,7 +259,7 @@ fn is_name(name: &str) -> bool {
         && !is_port
 }
 /// "C:\Users" or "\\PC\folder", without any ".." in it, and with a name that comes out of the file with the profiles as it went in.
-fn is_whole(path: &Path) -> bool {
+pub(crate) fn is_whole(path: &Path) -> bool {
     path.is_absolute() && path.to_str().is_some() && !path.components().any(|x| x == Component::ParentDir)
 }
 /// Nothing but a drive: "C:\".

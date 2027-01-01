@@ -1,0 +1,31 @@
+# Furl Backup, the app
+
+One program, `FurlBackup.exe`. What it does depends on its first word:
+
+| Started as | Runs as | Does |
+|---|---|---|
+| (nothing) | whoever opens it | the window |
+| `--service` | the system | schedule, backups, settings |
+| `--back-up` | the system, one process for each backup | one backup; the service tells it which one through a pipe |
+| `--server` | an account of its own with few rights | keeps the backups of other PCs ([furl-backup](../furl-backup/CLAUDE.md)) |
+| `--tell TEXT` | whoever is signed in | shows one message from the service |
+| `--install`, `--remove` | an administrator | for the installer |
+
+From the schedule to the disk:
+
+- `when`: when a backup is due; `keeper`: which one is next, and what people have heard. Plain functions of a pretended clock.
+- `profile`: what is backed up, where to, and how; `store`: the files of the service.
+- `service`: the loop; `job`: the process for a backup; `run`: the backup itself; `network`: the way to a server.
+- `host`: looks after the backups of other PCs: old versions, a monthly test, warnings.
+- `model`: what window and service tell each other, and the only thing that the window knows; `said`: the same as text; `pipe`: how it gets there; `office`: answers the window.
+- `windows`, `tell`, `shares`, `find`: services, messages, folders on other PCs, servers on the network.
+
+## Rules
+
+- **The service can read and write everything, so it believes nobody.** Who may change something, Windows says (`pipe::is_from_administrator`), never the window. Whatever a new command does: what could somebody without rights get out of it?
+- Links that lead out of the folders of a backup aren't followed. Whoever can write to such a folder could otherwise get a copy of files that they must not see.
+- No password and no key ever goes into a file, a command line or a message. Windows keeps them.
+- What can't be read isn't written over, and what isn't understood isn't guessed: profiles, settings of the server, and every message between window and service.
+- A backup that is gone is never begun anew without a word. That would look as if all was well.
+- Nothing disturbs: lowest priority by default, no message as long as all is well, and each problem is told once.
+- Tests stay away from real drives, services, the firewall, saved passwords and the network. `office::Around` is there for that. Services and the firewall are only tried in a virtual PC.

@@ -1,4 +1,6 @@
 //! Furl Backup: backs up drives and folders on a schedule, into archives that Furl opens like any other.
+#[cfg(windows)]
+pub mod host;
 pub mod job;
 pub mod keeper;
 pub mod model;
@@ -12,11 +14,30 @@ pub mod run;
 pub mod said;
 pub mod service;
 pub mod store;
+#[cfg(windows)]
+pub mod tell;
 pub mod when;
+#[cfg(windows)]
+pub mod windows;
 
-/// What the program does. So far it only makes the backups that a service will ask it for.
+/// What the program does. Without any word it shows the window, which is not there yet.
 pub fn main() {
-    if std::env::args_os().nth(1).is_some_and(|x| x == job::BACK_UP) {
+    let word = std::env::args().nth(1).unwrap_or_default();
+    if word == job::BACK_UP {
         job::work(std::io::BufReader::new(std::io::stdin()), std::io::stdout());
+    }
+    #[cfg(windows)]
+    {
+        let done = match &word[..] {
+            windows::AS_SERVICE => windows::run(windows::SERVICE, windows::back_up_this_pc),
+            windows::AS_SERVER => windows::run(windows::SERVER, windows::keep_backups),
+            tell::TELL => tell::show(&tell::text_of(std::env::args_os().skip(2))),
+            "--install" => windows::install(),
+            "--remove" => windows::remove(),
+            _ => Ok(()),
+        };
+        if let Err(e) = done {
+            std::process::exit(e.raw_os_error().filter(|x| *x != 0).unwrap_or(1));
+        }
     }
 }

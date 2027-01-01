@@ -175,6 +175,13 @@ fn remember(archive: &Path, page: &[u8; PAGE]) -> Res {
     file.write_at(whole * RECORD, &record)?;
     Ok(file.flush()?)
 }
+/// When the newest version came, by the clock of this PC. None if nobody knows.
+pub(crate) fn last_time(archive: &Path) -> Option<u64> {
+    let file = File::open(&pages_of(archive)).ok()?;
+    let (whole, mut time) = (file.size().ok()? / RECORD, [0; 8]);
+    let is_there = whole != 0 && file.read_at((whole - 1) * RECORD, &mut time).ok()? == 8;
+    is_there.then(|| u64::from_le_bytes(time))
+}
 pub(crate) const RECORD: u64 = (8 + PAGE) as u64;
 /// The last one, whether it is right or not. None if there is nothing.
 fn last_page(archive: &Path) -> Res<Option<[u8; PAGE]>> {

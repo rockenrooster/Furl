@@ -80,9 +80,11 @@ pub struct Drive {
     pub as_image: bool,
 }
 /// This PC as a server.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, Default, PartialEq, Debug)]
 pub struct Keeps {
     pub folder: String,
+    /// Why no other PC can save anything here at the moment, in words for people.
+    pub problem: Option<String>,
     pub used: u64,
     pub free: u64,
     pub keep: furl_engine::Keep,
@@ -158,7 +160,7 @@ pub enum Command {
     Forget {
         fingerprint: String,
     },
-    /// Somebody has looked at this version, and all is well.
+    /// Somebody has looked at this version, and all is well. Or, with the number 0, at a backup that is damaged: then there is only another warning if that is still so.
     Confirm {
         fingerprint: String,
         backup: String,

@@ -169,6 +169,10 @@ impl Service {
         self.profiles = all;
         Ok(())
     }
+    /// The PC is shutting down. What is going on breaks off, and is tried again after the next start.
+    pub fn end(&mut self) {
+        self.job = None;
+    }
     /// It is not made any more. The archive stays, with all its versions.
     pub fn remove(&mut self, id: u32) -> Result<(), Refusal> {
         let all: Vec<Profile> = self.profiles.iter().filter(|x| x.id != id).cloned().collect();

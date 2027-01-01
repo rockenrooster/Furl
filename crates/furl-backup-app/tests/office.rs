@@ -3,13 +3,13 @@
 use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use furl_backup::{Identity, Server, listen};
 use furl_backup_app::keeper::Now;
-use furl_backup_app::model::{Answer, Command, Drive, State, View};
-use furl_backup_app::office::{Office, time};
+use furl_backup_app::model::{Answer, Backend, Command, Drive, Keeps, Pc, State, View, Warning};
+use furl_backup_app::office::{Neighbour, Office, time};
 use furl_backup_app::pipe::Desk;
 use furl_backup_app::profile::{Profile, Target, What};
 use furl_backup_app::service::Service;
@@ -199,4 +199,91 @@ fn connected_from_the_window() {
     assert_eq!(connect(&server.invite().unwrap().to_string()), Answer::Done);
     assert_eq!(server.pcs().unwrap().len(), 2);
     assert_eq!(disconnect(), Answer::Done, "or its key would stay on this PC");
+}
+
+/// The service that keeps the backups of other PCs, pretended.
+#[derive(Clone, Default)]
+struct Server2(Arc<Mutex<There>>);
+#[derive(Default)]
+struct There {
+    folder: Option<PathBuf>,
+    refuses: bool,
+    warning: Option<Warning>,
+    asked: Vec<Command>,
+}
+impl Backend for Server2 {
+    fn look(&self) -> Option<View> {
+        let there = self.0.lock().unwrap();
+        let folder = there.folder.as_ref()?.to_string_lossy().into_owned();
+        let (name, warning) = ("Laptop".into(), there.warning.clone());
+        let pc = Pc { name, fingerprint: "ab".into(), backups: 1, size: 1, last: None, warning };
+        Some(View { keeps: Some(Keeps { folder, pcs: vec![pc], ..Default::default() }), ..Default::default() })
+    }
+    fn act(&self, command: Command) -> Answer {
+        self.0.lock().unwrap().asked.push(command);
+        Answer::Done
+    }
+}
+impl Neighbour for Server2 {
+    fn start(&self, folder: &Path) -> Result<(), String> {
+        let mut there = self.0.lock().unwrap();
+        if there.refuses {
+            return Err("no".into());
+        }
+        there.folder = Some(folder.into());
+        Ok(())
+    }
+    fn stop(&self) -> Result<(), String> {
+        self.0.lock().unwrap().folder = None;
+        Ok(())
+    }
+}
+
+#[test]
+fn backups_of_other_pcs() {
+    let room = Room::new("keeps");
+    let server = Server2::default();
+    let office = || room.office().with_server(Store::new(&room.0.join("settings")), Box::new(server.clone()));
+    let one = office();
+    let keep = |folder: Option<&str>| one.act(Command::KeepForOthers { folder: folder.map(Into::into) });
+    assert!(one.look(true).keeps.is_none() && one.watch_server().is_empty());
+    assert!(no(one.act(Command::Invite)).contains("doesn't keep"));
+    assert!(no(keep(Some("backups"))).contains("Choose a folder"));
+    server.0.lock().unwrap().refuses = true;
+    assert_eq!(no(keep(Some("Q:\\Backups"))), "no");
+    assert!(one.look(true).keeps.is_none(), "it isn't on if it can't be");
+    server.0.lock().unwrap().refuses = false;
+    // the server never gets a whole drive
+    assert_eq!(keep(Some("Q:\\")), Answer::Done);
+    assert_eq!(one.look(true).keeps.unwrap().folder, "Q:\\Furl Backups");
+    assert_eq!(one.act(Command::Invite), Answer::Done);
+    assert_eq!(server.0.lock().unwrap().asked, [Command::Invite]);
+
+    // each thing is said once, until it is over
+    assert!(one.watch_server().is_empty());
+    server.0.lock().unwrap().warning = Some(Warning::Unusual { backup: "Daily".into(), version: 3 });
+    let news = one.watch_server();
+    assert!(news.len() == 1 && news[0].contains("ransomware") && news[0].contains("Laptop"), "{news:?}");
+    assert!(one.watch_server().is_empty());
+    server.0.lock().unwrap().warning = Some(Warning::Full);
+    assert_eq!(one.watch_server().len(), 1);
+    server.0.lock().unwrap().warning = None;
+    assert!(one.watch_server().is_empty());
+    server.0.lock().unwrap().warning = Some(Warning::Full);
+    assert_eq!(one.watch_server().len(), 1);
+
+    // the server has crashed, and after the next start of the PC it isn't there either: both times it is started again
+    drop(one);
+    server.0.lock().unwrap().folder = None;
+    let one = office();
+    let keeps = one.look(true).keeps.unwrap();
+    assert!(keeps.folder == "Q:\\Furl Backups" && keeps.problem.is_some(), "{keeps:?}");
+    server.0.lock().unwrap().refuses = true;
+    one.watch_server();
+    assert_eq!(one.look(true).keeps.unwrap().problem.as_deref(), Some("no"));
+    server.0.lock().unwrap().refuses = false;
+    one.watch_server();
+    assert!(one.look(true).keeps.unwrap().problem.is_none());
+    assert_eq!(one.act(Command::KeepForOthers { folder: None }), Answer::Done);
+    assert!(office().look(true).keeps.is_none() && server.0.lock().unwrap().folder.is_none());
 }

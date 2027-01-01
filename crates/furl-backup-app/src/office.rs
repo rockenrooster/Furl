@@ -1,7 +1,7 @@
 //! The service as the window sees it: what there is to show, and what becomes of what people want. Whoever calls `act` has found out before that they may (`pipe`).
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -12,14 +12,14 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use crate::keeper::Now;
-use crate::model::{Answer, Backup, Command, Drive, Server, State, View};
+use crate::model::{Answer, Backend, Backup, Command, Drive, Keeps, Server, State, View, Warning};
 use crate::network::{PORT, Way};
 use crate::pipe::Desk;
-use crate::profile::{Profile, Target, Unreadable};
+use crate::profile::{Profile, Target, Unreadable, is_whole};
 use crate::run::archive_in;
 use crate::service::{self, Last, Refusal, Service};
-use crate::store::Trouble as StoreTrouble;
-use crate::when::{Past, Trouble};
+use crate::store::{Store, Trouble as StoreTrouble};
+use crate::when::{DAY, Past, Trouble};
 
 /// Nobody connects a drive more often than that, and to ask for them can take a while.
 const DRIVES_LAST: Duration = Duration::from_secs(10);
@@ -31,6 +31,20 @@ pub fn time() -> u64 {
     UNTIL_1970 * 10_000_000 + (since.as_nanos() / 100) as u64
 }
 
+/// The service beside this one that keeps the backups of other PCs, see `host`.
+pub trait Neighbour: Backend {
+    /// From now on it keeps them in this folder, whatever it has done before.
+    fn start(&self, folder: &Path) -> Result<(), String>;
+    fn stop(&self) -> Result<(), String>;
+}
+struct Kept {
+    store: Store,
+    neighbour: Box<dyn Neighbour>,
+    /// Where, if this PC keeps any.
+    folder: Option<PathBuf>,
+    /// Why that doesn't work.
+    problem: Option<String>,
+}
 pub struct Office {
     /// Or why there is none, in words for people.
     service: Mutex<Result<Service, String>>,
@@ -38,23 +52,95 @@ pub struct Office {
     drives: Mutex<Option<(Instant, Vec<Drive>)>>,
     /// Only one key for this PC, also if somebody connects to two servers at once.
     connecting: Mutex<()>,
+    kept: Option<Mutex<Kept>>,
+    /// Why no backups can be made at the moment, such as a disk that is full.
+    problem: Mutex<Option<String>>,
+    /// What its owner has heard about the backups of other PCs.
+    told: Mutex<BTreeSet<String>>,
 }
 impl Office {
     /// `find_drives`: `drives`. Tests stay away from real ones.
     pub fn new(service: Result<Service, StoreTrouble>, find_drives: fn() -> Vec<Drive>) -> Self {
         let service = Mutex::new(service.map_err(|why| in_words(&why)));
-        Self { service, find_drives, drives: Mutex::default(), connecting: Mutex::default() }
+        let (drives, connecting) = (Mutex::default(), Mutex::default());
+        Self { service, find_drives, drives, connecting, kept: None, problem: Mutex::default(), told: Mutex::default() }
+    }
+    /// This PC can keep backups of others as well, and goes on with it if it did. `store`: of the same folder as that of the service.
+    pub fn with_server(mut self, store: Store, neighbour: Box<dyn Neighbour>) -> Self {
+        let (folder, problem) = match store.load_kept() {
+            Ok(folder) => (folder, None),
+            Err(why) => (None, Some(in_words(&why))),
+        };
+        self.kept = Some(Mutex::new(Kept { store, neighbour, folder, problem }));
+        self
+    }
+    /// Starts the server if it should be there and isn't. Once a minute is often enough. Returns what people should hear of the backups of other PCs, each thing once until it is over.
+    pub fn watch_server(&self) -> Vec<String> {
+        let Some(kept) = &self.kept else { return Vec::new() };
+        let mut kept = lock(kept);
+        let Some(folder) = kept.folder.clone() else { return Vec::new() };
+        let Some(keeps) = kept.neighbour.look().and_then(|x| x.keeps) else {
+            kept.problem = kept.neighbour.start(&folder).err();
+            return Vec::new();
+        };
+        kept.problem = None;
+        let now: BTreeSet<String> =
+            keeps.pcs.iter().filter_map(|x| Some(about(&x.name, x.warning.as_ref()?))).collect();
+        let mut told = lock(&self.told);
+        let news = now.difference(&told).cloned().collect();
+        *told = now;
+        news
+    }
+    fn keeps(&self) -> Option<Keeps> {
+        let kept = lock(self.kept.as_ref()?);
+        let folder = kept.folder.as_ref()?;
+        let there = kept.neighbour.look().and_then(|x| x.keeps);
+        Some(there.unwrap_or_else(|| Keeps {
+            folder: folder.to_string_lossy().into_owned(),
+            problem: Some(kept.problem.clone().unwrap_or_else(|| "The backup server is starting.".into())),
+            ..Default::default()
+        }))
+    }
+    fn keep_for_others(&self, folder: Option<String>) -> Answer {
+        let Some(kept) = &self.kept else { return Answer::No(NO_SERVER.into()) };
+        let mut kept = lock(kept);
+        let folder = match folder.map(PathBuf::from) {
+            Some(folder) if !is_whole(&folder) => {
+                return Answer::No("Choose a folder for the backups of your other PCs.".into());
+            }
+            // the server may write to all of its folder, and that should not be a whole drive
+            Some(folder) if folder.parent().is_none() => Some(folder.join("Furl Backups")),
+            folder => folder,
+        };
+        let done = match &folder {
+            Some(folder) => kept.neighbour.start(folder),
+            None => kept.neighbour.stop(),
+        };
+        let done =
+            done.and_then(|()| kept.store.save_kept(folder.as_deref()).map_err(|e| in_words(&StoreTrouble::Disk(e))));
+        if done.is_ok() {
+            (kept.folder, kept.problem) = (folder, None);
+        }
+        done.map_or_else(Answer::No, |()| Answer::Done)
+    }
+    /// The PC is shutting down.
+    pub fn end(&self) {
+        if let Ok(service) = &mut *self.service() {
+            service.end();
+        }
     }
     fn service(&self) -> MutexGuard<'_, Result<Service, String>> {
         lock(&self.service)
     }
-    /// What the service does every few seconds. Returns what people should hear now: the name of a backup, and what is wrong with it.
-    pub fn tick(&self, now: Now) -> Result<Vec<(String, Trouble)>, String> {
+    /// What the service does every few seconds. Returns what people should hear now.
+    pub fn tick(&self, now: Now) -> Result<Vec<String>, String> {
         let mut service = self.service();
         let service = service.as_mut().map_err(|why| why.clone())?;
-        let news = service.tick(now, &local_date).map_err(|e| in_words(&StoreTrouble::Disk(e)))?;
+        let news = service.tick(now, &local_date).map_err(|e| in_words(&StoreTrouble::Disk(e)));
+        *lock(&self.problem) = news.as_ref().err().cloned();
+        let news = news?;
         let name = |id| service.states().iter().find(|x| x.profile.id == id).map(|x| x.profile.name.clone());
-        Ok(news.into_iter().filter_map(|(id, trouble)| Some((name(id)?, trouble))).collect())
+        Ok(news.into_iter().filter_map(|(id, trouble)| Some(news_of(&name(id)?, trouble, now.time))).collect())
     }
     fn drives(&self) -> Vec<Drive> {
         let mut known = lock(&self.drives);
@@ -126,17 +212,16 @@ impl Office {
 impl Desk for Office {
     fn look(&self, may_change: bool) -> View {
         // before anybody has to wait for the service
-        let drives = self.drives();
-        let now = time();
+        let (drives, keeps, now) = (self.drives(), self.keeps(), time());
         match &*self.service() {
-            Err(why) => View { problem: Some(why.clone()), may_change, ..Default::default() },
+            Err(why) => View { problem: Some(why.clone()), keeps, may_change, ..Default::default() },
             Ok(service) => View {
-                problem: None,
+                problem: lock(&self.problem).clone(),
                 pc: service.pc().into(),
                 backups: service.states().iter().map(|x| backup(x, service.pc(), now)).collect(),
                 servers: servers(service),
                 drives,
-                keeps: None,
+                keeps,
                 may_change,
             },
         }
@@ -145,6 +230,15 @@ impl Desk for Office {
         match command {
             Command::Connect { address, code } => return self.connect(&address, &code),
             Command::Disconnect { fingerprint } => return self.disconnect(&fingerprint),
+            Command::KeepForOthers { folder } => return self.keep_for_others(folder),
+            Command::SetRule { .. }
+            | Command::Invite
+            | Command::StopInviting
+            | Command::Forget { .. }
+            | Command::Confirm { .. } => {
+                let kept = self.kept.as_ref().map(lock).filter(|x| x.folder.is_some());
+                return kept.map_or_else(|| Answer::No(NO_SERVER.into()), |x| x.neighbour.act(command));
+            }
             _ => {}
         }
         let mut service = self.service();
@@ -168,14 +262,14 @@ impl Desk for Office {
                 answer(service.set(*profile))
             }
             Command::Remove { id } => answer(service.remove(id)),
-            _ => Answer::No("This PC doesn't keep backups for other PCs.".into()),
+            _ => Answer::No("Furl Backup can't do that yet.".into()),
         }
     }
 }
 fn lock<T>(x: &Mutex<T>) -> MutexGuard<'_, T> {
     x.lock().unwrap_or_else(PoisonError::into_inner)
 }
-fn some_number() -> u128 {
+pub(crate) fn some_number() -> u128 {
     let mut some = [0; 16];
     // Windows always has some, and without them nothing here would be safe
     furl_engine::base::system::crypto::random(&mut some).expect("Windows has no random numbers");
@@ -183,6 +277,32 @@ fn some_number() -> u128 {
 }
 
 // ---- in words
+
+const NO_SERVER: &str = "This PC doesn't keep backups for other PCs.";
+
+fn news_of(name: &str, trouble: Trouble, now: u64) -> String {
+    let what = match trouble {
+        Trouble::Failed => format!("The backup \"{name}\" has failed several times."),
+        Trouble::Missing { since: None } => format!("The backup \"{name}\" has never been made so far."),
+        Trouble::Missing { since: Some(since) } => {
+            format!("The backup \"{name}\" is {} days old.", now.saturating_sub(since) / DAY)
+        }
+    };
+    format!("{what} Open Furl Backup to see why.")
+}
+/// Always the same as long as nothing else has happened.
+fn about(pc: &str, warning: &Warning) -> String {
+    match warning {
+        Warning::Missing { .. } => format!("There has been no backup of {pc} for more than a week."),
+        Warning::Unusual { backup, .. } => format!(
+            "Unusually many files have changed in the backup \"{backup}\" of {pc}. If you don't know why, check that PC for ransomware. All old versions stay until you say that it's fine."
+        ),
+        Warning::Full => format!("{pc} has used up its space on this PC, so it isn't backed up any more."),
+        Warning::Damaged { backup, .. } => {
+            format!("Something is wrong with the backup \"{backup}\" of {pc}. Open Furl Backup to see what.")
+        }
+    }
+}
 
 fn in_words(why: &StoreTrouble) -> String {
     match why {

@@ -33,6 +33,20 @@ impl Store {
     fn profiles(&self) -> PathBuf {
         self.folder.join("profiles.json")
     }
+    fn kept(&self) -> PathBuf {
+        self.folder.join("server.json")
+    }
+    /// The folder in which this PC keeps the backups of others, if it does.
+    pub fn load_kept(&self) -> Result<Option<PathBuf>, Trouble> {
+        let Some(text) = read(&self.kept())? else { return Ok(None) };
+        let v = serde_json::from_str::<Value>(&text).ok();
+        let folder = v.and_then(|v| v.get("folder").map(|x| x.as_str().map(PathBuf::from)));
+        folder.ok_or(Trouble::Profiles(Unreadable::Damaged))
+    }
+    pub fn save_kept(&self, folder: Option<&Path>) -> io::Result<()> {
+        let folder = folder.map(|x| x.to_string_lossy());
+        write(&self.kept(), &format!("{:#}\n", json!({ "folder": folder })))
+    }
     fn past(&self) -> PathBuf {
         self.folder.join("history.json")
     }
@@ -92,8 +106,18 @@ impl Store {
         write(&self.last(), &format!("{}\n", Value::Array(all.iter().map(one).collect())))
     }
 }
+/// Two digits for each byte ...
+pub(crate) fn digits(bytes: &[u8]) -> String {
+    bytes.iter().map(|x| format!("{x:02x}")).collect()
+}
+/// ... and back.
+pub(crate) fn bytes(digits: &str) -> Option<Vec<u8>> {
+    let digits = digits.chars().map(|x| x.to_digit(16)).collect::<Option<Vec<u32>>>()?;
+    let (pairs, rest) = digits.as_chunks();
+    rest.is_empty().then(|| pairs.iter().map(|[a, b]| (a << 4 | b) as u8).collect())
+}
 /// None if there is no such file. What is no text is damaged, and reads as something that nobody understands.
-fn read(path: &Path) -> io::Result<Option<String>> {
+pub(crate) fn read(path: &Path) -> io::Result<Option<String>> {
     match fs::read(path) {
         Ok(data) => Ok(Some(String::from_utf8(data).unwrap_or_default())),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -101,7 +125,7 @@ fn read(path: &Path) -> io::Result<Option<String>> {
     }
 }
 /// Whatever happens, the old one or the new one is there as a whole.
-fn write(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn write(path: &Path, text: &str) -> io::Result<()> {
     let new = path.with_extension("new");
     let mut file = File::create(&new)?;
     file.write_all(text.as_bytes())?;

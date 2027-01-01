@@ -30,6 +30,8 @@ use crate::model::{Answer, Backend, Command, View};
 use crate::said;
 
 pub const NAME: &str = r"\\.\pipe\FurlBackup";
+/// The same for the service that keeps the backups of other PCs.
+pub const SERVER: &str = r"\\.\pipe\FurlBackupServer";
 /// To read and write, and nothing else: with `GENERIC_WRITE` everybody could also make another end of this pipe and answer in place of the service.
 const RIGHTS: u32 = 0x0012_019b;
 /// People who are signed in here, and everything for the system, administrators and whoever has made it. Everybody else, and every other PC, is left out.
@@ -223,25 +225,37 @@ fn enter(name: &str) -> io::Result<File> {
 /// The service at the other end of a pipe.
 pub struct Pipe {
     name: String,
-    /// Whether only the system or an administrator can have made it. Not in tests.
-    is_checked: bool,
+    /// Who must have made it. Nobody in tests, as there it is whoever runs them.
+    owner: Option<Owner>,
+}
+enum Owner {
+    /// The system or an administrator.
+    Administrators,
+    /// This account alone (SID).
+    One(Vec<u8>),
 }
 impl Pipe {
     /// To the service of this PC.
     pub fn to_service() -> Self {
-        Self { name: NAME.into(), is_checked: true }
+        Self { name: NAME.into(), owner: Some(Owner::Administrators) }
+    }
+    /// From that one to the service that keeps the backups of other PCs. `account`: whose pipe that has to be.
+    pub fn to_server(account: Vec<u8>) -> Self {
+        Self { name: SERVER.into(), owner: Some(Owner::One(account)) }
     }
     fn ask(&self, what: &Value) -> io::Result<Value> {
         let mut there = enter(&self.name)?;
-        if self.is_checked && !is_of_administrators(&there)? {
+        if let Some(owner) = &self.owner
+            && !is_of(&there, owner)?
+        {
             return Err(ErrorKind::PermissionDenied.into());
         }
         send(&mut there, what)?;
         receive(&mut there, MOST_ANSWER)
     }
 }
-/// Whether the pipe belongs to the system or to the administrators. Nobody else can make one that does.
-fn is_of_administrators(there: &File) -> io::Result<bool> {
+/// Whether the pipe belongs to somebody. Nobody can make one that belongs to others.
+fn is_of(there: &File, who: &Owner) -> io::Result<bool> {
     let (mut owner, mut all) = (null_mut(), null_mut());
     unsafe {
         let (none, what) = (null_mut(), OWNER_SECURITY_INFORMATION);
@@ -258,7 +272,12 @@ fn is_of_administrators(there: &File) -> io::Result<bool> {
         if error != 0 {
             return Err(io::Error::from_raw_os_error(error as i32));
         }
-        let is = [WinBuiltinAdministratorsSid, WinLocalSystemSid].iter().any(|x| IsWellKnownSid(owner, *x) != 0);
+        let is = match who {
+            Owner::Administrators => {
+                [WinBuiltinAdministratorsSid, WinLocalSystemSid].iter().any(|x| IsWellKnownSid(owner, *x) != 0)
+            }
+            Owner::One(sid) => EqualSid(owner, sid.as_ptr().cast_mut().cast()) != 0,
+        };
         LocalFree(all);
         Ok(is)
     }
@@ -295,7 +314,7 @@ mod tests {
         }
     }
     fn to(name: &str) -> Pipe {
-        Pipe { name: name.into(), is_checked: false }
+        Pipe { name: name.into(), owner: None }
     }
     fn with_pipe(name: &str, act: impl FnOnce(&str, &Pretended)) {
         let name = format!(r"\\.\pipe\furl-test-{name}-{}", std::process::id());
@@ -393,7 +412,10 @@ mod tests {
         with_pipe("pretended", |name, _| {
             let may_change = to(name).look().unwrap().may_change;
             // the pipes of an administrator belong to all of them
-            assert_eq!(Pipe { name: name.into(), is_checked: true }.look().is_some(), may_change);
+            assert_eq!(Pipe { name: name.into(), owner: Some(Owner::Administrators) }.look().is_some(), may_change);
+            // nor is it one of everybody (S-1-1-0)
+            let everybody = vec![1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+            assert!(Pipe { name: name.into(), owner: Some(Owner::One(everybody)) }.look().is_none());
         });
     }
     /// Another program was there first and calls its pipe like that: the service says so and doesn't join it.

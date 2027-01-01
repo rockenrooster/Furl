@@ -1,0 +1,597 @@
+//! Furl Backup as services of Windows, and what these need to know of the PC. Nothing in here can be tried without a PC that may be spoiled: that is a virtual one.
+//!
+//! There are two. The one that makes the backups runs as the system, because it has to read every file. The other one keeps the backups of other PCs. Whatever comes from the network goes there, so it has an account of its own that can write
+//! to the folder with the backups and to nothing else. The first one starts it, and only that one may tell it anything.
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::net::{Ipv4Addr, TcpListener};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use furl_engine::{Rank, StopToken};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Security::Authorization::*;
+use windows_sys::Win32::Security::*;
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::System::Services::*;
+use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+use windows_sys::core::PWSTR;
+
+use crate::host::Host;
+use crate::keeper::Now;
+use crate::model::{self, Answer, Backend, Keeps, View};
+use crate::network::PORT;
+use crate::office::{Neighbour, Office, drives, time};
+use crate::pipe::{Desk, NAME, Pipe, SERVER as SERVER_NAME, listen, stop_listening};
+use crate::store::{self, Store};
+use crate::tell::tell;
+
+/// What Windows calls them. The names never change, or an update would leave the old ones behind.
+pub const SERVICE: &str = "FurlBackup";
+pub const SERVER: &str = "FurlBackupServer";
+pub const AS_SERVICE: &str = "--service";
+pub const AS_SERVER: &str = "--server";
+/// Windows waits for so long when it shuts down.
+const MOST_TO_STOP: Duration = Duration::from_secs(20);
+
+fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    text.as_ref().encode_wide().chain([0]).collect()
+}
+fn last<T>() -> io::Result<T> {
+    Err(io::Error::last_os_error())
+}
+fn check(done: i32) -> io::Result<()> {
+    if done == 0 { last() } else { Ok(()) }
+}
+
+// ---- as a service
+
+/// Set as soon as Windows wants the service to end.
+#[derive(Default)]
+pub struct Stop {
+    /// For whatever the engine does meanwhile.
+    pub token: Arc<StopToken>,
+    is_over: Mutex<bool>,
+    changed: Condvar,
+}
+impl Stop {
+    fn now(&self) {
+        self.token.stop();
+        *self.is_over.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.changed.notify_all();
+    }
+    /// Waits for so long. True if it is over.
+    pub fn wait(&self, time: Duration) -> bool {
+        let is_over = self.is_over.lock().unwrap_or_else(PoisonError::into_inner);
+        let waited = self.changed.wait_timeout_while(is_over, time, |is_over| !*is_over);
+        *waited.unwrap_or_else(PoisonError::into_inner).0
+    }
+}
+/// What the service does until it has to stop. `words`: those with which somebody has started it.
+type Body = fn(words: &[OsString], stop: &Stop);
+static BODY: OnceLock<(&str, Body)> = OnceLock::new();
+static STOP: OnceLock<Stop> = OnceLock::new();
+
+/// Runs this process as a service. An error if it was not Windows that has started it as one.
+pub fn run(name: &'static str, body: Body) -> io::Result<()> {
+    let (mut wide_name, _) = (wide(name), BODY.set((name, body)));
+    let table = [
+        SERVICE_TABLE_ENTRYW { lpServiceName: wide_name.as_mut_ptr(), lpServiceProc: Some(main_of_service) },
+        SERVICE_TABLE_ENTRYW::default(),
+    ];
+    check(unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) })
+}
+unsafe extern "system" fn main_of_service(count: u32, words: *mut PWSTR) {
+    let Some((name, body)) = BODY.get() else { return };
+    let stop = STOP.get_or_init(Stop::default);
+    let handle = unsafe { RegisterServiceCtrlHandlerExW(wide(name).as_ptr(), Some(told), null_mut()) };
+    if handle.is_null() {
+        return;
+    }
+    let tell = |state: SERVICE_STATUS_CURRENT_STATE| unsafe {
+        let is_running = state == SERVICE_RUNNING;
+        let status = SERVICE_STATUS {
+            dwServiceType: SERVICE_WIN32_OWN_PROCESS,
+            dwCurrentState: state,
+            dwControlsAccepted: if is_running { SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PRESHUTDOWN } else { 0 },
+            dwWin32ExitCode: NO_ERROR,
+            dwWaitHint: if is_running { 0 } else { MOST_TO_STOP.as_millis() as u32 },
+            ..Default::default()
+        };
+        SetServiceStatus(handle, &status);
+    };
+    tell(SERVICE_RUNNING);
+    // the first one is the name of the service
+    let words: Vec<OsString> = (1..count as usize).map(|i| unsafe { text_at(*words.add(i)) }).collect();
+    // it must not end without a word, or Windows would wait for it
+    let _ = std::panic::catch_unwind(|| body(&words, stop));
+    tell(SERVICE_STOPPED);
+}
+unsafe extern "system" fn told(what: u32, _: u32, _: *mut core::ffi::c_void, _: *mut core::ffi::c_void) -> u32 {
+    match what {
+        SERVICE_CONTROL_STOP | SERVICE_CONTROL_PRESHUTDOWN => {
+            STOP.get_or_init(Stop::default).now();
+            NO_ERROR
+        }
+        SERVICE_CONTROL_INTERROGATE => NO_ERROR,
+        _ => ERROR_CALL_NOT_IMPLEMENTED,
+    }
+}
+unsafe fn text_at(text: *const u16) -> OsString {
+    let length = (0..).take_while(|i| unsafe { *text.add(*i) } != 0).count();
+    OsString::from_wide(unsafe { std::slice::from_raw_parts(text, length) })
+}
+
+// ---- what the service knows of the PC
+
+pub fn now() -> Now {
+    let mut power = SYSTEM_POWER_STATUS::default();
+    let is_known = unsafe { GetSystemPowerStatus(&mut power) } != 0;
+    // 255 is for a PC that doesn't know, and that one has no battery
+    let on_battery = is_known && power.ACLineStatus == 0;
+    Now { time: time(), on_for: unsafe { GetTickCount64() }.saturating_mul(10_000), on_battery }
+}
+
+/// The folder with the settings of the service. Whoever can write there decides what the service does with its rights, so that is the system and administrators alone.
+///
+/// On every PC anybody may make a folder in "ProgramData". So if somebody was there first, this one isn't used.
+pub fn settings_folder() -> io::Result<PathBuf> {
+    let base = std::env::var_os("ProgramData").ok_or(io::ErrorKind::NotFound)?;
+    let path = PathBuf::from(base).join("Furl Backup");
+    let rights = Rights::new("O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
+    let who = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: rights.0,
+        bInheritHandle: 0,
+    };
+    if unsafe { CreateDirectoryW(wide(&path).as_ptr(), &who) } != 0 {
+        return Ok(path);
+    }
+    let why = io::Error::last_os_error();
+    if why.kind() != io::ErrorKind::AlreadyExists {
+        return Err(why);
+    }
+    let is_link = fs::symlink_metadata(&path)?.file_type().is_symlink();
+    if !is_link && is_of_administrators(&path)? {
+        return Ok(path);
+    }
+    let why = format!(
+        "{} was made by somebody who is no administrator. Delete this folder, and restart the PC.",
+        path.display()
+    );
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, why))
+}
+struct Rights(PSECURITY_DESCRIPTOR);
+impl Rights {
+    fn new(text: &str) -> io::Result<Self> {
+        let (text, mut made) = (wide(text), null_mut());
+        let (revision, none) = (SDDL_REVISION_1, null_mut());
+        check(unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), revision, &mut made, none)
+        })?;
+        Ok(Self(made))
+    }
+}
+impl Drop for Rights {
+    fn drop(&mut self) {
+        unsafe { LocalFree(self.0) };
+    }
+}
+fn is_of_administrators(path: &Path) -> io::Result<bool> {
+    let (mut owner, mut all, none) = (null_mut(), null_mut(), null_mut());
+    let (path, what) = (wide(path), OWNER_SECURITY_INFORMATION);
+    unsafe {
+        let error = GetNamedSecurityInfoW(
+            path.as_ptr(),
+            SE_FILE_OBJECT,
+            what,
+            &mut owner,
+            none,
+            null_mut(),
+            null_mut(),
+            &mut all,
+        );
+        if error != 0 {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+        let is = [WinBuiltinAdministratorsSid, WinLocalSystemSid].iter().any(|x| IsWellKnownSid(owner, *x) != 0);
+        LocalFree(all);
+        Ok(is)
+    }
+}
+
+// ---- the other service
+
+/// Who the server is for Windows: an account that exists because there is a service of that name.
+pub fn account_of_server() -> io::Result<Vec<u8>> {
+    let (name, mut size, mut more, mut kind) = (wide(format!(r"NT SERVICE\{SERVER}")), 0, 0, 0);
+    unsafe {
+        LookupAccountNameW(null(), name.as_ptr(), null_mut(), &mut size, null_mut(), &mut more, &mut kind);
+        let (mut sid, mut domain) = (vec![0u8; size as usize], vec![0u16; more as usize]);
+        let (to, domain) = (sid.as_mut_ptr().cast(), domain.as_mut_ptr());
+        check(LookupAccountNameW(null(), name.as_ptr(), to, &mut size, domain, &mut more, &mut kind))?;
+        Ok(sid)
+    }
+}
+/// Lets the server write to this folder and all that is in it. Everybody else can do what he could before.
+fn open_to_server(folder: &Path) -> io::Result<()> {
+    let mut sid = account_of_server()?;
+    let (path, what) = (wide(folder), DACL_SECURITY_INFORMATION);
+    let (mut old, mut all, mut new, none) = (null_mut(), null_mut(), null_mut(), null_mut());
+    let as_result = |error: u32| if error == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(error as i32)) };
+    unsafe {
+        as_result(GetNamedSecurityInfoW(
+            path.as_ptr(),
+            SE_FILE_OBJECT,
+            what,
+            null_mut(),
+            null_mut(),
+            &mut old,
+            none,
+            &mut all,
+        ))?;
+        let one = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE,
+            grfAccessMode: SET_ACCESS,
+            grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            Trustee: TRUSTEE_W {
+                TrusteeForm: TRUSTEE_IS_SID,
+                ptstrName: sid.as_mut_ptr().cast(),
+                ..Default::default()
+            },
+        };
+        let made = as_result(SetEntriesInAclW(1, &one, old, &mut new));
+        let done = made.and_then(|()| {
+            as_result(SetNamedSecurityInfoW(path.as_ptr(), SE_FILE_OBJECT, what, null_mut(), null_mut(), new, null()))
+        });
+        LocalFree(new.cast());
+        LocalFree(all);
+        done
+    }
+}
+/// Starts the server, which keeps the backups of other PCs in this folder from now on.
+pub fn start_server(folder: &Path) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    open_to_server(folder)?;
+    stop_server()?;
+    let service = Service::open(SERVER, SERVICE_START | SERVICE_QUERY_STATUS)?;
+    let (name, folder) = (wide(SERVER), wide(folder));
+    let words = [name.as_ptr(), folder.as_ptr()];
+    check(unsafe { StartServiceW(service.0, words.len() as u32, words.as_ptr()) })?;
+    service.wait_for(SERVICE_RUNNING)?;
+    let_others_in(true)
+}
+pub fn stop_server() -> io::Result<()> {
+    let_others_in(false)?;
+    let service = Service::open(SERVER, SERVICE_STOP | SERVICE_QUERY_STATUS)?;
+    service.stop()
+}
+/// Opens the firewall for the server alone, in networks at home and at work, or closes it again.
+fn let_others_in(on: bool) -> io::Result<()> {
+    let root = std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
+    let netsh = |words: &[&str]| {
+        const NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = Command::new(Path::new(&root).join(r"System32\netsh.exe"));
+        command.args(["advfirewall", "firewall"]).args(words).creation_flags(NO_WINDOW);
+        command.output().map(|x| x.status.success())
+    };
+    // it says no if there is none
+    _ = netsh(&["delete", "rule", "name=Furl Backup Server"])?;
+    if on {
+        let (port, service) = (format!("localport={PORT}"), format!("service={SERVER}"));
+        let program = format!("program={}", std::env::current_exe()?.display());
+        let words = [
+            "add",
+            "rule",
+            "name=Furl Backup Server",
+            "dir=in",
+            "action=allow",
+            "protocol=TCP",
+            "profile=private,domain",
+            &port,
+            &service,
+            &program,
+        ];
+        if !netsh(&words)? {
+            return Err(io::Error::other("The firewall of Windows didn't let Furl Backup Server in."));
+        }
+    }
+    Ok(())
+}
+
+// ---- for the installer
+
+struct Service(SC_HANDLE);
+impl Drop for Service {
+    fn drop(&mut self) {
+        unsafe { CloseServiceHandle(self.0) };
+    }
+}
+impl Service {
+    fn manager(rights: u32) -> io::Result<Self> {
+        let all = unsafe { OpenSCManagerW(null(), null(), rights) };
+        if all.is_null() { last() } else { Ok(Self(all)) }
+    }
+    fn open(name: &str, rights: u32) -> io::Result<Self> {
+        let all = Self::manager(SC_MANAGER_CONNECT)?;
+        let one = unsafe { OpenServiceW(all.0, wide(name).as_ptr(), rights) };
+        if one.is_null() { last() } else { Ok(Self(one)) }
+    }
+    fn state(&self) -> io::Result<u32> {
+        let mut status = SERVICE_STATUS::default();
+        check(unsafe { QueryServiceStatus(self.0, &mut status) })?;
+        Ok(status.dwCurrentState)
+    }
+    fn wait_for(&self, state: u32) -> io::Result<()> {
+        let until = Instant::now() + 2 * MOST_TO_STOP;
+        while self.state()? != state {
+            if Instant::now() > until {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+    fn stop(&self) -> io::Result<()> {
+        let mut status = SERVICE_STATUS::default();
+        if unsafe { ControlService(self.0, SERVICE_CONTROL_STOP, &mut status) } == 0 {
+            let why = io::Error::last_os_error();
+            return match why.raw_os_error().map(|x| x as u32) {
+                Some(ERROR_SERVICE_NOT_ACTIVE) => Ok(()),
+                // it is starting or ending just now
+                Some(ERROR_SERVICE_CANNOT_ACCEPT_CTRL) => self.wait_for(SERVICE_STOPPED),
+                _ => Err(why),
+            };
+        }
+        self.wait_for(SERVICE_STOPPED)
+    }
+}
+/// Enters both services, or tells Windows where the program lies now, and starts the first one. Only administrators can do that.
+pub fn install() -> io::Result<()> {
+    settings_folder()?;
+    let program = std::env::current_exe()?;
+    for (name, shown, about, word, account, start) in [
+        (
+            SERVICE,
+            "Furl Backup",
+            "Backs up your drives and folders on a schedule.",
+            AS_SERVICE,
+            None,
+            SERVICE_AUTO_START,
+        ),
+        (
+            SERVER,
+            "Furl Backup Server",
+            "Keeps the backups of your other PCs, if you turn that on in Furl Backup.",
+            AS_SERVER,
+            Some(format!(r"NT SERVICE\{SERVER}")),
+            SERVICE_DEMAND_START,
+        ),
+    ] {
+        let all = Service::manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)?;
+        // in quotes, or Windows would take "C:\Program.exe" if there is one
+        let path = wide(format!("\"{}\" {word}", program.display()));
+        let (wide_name, shown, account) = (wide(name), wide(shown), account.map(wide));
+        let account = account.as_ref().map_or(null(), |x| x.as_ptr());
+        let (kind, trouble) = (SERVICE_WIN32_OWN_PROCESS, SERVICE_ERROR_NORMAL);
+        let service = unsafe {
+            CreateServiceW(
+                all.0,
+                wide_name.as_ptr(),
+                shown.as_ptr(),
+                SERVICE_ALL_ACCESS,
+                kind,
+                start,
+                trouble,
+                path.as_ptr(),
+                null(),
+                null_mut(),
+                null(),
+                account,
+                null(),
+            )
+        };
+        let service = if service.is_null() {
+            let why = io::Error::last_os_error();
+            if why.raw_os_error() != Some(ERROR_SERVICE_EXISTS as i32) {
+                return Err(why);
+            }
+            let old = Service::open(name, SERVICE_ALL_ACCESS)?;
+            check(unsafe {
+                let (none, shown) = (null(), shown.as_ptr());
+                ChangeServiceConfigW(
+                    old.0,
+                    kind,
+                    start,
+                    trouble,
+                    path.as_ptr(),
+                    none,
+                    null_mut(),
+                    none,
+                    account,
+                    none,
+                    shown,
+                )
+            })?;
+            old
+        } else {
+            Service(service)
+        };
+        let mut about = wide(about);
+        service.set(SERVICE_CONFIG_DESCRIPTION, &SERVICE_DESCRIPTIONW { lpDescription: about.as_mut_ptr() })?;
+        if name == SERVER {
+            // none of those that Windows would give it otherwise
+            let mut only = wide("SeChangeNotifyPrivilege");
+            only.push(0);
+            let only = SERVICE_REQUIRED_PRIVILEGES_INFOW { pmszRequiredPrivileges: only.as_mut_ptr() };
+            service.set(SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, &only)?;
+        } else {
+            // If it crashes Windows starts it again. The other one is started by this one, as only that knows the folder.
+            let mut again = SC_ACTION { Type: SC_ACTION_RESTART, Delay: 60_000 };
+            let on_failure = SERVICE_FAILURE_ACTIONSW {
+                dwResetPeriod: 24 * 60 * 60,
+                cActions: 1,
+                lpsaActions: &mut again,
+                ..Default::default()
+            };
+            service.set(SERVICE_CONFIG_FAILURE_ACTIONS, &on_failure)?;
+            service.set(
+                SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
+                &SERVICE_DELAYED_AUTO_START_INFO { fDelayedAutostart: 1 },
+            )?;
+            let started = check(unsafe { StartServiceW(service.0, 0, null()) });
+            if let Err(why) = started
+                && why.raw_os_error() != Some(ERROR_SERVICE_ALREADY_RUNNING as i32)
+            {
+                return Err(why);
+            }
+        }
+    }
+    Ok(())
+}
+impl Service {
+    fn set<T>(&self, what: SERVICE_CONFIG, to: &T) -> io::Result<()> {
+        check(unsafe { ChangeServiceConfig2W(self.0, what, std::ptr::from_ref(to).cast()) })
+    }
+}
+/// Takes both out of Windows. Settings and backups stay.
+pub fn remove() -> io::Result<()> {
+    let_others_in(false)?;
+    for name in [SERVICE, SERVER] {
+        let service = match Service::open(name, SERVICE_ALL_ACCESS) {
+            Err(e) if e.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => continue,
+            service => service?,
+        };
+        service.stop()?;
+        check(unsafe { DeleteService(service.0) })?;
+    }
+    Ok(())
+}
+
+// ---- what the two do
+
+/// The server as the other service sees it.
+struct ServerHere;
+impl ServerHere {
+    fn pipe() -> Option<Pipe> {
+        account_of_server().ok().map(Pipe::to_server)
+    }
+}
+impl Backend for ServerHere {
+    fn look(&self) -> Option<View> {
+        Self::pipe()?.look()
+    }
+    fn act(&self, command: model::Command) -> Answer {
+        Self::pipe().map_or_else(|| Answer::No("The backup server isn't installed.".into()), |x| x.act(command))
+    }
+}
+impl Neighbour for ServerHere {
+    fn start(&self, folder: &Path) -> Result<(), String> {
+        start_server(folder).map_err(|e| format!("The backup server doesn't start: {e}"))
+    }
+    fn stop(&self) -> Result<(), String> {
+        stop_server().map_err(|e| format!("The backup server doesn't stop: {e}"))
+    }
+}
+/// Answers the window in a thread of its own, and does something else meanwhile.
+fn answer_while(name: &str, desk: &Arc<impl Desk>, stop: &Stop, act: impl FnOnce()) {
+    let is_over = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // if another program has a pipe of this name, that one may go away
+            while listen(name, desk, &is_over).is_err() && !stop.wait(Duration::from_secs(10)) {}
+        });
+        act();
+        stop_listening(name, &is_over);
+    });
+}
+/// Makes the backups of this PC.
+pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
+    let folder = settings_folder().map_err(store::Trouble::Disk);
+    let service = folder.and_then(|folder| {
+        let (program, pc) = (std::env::current_exe()?, std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()));
+        Ok((crate::service::Service::new(Store::new(&folder), &program, &pc, true, time())?, folder))
+    });
+    let office = match service {
+        Ok((service, folder)) => {
+            Office::new(Ok(service), drives).with_server(Store::new(&folder), Box::new(ServerHere))
+        }
+        Err(why) => Office::new(Err(why), drives),
+    };
+    let office = Arc::new(office);
+    answer_while(NAME, &office, stop, || {
+        let mut round = 0u32;
+        loop {
+            let mut news = office.tick(now()).unwrap_or_default();
+            if round.is_multiple_of(30) {
+                news.extend(office.watch_server());
+            }
+            news.iter().for_each(|text| tell(text));
+            round = round.wrapping_add(1);
+            if stop.wait(Duration::from_secs(2)) {
+                break;
+            }
+        }
+        office.end();
+    });
+}
+/// Keeps the backups of other PCs in the folder that the other service has said.
+pub fn keep_backups(words: &[OsString], stop: &Stop) {
+    // Without one it was somebody else who has started this.
+    let Some(folder) = words.first().map(PathBuf::from) else { return };
+    furl_engine::set_priority(Rank::Lowest, Rank::Low);
+    let door = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT)).map_err(|e| format!("Other PCs can't connect: {e}"));
+    match door.and_then(|door| Host::open(&folder, door)) {
+        Ok(host) => answer_while(SERVER_NAME, &host, stop, || {
+            while !stop.wait(Duration::from_secs(60)) {
+                host.look_after(time(), &stop.token);
+            }
+        }),
+        Err(why) => {
+            let desk = Arc::new(Closed { folder, why });
+            answer_while(SERVER_NAME, &desk, stop, || while !stop.wait(Duration::from_secs(60)) {});
+        }
+    }
+}
+/// A server that can't do anything, and says why.
+struct Closed {
+    folder: PathBuf,
+    why: String,
+}
+impl Desk for Closed {
+    fn look(&self, may_change: bool) -> View {
+        let (folder, problem) = (self.folder.to_string_lossy().into_owned(), Some(self.why.clone()));
+        View { keeps: Some(Keeps { folder, problem, ..Default::default() }), may_change, ..Default::default() }
+    }
+    fn act(&self, _: model::Command) -> Answer {
+        Answer::No(self.why.clone())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_this_pc_says() {
+        let now = now();
+        assert!(now.on_for > 0 && now.time.abs_diff(time()) < 10_000_000);
+        let stop = Stop::default();
+        assert!(!stop.wait(Duration::from_millis(1)));
+        stop.now();
+        assert!(stop.wait(Duration::from_secs(1000)) && stop.token.stopped());
+    }
+    #[test]
+    fn whose_folder_that_is() {
+        let of = |name: &str| is_of_administrators(Path::new(&std::env::var_os(name).unwrap())).unwrap();
+        assert!(of("ProgramData"), "the system has made it");
+        assert!(!of("SystemRoot"), "and this one the installer of Windows");
+    }
+}

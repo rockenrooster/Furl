@@ -7,6 +7,8 @@ use furl_backup::{Identity, connect, from_text};
 use furl_engine::{Errc, Error, Result, mount, unmount};
 use serde_json::{Value, json};
 
+use crate::store::{bytes, digits};
+
 /// Where a Furl Backup Server listens, unless somebody says otherwise.
 pub const PORT: u16 = 47820;
 
@@ -23,16 +25,12 @@ pub struct Way {
 }
 impl Way {
     pub(crate) fn to_json(&self) -> Value {
-        let certificate: String = self.certificate.iter().map(|x| format!("{x:02x}")).collect();
-        json!({ "address": self.address, "fingerprint": self.fingerprint, "key": self.key, "certificate": certificate })
+        json!({ "address": self.address, "fingerprint": self.fingerprint, "key": self.key, "certificate": digits(&self.certificate) })
     }
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
         let text = |name: &str| v[name].as_str().map(String::from);
-        let digits = text("certificate")?.chars().map(|x| x.to_digit(16)).collect::<Option<Vec<u32>>>()?;
-        let (bytes, rest) = digits.as_chunks();
-        let certificate = bytes.iter().map(|[a, b]| (a << 4 | b) as u8).collect();
-        let way = Self { address: text("address")?, fingerprint: text("fingerprint")?, key: text("key")?, certificate };
-        rest.is_empty().then_some(way)
+        let certificate = bytes(&text("certificate")?)?;
+        Some(Self { address: text("address")?, fingerprint: text("fingerprint")?, key: text("key")?, certificate })
     }
 }
 

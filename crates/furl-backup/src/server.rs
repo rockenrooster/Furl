@@ -33,6 +33,15 @@ pub struct Pc {
     /// Its backups are in there. The folder is called like the PC, with a number if there was one of this name already.
     pub folder: PathBuf,
 }
+/// A backup of a PC, for the owner of the server.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Held {
+    pub archive: PathBuf,
+    /// In bytes.
+    pub size: u64,
+    /// When its newest version came, by the clock of this PC. None if nobody knows.
+    pub last: Option<u64>,
+}
 /// What the owner of the server should hear of.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum News {
@@ -92,6 +101,21 @@ impl Server {
     /// All PCs that the server knows.
     pub fn pcs(&self) -> Result<Vec<Pc>> {
         Ok(self.look()?.0)
+    }
+    /// All backups of a PC, by their names.
+    pub fn backups_of(&self, pc: &Pc) -> Result<Vec<Held>> {
+        let all = archives_in(&pc.folder).map_err(|e| e.into_error(&pc.folder))?;
+        Ok(all.into_iter().map(|(archive, size)| Held { last: kept::last_time(&archive), archive, size }).collect())
+    }
+    /// Doesn't know this PC any more, and ends its connections. Its backups stay. If it comes back with a new code it gets another folder.
+    pub fn forget(&self, fingerprint: &Fingerprint) -> Result {
+        for pc in self.pcs()?.iter().filter(|x| x.fingerprint == *fingerprint) {
+            let path = pc.folder.join(FINGERPRINT);
+            fs::remove_file(&path).map_err(|e| error_of(e.raw_os_error().unwrap_or(0) as u32, &path))?;
+        }
+        let guests = lock(&self.guests);
+        guests.all.iter().filter(|x| x.who.as_ref() == Some(fingerprint)).for_each(|x| (x.hang_up)());
+        Ok(())
     }
     /// An error if that can't be said at the moment. Whoever isn't known has to be connected anew, and nobody should be asked to do that for nothing.
     pub fn who_is(&self, fingerprint: &Fingerprint) -> Result<Option<Pc>> {

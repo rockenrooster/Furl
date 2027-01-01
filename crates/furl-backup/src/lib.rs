@@ -37,7 +37,7 @@ pub use kept::{Kept, newest, pages_of};
 pub use net::{connect, listen, pair};
 pub use pairing::Code;
 pub use serve::{MOST_BACKUPS, is_a_name, meet, serve};
-pub use server::{Alone, FINGERPRINT, News, Pc, Server, Visit};
+pub use server::{Alone, FINGERPRINT, Held, News, Pc, Server, Visit};
 pub use tidy::Tidied;
 #[cfg(windows)]
 pub use tls::{Role, Tls};

@@ -139,13 +139,14 @@ fn pc(v: &Value) -> Option<Pc> {
 }
 fn keeps_to_json(x: &Keeps) -> Value {
     json!({
-        "folder": x.folder, "used": x.used, "free": x.free, "keep": keep_to_json(&x.keep), "limit": x.limit, "pcs": x.pcs.iter().map(pc_to_json).collect::<Vec<_>>(),
+        "folder": x.folder, "problem": x.problem, "used": x.used, "free": x.free, "keep": keep_to_json(&x.keep), "limit": x.limit, "pcs": x.pcs.iter().map(pc_to_json).collect::<Vec<_>>(),
         "code": x.code, "tested": x.tested,
     })
 }
 fn keeps(v: &Value) -> Option<Keeps> {
     Some(Keeps {
         folder: text(&v["folder"])?,
+        problem: maybe(v, "problem", text)?,
         used: v["used"].as_u64()?,
         free: v["free"].as_u64()?,
         keep: keep(&v["keep"])?,
@@ -298,6 +299,7 @@ pub(crate) mod tests {
             }],
             keeps: Some(Keeps {
                 folder: "F:\\".into(),
+                problem: Some("y".into()),
                 used: 1,
                 free: 2,
                 keep,

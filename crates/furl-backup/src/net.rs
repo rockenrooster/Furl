@@ -104,7 +104,8 @@ fn welcome(stream: TcpStream, me: &Identity, visit: &Visit) -> io::Result<()> {
     let mut tls = Tls::new(Socket::new(stream, PATIENCE)?, me, Role::Server)?;
     let who = *tls.peer();
     match visit.server().who_is(&who) {
-        Ok(Some(pc)) if visit.is_from(&who) => {
+        // asked once more, as its owner may have taken it off the list just before the server knew whose connection this is
+        Ok(Some(pc)) if visit.is_from(&who) && matches!(visit.server().who_is(&who), Ok(Some(_))) => {
             tls.socket().trust(None)?;
             serve(&mut tls, visit, &pc, &me.fingerprint())
         }
@@ -208,6 +209,36 @@ mod tests {
         let r = silent.read(&mut [0; 1]);
         assert!(r.as_ref().map_or_else(|e| e.kind() == ErrorKind::ConnectionReset, |n| *n == 0), "{r:?}");
         drop(known);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Its owner takes a PC off the list while it is connected: from then on it gets nothing, and another one doesn't notice.
+    #[test]
+    fn off_the_list() {
+        let root = std::env::temp_dir().join(format!("furl-off-the-list-{}", std::process::id()));
+        let [me, pc, other] = ["list-server", "list-pc", "list-other"].map(Somebody::new);
+        for (name, who) in [("PC", &pc), ("Other", &other)] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join(FINGERPRINT), to_text(&who.fingerprint())).unwrap();
+        }
+        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (address, own, server) = (door.local_addr().unwrap(), me.0.clone(), Server::new(&root));
+        let its = server.clone();
+        std::thread::spawn(move || panic!("the door is closed: {}", listen(&door, &own, &its)));
+        let enter = |who: &Identity| connect(address, who, &me.fingerprint()).unwrap();
+        let (mut gone, mut stays) = (enter(&pc), enter(&other));
+        let far = enter(&pc).begin_new("Daily").unwrap();
+        assert!(gone.list().is_ok() && stays.list().is_ok());
+        server.forget(&pc.fingerprint()).unwrap();
+        assert!(gone.list().is_err() && stays.list().is_ok());
+        let mut some = [0; 10];
+        assert!(furl_engine::MadeUp::read_at(&far, 0, &mut some).is_err(), "also what it has open already");
+        assert!(enter(&pc).list().is_err());
+        let all = server.pcs().unwrap();
+        assert!(all.len() == 1 && all[0].fingerprint == other.fingerprint());
+        assert!(root.join("PC/Daily.furl").exists() && server.backups_of(&all[0]).unwrap().is_empty());
+        server.forget(&pc.fingerprint()).unwrap(); // it isn't there, and that's fine
+        drop((gone, stays, far));
         fs::remove_dir_all(root).unwrap();
     }
 }

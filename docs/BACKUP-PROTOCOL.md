@@ -12,7 +12,7 @@ So whoever takes over your PC can read its backups and add junk to them. The ver
 
 ## The connection
 
-TCP and TLS 1.3 or 1.2, as Windows provides it. Each side makes a key for itself (ECDSA, P-256) and a certificate for that key. The key stays in Windows' key store, which doesn't hand it out. A certificate alone is worth nothing: TLS makes both sides prove that they have the key for it. Nobody else signs these certificates, and the names and dates in them mean nothing. All that counts is the fingerprint, the SHA-256 of the whole certificate.
+TCP on port 47820 and TLS 1.3 or 1.2, as Windows provides it. Each side makes a key for itself (ECDSA, P-256) and a certificate for that key. The key stays in Windows' key store, which doesn't hand it out. A certificate alone is worth nothing: TLS makes both sides prove that they have the key for it. Nobody else signs these certificates, and the names and dates in them mean nothing. All that counts is the fingerprint, the SHA-256 of the whole certificate.
 
 - If the server's fingerprint isn't the one that the PC remembers, the PC says nothing and ends the connection.
 - If the server doesn't know the PC's fingerprint, the PC can send a code, and nothing else.
@@ -24,6 +24,12 @@ TCP and TLS 1.3 or 1.2, as Windows provides it. Each side makes a key for itself
 3. The PC sends the first 16 bytes and its name. If they're right, the server remembers the PC and answers with the other 16. If those are right, the PC remembers the server.
 
 Someone in between has other certificates, so what they hear from one side is worth nothing on the other. They'd have to find the code from it, out of a million million, while the PC waits for an answer. It gives up after 30 seconds. Every wrong code is reported to whoever looks after the server.
+
+### Finding the server
+
+So that nobody has to type an address, a PC can ask its whole network by UDP, also on port 47820. The question has 256 bytes: `Furl Backup? (1)`, then zeros. A server answers with `Furl Backup: (1)`, the number of its port (2 bytes), and its name.
+
+Anyone on the network can ask, and anyone can answer, so nothing depends on it. The first time, the server still has to know the code. After that, it needs the certificate that the PC remembers. An answer is never longer than the question, so servers can't be used to flood someone else.
 
 ## Messages
 
@@ -79,12 +85,21 @@ Only the server deletes old versions, by a rule that nobody can change over the 
 
 If more than a quarter of a new version is new, the server deletes nothing until its owner says that all is well. Files that ransomware has encrypted look like that. A hacked PC that sends its changes bit by bit can stay below that, but the versions from before stay as long as the rule says.
 
+## What the server can do on its PC
+
+The part that listens to the network runs as a Windows service with an account of its own. That account can write to the folder with the backups, and to nothing else that Windows protects. The firewall lets it in on private networks and at work, and only while "Keep backups for other PCs" is on.
+
+The settings are made in the Furl Backup window on that PC, and only by administrators. Windows says who is asking, not the window. Everyone else who is signed in there can look and start backups, but doesn't see the code for a new PC.
+
+Every backup is unpacked and checked once when it's new, and then once a month. If something is wrong with a backup, its owner hears about it.
+
 ## On the server's disk
 
 Every PC has a folder of its own, and no request leads out of it.
 
 | File | |
 |---|---|
+| `Furl Backup Server.json`, beside the folders of the PCs | the rule for old versions, the limit for each PC, which versions the owner has confirmed, and when each backup was tested. If this file is damaged, the server neither accepts nor deletes anything |
 | `fingerprint.txt` | the fingerprint of the PC. Without this file, the server doesn't know the PC any more; its backups stay |
 | `NAME.furl` | an ordinary `.furl` archive with versions, which you can open on the server |
 | `NAME.pages` | the page of every version that's still there, and the newest one in any case. Each has 8 bytes in front: the date and time by the server's own clock, as Windows counts it (steps of 100 ns since 1601) |

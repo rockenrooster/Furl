@@ -41,6 +41,7 @@ Before you change something, read every `CLAUDE.md` on the way down to it. Some 
 | `crates/furl-app` | the app, the updater, what self-extracting archives begin with | [CLAUDE.md](crates/furl-app/CLAUDE.md) |
 | `crates/furl-menu` | Furl in the right-click menu of Windows 11: a library that Explorer asks | [CLAUDE.md](crates/furl-menu/CLAUDE.md) |
 | `crates/furl-backup` | Furl Backup: the server that keeps old backups safe, and how PCs talk to it | [CLAUDE.md](crates/furl-backup/CLAUDE.md); [docs/BACKUP-PROTOCOL.md](docs/BACKUP-PROTOCOL.md) explains it to whoever wants to check it |
+| `crates/furl-backup-app` | Furl Backup, the app: its window, the service that makes the backups, and the one that keeps those of other PCs | [CLAUDE.md](crates/furl-backup-app/CLAUDE.md) |
 | `crates/furl-cli` | the command line tool; `tests/cli.rs` runs the real program | |
 | `crates/furl-no-avx2` | the app and the command line tool again, as a library for CPUs without AVX2 | [the engine's](crates/furl-engine/CLAUDE.md#cpus) |
 | `crates/furl-tests` | tests that look at the engine from outside, the fuzzer, made-up contents | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) |
