@@ -36,7 +36,7 @@ Still to come, these first:
 
   6. It comes with Furl's installer, as a checkbox that's off by default, and Furl's updates bring it up to date as well (the owner on 1 January). It looks for updates once a day and shows a banner. If you turn on automatic updates, it installs them by itself when nothing is running, and a PC and its backup server keep each other up to date.
 
-  Built so far: the app with its window, the service that makes the backups, the server, the installer and the updates. All of it has been tried in a real Windows on a virtual PC, except for the newest parts of the installer. Restoring a whole PC works there as well, also onto a smaller drive. Still missing are the USB stick and a restore on a real PC. [How to use it](FURL-BACKUP.md).
+  Built so far: the app with its window, the service that makes the backups, the server, the installer and the updates. All of it has been tried in a real Windows on a virtual PC, except for the newest parts of the installer. Restoring a whole PC works there as well, also onto a smaller drive. The USB stick has restored whole PCs with Windows 10 and 11 there. It's still being tested and corrected, and will be added after that. Then a restore on a real PC is the last step. [How to use it](FURL-BACKUP.md).
 
   Every backup is a normal `.furl` archive that Furl opens.
 - [ ] **Full support for ZPAQ archives** (the owner on 29 December), including those made with [zpaqfranz](https://github.com/fcorbelli/zpaqfranz):
@@ -120,7 +120,7 @@ Still to come, these first:
 **Not there yet**
 
 - Linux: the app, owners and access lists, extended attributes, hard links, the graphics card, packages for distributions.
-- Drive images: writing one back to a drive, FAT, exFAT and ReFS without their free space, and a single file out of an image that still lies in its archive. Drives with sectors of 4 KB and NTFS can't be looked into. Nobody has tried them on a real drive of many hundred gigabytes.
+- Drive images: FAT, exFAT and ReFS without their free space, and in the app, getting a single file out of an image that is still in its archive. Drives with sectors of 4 KB and NTFS can't be looked into. Nobody has tried them on a real drive of many hundred gigabytes.
 - Self-extracting archives cannot keep versions.
 
 **Not tried, or not known**
