@@ -276,6 +276,33 @@ fn another_archive_of_the_same_name() {
     assert!(matches!(keeps_now(&host).pcs[0].warning, Some(Warning::Unusual { version: 2, .. })));
 }
 
+/// A PC restores its files, and old versions wait for a week. That it has to begin again then is tried in furl-tests, as it gets ten minutes here.
+#[test]
+fn a_pc_that_reads() {
+    let (room, stop) = (Room::new("reads"), StopToken::new());
+    let (host, address) = room.host().unwrap();
+    let (office, archive) = connected(&room, &host, address);
+    act(&*host, Command::SetRule { keep: Keep { days: 1, ..Default::default() }, limit: 0 });
+    assert_eq!(back_up(&office), State::Good);
+    let settings = fs::read_to_string(room.0.join("settings/servers.json")).unwrap();
+    let way = &serde_json::from_str::<serde_json::Value>(&settings).unwrap()["servers"][0];
+    let text = |name: &str| way[name].as_str().unwrap();
+    let digits = text("certificate").as_bytes().chunks(2).map(|x| std::str::from_utf8(x).unwrap());
+    let certificate: Vec<u8> = digits.map(|x| u8::from_str_radix(x, 16).unwrap()).collect();
+    let me = Identity::open(text("key"), &certificate).unwrap();
+    let server = furl_backup::from_text(text("fingerprint")).unwrap();
+    let far = furl_backup::connect(text("address").parse().unwrap(), &me, &server).unwrap().open("Daily").unwrap();
+    let reads = || furl_engine::MadeUp::read_at(&far, 0, &mut [0; 10]).is_ok();
+    let start = time();
+    for day in 0..7 {
+        host.look_after(start + day * DAY, &stop);
+        assert!(reads() && versions(&archive) == [1, 2], "day {day}");
+    }
+    drop(far);
+    host.look_after(start + 7 * DAY, &stop);
+    assert_eq!(versions(&archive), [2]);
+}
+
 /// The disk is full, or the whole folder is gone.
 #[test]
 fn a_disk_that_fails() {

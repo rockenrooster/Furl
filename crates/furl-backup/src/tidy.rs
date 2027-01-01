@@ -26,6 +26,8 @@ pub struct Tidied {
     /// Nothing went, because there is something strange about this version. Perhaps somebody has encrypted or deleted all files on that PC, and then the older versions are the good ones. They stay until the owner of the
     /// server says that all is well, see `confirmed`. If there are several it is the first one: all before it are good for certain, and nobody agrees to one that he has not seen.
     pub held: Option<(u32, Strange)>,
+    /// Nothing went although it was time, because a PC reads the archive.
+    pub put_off: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Strange {
@@ -49,15 +51,18 @@ fn strange(x: &Version, before: &Version) -> Option<Strange> {
 
 impl Server {
     /// `confirmed`: the last version that the owner has looked at, or 0. `patience`: so long does a PC that has the archive open get to finish. Nobody is disturbed if there is nothing to do.
+    /// `spares_readers`: nor is a PC that only reads the archive, perhaps to restore all of its files.
     pub fn tidy(
-        &self, archive: &Path, keep: &Keep, confirmed: u32, patience: Duration, stop: &StopToken,
+        &self, archive: &Path, keep: &Keep, confirmed: u32, patience: Duration, spares_readers: bool, stop: &StopToken,
     ) -> Result<Tidied> {
         let look = || attempt(|| plan(archive, keep, confirmed)).map_err(|e| e.into_error(archive));
         let first = look()?;
         if first.gone.is_empty() {
             return Ok(first);
         }
-        let _alone = self.alone_with(archive, patience)?;
+        let Some(_alone) = self.alone(archive, patience, spares_readers)? else {
+            return Ok(Tidied { put_off: true, ..Tidied::default() });
+        };
         // somebody may have added one meanwhile
         let now = look()?;
         if !now.gone.is_empty() {
@@ -83,7 +88,7 @@ fn plan(archive: &Path, keep: &Keep, confirmed: u32) -> Res<Tidied> {
     }
     // one that the owner has put there himself has no other time
     versions.iter_mut().for_each(|x| x.created = times.get(&x.number).copied().unwrap_or(x.created));
-    Ok(Tidied { gone: keep.gone(&versions), held: None })
+    Ok(Tidied { gone: keep.gone(&versions), held: None, put_off: false })
 }
 
 /// When which version came, by the clock of this PC.

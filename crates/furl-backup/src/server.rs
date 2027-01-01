@@ -63,6 +63,8 @@ struct Guest {
     who: Option<Fingerprint>,
     /// The archive that he has open.
     archive: Option<OsString>,
+    /// He only reads it. That can be somebody who restores a whole PC, and takes days.
+    only_reads: bool,
     hang_up: Box<dyn Fn() + Send + Sync>,
 }
 #[derive(Default)]
@@ -243,12 +245,16 @@ impl Server {
         }
         guests.count += 1;
         let number = guests.count;
-        guests.all.push(Guest { number, who: None, archive: None, hang_up: Box::new(hang_up) });
+        guests.all.push(Guest { number, who: None, archive: None, only_reads: false, hang_up: Box::new(hang_up) });
         Some(Visit { server: self.clone(), number })
     }
     /// For whoever takes versions out of an archive: when this comes back nobody has it open, and nobody can open it as long as the result is there. Whoever has it open by now can finish what he does within this time. Then his
     /// connection ends. What he was adding does not count, and he can begin again later.
     pub fn alone_with(&self, archive: &Path, patience: Duration) -> Result<Alone<'_>> {
+        self.alone(archive, patience, false).map(|x| x.expect("nobody is spared"))
+    }
+    /// `spares_readers`: None if somebody reads it. His connection goes on, and he doesn't notice anything.
+    pub(crate) fn alone(&self, archive: &Path, patience: Duration, spares_readers: bool) -> Result<Option<Alone<'_>>> {
         let key = key_of(archive);
         {
             let mut guests = lock(&self.guests);
@@ -265,6 +271,9 @@ impl Server {
             if !guests.all.iter().any(|x| has_it_open(&x)) {
                 break;
             }
+            if spares_readers && guests.all.iter().any(|x| has_it_open(&x) && x.only_reads) {
+                return Ok(None);
+            }
             let mut left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 if until.elapsed() > LAST_WORDS {
@@ -276,7 +285,7 @@ impl Server {
             guests = self.somebody_has_left.wait_timeout(guests, left).unwrap_or_else(|e| e.into_inner()).0;
         }
         drop(guests);
-        Ok(alone)
+        Ok(Some(alone))
     }
 }
 /// The same for all ways to write the path of an archive, but not if one of them leads through a link.
@@ -326,8 +335,13 @@ impl Visit {
                 return Err(in_use(archive).into());
             }
             guests.all[at].archive = Some(key);
+            guests.all[at].only_reads = false; // until he has it, nobody knows
             Ok(())
         })
+    }
+    /// What he has opened he doesn't change.
+    pub(crate) fn only_reads(&self) {
+        self.change(|guests, at| guests.all[at].only_reads = true);
     }
     /// After he has closed it.
     pub(crate) fn leaves(&self) {

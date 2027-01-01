@@ -1773,14 +1773,14 @@ fn old_versions_go_by_the_servers_rule() {
     let start = io::now() / DAY * DAY - 30 * DAY + DAY / 2;
     set_times(start);
     let tidy = |keep: &str, confirmed| {
-        good(server.tidy(&archive, &Keep::parse(keep).unwrap(), confirmed, Duration::ZERO, &never()), keep)
+        good(server.tidy(&archive, &Keep::parse(keep).unwrap(), confirmed, Duration::ZERO, true, &never()), keep)
     };
     let before = load(&archive);
     for keep in ["9", "5d", "1,7d"] {
         assert_eq!(tidy(keep, 0), Tidied::default(), "{keep}");
     }
     assert!(load(&archive) == before, "nothing was touched");
-    assert_eq!(tidy("2d", 0), Tidied { gone: vec![1, 2, 3], held: None });
+    assert_eq!(tidy("2d", 0), Tidied { gone: vec![1, 2, 3], held: None, put_off: false });
     let same = |old: &Versions, numbers: &[u32]| {
         let now = versions_of(&s, &archive);
         assert_eq!(numbers_in(&archive), numbers);
@@ -1799,16 +1799,16 @@ fn old_versions_go_by_the_servers_rule() {
     save(desk.join("large.bin"), c.make(Kind::Random, 400_000));
     add(&mut all, "and once more");
     let before = load(&archive);
-    assert_eq!(tidy("1", 0), Tidied { gone: vec![], held: Some((6, Strange::MuchIsNew)) });
-    assert_eq!(tidy("1", 5), Tidied { gone: vec![], held: Some((6, Strange::MuchIsNew)) });
-    assert_eq!(tidy("1", 6), Tidied { gone: vec![], held: Some((7, Strange::MuchIsNew)) });
+    assert_eq!(tidy("1", 0), Tidied { gone: vec![], held: Some((6, Strange::MuchIsNew)), put_off: false });
+    assert_eq!(tidy("1", 5), Tidied { gone: vec![], held: Some((6, Strange::MuchIsNew)), put_off: false });
+    assert_eq!(tidy("1", 6), Tidied { gone: vec![], held: Some((7, Strange::MuchIsNew)), put_off: false });
     assert!(load(&archive) == before, "nothing was touched");
-    assert_eq!(tidy("2", 7), Tidied { gone: vec![4, 5], held: None });
+    assert_eq!(tidy("2", 7), Tidied { gone: vec![4, 5], held: None, put_off: false });
     same(&all[6], &[6, 7]);
 
     // the owner has put an archive there himself, so there is no other time than that of its versions
     fs::remove_file(pages_of(&archive)).unwrap();
-    assert_eq!(tidy("1d", 7), Tidied { gone: vec![6], held: None });
+    assert_eq!(tidy("1d", 7), Tidied { gone: vec![6], held: None, put_off: false });
     same(&all[6], &[7]);
     add(&mut all, "the end");
     same(&all[7], &[7, 8]);
@@ -1821,9 +1821,19 @@ fn old_versions_go_by_the_servers_rule() {
     assert_eq!(tidy("9", 8).held, None);
     (5..8).for_each(|i| fs::remove_file(desk.join(format!("{i}.txt"))).unwrap());
     add(&mut all, "two");
-    assert_eq!(tidy("1", 8), Tidied { gone: vec![], held: Some((11, Strange::FilesAreGone)) });
+    assert_eq!(tidy("1", 8), Tidied { gone: vec![], held: Some((11, Strange::FilesAreGone)), put_off: false });
     same(&all[10], &[7, 8, 9, 10, 11]);
-    assert_eq!(tidy("1", 11), Tidied { gone: vec![7, 8, 9, 10], held: None });
+
+    // a PC restores its files meanwhile
+    let mut reader = Rogue::at(&server, &there);
+    reader.try_to(Ask::Open, b"a").unwrap();
+    let put_off = Tidied { put_off: true, ..Tidied::default() };
+    assert_eq!((tidy("1", 11), tidy("9", 11)), (put_off, Tidied::default()));
+    assert!(reader.ask(Ask::List, b"").is_ok());
+    let tidied =
+        |spares| good(server.tidy(&archive, &Keep::parse("1").unwrap(), 11, Duration::ZERO, spares, &never()), "1");
+    assert_eq!(tidied(false).gone, [7, 8, 9, 10]);
+    assert!(reader.ask(Ask::List, b"").is_err(), "not for ever");
 }
 
 /// Each PC has a limit. Whoever is at it can't add anything, and everything that is there stays and can be read.

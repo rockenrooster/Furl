@@ -29,6 +29,8 @@ const PATIENCE: Duration = Duration::from_secs(10 * 60);
 const TEST_AGAIN: u64 = 30 * DAY;
 /// Some people only want a backup once a week.
 const MISSING: u64 = 8 * DAY;
+/// A PC that reads a backup isn't disturbed by the deletion of old versions. But after so many days it is, or somebody who has taken over a PC could fill the disk like that.
+const READERS_GET: u64 = 7 * DAY;
 /// The window asks every second, and with many PCs it takes a moment to look into all folders.
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
 const UNREADABLE: &str =
@@ -82,6 +84,8 @@ struct Seen {
     /// Folders of PCs that have used up their limit, and since when.
     full: BTreeMap<PathBuf, u64>,
     tidied: Option<u64>,
+    /// Since when old versions of these are only there because a PC reads the backup.
+    put_off: BTreeMap<String, u64>,
     /// What the folders had in them, and when somebody looked.
     pcs: Option<(Instant, Vec<(KnownPc, Vec<Held>)>)>,
     /// Why nobody can come in any more.
@@ -179,7 +183,7 @@ impl Host {
             lock(&self.seen).tidied = Some(time);
             for x in &all {
                 if !stop.stopped() {
-                    self.tidy(&x.archive, stop);
+                    self.tidy(&x.archive, time, stop);
                 }
             }
         }
@@ -231,14 +235,21 @@ impl Host {
             seen.damaged.insert(self.name_of(&archive), why);
         }
     }
-    fn tidy(&self, archive: &Path, stop: &StopToken) {
+    fn tidy(&self, archive: &Path, time: u64, stop: &StopToken) {
         let name = self.name_of(archive);
         let (keep, confirmed) = {
             let settings = lock(&self.settings);
             (settings.keep, settings.confirmed.get(&name).copied().unwrap_or(0))
         };
-        let done = self.server.tidy(archive, &keep, confirmed, PATIENCE, stop);
+        let since = lock(&self.seen).put_off.get(&name).copied();
+        let spares_readers = since.is_none_or(|since| time.saturating_sub(since) < READERS_GET);
+        let done = self.server.tidy(archive, &keep, confirmed, PATIENCE, spares_readers, stop);
         let mut seen = lock(&self.seen);
+        match &done {
+            Ok(done) if done.put_off => _ = seen.put_off.entry(name.clone()).or_insert(time),
+            Ok(_) => _ = seen.put_off.remove(&name),
+            Err(_) => {}
+        }
         match done {
             Ok(done) => match done.held {
                 Some(held) => _ = seen.held.insert(name, held),

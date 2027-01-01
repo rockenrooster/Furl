@@ -103,6 +103,7 @@ impl Session<'_> {
                 let file = kept::open(&self.go_to(body)?)?;
                 answer.add(&file.size()?.to_le_bytes());
                 self.open = Open::Reading(file);
+                self.visit.only_reads();
             }
             Ask::Begin => {
                 let path = self.go_to(body)?;
