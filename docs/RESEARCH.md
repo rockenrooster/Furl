@@ -1169,6 +1169,42 @@ The window on the stick ended by itself after about five minutes, and the PC res
 
 So it's the number of pictures that counts, not the time. GDI costs next to nothing more, also if it always copies the whole window.
 
+### Later images only read what may have changed (1 January)
+
+**Why a second image took so long.** Furl read all of the drive again and took a fingerprint of every piece. The threads spent most of that time waiting for the disk. Now it takes over every megabyte that is certainly the same. The disk of a Windows 11 in a file (51.5 GB, 16.5 GB in the image, nothing changed, 16 threads, one run each):
+
+| Image | Time | Not read |
+|---|---:|---:|
+| first | 24.0 s | |
+| second, before | 14.0 s | nothing |
+| second, now | 3.7 s | 13.2 of 15.4 GB |
+| second, everything read and compared | 13.8 s | nothing, no difference in 13.5 GB |
+
+The archive got 0.2 MB larger. What is still read is mostly the storage of shadow copies, other files of the system, and partitions without NTFS. About half of the 3.7 s goes into checking up to 2 GB of older blocks in the archive.
+
+**What helped, one after the other:**
+
+| Step | Taken over | Time |
+|---|---:|---:|
+| only megabytes with nothing but certain files in them | 3.1 GB | 18.0 s |
+| a clock that was set back long ago does no harm any more, and folders and the like inside of a megabyte are read and compared if they are no more than a quarter of it | 13.2 GB | 10.4 s |
+| large pieces of images end at every megabyte, so what is read is found without unpacking its neighbours | 13.2 GB | 3.7 s |
+
+**What NTFS writes into its change journal** (Windows 11, small files of our own, on two drives):
+- The first write after a file was opened makes an entry. Further ones of the same kind make none until it is closed, whatever the handle.
+- The same goes for a file that is mapped into memory. Its date never changes, and the entry only comes when Windows writes the memory to the disk. Closing the handle isn't enough for an entry with `CLOSE`: that comes when the mapping has gone as well, even if somebody else writes to the file and closes it in between.
+- Another date, compression by NTFS, `compact /exe`, sparse files, ranges set to zero, other streams, files put in the place of others, and a finished transaction: all of these change the number in the file's entry.
+
+**What Windows does when it makes a shadow copy** (a virtual PC with Windows 11, 8 rounds with two copies each, files written in ten ways):
+- 2,371 files had other contents in the second copy. All of them had a newer number, and a new entry in the journal in that copy. None was missed.
+- In the first copy, the last entry of every one of these files had `CLOSE`, even if the file stayed open or mapped. So making a copy seems to close the entries, and the next write makes a new one. Microsoft doesn't say so, and only one version of Windows was tried. That's why Furl still reads files again whose last entry has no `CLOSE`.
+- The journal in a copy can't be asked for with `FSCTL_QUERY_USN_JOURNAL`, but it can be read from its clusters like any file.
+- Of 800 files that nobody had written to, 97 had another entry in the table of files. Nobody has looked at why.
+
+**What others do.** Veeam's description of its way without a driver says that it compares digests of the table of files, and doesn't speak of files that are mapped or stay open. For large databases it recommends its driver.
+
+**Nobody has tried:** an older Windows, a power cut between two images, Fast Startup, BitLocker, chkdsk, defragmentation by Windows itself, encrypted and deduplicated files, and hard disks. That Windows writes the storage of shadow copies and `bootstat.dat` past the journal is an assumption, and both are always read.
+
 ## Tables of numbers
 
 Measured numbers hardly ever repeat, so neither LZ nor sorting has anything to work with. A catalogue of stars (`sao` in Silesia, 259,000 records of 28 bytes) took 4.24 MB at `-3`. But it is not noise: all positions are multiples of a millisecond of time or a hundredth of an arc second, converted to radians. Coded as such multiples,
