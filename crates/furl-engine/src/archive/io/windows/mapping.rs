@@ -63,10 +63,13 @@ pub fn run_by(file: HANDLE, driver: &str) -> bool {
 /// only pretend to be NTFS, which is all one learns by asking for the name of the file system, get it wrong: StableBit
 /// DrivePool 2.3 loses a lock when several threads create mappings of one file, and soon after the whole PC hangs.
 fn can_map(file: HANDLE) -> bool {
-    !NEVER_MAP.load(Ordering::Relaxed)
-        && [r"\FileSystem\Ntfs", r"\FileSystem\ReFS", r"\FileSystem\exfat", r"\FileSystem\fastfat"]
-            .iter()
-            .any(|driver| run_by(file, driver))
+    !NEVER_MAP.load(Ordering::Relaxed) && run_by_microsoft(file)
+}
+/// Whether the file lies on an ordinary disk of this PC, with a file system that Windows brings along.
+pub fn run_by_microsoft(file: HANDLE) -> bool {
+    [r"\FileSystem\Ntfs", r"\FileSystem\ReFS", r"\FileSystem\exfat", r"\FileSystem\fastfat"]
+        .iter()
+        .any(|driver| run_by(file, driver))
 }
 
 fn unmap(at: *mut c_void) {

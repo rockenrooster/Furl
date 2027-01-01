@@ -419,9 +419,13 @@ fn id_of(h: HANDLE, path: &Path) -> Identity {
     Identity::Place(place.unwrap_or_else(|| path.into()))
 }
 fn final_path(h: HANDLE) -> Option<PathBuf> {
+    final_path_as(h, VOLUME_NAME_DOS)
+}
+/// `how`: whether it begins with a letter, or with the name that Windows itself has for the volume.
+fn final_path_as(h: HANDLE, how: u32) -> Option<PathBuf> {
     let mut room = vec![0u16; 512];
     loop {
-        let n = unsafe { GetFinalPathNameByHandleW(h, room.as_mut_ptr(), room.len() as u32, 0) } as usize;
+        let n = unsafe { GetFinalPathNameByHandleW(h, room.as_mut_ptr(), room.len() as u32, how) } as usize;
         match n {
             0 => return None,
             n if n < room.len() => return Some(OsString::from_wide(&room[..n]).into()),

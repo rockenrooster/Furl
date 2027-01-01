@@ -1,6 +1,6 @@
 # A whole PC comes back on a smaller drive, for real: a virtual PC makes an image of its own disk while it is in use, restores it to a second, smaller drive, and goes off. Then another virtual PC starts from that drive. It looks at all files and at the file system, somebody works
 # there, the power fails, and it starts once more.
-# Needs an elevated PowerShell 7, Hyper-V, furl.exe, 4 GB of memory, 40 GB on a disk and 20 minutes. The first time with an ISO takes five more and keeps 8 to 17 GB. Nobody has to sit in front of it.
+# Needs an elevated PowerShell 7, Hyper-V, furl.exe, 4 GB of memory, 60 GB on a disk and 25 minutes. The first time with an ISO takes five more and keeps 8 to 17 GB. Nobody has to sit in front of it.
 #
 #   .\tools\restore-test.ps1 -Iso FILE [-Bios] [-Size 24GB] [-Furl target\quick\furl.exe] [-Index 1] [-Base FOLDER] [-Work FOLDER] [-Log FOLDER]
 #
@@ -179,7 +179,7 @@ switch -Regex ($Part) {
         Check 'partitions without a drive letter are named as well' ([bool]($all -match 'PhysicalDrive0 .*"Recovery" without a drive letter')) $said
         foreach ($n in 0, 1) {
             $said = Ask $furl restore $archive "\\.\PhysicalDrive$n" --experimental -y
-            Check "nothing is restored to drive $n" ($LASTEXITCODE -eq 1 -and $said -match "Furl can't restore to it") $said
+            Check "nothing is restored to drive $n" ($LASTEXITCODE -eq 1 -and $said -match "Furl can't restore to this drive") $said
         }
         $said = Ask $furl restore $archive '\\.\PhysicalDrive2' --experimental
         Check 'nobody who cannot be asked loses anything' ($LASTEXITCODE -ne 0 -and $said -match 'Everything on this drive will be deleted' -and $said -match 'Old things' -and $said -match 'add -y') $said
@@ -196,6 +196,71 @@ switch -Regex ($Part) {
         Check 'a drive that somebody uses' ($LASTEXITCODE -eq 1 -and $said -match 'Another program is using F:') $said
         $open.Close()
         Check 'all that is on it is still there' ([IO.File]::ReadAllText('F:\letter.txt') -eq 'an old letter')
+    }
+    'where the image really lies' {
+        # Whatever way leads to the image, nobody erases the drive that it is on. Either Furl knows that, or it says that it can't tell.
+        function Check-Refused([string]$What, [string]$Image, [int]$Drive, [string]$Why) {
+            $said = Ask $furl restore $Image "\\.\PhysicalDrive$Drive" --experimental -y
+            Check $What ($LASTEXITCODE -eq 1 -and $said -match $Why -and $said -notmatch 'will be deleted') $said
+        }
+        $known, $unsure = 'The image is on this drive', "can't tell whether the image is on this drive"
+        $sum = (Get-FileHash $archive).Hash
+        Copy-Item $archive F:\pc.furl
+        Check-Refused 'the image is on the drive' F:\pc.furl 2 $known
+        # a folder in which the volume is mounted, a link, and a letter for a folder
+        New-Item -ItemType Directory C:\mounted | Out-Null
+        $f = Get-Partition -DriveLetter F
+        $f | Add-PartitionAccessPath -AccessPath C:\mounted
+        Check-Refused 'in a folder where the drive is mounted' C:\mounted\pc.furl 2 $known
+        [void](Ask cmd.exe /c mklink /j C:\leads-there F:\)
+        Check-Refused 'behind a link' C:\leads-there\pc.furl 2 $known
+        [void](Ask subst.exe S: F:\)
+        Check-Refused 'behind a letter for a folder' S:\pc.furl 2 $known
+        # through the network, back to this PC
+        New-SmbShare -Name furl-test -Path F:\ -FullAccess "$env:COMPUTERNAME\$env:USERNAME" | Out-Null
+        foreach ($name in 'localhost', '127.0.0.1', $env:COMPUTERNAME) { Check-Refused "shared by this PC as $name" "\\$name\furl-test\pc.furl" 2 $unsure }
+        [void](Ask net.exe use N: \\localhost\furl-test)
+        Check-Refused 'shared by this PC, with a letter' N:\pc.furl 2 $unsure
+        # on a virtual disk whose file is there
+        Order "create vdisk file=`"F:\inside.vhdx`" maximum=20000 type=expandable`nattach vdisk`nconvert gpt`ncreate partition primary`nformat fs=ntfs quick`nassign letter=V"
+        Copy-Item $archive V:\pc.furl
+        Check-Refused 'on a virtual disk in a file on the drive' V:\pc.furl 2 $unsure
+        $said = Ask $furl restore V:\pc.furl --experimental
+        $empty = ($said -split "`n") -match 'PhysicalDrive3 '
+        Check 'a drive with nothing on it can be chosen all the same' ($empty -and $empty -notmatch 'Not possible') $said
+        Order "select vdisk file=`"F:\inside.vhdx`"`ndetach vdisk"
+        [void](Ask net.exe use N: /delete /y); Remove-SmbShare furl-test -Force; [void](Ask subst.exe S: /d); [void](Ask cmd.exe /c rmdir C:\leads-there)
+        $f | Remove-PartitionAccessPath -AccessPath C:\mounted
+        Check 'the image is what it was' ((Get-FileHash F:\pc.furl).Hash -eq $sum -and [IO.File]::ReadAllText('F:\letter.txt') -eq 'an old letter')
+        Remove-Item F:\inside.vhdx, F:\pc.furl, C:\mounted
+        # one volume on two drives
+        foreach ($n in 3, 4) { Initialize-Disk -Number $n -PartitionStyle GPT }
+        Order "select disk 3`nconvert dynamic`nselect disk 4`nconvert dynamic`ncreate volume stripe disk=3,4`nformat fs=ntfs quick`nassign letter=G"
+        Copy-Item $archive G:\pc.furl
+        foreach ($n in 3, 4) {
+            Check-Refused "drive $n has a part of the volume with the image" G:\pc.furl $n $known
+            Check-Refused "drive $n is a dynamic disk" $archive $n 'This is a dynamic disk'
+        }
+        Check 'the image on both of them is what it was' ((Get-FileHash G:\pc.furl).Hash -eq $sum)
+        Order "select volume G`ndelete volume`nselect disk 3`nclean`nselect disk 4`nclean"
+        Update-HostStorageCache
+        # a storage pool: Windows does not show its drives any more, but they can still be opened by their numbers
+        $two = Get-PhysicalDisk -CanPool $true | Where-Object DeviceId -in 3, 4
+        Check 'there are two drives for a pool' (@($two).Count -eq 2) (Get-PhysicalDisk | Out-String)
+        New-StoragePool -FriendlyName Pool -StorageSubSystemUniqueId (Get-StorageSubSystem | Select-Object -First 1).UniqueId -PhysicalDisks $two | Out-Null
+        $d = New-VirtualDisk -StoragePoolFriendlyName Pool -FriendlyName Space -ResiliencySettingName Simple -ProvisioningType Fixed -UseMaximumSize | Get-Disk
+        $d | Initialize-Disk -PartitionStyle GPT
+        $d | New-Partition -UseMaximumSize -DriveLetter P | Format-Volume -FileSystem NTFS -NewFileSystemLabel Pool -Confirm:$false | Out-Null
+        Copy-Item $archive P:\pc.furl
+        $said = Ask $furl restore P:\pc.furl --experimental
+        ($said -split "`n") | ForEach-Object { "    $_" }
+        foreach ($n in 3, 4) {
+            # "There is no such drive" would be as good: then Windows doesn't let anybody open it
+            foreach ($image in 'P:\pc.furl', $archive) { Check-Refused "drive $n is in the pool, image $image" $image $n 'This drive is part of a storage pool' }
+        }
+        Check-Refused 'an image in the pool, and a drive with something on it' P:\pc.furl 2 $unsure
+        Check 'the image in the pool is what it was, and the pool is healthy' ((Get-FileHash P:\pc.furl).Hash -eq $sum -and (Get-StoragePool Pool).HealthStatus -eq 'Healthy')
+        Remove-VirtualDisk Space -Confirm:$false; Remove-StoragePool Pool -Confirm:$false
     }
     'onto the smaller drive' {
         # Whatever asks people something opens on their screen, and this here has none. So somebody over there watches it.
@@ -315,7 +380,9 @@ try {
     New-Disk "$Work\pc.vhdx" (Get-Base $Iso $Index $Base $Log)
     New-VHD -Path "$Work\backup.vhdx" -SizeBytes 100GB -Dynamic | Out-Null
     New-VHD -Path "$Work\small.vhdx" -SizeBytes $Size -Dynamic | Out-Null
-    Start-Pc 'furl-restore' "$Work\pc.vhdx", "$Work\backup.vhdx", "$Work\small.vhdx"
+    # two more, for volumes and pools that lie on several drives
+    foreach ($n in 1, 2) { New-VHD -Path "$Work\more $n.vhdx" -SizeBytes 20GB -Dynamic | Out-Null }
+    Start-Pc 'furl-restore' "$Work\pc.vhdx", "$Work\backup.vhdx", "$Work\small.vhdx", "$Work\more 1.vhdx", "$Work\more 2.vhdx"
     $style = (Invoke-Command -Session $there { (Get-Disk -Number 0).PartitionStyle }).ToString()
     if ($style -ne $(if ($Bios) { 'MBR' } else { 'GPT' })) { throw "This is a PC of the wrong kind, with $style." }
     Invoke-Command -Session $there {
@@ -326,7 +393,7 @@ try {
     }
     Copy-Item $Furl E:\furl.exe -ToSession $there
     Invoke-Command -Session $there -ArgumentList $other { param($text) [IO.File]::WriteAllText('E:\there.ps1', $text, [Text.UTF8Encoding]::new($true)) }
-    foreach ($part in 'a PC that people use', 'an image while it is in use', 'drives that nobody may erase', 'onto the smaller drive') { Do-There $part }
+    foreach ($part in 'a PC that people use', 'an image while it is in use', 'drives that nobody may erase', 'where the image really lies', 'onto the smaller drive') { Do-There $part }
     Save-Screen "$Log\the old PC after that.png"
     if ($script:bad) { throw 'There is nothing to start from.' }
     # Only the backup and the new drive are left. What the new PC writes goes somewhere else, so that the drive stays as Furl has left it.

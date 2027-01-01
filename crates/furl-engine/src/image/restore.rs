@@ -20,7 +20,7 @@ use super::{Aligned, Device};
 use super::{Disk, Framed, Image, MB, Section, behind_the_end, lay_over, new_ids, table, unusable};
 use crate::archive::inside;
 #[cfg(windows)]
-use crate::archive::io::drives::{Drive, Taken, drives_of_windows, drives_under, volumes_on};
+use crate::archive::io::drives::{Drive, Taken, Whereabouts, drives_of_windows, volumes_on, whereabouts};
 use crate::archive::io::{DAMAGED, File, MadeUp, NewFile, There};
 use crate::archive::progress::{Status, reporting};
 use crate::base::hash::hash_bytes;
@@ -113,15 +113,13 @@ fn gigabytes(bytes: u64) -> String {
 fn name_of(kind: Kind, volume: Option<&Ntfs>) -> Res<String> {
     const FOR_START: Kind =
         Kind::New([0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B]);
-    const RESERVED: Kind =
-        Kind::New([0x16, 0xE3, 0xC9, 0xE3, 0x5C, 0x0B, 0xB8, 0x4D, 0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE]);
     const REPAIRS: Kind =
         Kind::New([0xA4, 0xBB, 0x94, 0xDE, 0xD1, 0x06, 0x40, 0x4D, 0xA1, 0x6A, 0xBF, 0xD5, 0x01, 0x79, 0xD6, 0xAC]);
     let label = volume.map_or(Ok(String::new()), Ntfs::label)?;
     Ok(match kind {
         _ if !label.is_empty() => label,
         FOR_START => "EFI system partition".into(),
-        RESERVED => "Microsoft reserved partition".into(),
+        _ if kind.is_reserved() => "Microsoft reserved partition".into(),
         REPAIRS | Kind::Old(0x27) => "Windows recovery".into(),
         _ => String::new(),
     })
@@ -635,18 +633,31 @@ fn onto_drive(
 /// The drives of this PC, to restore an image to one of them. `image`: where the image is. Nothing is restored over that, nor over the Windows that is running.
 #[cfg(windows)]
 pub fn drives(image: &Path) -> Result<Vec<DriveInfo>> {
-    let (own, its) = (drives_of_windows()?, drives_with(image)?);
-    Drive::all().iter().map(|drive| about_drive(drive, &own, &its)).collect()
+    let places = Places::of(image)?;
+    // Only administrators can read a drive, and nobody else can restore to one. Whoever does hears of the rest.
+    Drive::all().iter().map(|drive| about_drive(drive, &places, what_it_has(drive).ok())).collect()
 }
 #[cfg(not(windows))]
 pub fn drives(_: &Path) -> Result<Vec<DriveInfo>> {
     Err(Error::new(Errc::Unsupported, "Furl can only restore to a drive on Windows. Here it makes a file.", ""))
 }
-/// Those on which the image lies, or the archive that it is in.
+/// What must not be erased.
 #[cfg(windows)]
-fn drives_with(image: &Path) -> Result<Vec<u32>> {
-    let there = image.ancestors().find(|p| p.exists());
-    there.map_or(Ok(Vec::new()), drives_under)
+struct Places {
+    /// The Windows that is running, and whether it can lie on other drives than these.
+    windows: Vec<u32>,
+    windows_is_made_up: bool,
+    /// The image, or the archive that it is in.
+    image: Whereabouts,
+}
+#[cfg(windows)]
+impl Places {
+    fn of(image: &Path) -> Result<Self> {
+        let windows = drives_of_windows()?;
+        let windows_is_made_up = windows.iter().any(|n| Drive::with_number(*n).is_ok_and(|d| d.is_made_up()));
+        let there = image.ancestors().find(|p| p.exists());
+        Ok(Self { windows, windows_is_made_up, image: there.map_or(Ok(Whereabouts::default()), whereabouts)? })
+    }
 }
 /// Why nobody can restore anything to a drive.
 #[cfg(any(windows, test))]
@@ -657,6 +668,10 @@ struct Stays {
     /// A volume lies on this one and on others.
     is_spread: bool,
     is_in_pool: bool,
+    is_dynamic: bool,
+    /// There is something on it, and nobody knows whether that is a part of the image, or of Windows.
+    may_have_image: bool,
+    may_run_windows: bool,
 }
 #[cfg(any(windows, test))]
 impl Stays {
@@ -665,31 +680,64 @@ impl Stays {
             Stays { runs_windows: true, .. } => Some("Windows is running from this drive."),
             Stays { has_image: true, .. } => Some("The image is on this drive."),
             Stays { is_in_pool: true, .. } => Some("This drive is part of a storage pool."),
-            Stays { is_spread: true, .. } => {
-                Some("This drive belongs together with others, for example as a dynamic disk.")
+            Stays { is_dynamic: true, .. } | Stays { is_spread: true, .. } => {
+                Some("This is a dynamic disk, which can belong together with other drives.")
             }
+            Stays { may_have_image: true, .. } => Some(
+                "Furl can't tell whether the image is on this drive. Delete the partitions on the drive first, or copy the image to an ordinary drive.",
+            ),
+            Stays { may_run_windows: true, .. } => Some(
+                "Windows is running from a virtual disk, and Furl can't tell whether that is on this drive. Delete the partitions on the drive first.",
+            ),
             _ => None,
         }
     }
 }
-/// Whether a drive is one of several that Windows uses as one (Storage Spaces). Windows shows no volume on such a drive, and does not name it when somebody asks where a file lies: for both there is only the pool. So its table has to say it.
+/// What the table of a drive says, as Windows does not say all of it. On a drive in a storage pool it shows no volume, and asked where a file in the pool lies, it only names the pool.
 #[cfg(any(windows, test))]
-fn is_in_pool(drive: &dyn Disk) -> Res<bool> {
-    Ok(Book::read(drive)?.is_some_and(|book| book.entries.iter().any(|e| e.kind.is_in_pool())))
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct HasOnIt {
+    /// It is one of several that Windows uses as one (Storage Spaces).
+    is_in_pool: bool,
+    is_dynamic: bool,
+    /// There are no partitions, or only one that Windows keeps for itself.
+    is_blank: bool,
+}
+#[cfg(any(windows, test))]
+impl HasOnIt {
+    fn of(drive: &dyn Disk) -> Res<Self> {
+        if let Some(book) = Book::read(drive)? {
+            let any = |is: fn(Kind) -> bool| book.entries.iter().any(|e| is(e.kind));
+            let is_blank = book.entries.iter().all(|e| e.kind.is_reserved()) && !book.has_both();
+            return Ok(Self { is_in_pool: any(Kind::is_in_pool), is_dynamic: any(Kind::is_dynamic), is_blank });
+        }
+        // Nothing at all, or an older table without entries. Some file systems begin a little behind the first sector.
+        let mut start: Vec<u8> = heap::filled(0, MB.min(drive.size() / 4096 * 4096) as usize);
+        drive.read(0, &mut start)?;
+        let is_zero = |part: &[u8]| part.iter().all(|b| *b == 0);
+        let is_table = start.len() >= 512 && start[510..512] == [0x55, 0xAA] && is_zero(&start[446..510]);
+        let is_volume = Ntfs::is_one(&start) || start.get(3..11).is_some_and(|x| x == b"-FVE-FS-");
+        Ok(Self { is_in_pool: false, is_dynamic: false, is_blank: is_zero(&start) || is_table && !is_volume })
+    }
 }
 #[cfg(windows)]
-fn table_says_pool(drive: &Drive) -> Res<bool> {
-    is_in_pool(&Aligned::new(Device::whole_disk(&drive.path)?))
+fn what_it_has(drive: &Drive) -> Result<HasOnIt> {
+    let look = || HasOnIt::of(&Aligned::new(Device::whole_disk(&drive.path)?));
+    attempt(look).map_err(|e| e.into_error(&drive.path))
 }
+/// `has`: None if nobody could read it.
 #[cfg(windows)]
-fn about_drive(drive: &Drive, own: &[u32], its: &[u32]) -> Result<DriveInfo> {
+fn about_drive(drive: &Drive, places: &Places, has: Option<HasOnIt>) -> Result<DriveInfo> {
     let volumes = volumes_on(drive.number)?;
+    let is_blank = volumes.is_empty() && has.is_none_or(|x| x.is_blank);
     let stays = Stays {
-        runs_windows: own.contains(&drive.number),
-        has_image: its.contains(&drive.number),
+        runs_windows: places.windows.contains(&drive.number),
+        has_image: places.image.drives.contains(&drive.number),
         is_spread: volumes.iter().any(|v| v.is_spread),
-        // only administrators can read it, and nobody else can restore to it
-        is_in_pool: table_says_pool(drive).unwrap_or(false),
+        is_in_pool: has.is_some_and(|x| x.is_in_pool),
+        is_dynamic: has.is_some_and(|x| x.is_dynamic),
+        may_have_image: !places.image.is_certain && !is_blank,
+        may_run_windows: places.windows_is_made_up && !is_blank,
     };
     let seen = volumes.into_iter().flat_map(|mut v| {
         // one that people don't see in Explorer is deleted like any other, so they have to hear of it
@@ -778,10 +826,12 @@ fn restore_to_drive(
 ) -> Res<RestoreInfo> {
     let drive = Drive::with_number(number)?;
     let refuse = |why: &str| Err(unusable(why, &drive.path));
-    let look = || about_drive(&drive, &drives_of_windows()?, &drives_with(image)?);
+    // Before anybody is asked whether everything on it may go. And whoever may write to it can read what is on it.
+    drive.may_be_written()?;
+    let look = || about_drive(&drive, &Places::of(image)?, Some(what_it_has(&drive)?));
     let there = look()?;
     if let Some(why) = &there.refused {
-        return refuse(&format!("{why} Furl can't restore to it."));
+        return refuse(&format!("Furl can't restore to this drive. {why}"));
     }
     if options.size.is_some_and(|size| size != drive.size) {
         return refuse("The size of a drive can't be chosen.");
@@ -795,12 +845,6 @@ fn restore_to_drive(
             "This image is from a drive with sectors of {sector} bytes, and this one has {}. Windows couldn't start from it.",
             drive.sector
         ));
-    }
-    // before anybody is asked whether everything on it may go
-    drive.may_be_written()?;
-    // now that it can be read, no answer is not a no
-    if table_says_pool(&drive)? {
-        return refuse("This drive is part of a storage pool. Furl can't restore to it.");
     }
     let (disk, partitions) = arrange(old.clone(), drive.size, options.free)?;
     let spaces = spaces_of(&disk)?;
@@ -1217,6 +1261,15 @@ mod tests {
         }
     }
 
+    /// Makes the checksums of a table of the newer kind right again.
+    fn sum_up(disk: &mut [u8], entries: usize, head: usize) {
+        let sum = |data: &[u8]| crate::archive::other::crc32(0, data).to_le_bytes();
+        let all = sum(&disk[entries..entries + 128 * 128]);
+        disk[head + 88..head + 92].copy_from_slice(&all);
+        disk[head + 16..head + 20].fill(0);
+        let all = sum(&disk[head..head + 92]);
+        disk[head + 16..head + 20].copy_from_slice(&all);
+    }
     /// Windows shows nothing on a drive that belongs to a storage pool, as if it was empty, and says of a file in the pool that it lies somewhere else. The image itself may be on it.
     #[test]
     fn a_drive_in_a_storage_pool() {
@@ -1226,28 +1279,69 @@ mod tests {
         // both tables: where the entries are, and where the head is
         for (entries, head) in [(1024, 512), (good.len() - 33 * 512, good.len() - 512)] {
             pool[entries..entries + 16].copy_from_slice(&POOL);
-            let sum = crate::archive::other::crc32(0, &pool[entries..entries + 128 * 128]);
-            pool[head + 88..head + 92].copy_from_slice(&sum.to_le_bytes());
-            pool[head + 16..head + 20].fill(0);
-            let sum = crate::archive::other::crc32(0, &pool[head..head + 92]);
-            pool[head + 16..head + 20].copy_from_slice(&sum.to_le_bytes());
+            sum_up(&mut pool, entries, head);
         }
-        let is_one = |data: &[u8]| is_in_pool(&Bytes(data.to_vec(), 512)).ok().unwrap();
-        assert!(is_one(&pool) && !is_one(&good) && !is_one(&vec![0; 12 << 20]));
+        let has = |data: &[u8]| HasOnIt::of(&Bytes(data.to_vec(), 512)).ok().unwrap();
+        assert!(has(&pool).is_in_pool && !has(&good).is_in_pool && !has(&vec![0; 12 << 20]).is_in_pool);
         // the table in front is damaged
         pool[600] ^= 1;
-        assert!(is_one(&pool));
+        assert!(has(&pool).is_in_pool);
 
         let why = |stays: Stays| stays.why().unwrap_or_default();
         assert_eq!(why(Stays::default()), "");
         for (stays, says) in [
             (Stays { runs_windows: true, ..Default::default() }, "Windows is running from this drive"),
             (Stays { has_image: true, ..Default::default() }, "The image is on this drive"),
-            (Stays { is_spread: true, ..Default::default() }, "belongs together with others"),
+            (Stays { is_spread: true, ..Default::default() }, "This is a dynamic disk"),
+            (Stays { is_dynamic: true, ..Default::default() }, "This is a dynamic disk"),
+            (Stays { may_have_image: true, ..Default::default() }, "can't tell whether the image is on this drive"),
+            (Stays { may_run_windows: true, ..Default::default() }, "Windows is running from a virtual disk"),
             (Stays { is_in_pool: true, ..Default::default() }, "is part of a storage pool"),
         ] {
             assert!(why(stays).contains(says), "{says}");
         }
+    }
+
+    /// If nobody knows on which drives the image really lies, only one with nothing on it can be erased.
+    #[test]
+    fn a_drive_with_nothing_on_it() {
+        const M: usize = MB as usize;
+        let has = |data: &[u8]| HasOnIt::of(&Bytes(data.to_vec(), 512)).ok().unwrap();
+        let blank = HasOnIt { is_in_pool: false, is_dynamic: false, is_blank: true };
+        assert_eq!(has(&vec![0; 12 * M]), blank, "a new one");
+        // an older table without partitions, as Windows leaves it when somebody deletes them
+        let mut old = vec![0; 12 * M];
+        old[..440].fill(0xFA);
+        old[510..512].copy_from_slice(&[0x55, 0xAA]);
+        assert_eq!(has(&old), blank);
+        let with = |change: &dyn Fn(&mut Vec<u8>)| {
+            let mut data = old.clone();
+            change(&mut data);
+            has(&data)
+        };
+        let entry =
+            |kind: u8| with(&|d| d[446..462].copy_from_slice(&[0, 0, 0, 0, kind, 0, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0]));
+        assert_eq!(entry(7), HasOnIt { is_blank: false, ..blank });
+        assert_eq!(entry(0x42), HasOnIt { is_blank: false, is_dynamic: true, ..blank });
+        assert!(!with(&|d| d[3..11].copy_from_slice(b"-FVE-FS-")).is_blank, "locked, without a table");
+        // the newer kind: with nothing but what Windows keeps for itself, and with something else
+        let frame = |kind: [u8; 16]| {
+            let mut data = disk(12, 20);
+            for (entries, head) in [(1024, 512), (data.len() - 33 * 512, data.len() - 512)] {
+                data[entries..entries + 16].copy_from_slice(&kind);
+                sum_up(&mut data, entries, head);
+            }
+            has(&data)
+        };
+        assert_eq!(frame(*b"\x16\xe3\xc9\xe3\x5c\x0b\xb8\x4d\x81\x7d\xf9\x2d\xf0\x02\x15\xae"), blank);
+        assert_eq!(frame([0; 16]), blank, "no partitions");
+        assert_eq!(frame([9; 16]), HasOnIt { is_blank: false, ..blank });
+        let dynamic = *b"\xa0\x60\x9b\xaf\x31\x14\x62\x4f\xbc\x68\x33\x11\x71\x4a\x69\xad";
+        assert_eq!(frame(dynamic), HasOnIt { is_blank: false, is_dynamic: true, ..blank });
+        // a file system without a table, which begins somewhere in the first megabyte
+        let mut other = vec![0; 12 * M];
+        other[1080] = 0x53;
+        assert!(!has(&other).is_blank);
     }
 
     /// What has happened, and what that means for the drive.

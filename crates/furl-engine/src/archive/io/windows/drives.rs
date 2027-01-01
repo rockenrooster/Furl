@@ -4,6 +4,8 @@
 //!
 //! No test opens a real drive, not even to ask. `tools/restore-test.ps1` tries all of this in a virtual PC.
 use core::ptr::null_mut;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -12,7 +14,8 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_SHARE_READ, FILE_SHARE_WRITE, GetVolumeInformationW, OPEN_EXISTING, QueryDosDeviceW,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE, GetVolumeInformationW, OPEN_EXISTING,
+    QueryDosDeviceW, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
 };
 use windows_sys::Win32::System::Ioctl::{
     DISK_ATTRIBUTE_OFFLINE, DISK_ATTRIBUTE_READ_ONLY, DISK_GEOMETRY_EX, FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME,
@@ -23,8 +26,10 @@ use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, Re
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows_sys::core::w;
 
+use super::mapping::run_by_microsoft;
 use super::{
-    File, error_of, last_code, last_error, name_for, name_of_volume, paths_of, places_of, volume_with, volumes,
+    File, error_of, final_path_as, last_code, last_error, name_for, name_of_volume, paths_of, places_of, volume_with,
+    volumes,
 };
 use crate::base::heap::Roomy;
 use crate::{Errc, Error, Result};
@@ -39,6 +44,14 @@ fn open(path: &Path, access: u32) -> Result<File> {
     Ok(File { handle: Ok(handle), path: path.to_path_buf(), together: OnceLock::new() })
 }
 
+// kinds of connections
+const NOT_SAID: u8 = 0;
+const ISCSI: u8 = 9;
+const VIRTUAL: u8 = 14;
+const IN_A_FILE: u8 = 15;
+const POOL: u8 = 16;
+const NVME_OVER_NETWORK: u8 = 20;
+
 /// What a drive says about itself.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Drive {
@@ -50,8 +63,14 @@ pub struct Drive {
     pub sector: u32,
     /// No other one of the same model has it, so nobody takes one for the other if they change places. May be empty.
     serial: String,
+    /// How it is connected, as Windows counts that (STORAGE_BUS_TYPE).
+    bus: u8,
 }
 impl Drive {
+    /// Something that behaves like a drive, but lies on others: a virtual disk, a storage pool, or what a program makes up.
+    pub fn is_made_up(&self) -> bool {
+        matches!(self.bus, VIRTUAL | IN_A_FILE | POOL)
+    }
     /// `Errc::NotFound` if there is none with this number. Nobody needs special rights to ask.
     pub fn with_number(number: u32) -> Result<Self> {
         let path = path_of(number);
@@ -71,7 +90,7 @@ impl Drive {
         };
         let model = format!("{} {}", text(12), text(16)).trim().to_string();
         let (size, sector) = (shape[0].DiskSize as u64, shape[0].Geometry.BytesPerSector);
-        Ok(Self { number, path, model, size, sector, serial: text(24) })
+        Ok(Self { number, path, model, size, sector, serial: text(24), bus: answer[28] })
     }
     /// Fails if this process may not write to it. Nothing happens to the drive.
     pub fn may_be_written(&self) -> Result {
@@ -127,6 +146,91 @@ pub fn volumes_on(number: u32) -> Result<Vec<OnDrive>> {
         }
     }
     Ok(found)
+}
+
+/// Where a file or folder lies.
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+pub struct Whereabouts {
+    /// The drives that Windows names.
+    pub drives: Vec<u32>,
+    /// It lies on these and on no others, or on another PC. Otherwise any drive of this PC can have a part of it.
+    pub is_certain: bool,
+}
+/// Windows names the drive that a volume says it is on. That can be one that somebody makes up, and then what is on it lies on others: pools, virtual disks in files. Or the path leads to a server, which can be this PC.
+pub fn whereabouts(path: &Path) -> Result<Whereabouts> {
+    let (volume, is_ordinary) = match lies_in(path) {
+        LiesIn::Volume { name, is_ordinary } => (name, is_ordinary),
+        LiesIn::Server(name) => {
+            return Ok(Whereabouts { drives: Vec::new(), is_certain: !may_be_this_pc(&name) });
+        }
+        // what there is to know, in case that it is right
+        LiesIn::Unknown => {
+            return Ok(Whereabouts { drives: drives_under(path).unwrap_or_default(), is_certain: false });
+        }
+    };
+    let Ok(places) = places_of(&volume) else { return Ok(Whereabouts::default()) };
+    let drives: Vec<u32> = places.iter().map(|p| p.disk).collect();
+    let buses: Vec<u8> = drives.iter().map(|n| Drive::with_number(*n).map_or(NOT_SAID, |d| d.bus)).collect();
+    Ok(Whereabouts { drives, is_certain: is_ordinary && are_drives(&buses) })
+}
+/// Whether all of these are connections of drives that one can touch, and there is one at all.
+fn are_drives(buses: &[u8]) -> bool {
+    const OTHERS: [u8; 6] = [NOT_SAID, ISCSI, VIRTUAL, IN_A_FILE, POOL, NVME_OVER_NETWORK];
+    !buses.is_empty() && !buses.iter().any(|bus| OTHERS.contains(bus))
+}
+#[derive(PartialEq, Eq, Debug)]
+enum LiesIn {
+    /// Windows names it like that. `is_ordinary`: its file system is one that Windows brings along.
+    Volume {
+        name: String,
+        is_ordinary: bool,
+    },
+    Server(String),
+    Unknown,
+}
+/// Wherever links, mounted folders and letters for folders or for other PCs lead. Nothing is read.
+fn lies_in(path: &Path) -> LiesIn {
+    let h = File::open_handle(&name_for(path), 0, File::ALL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
+    let Some(h) = h else { return LiesIn::Unknown };
+    let called = |how: u32| final_path_as(h.as_raw_handle(), how).map(|x| x.to_string_lossy().into_owned());
+    if let Some(name) = called(VOLUME_NAME_GUID).as_deref().and_then(volume_in) {
+        return LiesIn::Volume { name: name.into(), is_ordinary: run_by_microsoft(h.as_raw_handle()) };
+    }
+    called(VOLUME_NAME_DOS).as_deref().and_then(server_in).map_or(LiesIn::Unknown, |x| LiesIn::Server(x.into()))
+}
+/// "\\?\Volume{...}\" of what lies on it.
+fn volume_in(path: &str) -> Option<&str> {
+    path.starts_with(r"\\?\Volume{").then(|| path.find(r"}\").map(|end| &path[..end + 2]))?
+}
+/// "nas" of "\\?\UNC\nas\backups\pc.furl". Behind an @ some have how to connect with it.
+fn server_in(path: &str) -> Option<&str> {
+    const BEFORE: &str = r"\\?\UNC\";
+    let (before, rest) = path.split_at_checked(BEFORE.len())?;
+    let name = rest.split(['\\', '@']).next().unwrap_or("");
+    (before.eq_ignore_ascii_case(BEFORE) && !name.is_empty()).then_some(name)
+}
+/// Whether a server that somebody has just read from can be this PC.
+fn may_be_this_pc(server: &str) -> bool {
+    const SHARES: u16 = 445;
+    if let Ok(all) = (server, SHARES).to_socket_addrs() {
+        let all: Vec<SocketAddr> = all.collect();
+        if !all.is_empty() {
+            return all.iter().any(is_own);
+        }
+    }
+    // Nobody knows the name, which Windows may have from elsewhere. But a PC that does not share anything is not it, such as one on which only the system for repairs is running.
+    let here = SocketAddr::from(([127, 0, 0, 1], SHARES));
+    let asked = TcpStream::connect_timeout(&here, Duration::from_secs(4));
+    !asked.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
+}
+/// Whoever wants to send something to himself does it from the same address. Nothing is sent.
+fn is_own(address: &SocketAddr) -> bool {
+    if address.ip().to_canonical().is_loopback() {
+        return true;
+    }
+    let from = if address.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+    let from = UdpSocket::bind(from).and_then(|s| s.connect(address).and_then(|()| s.local_addr()));
+    from.is_ok_and(|from| from.ip() == address.ip())
 }
 
 /// The drives that a file or folder lies on. None if that is on another PC, for example.
@@ -231,5 +335,59 @@ impl Taken {
     /// Windows looks once more which partitions there are.
     pub fn look_again(&self) {
         let _ = self.drive.control::<_, u8>(IOCTL_DISK_UPDATE_PROPERTIES, &0u8, &mut []);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only files are opened here, and nobody asks a drive anything.
+    #[test]
+    fn where_a_file_lies() {
+        let volume = r"\\?\Volume{0a-1}\";
+        assert_eq!(volume_in(r"\\?\Volume{0a-1}\backups\pc.furl"), Some(volume));
+        assert_eq!((volume_in(r"\\?\D:\pc.furl"), volume_in(r"\\?\Volume{0a-1")), (None, None));
+        for (path, server) in [
+            (r"\\?\UNC\nas\backups\pc.furl", Some("nas")),
+            (r"\\?\unc\10.0.0.7\x", Some("10.0.0.7")),
+            (r"\\?\UNC\files.example@SSL\DavWWWRoot\pc.furl", Some("files.example")),
+            (r"\\?\UNC\", None),
+            (r"\\?\C:\pc.furl", None),
+        ] {
+            assert_eq!(server_in(path), server, "{path}");
+        }
+
+        let folder = std::env::temp_dir().join(format!("furl-whereabouts-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("inside")).unwrap();
+        let file = folder.join("inside").join("pc.furl");
+        std::fs::write(&file, "an image").unwrap();
+        let there = lies_in(&file);
+        assert!(matches!(&there, LiesIn::Volume { name, .. } if name.starts_with(r"\\?\Volume{")), "{there:?}");
+        assert!(there == lies_in(&folder));
+        assert_eq!(lies_in(&folder.join("nothing")), LiesIn::Unknown);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A share of this PC, whatever somebody calls it, is no other PC.
+    #[test]
+    fn a_server_that_is_this_pc() {
+        for name in ["localhost", "127.0.0.1", "127.0.0.2", "::1"] {
+            assert!(may_be_this_pc(name), "{name}");
+        }
+        assert!(std::env::var("COMPUTERNAME").is_ok_and(|name| may_be_this_pc(&name)));
+        // these numbers are for examples in documents, and no PC has them
+        assert!(!may_be_this_pc("192.0.2.77") && !may_be_this_pc("198.51.100.3"));
+    }
+
+    /// Of a pool, a virtual disk, or something that says nothing, nobody knows on which drives it really lies.
+    #[test]
+    fn drives_that_one_can_touch() {
+        let (usb, raid, sata, nvme) = (7, 8, 11, 17);
+        assert!([usb, raid, sata, nvme].iter().all(|bus| are_drives(&[*bus])) && are_drives(&[sata, sata]));
+        assert!(!are_drives(&[]));
+        for bus in [NOT_SAID, ISCSI, VIRTUAL, IN_A_FILE, POOL, NVME_OVER_NETWORK] {
+            assert!(!are_drives(&[bus]) && !are_drives(&[sata, bus]), "{bus}");
+        }
     }
 }

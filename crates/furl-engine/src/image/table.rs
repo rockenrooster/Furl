@@ -246,17 +246,26 @@ impl Kind {
             [0x8F, 0xAF, 0x5C, 0xE7, 0x80, 0xF6, 0xEE, 0x4C, 0xAF, 0xA3, 0xB0, 0x01, 0xE5, 0x6E, 0xFC, 0x2D];
         self == Kind::New(SPACES)
     }
-    /// If what is in such a partition says at which place of the disk something is, or something belongs to it that lies in no partition: what there is to say about an image with one.
-    pub fn holds_on(self) -> Option<&'static str> {
+    /// It belongs to a dynamic disk, whose volumes can lie on several.
+    pub fn is_dynamic(self) -> bool {
         const DYNAMIC: [[u8; 16]; 2] = [
             [0xAA, 0xC8, 0x08, 0x58, 0x8F, 0x7E, 0xE0, 0x42, 0x85, 0xD2, 0xE1, 0xE9, 0x04, 0x34, 0xCF, 0xB3],
             [0xA0, 0x60, 0x9B, 0xAF, 0x31, 0x14, 0x62, 0x4F, 0xBC, 0x68, 0x33, 0x11, 0x71, 0x4A, 0x69, 0xAD],
         ];
+        self == Kind::Old(0x42) || matches!(self, Kind::New(kind) if DYNAMIC.contains(&kind))
+    }
+    /// Windows keeps it for itself, and nothing that people have is in it.
+    pub fn is_reserved(self) -> bool {
+        self == Kind::New([
+            0x16, 0xE3, 0xC9, 0xE3, 0x5C, 0x0B, 0xB8, 0x4D, 0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE,
+        ])
+    }
+    /// If what is in such a partition says at which place of the disk something is, or something belongs to it that lies in no partition: what there is to say about an image with one.
+    pub fn holds_on(self) -> Option<&'static str> {
         const GRUB: [u8; 16] =
             [0x48, 0x61, 0x68, 0x21, 0x49, 0x64, 0x6F, 0x6E, 0x74, 0x4E, 0x65, 0x65, 0x64, 0x45, 0x46, 0x49];
         match self {
-            Kind::Old(0x42) => Some("is from a dynamic disk"),
-            Kind::New(kind) if DYNAMIC.contains(&kind) => Some("is from a dynamic disk"),
+            _ if self.is_dynamic() => Some("is from a dynamic disk"),
             _ if self.is_in_pool() => Some("is from a drive in Storage Spaces"),
             Kind::New(GRUB) => Some("has a boot loader of Linux"),
             _ => None,
