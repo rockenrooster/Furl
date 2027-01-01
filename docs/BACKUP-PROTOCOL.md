@@ -32,6 +32,7 @@ If a PC is broken or stolen, its key is gone too. So that you can still restore 
 - It works like the code for a new PC: once, for 10 minutes and 5 tries, with the same proof on both sides. Neither code works in place of the other.
 - Whoever has typed it can list, open and read, and the server refuses everything else.
 - The server only keeps it in memory: for 24 hours after the last connection, and never longer than until it restarts. The owner sees that somebody can read there, and can end it at any time with "Stop restoring".
+- "Stop restoring" and "Remove this PC" also cancel a code for that PC that nobody has typed yet.
 
 ### Finding the server
 

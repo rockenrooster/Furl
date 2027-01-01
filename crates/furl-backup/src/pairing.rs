@@ -4,13 +4,13 @@
 //! **What if somebody is in between?** What either side says is made of the code and of both certificates, as it sees them (`proofs`). Whoever is in between has other certificates, so he cannot hand on what he hears. He can only find out
 //! the code from it, by trying one after the other, and has to be done while the connection waits. There are a million million codes, and every try takes as long as a password does, about a second.
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use furl_engine::Result;
-use furl_engine::base::Res;
 use furl_engine::base::pool::lock;
 use furl_engine::base::system::crypto::{random, stretch};
+use furl_engine::base::{Fault, Res};
 
 use crate::{Fingerprint, News, Pc, Server, is_a_name, no};
 
@@ -84,6 +84,10 @@ impl Server {
     pub fn stop_inviting(&self) {
         *lock(&self.invitation) = None;
     }
+    /// The same if the code is for reading the backups in this folder.
+    pub(crate) fn take_back_code_for(&self, folder: &Path) {
+        lock(&self.invitation).take_if(|x| x.reads.as_deref() == Some(folder));
+    }
     /// Whether the last code that it has shown still works. If not, a PC has used it, its time is over, or there were too many wrong ones, see `News::WrongCode`.
     pub fn is_inviting(&self) -> bool {
         lock(&self.invitation).as_ref().is_some_and(Invitation::is_open)
@@ -101,14 +105,19 @@ impl Server {
     /// Somebody wants to read the backups of the PC that the code is for.
     pub(crate) fn let_read(&self, who: &Fingerprint, own: &Fingerprint, said: &[u8]) -> Res<[u8; PROOF]> {
         let (proof, reads) = self.use_code(who, own, said, true)?;
-        self.add_reader(who, reads.expect("it is for that"));
+        let folder = reads.expect("it is for that");
+        self.add_reader(who, folder.clone());
+        // The owner may have removed the PC while the proof was made. `forget` looks for readers after that, and this looks for the PC after there is a reader, so one of them notices.
+        if !self.pcs()?.iter().any(|pc| pc.folder == folder) {
+            self.end_reading(&folder);
+            return Err(expired());
+        }
         Ok(proof)
     }
     /// The proof of the server, and whose backups the code is for, if it is right and for what somebody wants.
     fn use_code(
         &self, pc: &Fingerprint, own: &Fingerprint, said: &[u8], to_read: bool,
     ) -> Res<([u8; PROOF], Option<PathBuf>)> {
-        let expired = || no("This code doesn't work any more. Let the backup server show a new one.");
         let (code, left) = {
             let mut invitation = lock(&self.invitation);
             let open = invitation.as_mut().filter(|x| x.is_open()).ok_or_else(expired)?;
@@ -134,6 +143,9 @@ impl Server {
         }
         Ok((of_server, invitation.take().and_then(|x| x.reads)))
     }
+}
+fn expired() -> Fault {
+    no("This code doesn't work any more. Let the backup server show a new one.")
 }
 impl Invitation {
     fn is_open(&self) -> bool {

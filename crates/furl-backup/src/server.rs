@@ -140,9 +140,11 @@ impl Server {
     /// Doesn't know this PC any more, and ends its connections. Its backups stay. If it comes back with a new code it gets another folder.
     pub fn forget(&self, fingerprint: &Fingerprint) -> Result {
         for pc in self.pcs()?.iter().filter(|x| x.fingerprint == *fingerprint) {
-            self.end_reading(&pc.folder);
             let path = pc.folder.join(FINGERPRINT);
-            fs::remove_file(&path).map_err(|e| error_of(e.raw_os_error().unwrap_or(0) as u32, &path))?;
+            let done = fs::remove_file(&path).map_err(|e| error_of(e.raw_os_error().unwrap_or(0) as u32, &path));
+            // after that, see `let_read`
+            self.end_reading(&pc.folder);
+            done?;
         }
         self.end_connections_of(fingerprint);
         Ok(())
@@ -158,8 +160,9 @@ impl Server {
         all.dedup();
         all
     }
-    /// Nobody reads in this folder any more but the PC itself.
+    /// Nobody reads in this folder any more but the PC itself. That also goes for somebody who has a code for it and hasn't typed it yet.
     pub fn end_reading(&self, folder: &Path) {
+        self.take_back_code_for(folder);
         let mut gone = Vec::new();
         self.those_who_read().retain(|who, x| {
             let stays = x.folder != folder;

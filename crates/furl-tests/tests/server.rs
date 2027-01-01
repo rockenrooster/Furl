@@ -1658,6 +1658,44 @@ fn somebody_reads_what_a_lost_pc_has_saved() {
     assert!(server.who_is(&[6; 32]).unwrap().is_none() && server.readers().is_empty());
 }
 
+/// The owner of the server has shown a code for the backups of a PC, and then changes his mind: he ends the reading, or removes the PC. Nobody can use that code any more.
+#[test]
+fn a_code_goes_with_its_pc() {
+    let s = Scratch::new("code-goes");
+    let root = s.join("root");
+    fs::create_dir_all(&root).unwrap();
+    let server = Server::new(&root);
+    for (n, name) in [(1, "Laptop"), (2, "Desktop")] {
+        pair_with(&server, [n; 32], OWN, &server.invite().unwrap(), name).unwrap();
+    }
+    let [desktop, laptop] = &server.pcs().unwrap()[..] else { panic!("two PCs") };
+    let visit_with = |n: u8, code: &Code| {
+        let (here, met) = meet_with(&server, [n; 32], OWN);
+        let r = Link::new(here).unwrap().visit(code, &[n; 32], &OWN);
+        _ = met.join().unwrap();
+        r.map_err(|e| e.detail)
+    };
+    let code = server.invite_reader(laptop).unwrap();
+    server.end_reading(&desktop.folder);
+    assert!(server.is_inviting(), "that is about another PC");
+    server.end_reading(&laptop.folder);
+    assert!(!server.is_inviting() && visit_with(7, &code).unwrap_err().contains(NO_CODE), "the reading is over");
+
+    let code = server.invite_reader(laptop).unwrap();
+    server.forget(&desktop.fingerprint).unwrap();
+    assert!(server.is_inviting(), "that was another PC");
+    server.forget(&laptop.fingerprint).unwrap();
+    assert!(visit_with(7, &code).unwrap_err().contains(NO_CODE), "the PC is removed");
+    // it goes at the very moment in which somebody types the code
+    let code = server.invite_reader(laptop).unwrap();
+    assert!(visit_with(7, &code).unwrap_err().contains(NO_CODE), "the code was there, and the PC isn't any more");
+    assert!(server.readers().is_empty() && server.who_is(&[7; 32]).unwrap().is_none());
+    // the one for a new PC has nothing to do with all that
+    let code = server.invite().unwrap();
+    server.end_reading(&laptop.folder);
+    pair_with(&server, [3; 32], OWN, &code, "New laptop").unwrap();
+}
+
 /// What the PCs are called on the server.
 #[test]
 fn names_of_pcs() {
