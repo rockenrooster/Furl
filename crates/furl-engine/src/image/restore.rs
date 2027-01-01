@@ -725,6 +725,10 @@ impl HasOnIt {
         let is_zero = |part: &[u8]| part.iter().all(|b| *b == 0);
         let is_table = start.len() >= 512 && start[510..512] == [0x55, 0xAA] && is_zero(&start[446..510]);
         let is_volume = Ntfs::is_one(&start) || start.get(3..11).is_some_and(|x| x == b"-FVE-FS-");
+        // Windows' recovery environment gives a new drive a number as soon as it sees it, and writes nothing else. Another Windows doesn't.
+        if let Some(number) = start.get_mut(440..446) {
+            number.fill(0);
+        }
         Ok(Self { is_in_pool: false, is_dynamic: false, is_blank: is_zero(&start) || is_table && !is_volume })
     }
 }
@@ -1358,6 +1362,11 @@ mod tests {
         let has = |data: &[u8]| HasOnIt::of(&Bytes(data.to_vec(), 512)).ok().unwrap();
         let blank = HasOnIt { is_in_pool: false, is_dynamic: false, is_blank: true };
         assert_eq!(has(&vec![0; 12 * M]), blank, "a new one");
+        let mut numbered = vec![0; 12 * M];
+        numbered[440..444].copy_from_slice(&[0x5B, 0x17, 0x5B, 0x17]);
+        assert_eq!(has(&numbered), blank, "a new one, as the recovery environment leaves it");
+        numbered[446] = 1;
+        assert!(!has(&numbered).is_blank);
         // an older table without partitions, as Windows leaves it when somebody deletes them
         let mut old = vec![0; 12 * M];
         old[..440].fill(0xFA);
