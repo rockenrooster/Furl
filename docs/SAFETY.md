@@ -1,6 +1,6 @@
 # Is it safe to open an archive from someone else?
 
-This page explains what a malicious archive can try, how Furl protects you, and what Furl can't do for you. If you want to know whether your own files are safe with Furl, see [Is anything lost?](HOW-IT-WORKS.md#is-anything-lost)
+This page explains what a malicious archive can try, how Furl protects you, and what Furl can't do for you. It also says what [Furl Backup](#furl-backup) may do on your PC. If you want to know whether your own files are safe with Furl, see [Is anything lost?](HOW-IT-WORKS.md#is-anything-lost)
 
 ## In short
 
@@ -45,6 +45,15 @@ Furl is written in Rust, which rules out many of the bugs that make archivers da
 ## Updates
 
 If you leave update checks on, Furl asks GitHub for a newer version each time you open it and sends nothing but its own version number. It only accepts an update whose signature fits the key built into Furl, and it only downloads and installs when you say so. Furl's programs aren't signed with a certificate that Windows knows, because that costs money every year. Windows may therefore say "unknown publisher".
+
+## Furl Backup
+
+You only have Furl Backup if you ticked it in the installer. It works differently from Furl:
+
+- **It runs all the time, as a Windows service with full rights.** Otherwise, it couldn't back up files that only other people on this PC can open. Changing a backup takes administrator rights.
+- **Backups aren't encrypted.** Only administrators and the person who set up a backup can open it, but someone who takes the disk can read everything. Encrypt the disk if that matters to you.
+- **Nobody can connect to your PC** unless you turn on **Keep backups for other PCs**. Then other PCs on your network can reach a second service, which only has the rights to the folder with the backups. They need a code from you. [How that works](BACKUP-PROTOCOL.md)
+- **It asks GitHub for a newer version once a day,** or every hour if another of your PCs already has one. It sends nothing but its own version number. It installs updates only when you say so, or if you've turned on **Install updates automatically**.
 
 ## What Furl doesn't do
 
