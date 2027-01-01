@@ -84,6 +84,13 @@ impl Keeper {
             }
         }
     }
+    /// Its profile has another place now than this one. If it is going on this has to be said again when it has ended.
+    pub fn move_from(&mut self, id: u32, place: String) {
+        if let Some(past) = self.pasts.get_mut(&id) {
+            past.move_from(place, self.running == Some(id));
+            self.told.remove(&id);
+        }
+    }
     /// "Back up now", also for one that is paused.
     pub fn ask(&mut self, id: u32) {
         if self.running != Some(id) && !self.asked.contains(&id) {
@@ -143,7 +150,7 @@ impl Keeper {
                 Trouble::Missing { since } => json!({ "since": since }),
             });
             json!({
-                "id": id, "made": x.made, "began": x.began, "tries": x.tries, "failed": x.failed, "failedAt": x.failed_at, "good": x.good, "forgotten": x.is_forgotten, "told": told,
+                "id": id, "made": x.made, "began": x.began, "tries": x.tries, "failed": x.failed, "failedAt": x.failed_at, "good": x.good, "forgotten": x.is_forgotten, "elsewhere": x.elsewhere, "told": told,
                 "running": self.running == Some(*id),
             })
         };
@@ -167,6 +174,10 @@ impl Keeper {
                 failed_at: number("failedAt")?,
                 good: maybe(x.get("good")?)?,
                 is_forgotten: x["forgotten"].as_bool()?,
+                elsewhere: match x.get("elsewhere")? {
+                    Value::Null => None,
+                    place => Some(place.as_str()?.into()),
+                },
             };
             match x.get("told")? {
                 Value::Null => {}
@@ -425,7 +436,9 @@ mod tests {
         let text = k.write();
         assert!((0..text.trim_end().len()).all(|n| Keeper::read(&text[..n], START).is_none()));
         let good: Value = serde_json::from_str(&text).unwrap();
-        for name in ["id", "made", "began", "tries", "failed", "failedAt", "good", "forgotten", "told", "running"] {
+        for name in
+            ["id", "made", "began", "tries", "failed", "failedAt", "good", "forgotten", "elsewhere", "told", "running"]
+        {
             for other in [None, Some(json!(-1)), Some(json!([]))] {
                 let mut v = good.clone();
                 let one = v["backups"][0].as_object_mut().unwrap();

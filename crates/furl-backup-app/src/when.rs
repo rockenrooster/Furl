@@ -64,6 +64,8 @@ pub struct Past {
     pub good: Option<u64>,
     /// What was written down about it is gone. So there may have been a good one, and nobody begins anew without a word.
     pub is_forgotten: bool,
+    /// Where the newest good one is, as `Target::place` has it, if the profile has another place by now.
+    pub elsewhere: Option<String>,
 }
 impl Past {
     pub fn is_due(&self, often: &Often, now: u64, calendar: Calendar) -> bool {
@@ -105,6 +107,20 @@ impl Past {
     }
     pub fn succeed(&mut self) {
         (self.good, self.tries, self.failed, self.is_forgotten) = (self.began, 0, 0, false);
+        self.elsewhere = None;
+    }
+    /// Whether there is a good one at this place. Or may be, if nobody knows.
+    pub fn had_one_at(&self, place: &str) -> bool {
+        (self.good.is_some() || self.is_forgotten) && self.elsewhere.as_ref().is_none_or(|x| x == place)
+    }
+    /// The next one goes to another place than the last one, and there is nothing there yet. So it is due like the first one, as soon as the one that `is_running` is over.
+    pub fn move_from(&mut self, place: String, is_running: bool) {
+        if self.good.is_some() || self.is_forgotten {
+            self.elsewhere.get_or_insert(place);
+        }
+        if !is_running {
+            (self.began, self.tries, self.failed) = (None, 0, 0);
+        }
     }
     /// It broke off, or could not even begin. So does one that was still going on when the PC went off.
     pub fn fail(&mut self, now: u64) {

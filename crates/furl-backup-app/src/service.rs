@@ -55,6 +55,8 @@ pub struct Service {
     /// To the servers that this PC is connected to, by their fingerprints.
     ways: BTreeMap<String, Way>,
     job: Option<(u32, Job)>,
+    /// Where the one goes that is going on, as `Target::place` has it. Somebody can choose another place meanwhile.
+    goes_to: String,
     last: BTreeMap<u32, Last>,
     /// At the last `tick`.
     time: u64,
@@ -65,7 +67,19 @@ impl Service {
         let (profiles, ways) = (store.load_profiles()?, store.load_ways()?);
         let keeper = store.load_past(&profiles, time)?;
         let (program, pc, last) = (program.into(), pc.into(), store.load_last());
-        Ok(Self { store, program, pc, shadow_copies, profiles, keeper, ways, job: None, last, time })
+        Ok(Self {
+            store,
+            program,
+            pc,
+            shadow_copies,
+            profiles,
+            keeper,
+            ways,
+            job: None,
+            goes_to: String::new(),
+            last,
+            time,
+        })
     }
 
     /// Returns what people should hear now. An error if the history can't be written. Then no backup begins, as nobody would know of it after the next start of the PC.
@@ -77,6 +91,7 @@ impl Service {
             self.store.save_past(&self.keeper)?;
         }
         if let Some(id) = self.keeper.next(&self.profiles, now, calendar) {
+            self.goes_to = self.profiles.iter().find(|x| x.id == id).map_or(String::new(), |x| x.target.place());
             // it counts as running from here on, so a PC that goes off now tries it again
             let begun = self.store.save_past(&self.keeper).map(|()| self.begin(id));
             if !matches!(begun, Ok(Ok(()))) {
@@ -102,7 +117,7 @@ impl Service {
         let order = Order {
             archive: archive_in(&folder, &profile),
             way,
-            had_one: self.keeper.past(id).is_some_and(|x| x.good.is_some() || x.is_forgotten),
+            had_one: self.keeper.past(id).is_some_and(|x| x.had_one_at(&self.goes_to)),
             shadow_copy: self.shadow_copies,
             // all archives of this PC lie in the same folder there
             readers: self.shadow_copies.then(|| {
@@ -123,6 +138,9 @@ impl Service {
             End::Stopped => None,
         };
         self.keeper.end(matches!(last, Some(Last::Good(_))), time);
+        if self.profiles.iter().any(|x| x.id == id && x.target.place() != self.goes_to) {
+            self.keeper.move_from(id, self.goes_to.clone());
+        }
         if let Some(last) = last.filter(|_| self.profiles.iter().any(|x| x.id == id)) {
             self.last.insert(id, last);
             self.last.retain(|id, _| self.profiles.iter().any(|x| x.id == *id));
@@ -186,6 +204,11 @@ impl Service {
         // First that there has been none of it so far. If nothing at all was written about a backup, nobody would know whether there was.
         self.store.load_profiles()?;
         self.keeper.follow(&all, self.time);
+        for (old, new) in self.profiles.iter().zip(&all) {
+            if old.target.place() != new.target.place() {
+                self.keeper.move_from(new.id, old.target.place());
+            }
+        }
         self.store.save_past(&self.keeper).map_err(StoreTrouble::Disk)?;
         self.store.save_profiles(&all)?;
         self.profiles = all;

@@ -10,10 +10,11 @@ use furl_backup::{Identity, Server, listen, pair, to_text};
 use furl_backup_app::keeper::Now;
 use furl_backup_app::network::Way;
 use furl_backup_app::profile::{Profile, Target, What};
+use furl_backup_app::run::back_up;
 use furl_backup_app::service::{Last, Service};
 use furl_backup_app::store::Store;
 use furl_backup_app::when::{DAY, Often};
-use furl_engine::{StopToken, open};
+use furl_engine::{Errc, NO_VERSION_YET, StopToken, open};
 
 const START: u64 = 1000 * DAY;
 
@@ -89,6 +90,16 @@ fn from_the_schedule_to_the_server() {
     };
     service.know(way(&address.to_string())).unwrap();
     let archive = room.0.join("backups/Laptop/Daily.furl");
+    // The very first one breaks off. The server has an archive then, with nothing in it, and the next one goes on with that.
+    let (profile, mapped, stopped) =
+        (service.states()[0].profile.clone(), room.0.join("mapped.furl"), StopToken::new());
+    stopped.stop();
+    let there = Some(way(&address.to_string()));
+    let e = back_up(&profile, &mapped, there.as_ref(), false, false, None, None, &stopped).unwrap_err();
+    assert!(e.code == Errc::Cancelled && archive.exists() && versions(&archive) == 0, "{e}");
+    // but not if there has been a good one before
+    let e = back_up(&profile, &mapped, there.as_ref(), true, false, None, None, &StopToken::new()).unwrap_err();
+    assert_eq!(e.detail, NO_VERSION_YET);
     for (n, day) in [(1, 1), (2, 2), (3, 3)] {
         fs::write(room.0.join("Work/a.txt"), format!("text {n}")).unwrap();
         // also by a service that has just started
@@ -109,6 +120,15 @@ fn from_the_schedule_to_the_server() {
     assert!(why(&service).contains("doesn't have this backup"), "{}", why(&service));
     assert!(!archive.exists());
     fs::rename(room.0.join("away.furl"), &archive).unwrap();
+    // from the server to a folder of this PC, and back
+    let on_the_server = service.states()[0].profile.clone();
+    let folder = Target::Folder(room.0.join("here"));
+    service.set(Profile { target: folder, ..on_the_server.clone() }).unwrap();
+    finish(&mut service, 4 * DAY);
+    assert_eq!((versions(&room.0.join("here/PC/Daily.furl")), versions(&archive)), (1, 3));
+    service.set(on_the_server).unwrap();
+    finish(&mut service, 4 * DAY);
+    assert_eq!((versions(&room.0.join("here/PC/Daily.furl")), versions(&archive)), (1, 4));
     // somebody else's backup of the same name on this PC
     let mut other = service.states()[0].profile.clone();
     (other.owner, other.id) = (6, 1);
@@ -122,5 +142,5 @@ fn from_the_schedule_to_the_server() {
     service.back_up_now(1);
     finish(&mut service, 6 * DAY);
     assert!(why(&service).contains("can't reach the backup server"), "{}", why(&service));
-    assert_eq!(versions(&archive), 3);
+    assert_eq!(versions(&archive), 4);
 }

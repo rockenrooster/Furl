@@ -21,6 +21,15 @@ pub enum Target {
     /// A Furl Backup Server, by the fingerprint of its certificate. The name is only for people.
     Server { fingerprint: String, name: String },
 }
+impl Target {
+    /// The same for the same place, however somebody has written it.
+    pub fn place(&self) -> String {
+        match self {
+            Self::Folder(path) => path.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase(),
+            Self::Server { fingerprint, .. } => format!("server {fingerprint}"),
+        }
+    }
+}
 /// What they are called in the file.
 const RANKS: [(Rank, &str); 3] = [(Rank::Lowest, "lowest"), (Rank::Low, "low"), (Rank::Normal, "normal")];
 

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use furl_engine::archive::keep::Keep;
 use furl_engine::{
-    CreateOptions, Errc, Error, ImageInfo, Input, Level, LinkOutside, LinksOutside, ProgressFn, Result, Skipped, Stats,
-    StopToken, Version, disk_of, forget, image, open, snapshot,
+    CreateOptions, Errc, Error, ImageInfo, Input, Level, LinkOutside, LinksOutside, NO_VERSION_YET, ProgressFn, Result,
+    Skipped, Stats, StopToken, Version, disk_of, forget, image, open, snapshot,
 };
 
 use crate::network::{Way, mount_to_add};
@@ -89,9 +89,15 @@ fn prepare(
         }
     }
     // Also if there has been no good one so far: the PC may have gone off just after the first one. And somebody may have added a version by hand.
-    if open(archive, "", stop)?.info().versions.iter().any(|v| v.comment == mark(profile)) {
+    let there = match open(archive, "", stop) {
+        // The first one broke off, so the server has an archive without any version. This one goes on with it.
+        Err(e) if is_elsewhere && !had_one && e.detail == NO_VERSION_YET => return Ok(held),
+        there => there?,
+    };
+    if there.info().versions.iter().any(|v| v.comment == mark(profile)) {
         return Ok(held);
     }
+    drop(there);
     let detail = "This archive belongs to another backup, so nothing was changed. Choose another name or folder.";
     Err(Error::new(Errc::InvalidArgument, detail, archive))
 }

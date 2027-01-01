@@ -524,8 +524,10 @@ fn backup(x: &service::State, is_behind: bool, now: u64) -> Backup {
     let Profile { id: _, often, paused, target, .. } = x.profile;
     let new = Past::default();
     let past = x.past.unwrap_or(&new);
+    // what is said about the last one goes for its own place
+    let is_there = past.good.is_some() && past.had_one_at(&target.place());
     let report = match x.last {
-        Some(Last::Good(report)) => Some(report),
+        Some(Last::Good(report)) if is_there => Some(report),
         _ => None,
     };
     let state = match (x.progress, x.last) {
@@ -544,11 +546,11 @@ fn backup(x: &service::State, is_behind: bool, now: u64) -> Backup {
             };
             State::Failed { why, trouble: x.trouble }
         }
-        _ if past.good.is_none() => State::New,
+        _ if !is_there => State::New,
         _ => State::Good,
     };
     let archive = match target {
-        Target::Folder(folder) if past.good.is_some() => Some(archive_in(folder, x.profile)),
+        Target::Folder(folder) if is_there => Some(archive_in(folder, x.profile)),
         _ => None,
     };
     Backup {

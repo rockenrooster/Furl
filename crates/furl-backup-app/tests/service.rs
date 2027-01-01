@@ -90,6 +90,61 @@ fn backups_come_by_themselves() {
     assert_eq!((room.versions("Daily"), room.versions("Other")), (2, 3));
 }
 
+/// Somebody chooses another folder. The next backup saves everything there, at once, and the old archive stays as it is. But if the new one is gone later, nobody begins anew without a word.
+#[test]
+fn another_folder() {
+    let room = Room::new("moves");
+    let mut service = room.service(0);
+    let old = room.profile(1, "Daily");
+    service.set(old.clone()).unwrap();
+    finish(&mut service, 0);
+    let before = fs::read(room.0.join("to/PC/Daily.furl")).unwrap();
+    let (place, new) = (room.0.join("new"), room.0.join("new/PC/Daily.furl"));
+    let count = |archive: &Path| open(archive, "", &StopToken::new()).map_or(0, |a| a.info().versions.len());
+    let to = |place: &Path| Profile { target: Target::Folder(place.into()), ..old.clone() };
+    fs::write(room.0.join("Work/a.txt"), "second").unwrap();
+    service.set(to(&place)).unwrap();
+    // the same with a service that has just started
+    drop(service);
+    let mut service = room.service(HOUR);
+    finish(&mut service, HOUR);
+    assert_eq!((count(&new), room.versions("Daily")), (1, 1), "{:?}", service.states()[0].last);
+    assert!(fs::read(room.0.join("to/PC/Daily.furl")).unwrap() == before);
+    finish(&mut service, 2 * HOUR);
+    assert_eq!(count(&new), 1, "and then it's tomorrow's turn");
+
+    // the drive is missing
+    fs::rename(&place, room.0.join("away")).unwrap();
+    finish(&mut service, 2 * DAY);
+    assert!(matches!(service.states()[0].last, Some(Last::Failed(why)) if why.contains("isn't there any more")));
+    // writing the same folder in another way changes nothing about that
+    service.set(to(&room.0.join("NEW\\"))).unwrap();
+    service.back_up_now(1);
+    finish(&mut service, 2 * DAY);
+    assert!(!new.exists() && matches!(service.states()[0].last, Some(Last::Failed(_))));
+    fs::rename(room.0.join("away"), &place).unwrap();
+    service.back_up_now(1);
+    finish(&mut service, 2 * DAY);
+    assert_eq!(count(&new), 2);
+
+    // To a third folder and back before anything was saved there. What is gone meanwhile is missed.
+    service.set(to(&room.0.join("third"))).unwrap();
+    service.set(to(&place)).unwrap();
+    fs::rename(&place, room.0.join("away")).unwrap();
+    finish(&mut service, 3 * DAY);
+    assert!(!place.exists() && matches!(service.states()[0].last, Some(Last::Failed(_))));
+    fs::rename(room.0.join("away"), &place).unwrap();
+
+    // And while one is going on. That one still goes to the old folder, and then the new one gets its own.
+    service.back_up_now(1);
+    tick(&mut service, 3 * DAY + HOUR);
+    assert!(service.states()[0].progress.is_some());
+    service.set(to(&room.0.join("fourth"))).unwrap();
+    finish(&mut service, 3 * DAY + HOUR);
+    finish(&mut service, 3 * DAY + HOUR);
+    assert_eq!((count(&new), count(&room.0.join("fourth/PC/Daily.furl"))), (3, 1));
+}
+
 /// The archive is gone, or there is a program that only crashes: people hear of it once, and can read why.
 #[test]
 fn backups_that_fail() {
