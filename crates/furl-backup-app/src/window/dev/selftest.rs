@@ -54,6 +54,7 @@ const ALL: &[(&str, fn(&Report))] = &[
     ("stick-keyboard", stick::keyboard),
     ("stick-keyboard-used", stick::keyboard_used_drive),
     ("stick-keyboard-elsewhere", stick::keyboard_elsewhere),
+    ("stick-not-blank", stick::not_blank),
     ("stick-elsewhere", stick::elsewhere),
     ("stick-closing", stick::closing),
     ("stick-words", stick::words_fit),

@@ -221,7 +221,7 @@ fn sticks(v: &Value) -> Option<Sticks> {
     })
 }
 fn usb_to_json(x: &UsbDrive) -> Value {
-    json!({ "number": x.number, "model": x.model, "serial": x.serial, "size": x.size, "volumes": x.volumes, "refused": x.refused })
+    json!({ "number": x.number, "model": x.model, "serial": x.serial, "size": x.size, "volumes": x.volumes, "blank": x.is_blank, "refused": x.refused })
 }
 fn usb(v: &Value) -> Option<UsbDrive> {
     Some(UsbDrive {
@@ -230,6 +230,7 @@ fn usb(v: &Value) -> Option<UsbDrive> {
         serial: text(&v["serial"])?,
         size: v["size"].as_u64()?,
         volumes: list(&v["volumes"], text)?,
+        is_blank: v["blank"].as_bool()?,
         refused: maybe(v, "refused", text)?,
     })
 }
@@ -444,6 +445,7 @@ pub(crate) mod tests {
             serial: "x".into(),
             size: 1 << 35,
             volumes,
+            is_blank: true,
             refused: Some("x".into()),
         }
     }

@@ -77,6 +77,7 @@ const AROUND: Around = Around {
             serial: stays.own.owners.iter().map(|x| format!("{x:x}")).collect(),
             size: 1 << 34,
             volumes: vec!["E: (Photos)".into()],
+            is_blank: false,
             refused: None,
         };
         let (backups, unsure) = (vec!["Laptop (Daily)".into()], Some("It's locked.".into()));

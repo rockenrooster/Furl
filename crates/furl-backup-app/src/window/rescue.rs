@@ -240,7 +240,7 @@ impl RescueApp {
                 let drives = self.drives.borrow();
                 let mut usable = drives.iter().enumerate().filter(|x| x.1.refused.is_none());
                 // The only one is meant if it is empty, and it still has to be confirmed. One with something on it may be there because Windows has no driver for the one that is meant.
-                let only = usable.next().filter(|x| x.1.volumes.is_empty() && usable.next().is_none());
+                let only = usable.next().filter(|x| x.1.is_blank && usable.next().is_none());
                 self.drive.set(only.map(|x| x.0));
                 drop(drives);
                 self.show(Step::Drive);
@@ -923,12 +923,20 @@ fn drive_about(d: &DriveInfo) -> String {
         return ours.into();
     }
     let all = volumes(d);
-    if all.is_empty() { t!("Empty, as far as Windows knows").into() } else { t!("On it now: {}", all) }
+    match &all[..] {
+        "" if d.is_blank => t!("Empty").into(),
+        "" => t!("Windows can't show what's on it").into(),
+        all => t!("On it now: {}", all),
+    }
 }
 /// The last time that anybody sees it.
 fn what_goes(d: &DriveInfo) -> String {
     let all = volumes(d);
-    if all.is_empty() { t!("Nothing that Windows knows").into() } else { all }
+    match &all[..] {
+        "" if d.is_blank => t!("Nothing, it's empty").into(),
+        "" => t!("Something that Windows can't show").into(),
+        _ => all,
+    }
 }
 /// "D: (Photos), F:"
 fn volumes(d: &DriveInfo) -> String {

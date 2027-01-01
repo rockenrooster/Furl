@@ -536,6 +536,21 @@ pub fn only_the_backup_drive(r: &Report) {
     );
 }
 
+/// The only drive has something on it that Windows doesn't show, such as a Linux.
+pub fn not_blank(r: &Report) {
+    let t = Test::new(r, "A drive with something that Windows can't show", |pc| {
+        pc.drives.lock().unwrap().truncate(1);
+        pc.drives.lock().unwrap()[0].is_blank = false;
+    });
+    t.go("next", Step::Drive);
+    r.check(!t.find("next").enabled(), "it isn't chosen already");
+    r.check(t.says("Windows can't show what's on it") && !t.says("Empty"), "and nobody calls it empty");
+    t.app().choose_drive(0);
+    t.pause(0.1);
+    t.go("next", Step::Confirm);
+    r.check(t.says("Something that Windows can't show") && !t.says("empty"), "nor at the end");
+}
+
 /// Somebody is asked whether to stop, and while he thinks about it, Furl begins to write.
 pub fn stop_too_late(r: &Report) {
     let t = Test::new(r, "A question that isn't true any more", |pc| pc.stops_at.store(200, Relaxed));

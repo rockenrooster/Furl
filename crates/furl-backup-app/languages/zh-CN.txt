@@ -807,11 +807,17 @@ Unknown drive
 On it now: {}
 现有内容：{}
 
-Empty, as far as Windows knows
-据 Windows 所知为空
+Empty
+空
 
-Nothing that Windows knows
-没有 Windows 能识别的内容
+Nothing, it's empty
+无，它是空的
+
+Windows can't show what's on it
+Windows 无法显示其中的内容
+
+Something that Windows can't show
+Windows 无法显示的内容
 
 {} partitions without a name
 {} 个无名称的分区

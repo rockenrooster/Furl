@@ -66,6 +66,7 @@ fn drive(number: u32, model: &str, size: u64, volumes: &[(&str, &str)], refused:
         serial: format!("S6B1NX0W90{number}41"),
         is_usb: false,
         volumes: volumes.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+        is_blank: volumes.is_empty(),
         refused: refused.map(Into::into),
     }
 }
@@ -345,7 +346,8 @@ pub const SCENES: &[(&str, fn(&Stage))] = &[
     ("2-twins", |s| {
         {
             let mut all = s.more.drives.lock().unwrap();
-            let twin = DriveInfo { serial: "S6B1NX0W90777".into(), volumes: Vec::new(), ..all[2].clone() };
+            let twin =
+                DriveInfo { serial: "S6B1NX0W90777".into(), volumes: Vec::new(), is_blank: true, ..all[2].clone() };
             all.push(twin);
             all[0].is_usb = true;
         }

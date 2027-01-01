@@ -803,6 +803,8 @@ pub struct DriveInfo {
     pub is_usb: bool,
     /// Where people see what is on it, and what they call that: ("D:\", "Photos"). Both can be empty: a partition without a drive letter is erased like any other.
     pub volumes: Vec<(String, String)>,
+    /// Nothing that somebody could miss: no partitions at all, or only one that Windows keeps for itself. Windows doesn't show every partition, so `volumes` can be empty although there is something, for example a Linux. False as well if nobody could read the drive.
+    pub is_blank: bool,
     /// Why nobody can restore anything to it, if that is so.
     pub refused: Option<String>,
 }

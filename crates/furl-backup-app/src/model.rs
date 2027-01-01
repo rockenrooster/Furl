@@ -63,6 +63,8 @@ pub struct UsbDrive {
     pub size: u64,
     /// What people see of it now: "E: (Photos)", or nothing for one without a letter and a name. All of that goes.
     pub volumes: Vec<String>,
+    /// See `furl_engine::DriveInfo`: Windows may show nothing of a drive that has something on it.
+    pub is_blank: bool,
     /// Why it has to stay as it is, in words for people.
     pub refused: Option<String>,
 }

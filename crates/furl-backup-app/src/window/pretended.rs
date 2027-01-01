@@ -206,6 +206,7 @@ pub fn usb_drives() -> Vec<Seen> {
         serial: format!("4C53000{number}"),
         size,
         volumes: volumes.iter().map(|x| x.to_string()).collect(),
+        is_blank: volumes.is_empty(),
         refused: None,
     };
     let all = vec![

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use furl_engine::archive::index::LATEST_VERSION;
 use furl_engine::archive::io::drives::{Drive, Taken};
 use furl_engine::archive::io::{places_of, volumes};
-use furl_engine::{DriveInfo, Errc, StopToken, drives, is_blank};
+use furl_engine::{DriveInfo, Errc, StopToken, drives};
 use serde_json::json;
 use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS};
@@ -101,7 +101,7 @@ fn look_through(drive: &DriveInfo, own: &Own) -> (OnIt, Option<String>) {
     let number = number_of(drive);
     let is_its = |name: &String| places_of(name).is_ok_and(|all| all.iter().any(|p| Some(p.disk) == number));
     let roots: Vec<PathBuf> = volumes().unwrap_or_default().into_iter().filter(is_its).map(PathBuf::from).collect();
-    if roots.is_empty() && !is_blank(&drive.path).unwrap_or(false) {
+    if roots.is_empty() && !drive.is_blank {
         why = Some(UNREADABLE);
     }
     let until = Instant::now() + LOOKS;
@@ -139,7 +139,15 @@ fn number_of(x: &DriveInfo) -> Option<u32> {
 fn about(x: &DriveInfo, refused: Option<String>) -> Option<UsbDrive> {
     let number = number_of(x)?;
     let volumes = x.volumes.iter().map(|(path, label)| shown(path, label)).collect();
-    Some(UsbDrive { number, model: x.model.clone(), serial: x.serial.clone(), size: x.size, volumes, refused })
+    Some(UsbDrive {
+        number,
+        model: x.model.clone(),
+        serial: x.serial.clone(),
+        size: x.size,
+        volumes,
+        is_blank: x.is_blank,
+        refused,
+    })
 }
 /// The engine speaks of an image, and here it is about where backups go.
 fn in_our_words(why: &str) -> String {
@@ -645,6 +653,7 @@ mod tests {
         };
         let x = about(&drive, None).unwrap();
         assert!(x.number == 12 && x.volumes == ["E: (Photos)", ""] && its_path(x.number) == drive.path);
+        assert!(!x.is_blank && about(&DriveInfo { is_blank: true, ..drive.clone() }, None).unwrap().is_blank);
         drive.path = "C.img".into();
         assert!(about(&drive, None).is_none());
         assert_eq!(in_our_words("This drive is part of a storage pool."), "This drive is part of a storage pool.");

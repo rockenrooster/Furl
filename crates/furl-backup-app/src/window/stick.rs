@@ -104,8 +104,12 @@ impl StickPage {
         let dialog = Dialog::new(t!("Everything on this drive will be deleted"), "", 480.0);
         let body = Stack::new(12.0);
         let what = volumes(drive);
-        let nothing = t!("Nothing that Windows knows");
-        body.add(Goes::new(if what.is_empty() { nothing } else { &what }, &name_of(drive)));
+        let what = match &what[..] {
+            "" if drive.is_blank => t!("Nothing, it's empty"),
+            "" => t!("Something that Windows can't show"),
+            what => what,
+        };
+        body.add(Goes::new(what, &name_of(drive)));
         if !seen.backups.is_empty() {
             let problem = body.add(Problem::inside());
             problem.set(Some(&t!("The backups of {} on this drive will be deleted as well.", seen.backups.join(", "))));
@@ -173,7 +177,8 @@ impl StickPage {
             let on_it = volumes(drive);
             let about = match &drive.refused {
                 Some(why) => words::of_any(why),
-                None if on_it.is_empty() => t!("Empty, as far as Windows knows").into(),
+                None if drive.is_blank => t!("Empty").into(),
+                None if on_it.is_empty() => t!("Windows can't show what's on it").into(),
                 None if !seen.backups.is_empty() => {
                     t!("On it now: {}. There are backups on it: {}", on_it, seen.backups.join(", "))
                 }
