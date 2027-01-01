@@ -83,7 +83,8 @@ impl Service {
         }
         let news = self.keeper.news(&self.profiles, now, calendar);
         if !news.is_empty() {
-            self.store.save_past(&self.keeper)?;
+            // if that can't be written people hear it once more after the next start, and that's better than not at all
+            _ = self.store.save_past(&self.keeper);
         }
         Ok(news)
     }

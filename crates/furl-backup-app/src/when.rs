@@ -288,7 +288,10 @@ mod tests {
         let mut tries = Vec::new();
         for now in (start..start + DAY + 2 * HOUR).step_by(MINUTE as usize) {
             if past.is_due(&often, now, &plain) {
-                assert_eq!(past.trouble(&often, false, true, now, &plain), (past.failed >= 3).then_some(Trouble::Failed));
+                assert_eq!(
+                    past.trouble(&often, false, true, now, &plain),
+                    (past.failed >= 3).then_some(Trouble::Failed)
+                );
                 past.begin(&often, false, now, &plain);
                 past.fail(now);
                 tries.push((now - start) / MINUTE);

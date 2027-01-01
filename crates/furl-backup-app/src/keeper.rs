@@ -16,6 +16,8 @@ pub struct Now {
     /// How long the PC has been on.
     pub on_for: u64,
     pub on_battery: bool,
+    /// Somebody would see a message.
+    pub is_anybody_there: bool,
 }
 
 #[derive(Default, Debug)]
@@ -95,9 +97,12 @@ impl Keeper {
     pub fn past(&self, id: u32) -> Option<&Past> {
         self.pasts.get(&id)
     }
-    /// What people have not heard yet. Each trouble once, until all was well in between.
+    /// What people have not heard yet. Each trouble once, until all was well in between. As long as nobody is there it waits: backups mostly run while people sleep.
     pub fn news(&mut self, profiles: &[Profile], now: Now, calendar: Calendar) -> Vec<(u32, Trouble)> {
         let mut news = Vec::new();
+        if !now.is_anybody_there {
+            return news;
+        }
         for x in profiles.iter().filter(|x| !x.paused) {
             let Some(past) = self.pasts.get(&x.id) else { continue };
             let is_running = self.running == Some(x.id);
@@ -176,7 +181,7 @@ mod tests {
     }
     const START: u64 = 1000 * DAY;
     fn at(time: u64) -> Now {
-        Now { time: START + time, on_for: DAY, on_battery: false }
+        Now { time: START + time, on_for: DAY, on_battery: false, is_anybody_there: true }
     }
     fn nobody_knows(_: u64) -> Option<[u16; 5]> {
         None
@@ -323,6 +328,20 @@ mod tests {
         assert_eq!((k.at(&all, 20 * DAY), k.hears(&all, 20 * DAY)), (Some(1), vec![]));
         k.end(true, START + 20 * DAY);
         assert!(k.hears(&all, 20 * DAY).is_empty() && k.trouble(1).is_none());
+    }
+    /// All that goes wrong at night people hear in the morning, also if the PC was off in between.
+    #[test]
+    fn nobody_is_there() {
+        let (all, mut k) = (two()[..1].to_vec(), Keeper::default());
+        for time in [0, 10, 70].map(|x| x * MINUTE) {
+            assert_eq!(k.at(&all, time), Some(1));
+            k.end(false, START + time);
+            let now = Now { is_anybody_there: false, ..at(time) };
+            assert_eq!(k.news(&all, now, &nobody_knows), []);
+        }
+        k = Keeper::read(&k.write(), START + 2 * HOUR).unwrap();
+        assert_eq!(k.hears(&all, 9 * HOUR), [(1, Trouble::Failed)]);
+        assert_eq!(k.hears(&all, 9 * HOUR), []);
     }
     /// Somebody pauses a backup that fails, makes one by hand, and lets it go on later. When it fails again, that is news.
     #[test]

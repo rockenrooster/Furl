@@ -71,7 +71,7 @@ fn signed_in() -> String {
 fn finish(office: &Office) -> View {
     let began = Instant::now();
     loop {
-        office.tick(Now { time: time(), on_for: u64::MAX, on_battery: false }).unwrap();
+        office.tick(Now { time: time(), on_for: u64::MAX, on_battery: false, is_anybody_there: true }).unwrap();
         let view = office.look(true);
         if !view.backups.iter().any(|x| matches!(x.state, State::Running { .. } | State::Waiting)) {
             return view;
@@ -212,7 +212,11 @@ fn settings_that_nobody_can_read() {
     let office = room.office();
     let view = office.look(true);
     assert!(view.problem.unwrap().contains("damaged") && view.may_change);
-    assert!(office.tick(Now { time: time(), on_for: u64::MAX, on_battery: false }).is_err());
+    let now = Now { time: time(), on_for: u64::MAX, on_battery: false, is_anybody_there: true };
+    assert!(office.tick(now).is_err());
+    // nobody has to open the window to hear of it
+    assert!(office.news(Now { is_anybody_there: false, ..now }).is_empty());
+    assert!(office.news(now)[0].contains("nothing is backed up") && office.news(now).is_empty());
     for command in [Command::BackUpNow { id: 1 }, Command::Connect { address: "a".into(), code: "K7QF-2MXR".into() }] {
         assert!(no(act(&office, command)).contains("damaged"));
     }
@@ -327,7 +331,7 @@ fn backups_of_other_pcs() {
     let office = || room.office().with_server(Store::new(&room.0.join("settings")), Box::new(server.clone()));
     let one = office();
     let keep = |folder: Option<&str>| act(&one, Command::KeepForOthers { folder: folder.map(Into::into) });
-    assert!(one.look(true).keeps.is_none() && one.watch_server().is_empty());
+    assert!(one.look(true).keeps.is_none() && one.watch_server(true).is_empty());
     assert!(no(act(&one, Command::Invite)).contains("doesn't keep"));
     assert!(no(keep(Some("backups"))).contains("Choose a folder"));
     server.0.lock().unwrap().refuses = true;
@@ -341,17 +345,18 @@ fn backups_of_other_pcs() {
     assert_eq!(server.0.lock().unwrap().asked, [Command::Invite]);
 
     // each thing is said once, until it is over
-    assert!(one.watch_server().is_empty());
+    assert!(one.watch_server(true).is_empty());
     server.0.lock().unwrap().warning = Some(Warning::Unusual { backup: "Daily".into(), version: 3, archive: None });
-    let news = one.watch_server();
+    let news = one.watch_server(true);
     assert!(news.len() == 1 && news[0].contains("ransomware") && news[0].contains("Laptop"), "{news:?}");
-    assert!(one.watch_server().is_empty());
+    assert!(one.watch_server(true).is_empty());
     server.0.lock().unwrap().warning = Some(Warning::Full);
-    assert_eq!(one.watch_server().len(), 1);
+    assert!(one.watch_server(false).is_empty(), "nobody is there");
+    assert_eq!(one.watch_server(true).len(), 1);
     server.0.lock().unwrap().warning = None;
-    assert!(one.watch_server().is_empty());
+    assert!(one.watch_server(true).is_empty());
     server.0.lock().unwrap().warning = Some(Warning::Full);
-    assert_eq!(one.watch_server().len(), 1);
+    assert_eq!(one.watch_server(true).len(), 1);
 
     // the server has crashed, and after the next start of the PC it isn't there either: both times it is started again
     drop(one);
@@ -360,10 +365,10 @@ fn backups_of_other_pcs() {
     let keeps = one.look(true).keeps.unwrap();
     assert!(keeps.folder == "Q:\\Furl Backups" && keeps.problem.is_some(), "{keeps:?}");
     server.0.lock().unwrap().refuses = true;
-    one.watch_server();
+    one.watch_server(true);
     assert_eq!(one.look(true).keeps.unwrap().problem.as_deref(), Some("no"));
     server.0.lock().unwrap().refuses = false;
-    one.watch_server();
+    one.watch_server(true);
     assert!(one.look(true).keeps.unwrap().problem.is_none());
     assert_eq!(act(&one, Command::KeepForOthers { folder: None }), Answer::Done);
     assert!(office().look(true).keeps.is_none() && server.0.lock().unwrap().folder.is_none());

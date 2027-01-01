@@ -164,7 +164,7 @@ mod tests {
         store.save_profiles(&all).unwrap();
         assert_eq!(store.load_profiles().unwrap(), all);
         let mut keeper = Keeper::default();
-        let now = crate::keeper::Now { time: 1000, on_for: u64::MAX, on_battery: false };
+        let now = crate::keeper::Now { time: 1000, on_for: u64::MAX, on_battery: false, is_anybody_there: true };
         assert_eq!(keeper.next(&all, now, &|_| None), Some(1));
         store.save_past(&keeper).unwrap();
         let report =

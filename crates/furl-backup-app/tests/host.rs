@@ -71,7 +71,7 @@ fn back_up(office: &Office) -> State {
     act(office, Command::BackUpNow { id: 1 });
     let began = Instant::now();
     loop {
-        office.tick(Now { time: time(), on_for: 0, on_battery: false }).unwrap();
+        office.tick(Now { time: time(), on_for: 0, on_battery: false, is_anybody_there: true }).unwrap();
         let state = office.look(true).backups.remove(0).state;
         if !matches!(state, State::Running { .. } | State::Waiting) {
             return state;

@@ -47,16 +47,34 @@ pub fn tell(text: &str) {
         _ = tell_session(session, text);
     }
 }
-fn sessions() -> Vec<u32> {
+/// Whoever has locked the screen isn't there: the message would be gone when he comes back.
+pub fn sessions() -> Vec<u32> {
     let (mut all, mut count) = (null_mut(), 0);
     unsafe {
         if WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut all, &mut count) == 0 {
             return Vec::new();
         }
         let sessions = std::slice::from_raw_parts(all, count as usize);
-        let active = sessions.iter().filter(|x| x.State == WTSActive).map(|x| x.SessionId).collect();
+        let active = sessions.iter().filter(|x| x.State == WTSActive).map(|x| x.SessionId);
+        let active = active.filter(|x| !is_locked(*x)).collect();
         WTSFreeMemory(all.cast());
         active
+    }
+}
+/// False if nobody knows.
+fn is_locked(session: u32) -> bool {
+    let (mut facts, mut size) = (null_mut(), 0);
+    unsafe {
+        let what = WTSSessionInfoEx;
+        if WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session, what, &mut facts, &mut size) == 0 {
+            return false;
+        }
+        let known = facts.cast::<WTSINFOEXW>();
+        let is_locked = size as usize >= size_of::<WTSINFOEXW>()
+            && (*known).Level == 1
+            && (*known).Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK as i32;
+        WTSFreeMemory(facts.cast());
+        is_locked
     }
 }
 fn tell_session(session: u32, text: &str) -> io::Result<()> {

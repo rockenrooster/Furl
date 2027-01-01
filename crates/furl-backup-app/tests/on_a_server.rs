@@ -38,7 +38,8 @@ impl Drop for Room {
     }
 }
 fn finish(service: &mut Service, time: u64) {
-    let (began, now) = (Instant::now(), Now { time: START + time, on_for: DAY, on_battery: false });
+    let (began, now) =
+        (Instant::now(), Now { time: START + time, on_for: DAY, on_battery: false, is_anybody_there: true });
     service.tick(now, &|_| None).unwrap();
     while service.states().iter().any(|x| x.progress.is_some()) {
         assert!(began.elapsed() < Duration::from_secs(60), "it never ends");

@@ -85,6 +85,8 @@ pub struct Office {
     kept: Option<Mutex<Kept>>,
     /// Why no backups can be made at the moment, such as a disk that is full.
     problem: Mutex<Option<String>>,
+    /// Of all that was ever in `problem`, what people have heard since the service began.
+    said: Mutex<BTreeSet<String>>,
     /// What its owner has heard about the backups of other PCs.
     told: Mutex<BTreeSet<String>>,
 }
@@ -103,6 +105,7 @@ impl Office {
             asked: Mutex::default(),
             kept: None,
             problem: Mutex::default(),
+            said: Mutex::default(),
             told: Mutex::default(),
         }
     }
@@ -115,8 +118,8 @@ impl Office {
         self.kept = Some(Mutex::new(Kept { store, neighbour, folder, problem }));
         self
     }
-    /// Starts the server if it should be there and isn't. Once a minute is often enough. Returns what people should hear of the backups of other PCs, each thing once until it is over.
-    pub fn watch_server(&self) -> Vec<String> {
+    /// Starts the server if it should be there and isn't. Once a minute is often enough. Returns what people should hear of the backups of other PCs, each thing once until it is over, and nothing as long as nobody is there.
+    pub fn watch_server(&self, is_anybody_there: bool) -> Vec<String> {
         let Some(kept) = &self.kept else { return Vec::new() };
         let mut kept = lock(kept);
         let Some((folder, reader)) = kept.folder.clone() else { return Vec::new() };
@@ -125,6 +128,9 @@ impl Office {
             return Vec::new();
         };
         kept.problem = None;
+        if !is_anybody_there {
+            return Vec::new();
+        }
         let now: BTreeSet<String> =
             keeps.pcs.iter().filter_map(|x| Some(about(&x.name, x.warning.as_ref()?))).collect();
         let mut told = lock(&self.told);
@@ -219,6 +225,14 @@ impl Office {
     }
     fn service(&self) -> MutexGuard<'_, Result<Service, String>> {
         lock(&self.service)
+    }
+    /// The same as `tick`, for the service. If no backup can be made at all people hear that as well, once: with the window closed nobody would know.
+    pub fn news(&self, now: Now) -> Vec<String> {
+        match self.tick(now) {
+            Ok(news) => news,
+            Err(why) if now.is_anybody_there && lock(&self.said).insert(why.clone()) => vec![why],
+            Err(_) => Vec::new(),
+        }
     }
     /// What the service does every few seconds. Returns what people should hear now.
     pub fn tick(&self, now: Now) -> Result<Vec<String>, String> {

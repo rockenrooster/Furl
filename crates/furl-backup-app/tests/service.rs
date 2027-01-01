@@ -45,7 +45,7 @@ impl Drop for Room {
     }
 }
 fn tick(service: &mut Service, time: u64) -> Vec<(u32, Trouble)> {
-    service.tick(Now { time: START + time, on_for: DAY, on_battery: false }, &|_| None).unwrap()
+    service.tick(Now { time: START + time, on_for: DAY, on_battery: false, is_anybody_there: true }, &|_| None).unwrap()
 }
 /// Until nothing is going on, while the clock stands still.
 fn finish(service: &mut Service, time: u64) -> Vec<(u32, Trouble)> {
@@ -111,6 +111,27 @@ fn backups_that_fail() {
         finish(&mut service, 2 * DAY);
         assert!(why(&service).contains(says) && !why(&service).is_empty(), "{}", why(&service));
     }
+}
+
+/// The disk with the settings is full, or something else is wrong with it: people still hear that their backups fail.
+#[test]
+fn a_history_that_nobody_can_write() {
+    let room = Room::new("history");
+    let mut service = room.service(0);
+    service.set(room.profile(1, "Daily")).unwrap();
+    finish(&mut service, 0);
+    // in the place of the file that would become the new history
+    fs::create_dir(room.0.join("settings/history.new")).unwrap();
+    let mut news = Vec::new();
+    for time in [0, 10, 70].map(|x| DAY + x * MINUTE) {
+        let now = Now { time: START + time, on_for: DAY, on_battery: false, is_anybody_there: true };
+        assert!(service.tick(now, &|_| None).is_err(), "no backup begins");
+        news.extend(tick(&mut service, time));
+    }
+    assert_eq!((news, room.versions("Daily")), (vec![(1, Trouble::Failed)], 1));
+    fs::remove_dir(room.0.join("settings/history.new")).unwrap();
+    finish(&mut service, 2 * DAY);
+    assert_eq!(room.versions("Daily"), 2);
 }
 
 #[test]

@@ -35,7 +35,7 @@ use crate::office::{Around, Neighbour, Office, time};
 use crate::pipe::{Desk, NAME, Pipe, SERVER as SERVER_NAME, listen, stop_listening};
 use crate::renew::Renewal;
 use crate::store::{self, Store};
-use crate::tell::tell;
+use crate::tell::{sessions, tell};
 
 /// What Windows calls them. The names never change, or an update would leave the old ones behind.
 pub const SERVICE: &str = "FurlBackup";
@@ -140,7 +140,12 @@ pub fn now() -> Now {
     let is_known = unsafe { GetSystemPowerStatus(&mut power) } != 0;
     // 255 is for a PC that doesn't know, and that one has no battery
     let on_battery = is_known && power.ACLineStatus == 0;
-    Now { time: time(), on_for: unsafe { GetTickCount64() }.saturating_mul(10_000), on_battery }
+    Now {
+        time: time(),
+        on_for: unsafe { GetTickCount64() }.saturating_mul(10_000),
+        on_battery,
+        is_anybody_there: !sessions().is_empty(),
+    }
 }
 
 /// The folder with the settings of the service. Whoever can write there decides what the service does with its rights, so that is the system and administrators alone.
@@ -473,11 +478,12 @@ pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
         let mut updates = updates.ok();
         let mut round = 0u32;
         loop {
-            let mut news = office.tick(now()).unwrap_or_default();
+            let now = now();
+            let mut news = office.news(now);
             if round.is_multiple_of(30) {
-                news.extend(office.watch_server());
+                news.extend(office.watch_server(now.is_anybody_there));
                 if let Some(updates) = &mut updates {
-                    updates.step(office.seen(time(), nobody_uses_furl()));
+                    updates.step(office.seen(now.time, nobody_uses_furl()));
                     office.note_update(updates.update());
                 }
             }
