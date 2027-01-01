@@ -1,14 +1,16 @@
 # The USB stick of Furl Backup, for real: a virtual PC backs itself up, and its service makes a stick and an ISO file. Then another one without anything on its drive starts from that, its keys are pressed as somebody would, and it restores the backup.
 # In the end that drive has to start Windows, with all files. Needs an elevated PowerShell 7, Hyper-V, 4 GB of memory, 40 GB on a disk and 20 minutes. Nobody has to sit in front of it.
 #
-#   .\tools\stick-test.ps1 -Iso WINDOWS.iso -Programs target\quick [-Bios] [-FromIso] [-From Drive|Folder|Server] [-Locked] [-Size 40GB] [-Index 1] [-Base FOLDER] [-Work FOLDER] [-Log FOLDER]
+#   .\tools\stick-test.ps1 -Iso WINDOWS.iso -Programs target\quick [-Bios] [-FromIso] [-From Drive|Folder|Server] [-Locked] [-Used] [-Cut] [-More] [-Size 40GB] [-Index 1] [-Base FOLDER] [-Work FOLDER] [-Log FOLDER]
 #
 # -Programs: a folder with furl.exe and a FurlBackup.exe that was built with `--features furl-backup-app/dev`: Hyper-V has no USB drives, and only that one takes another drive for the stick, if it is told to.
 # -Bios: PCs of the older kind. -FromIso: starts from the ISO file instead of the stick. -From: where the backup lies: on a second drive, in a folder that another PC shares, or on a backup server. That other PC is a third virtual one, which needs 4 GB of memory more. -Locked: the second drive is locked with BitLocker.
+# -Used: the new drive has something on it already. -Cut: the network is gone for a minute in the middle of the restore (with -From Folder or Server). -More: also drives that must not become a stick, or only after people have read why, and a PC whose recovery
+# environment is switched off.
 # -Size: of the new drive; the old one has 64 GB. -Iso and -Base: see windows-test.ps1.
 #
 # Nothing is attached to this PC, and no real drive is touched: all drives in there are files that this script has made. Pictures of the screen stay in -Log.
-param([Parameter(Mandatory)][string]$Iso, [Parameter(Mandatory)][string]$Programs, [switch]$Bios, [switch]$FromIso, [ValidateSet('Drive', 'Folder', 'Server')][string]$From = 'Drive', [switch]$Locked, [long]$Size = 40GB, [int]$Index = 1, [string]$Base = "$env:TEMP\furl-vm", [string]$Work = "$env:TEMP\furl-stick-test", [string]$Log = $Work)
+param([Parameter(Mandatory)][string]$Iso, [Parameter(Mandatory)][string]$Programs, [switch]$Bios, [switch]$FromIso, [ValidateSet('Drive', 'Folder', 'Server')][string]$From = 'Drive', [switch]$Locked, [switch]$Used, [switch]$Cut, [switch]$More, [long]$Size = 40GB, [int]$Index = 1, [string]$Base = "$env:TEMP\furl-vm", [string]$Work = "$env:TEMP\furl-stick-test", [string]$Log = $Work)
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 . "$PSScriptRoot\virtual-pc.ps1"
 $script:olderPc = [bool]$Bios
@@ -17,6 +19,7 @@ Assert-HyperV
 # ---- what runs in there
 
 . "$PSScriptRoot\backup-tools.ps1"
+$disksOn = { Get-Disk | Where-Object Number -ne 0 | ForEach-Object { if ($_.IsOffline) { Set-Disk -Number $_.Number -IsOffline $false }; if ($_.IsReadOnly) { Set-Disk -Number $_.Number -IsReadOnly $false } } }
 $disks = { Get-Disk | Where-Object Number -ne 0 | ForEach-Object { if ($_.IsOffline) { Set-Disk -Number $_.Number -IsOffline $false }; if ($_.IsReadOnly) { Set-Disk -Number $_.Number -IsReadOnly $false } }
     $large = Get-Disk | Where-Object { $_.Number -ne 0 -and $_.Size -gt 40GB }
     if ($large) { Initialize-Disk -Number $large.Number -PartitionStyle GPT -PassThru | New-Partition -UseMaximumSize -DriveLetter E | Format-Volume -FileSystem NTFS -NewFileSystemLabel Backups | Out-Null }
@@ -81,15 +84,37 @@ $prepare = {
     Say ($x -eq 'good') "it is made after $([int]$w.Elapsed.TotalSeconds) s, $([math]::Round($b.size / 1GB, 1)) GB: $x"
     "$script:wrong"
 }
+# Three more drives: one with a backup of this PC, as if its letter had changed, one that is locked, and one that Windows can't read.
+$others = {
+    Say ((Act (New-Profile 'Small' @{ folder = 'E:\Backups' } 'C:\furl-test')) -eq 'done') 'a small backup as well'
+    $x = Save-Now (Get-Number 'Small'); $from = (Get-Backup (Get-Number 'Small')).archive
+    Say ($x -eq 'good') "it is in $from"
+    $new = { param($gb) $d = Get-Disk | Where-Object { $_.Size -eq $gb * 1GB }; Initialize-Disk -Number $d.Number -PartitionStyle GPT; New-Partition -DiskNumber $d.Number -UseMaximumSize -AssignDriveLetter }
+    $a = & $new 3; Format-Volume -Partition $a -FileSystem NTFS -NewFileSystemLabel Old | Out-Null
+    New-Item -ItemType Directory "$($a.DriveLetter):\Old things" | Out-Null; Copy-Item $from "$($a.DriveLetter):\Old things\renamed.furl"
+    $b = & $new 4; Format-Volume -Partition $b -FileSystem NTFS -NewFileSystemLabel Secret | Out-Null; $m = "$($b.DriveLetter):"
+    Enable-BitLocker $m -PasswordProtector -Password (ConvertTo-SecureString 'Locked-test-1' -AsPlainText -Force) -UsedSpaceOnly -SkipHardwareTest -WarningAction SilentlyContinue | Out-Null
+    [void](Wait-For 300 { (Get-BitLockerVolume $m).VolumeStatus -eq 'FullyEncrypted' }); Lock-BitLocker $m -ForceDismount | Out-Null
+    [void](& $new 5)
+    $all = @((Act @{ do = 'find usb' }).usb)
+    $of = { param($gb) $all | Where-Object { $_.drive.size -eq $gb * 1GB } }
+    $x = & $of 3; Say ($x.drive.refused -eq 'There are backups of this PC on this drive.') "a drive with a backup of this PC: $($x | ConvertTo-Json -Depth 5 -Compress)"
+    $x = & $of 4; Say (!$x.drive.refused -and $x.unsure -like '*locked with BitLocker*') "one that is locked: $($x.unsure)"
+    $x = & $of 5; Say (!$x.drive.refused -and $x.unsure -like "*can't read everything on it*") "one that Windows can't read: $($x.unsure)"
+    $x.unsure = $null; Act @{ do = 'make stick'; usb = $x } | Out-Null
+    [void](Wait-For 900 { $y = (Look).sticks; $y -and !$y.making }); $y = (Look).sticks.last.failed
+    Say ($y -like '*Nothing was deleted*') "whoever hasn't read that doesn't get it erased: $y"
+    "$script:wrong"
+}
 $make = {
     function Wait-Stick { [void](Wait-For 900 { $x = (Look).sticks; if ($x.making) { $steps["$($x.making[0])"] = 1 }; $x -and !$x.making }); (Look).sticks }
     $steps = @{}; $where = if (Test-Path E:\) { 'E:' } else { 'C:' }
     $drives = @((Act @{ do = 'find usb' }).usb)
-    $others = @($drives | Where-Object refused); $drives = @($drives | Where-Object { !$_.refused })
-    Say ($drives.Count -eq 1 -and $drives[0].size -lt 20GB) "only the empty drive is offered: $($drives | ConvertTo-Json -Compress)"
+    $others = @($drives.drive | Where-Object refused); $drives = @($drives | Where-Object { !$_.drive.refused -and !$_.unsure -and !$_.backups })
+    Say ($drives.Count -eq 1 -and $drives[0].drive.size -lt 20GB) "only the empty drive is offered: $($drives | ConvertTo-Json -Compress)"
     $why = @($others.refused)
     Say ($why -contains 'Windows is running from this drive.' -and ($where -ne 'E:' -or $why -contains 'Your backups go to this drive.')) "and the others say why they aren't: $($why -join ' ')"
-    $wrongOne = $drives[0].PSObject.Copy(); $wrongOne.serial = 'another one'
+    $wrongOne = $drives[0] | ConvertTo-Json -Depth 9 | ConvertFrom-Json; $wrongOne.drive.serial = 'another one'
     Say ((Act @{ do = 'make stick'; usb = $wrongOne }) -eq 'done') 'a drive that has changed meanwhile'
     $x = Wait-Stick
     Say ($x.last.failed -like "*isn't there any more*Nothing was deleted*" -and !$x.made) "... is left alone: $($x.last.failed)"
@@ -98,10 +123,12 @@ $make = {
     $x = Wait-Stick
     Say ($x.last -and !$x.last.failed -and @($x.made).Count -eq 1) "the stick is made after $([int]$clock.Elapsed.TotalSeconds) s: $($x.last.failed)"
     Say ($steps.Contains('preparing') -and $steps.Contains('writing')) "and it said how far it was: $($steps.Keys)"
+    if ('MORE' -eq 'True') { cmd.exe /c 'reagentc.exe /disable 2>&1' | Out-Null; Say ([bool]((cmd.exe /c 'reagentc.exe /info 2>&1' | Out-String) -notmatch 'harddisk\d')) 'the recovery environment is switched off' }
     $clock.Restart()
     Say ((Act @{ do = 'make stick'; iso = "$where\stick.iso" }) -eq 'done') 'the service begins with the ISO file'
     $x = Wait-Stick
     Say ($x.last -and !$x.last.failed -and (Test-Path "$where\stick.iso")) "the ISO file is made after $([int]$clock.Elapsed.TotalSeconds) s, $([int]((Get-Item "$where\stick.iso").Length / 1MB)) MB: $($x.last.failed)"
+    if ('MORE' -eq 'True') { cmd.exe /c 'reagentc.exe /enable 2>&1' | Out-Null }
     Act @{ do = 'make stick'; iso = "$where\stopped.iso" } | Out-Null
     Start-Sleep 8; Act @{ do = 'stop stick' } | Out-Null
     $x = Wait-Stick
@@ -155,6 +182,12 @@ function Send-Text([string]$Text) {
     Get-Inside Msvm_Keyboard | ForEach-Object { Invoke-CimMethod $_ -MethodName TypeText -Arguments @{ asciiText = $Text } | Out-Null }
     Start-Sleep 1
 }
+# Whether the PC with the backup server may go to sleep.
+function Get-Awake([string]$When, [bool]$Should) {
+    if ($From -ne 'Server') { return }
+    $said = Invoke-Command -Session $ofNas { powercfg.exe /requests | Out-String }; $is = $said -match 'FurlBackup\.exe'
+    if ($is -eq $Should) { Write-Host "  ok      the PC with the backup server $(if ($is) { 'stays awake' } else { 'may sleep again' }) $When" } else { $script:wrong++; Write-Host "  WRONG   $When, the PC with the backup server $(if ($is) { 'may not sleep' } else { 'may go to sleep' }): $($said -replace '\s+', ' ')" }
+}
 function Copy-Programs {
     Invoke-Command -Session $script:there { New-Item -ItemType Directory C:\furl | Out-Null }
     foreach ($name in 'FurlBackup.exe', 'furl.exe') { Copy-Item "$Programs\$name" C:\furl -ToSession $script:there }
@@ -162,7 +195,7 @@ function Copy-Programs {
 if (Test-Path $Work) { throw "There is a folder $Work already." }
 New-Item -ItemType Directory -Force $Work, $Log | Out-Null
 $disk, $backups, $stick, $new, $third = 'pc', 'backups', 'stick', 'new', 'nas' | ForEach-Object { "$Work\$_-$PID.vhdx" }
-$enter, $tab = 0x0D, 0x09
+$enter, $tab = 0x0D, 0x09; $wasCut = $false
 $nas = $net = $ofNas = $null; $code = ''
 try {
     $base = Get-Base $Iso $Index $Base $Log
@@ -198,7 +231,17 @@ try {
     Wait-There
     Copy-Programs
     Invoke-There ([scriptblock]::Create("$(if (!$nas) { $disks })`n$service`n$prepare".Replace('FROM', $From).Replace('CODE', $code).Replace('LOCKED', "$Locked")))
-    Invoke-There $make
+    if ($More) {
+        foreach ($gb in 3, 4, 5) { New-VHD -Path "$Work\more-$gb-$PID.vhdx" -SizeBytes ($gb * 1GB) -Dynamic | Out-Null; Add-VMHardDiskDrive -VM $script:pc -ControllerType SCSI -Path "$Work\more-$gb-$PID.vhdx" }
+        Start-Sleep 10; Invoke-There ([scriptblock]::Create("$disksOn`n$others"))
+    }
+    Invoke-There ([scriptblock]::Create("$make".Replace('MORE', "$More")))
+    if ($Used) {
+        # somebody takes the old drive of another PC
+        Add-VMHardDiskDrive -VM $script:pc -ControllerType SCSI -Path $new; Start-Sleep 10
+        Invoke-There ([scriptblock]::Create("$disksOn`n" + 'Get-Disk | Where-Object { $_.Size -eq SIZE -and $_.PartitionStyle -eq ''RAW'' } | Initialize-Disk -PartitionStyle GPT -PassThru | New-Partition -UseMaximumSize -AssignDriveLetter | Format-Volume -FileSystem NTFS -NewFileSystemLabel ''Old things'' | ForEach-Object { [IO.File]::WriteAllText("$($_.DriveLetter):\letter.txt", ''an old letter''); Say $true "the new drive has something on it: $($_.FileSystemLabel)" }; "$script:wrong"'.Replace('SIZE', "$Size")))
+        Get-VMHardDiskDrive -VM $script:pc | Where-Object Path -eq $new | Remove-VMHardDiskDrive
+    }
     if ($FromIso) { $x = if ($nas) { 'C:' } else { 'E:' }; Copy-Item "$x\stick.iso" "$Work\stick-$PID.iso" -FromSession $script:there }
     Remove-PSSession $script:there; $script:there = $null
     Stop-VM -VM $script:pc -Force
@@ -232,12 +275,20 @@ try {
         [void](Watch 'code' 3 { $false }); Send-Key $enter; [void](Watch 'found' 40 { $false })
     }
     Send-Key $enter; [void](Watch 'drives' 12 { $false })
+    # one with something on it is never chosen by itself
+    if ($Used) { Send-Key $tab, $enter; [void](Watch 'chosen' 3 { $false }) }
     Send-Key $enter; [void](Watch 'asks' 20 { $false })
     Send-Key $tab, $tab, $enter
     $written, $since = 0, [Diagnostics.Stopwatch]::StartNew()
     $began = [Diagnostics.Stopwatch]::StartNew()
     $done = Watch 'restores' 2400 {
         if ($began.Elapsed.TotalMinutes -gt 12 -and (Get-VHD $new).FileSize -lt 500MB) { throw 'Nothing has come onto the new drive.' }
+        if ($Cut -and !$wasCut -and (Get-VHD $new).FileSize -gt 2GB) {
+            $script:wasCut = $true; Get-Awake 'during the restore' $true
+            Get-VMNetworkAdapter -VM $script:pc | Disconnect-VMNetworkAdapter; Write-Host "    the network is gone at $([math]::Round((Get-VHD $new).FileSize / 1GB, 1)) GB"
+            [void](Watch 'without a network' 60 { $false })
+            Get-VMNetworkAdapter -VM $script:pc | Connect-VMNetworkAdapter -SwitchName $net.Name; Write-Host '    and there again after a minute'
+        }
         if ($Bios) {
             # one with a BIOS always starts from its first drive, which is the stick. So it is over when nothing has come onto the new drive for a while.
             $now = (Get-VHD $new).FileSize
@@ -250,6 +301,7 @@ try {
         }
     }
     if (!$done) { throw 'The PC has not been restored.' }
+    if ($From -eq 'Server') { Start-Sleep 60; Get-Awake 'afterwards' $false }
     Write-Host "    restored $([int]$since.Elapsed.TotalSeconds) s after somebody has agreed"
     if ($Bios) {
         # somebody pulls out the stick
@@ -269,7 +321,7 @@ try {
     if ($ofNas) { Remove-PSSession $ofNas }
     if ($nas) { $script:pc = $nas; Remove-Pc }
     if ($net) { Remove-VMSwitch -VMSwitch $net -Force }
-    Remove-Item -LiteralPath $disk, $backups, $stick, $new, $third, "$Work\stick-$PID.iso" -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $disk, $backups, $stick, $new, $third, "$Work\stick-$PID.iso", "$Work\more-3-$PID.vhdx", "$Work\more-4-$PID.vhdx", "$Work\more-5-$PID.vhdx" -Force -ErrorAction SilentlyContinue
 }
 "$(if ($wrong) { "WRONG, $wrong" } else { 'Good' }), after $([math]::Round($clock.Elapsed.TotalMinutes, 1)) minutes."
 exit [int]($wrong -ne 0)
