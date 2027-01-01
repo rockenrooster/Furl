@@ -297,6 +297,12 @@ It's fine
 That didn't work
 操作未成功
 
+Old versions can't be deleted
+无法删除旧版本
+
+Old versions of "{}" stay for now, and Furl Backup tries again tomorrow. {}
+“{}”的旧版本暂时保留，Furl Backup 明天会再次尝试。{}
+
 The last backup of "{}" has less than half of the files of the one before. Somebody may have deleted the files on {}. Nothing was deleted here, and nothing will be until you say it's fine.
 “{}”的最新备份中，文件数量不到上一次的一半。{} 上的文件可能被人删除了。这里没有删除任何内容，在您确认没有问题之前也不会删除。
 

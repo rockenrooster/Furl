@@ -119,6 +119,7 @@ fn warning_to_json(x: &Warning) -> Value {
         }
         Warning::Full => json!("full"),
         Warning::Damaged { backup, why } => json!({ "damaged": backup, "why": why }),
+        Warning::Untidy { backup, why } => json!({ "untidy": backup, "why": why }),
     }
 }
 fn warning(v: &Value) -> Option<Warning> {
@@ -133,6 +134,8 @@ fn warning(v: &Value) -> Option<Warning> {
             is_less: v["isLess"].as_bool()?,
             archive: maybe(v, "archive", text)?,
         }
+    } else if v.get("untidy").is_some() {
+        Warning::Untidy { backup: text(&v["untidy"])?, why: text(&v["why"])? }
     } else {
         Warning::Damaged { backup: text(&v["damaged"])?, why: text(&v["why"])? }
     })
@@ -312,6 +315,7 @@ pub(crate) mod tests {
             Warning::Unusual { backup: "a".into(), version: 9, is_less: true, archive: None },
             Warning::Unusual { backup: "a".into(), version: 9, is_less: false, archive: Some("F:\\a.furl".into()) },
             Warning::Damaged { backup: "b".into(), why: "c".into() },
+            Warning::Untidy { backup: "b".into(), why: "c".into() },
         ];
         let pc = |warning: Option<Warning>| Pc {
             name: "Büro".into(),

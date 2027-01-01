@@ -81,6 +81,8 @@ struct Seen {
     held: BTreeMap<String, (u32, Strange)>,
     /// Backups that somebody has to look at, and why.
     damaged: BTreeMap<String, String>,
+    /// Those whose old versions can't be deleted, and why.
+    untidy: BTreeMap<String, String>,
     /// Folders of PCs that have used up their limit, and since when.
     full: BTreeMap<PathBuf, u64>,
     tidied: Option<u64>,
@@ -207,6 +209,8 @@ impl Host {
         let mut seen = lock(&self.seen);
         seen.held.retain(|name, _| is_there(name));
         seen.damaged.retain(|name, _| is_there(name));
+        seen.untidy.retain(|name, _| is_there(name));
+        seen.put_off.retain(|name, _| is_there(name));
     }
     fn hear(&self, pcs: &[(KnownPc, Vec<Held>)], time: u64) {
         let mut seen = lock(&self.seen);
@@ -245,6 +249,9 @@ impl Host {
         let spares_readers = since.is_none_or(|since| time.saturating_sub(since) < READERS_GET);
         let done = self.server.tidy(archive, &keep, confirmed, PATIENCE, spares_readers, stop);
         let mut seen = lock(&self.seen);
+        if done.is_ok() {
+            seen.untidy.remove(&name);
+        }
         match &done {
             Ok(done) if done.put_off => _ = seen.put_off.entry(name.clone()).or_insert(time),
             Ok(_) => _ = seen.put_off.remove(&name),
@@ -257,7 +264,7 @@ impl Host {
             },
             Err(e) if is_for_later(&e) => {}
             Err(e) if e.code == Errc::Corrupt => _ = seen.damaged.insert(name, format!("{UNREADABLE} {e}")),
-            Err(e) => _ = seen.damaged.insert(name, format!("Old versions of it can't be deleted: {e}")),
+            Err(e) => _ = seen.untidy.insert(name, e.to_string()),
         }
     }
     /// Unpacks every file of every version, and compares it with its checksum.
@@ -313,8 +320,16 @@ impl Host {
         if seen.full.contains_key(&pc.folder) {
             return Some(Warning::Full);
         }
-        let since = time.saturating_sub(backups.iter().filter_map(|x| x.last).max()?);
-        (since > MISSING).then_some(Warning::Missing { days: (since / DAY) as u32 })
+        // none if nobody knows, or if there was never any
+        let since = backups.iter().filter_map(|x| x.last).max().map_or(0, |last| time.saturating_sub(last));
+        if since > MISSING {
+            return Some(Warning::Missing { days: (since / DAY) as u32 });
+        }
+        let untidy = |x: &Held| {
+            let why = seen.untidy.get(&self.name_of(&x.archive))?.clone();
+            Some(Warning::Untidy { backup: called(x), why })
+        };
+        backups.iter().find_map(untidy)
     }
     fn keeps(&self) -> Keeps {
         let (now, all) = (time(), self.pcs());

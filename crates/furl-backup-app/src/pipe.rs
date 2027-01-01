@@ -27,7 +27,7 @@ use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 use windows_sys::core::w;
 
-use crate::model::{Answer, Backend, Command, View};
+use crate::model::{Answer, Backend, Command, View, Warning};
 use crate::said;
 
 pub const NAME: &str = r"\\.\pipe\FurlBackup";
@@ -65,7 +65,15 @@ fn for_everybody(mut view: View, who: &str) -> View {
         x.links.clear();
         x.profile.owner = 0;
     }
-    view.keeps.iter_mut().for_each(|x| x.code = None);
+    if let Some(keeps) = &mut view.keeps {
+        keeps.code = None;
+        for pc in &mut keeps.pcs {
+            // that names a file
+            if let Some(Warning::Damaged { why, .. }) = &mut pc.warning {
+                *why = "Administrators can see what's wrong.".into();
+            }
+        }
+    }
     view
 }
 /// Does what it is asked to. `may_change`: for the view. `who`: whoever asks (SID). What is not allowed doesn't get here.
@@ -462,6 +470,12 @@ mod tests {
         assert_eq!(less.backups.len(), all.backups.len());
         assert_eq!(less.backups[0].unread, all.backups[0].unread, "how many there were is no secret");
         assert_eq!(less.backups[0].unfollowed, all.backups[0].unfollowed);
+        let whys = |view: &View| -> Vec<String> {
+            let pcs = view.keeps.iter().flat_map(|x| &x.pcs);
+            let why = |x: &Warning| if let Warning::Damaged { why, .. } = x { Some(why.clone()) } else { None };
+            pcs.filter_map(|x| why(x.warning.as_ref()?)).collect()
+        };
+        assert_eq!((whys(&all), whys(&less)), (vec!["c".into()], vec!["Administrators can see what's wrong.".into()]));
         assert!(needs_rights(&Command::Invite) && needs_rights(&Command::FindServers));
     }
     /// A pipe that somebody without rights has made is not the service, whatever it says.

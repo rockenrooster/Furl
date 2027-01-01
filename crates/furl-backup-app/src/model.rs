@@ -139,6 +139,8 @@ pub enum Warning {
     Full,
     /// This backup has to be looked at: its newest version can't be read, or the PC has sent something that no Furl sends.
     Damaged { backup: String, why: String },
+    /// Old versions of this backup should go and can't be deleted. It is tried again every day.
+    Untidy { backup: String, why: String },
 }
 
 /// What people do in the window. The service refuses what somebody has no right to, whatever the window has offered.

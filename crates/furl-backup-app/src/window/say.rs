@@ -271,6 +271,15 @@ pub fn pc_status(pc: &Pc) -> (String, Tok, String) {
             Tok::Bad,
             t!("\"{}\": {} Check {}, then start a new backup there.", backup, words::of_any(why), pc.name),
         ),
+        Warning::Untidy { backup, why } => (
+            t!("Old versions can't be deleted").into(),
+            Tok::Warn,
+            t!(
+                "Old versions of \"{}\" stay for now, and Furl Backup tries again tomorrow. {}",
+                backup,
+                words::of_any(why)
+            ),
+        ),
     }
 }
 /// What matters most comes first.
@@ -280,7 +289,8 @@ pub fn urgency(pc: &Pc) -> u8 {
         Some(Warning::Damaged { .. }) => 1,
         Some(Warning::Full) => 2,
         Some(Warning::Missing { .. }) => 3,
-        None => 4,
+        Some(Warning::Untidy { .. }) => 4,
+        None => 5,
     }
 }
 pub fn tested(at: u64, wrong: u32) -> String {

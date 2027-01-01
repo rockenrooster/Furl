@@ -367,6 +367,13 @@ pub fn keeps_others_with_trouble() -> View {
             }),
         ),
         of("Kitchen", Some(Warning::Unusual { backup: "Recipes".into(), version: 8, is_less: true, archive: None })),
+        of(
+            "Garage",
+            Some(Warning::Untidy {
+                backup: "Plans".into(),
+                why: r"F:\Backups\Garage\Plans.furl: There is not enough space on the disk.".into(),
+            }),
+        ),
         Pc { backups: 0, size: 0, last: None, ..of("New PC", None) },
     ];
     keeps.pcs.extend(more);

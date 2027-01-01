@@ -324,11 +324,13 @@ fn a_disk_that_fails() {
     host.look_after(time() + 2 * DAY, &stop);
     let warning = keeps_now(&host).pcs.remove(0).warning;
     assert!(
-        matches!(&warning, Some(Warning::Damaged { why, .. }) if why.contains("Old versions of it can't be deleted")),
+        matches!(&warning, Some(Warning::Untidy { backup, why }) if backup == "Daily" && !why.is_empty()),
         "{warning:?}"
     );
     fs::remove_dir(&pages).unwrap();
     fs::rename(room.0.join("pages"), &pages).unwrap();
+    host.look_after(time() + 3 * DAY, &stop);
+    assert_eq!((keeps_now(&host).pcs[0].warning.clone(), versions(&archive)), (None, vec![2]));
 
     fs::rename(room.0.join("backups"), room.0.join("away")).unwrap();
     let now = keeps_now(&host);

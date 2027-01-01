@@ -472,6 +472,9 @@ fn about(pc: &str, warning: &Warning) -> String {
         Warning::Damaged { backup, .. } => {
             format!("Something is wrong with the backup \"{backup}\" of {pc}. Open Furl Backup to see what.")
         }
+        Warning::Untidy { backup, .. } => {
+            format!("Old versions of the backup \"{backup}\" of {pc} can't be deleted. Open Furl Backup to see why.")
+        }
     }
 }
 
