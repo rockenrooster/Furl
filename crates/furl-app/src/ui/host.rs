@@ -126,6 +126,10 @@ pub trait Host {
     fn open_file(&self, _: &Path) -> bool {
         false
     }
+    /// The same from a window with administrator rights, which the other program doesn't get.
+    fn open_file_without_rights(&self, file: &Path) -> bool {
+        self.open_file(file)
+    }
     /// In the browser.
     fn open_page(&self, _: &str) {}
     /// Everything that goes on in this program lets others go first, as long as they need the processor or the disk.

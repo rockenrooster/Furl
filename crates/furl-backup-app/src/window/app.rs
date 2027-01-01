@@ -313,6 +313,13 @@ impl App {
         self.opener.run(&*self.host(), look, move |found| {
             let Some(app) = me.upgrade() else { return };
             let why = match found {
+                // whoever opens a program in there must not give it administrator rights
+                Ok(archive) if app.view().is_some_and(|x| x.may_change) => {
+                    if app.host().open_file_without_rights(&archive) {
+                        return;
+                    }
+                    t!("Windows couldn't start Furl.").into()
+                }
                 Ok(archive) if app.host().open_file(&archive) => return,
                 Err(ErrorKind::PermissionDenied) => {
                     t!("Only administrators and the person who set up this backup can open it.").into()

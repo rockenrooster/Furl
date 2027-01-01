@@ -45,6 +45,9 @@ The backup wasn't resumed
 {} can't be reached. Connect the drive or the network folder and try again.
 无法访问 {}。请连接该驱动器或网络文件夹，然后重试。
 
+Windows couldn't start Furl.
+Windows 无法启动 Furl。
+
 The backup can't be opened
 无法打开备份
 

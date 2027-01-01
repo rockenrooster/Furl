@@ -1,5 +1,7 @@
 //! Small wrappers around the parts of Windows the app talks to.
+use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 
 use furl_engine::{ARCHIVE_EXTENSIONS, DISK_EXTENSIONS};
@@ -148,6 +150,14 @@ pub fn reveal_in_explorer(owner: HWND, path: &Path) {
     if let Some(item) = ShellItem::of(path) {
         _ = unsafe { SHOpenFolderAndSelectItems(item.0, None, 0) };
     }
+}
+/// Explorer opens it, and that always runs in the name of whoever is signed in, without more rights. `file`: complete, or Explorer shows its own start page.
+pub fn open_with_explorer(file: &Path) -> bool {
+    let Some(windows) = std::env::var_os("SystemRoot").filter(|_| file.is_absolute()) else { return false };
+    let mut line = OsString::from("\"");
+    line.push(file);
+    line.push("\"");
+    std::process::Command::new(Path::new(&windows).join("explorer.exe")).raw_arg(line).spawn().is_ok()
 }
 pub fn open_with_windows(owner: HWND, file: &Path) -> bool {
     let name = HSTRING::from(file);

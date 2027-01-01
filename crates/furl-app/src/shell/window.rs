@@ -1465,6 +1465,9 @@ impl<A: Program> Host for WindowOf<A> {
     fn open_file(&self, path: &Path) -> bool {
         platform::open_with_windows(self.hwnd.get(), path)
     }
+    fn open_file_without_rights(&self, path: &Path) -> bool {
+        platform::open_with_explorer(path)
+    }
     fn open_page(&self, page: &str) {
         if !self.options.test && !EXTRACTOR {
             platform::open_page(self.hwnd.get(), page);
