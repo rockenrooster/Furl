@@ -63,6 +63,14 @@ struct Job {
     /// What is going to happen, and who waits for a yes.
     plan: Option<(RestoreInfo, Answers<bool>)>,
 }
+/// How the drive is that somebody has restored to. Closing the window says so.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Left {
+    Untouched,
+    Incomplete,
+    /// The window before this one has ended unexpectedly.
+    Unknown,
+}
 /// How far it is. Written by the thread that works, read when the window has time for it.
 #[derive(Clone, Copy, Default)]
 struct Far {
@@ -97,6 +105,10 @@ pub struct RescueApp {
     /// Whoever has a yes needs this, and there is only one.
     turn: Arc<AtomicBool>,
     far: Arc<Mutex<Far>>,
+    /// Now, and before the restore that is going on.
+    left: Cell<[Left; 2]>,
+    /// Whether to stop, if somebody has been asked that.
+    question: RefCell<Weak<Dialog>>,
     /// Why it did not work.
     why: RefCell<Option<Failure>>,
     timer: u32,
@@ -136,6 +148,8 @@ impl RescueApp {
             job: RefCell::default(),
             turn: Arc::default(),
             far: Arc::default(),
+            left: Cell::new([Left::Untouched; 2]),
+            question: RefCell::default(),
             why: RefCell::default(),
             timer: next_id(),
         });
@@ -154,6 +168,9 @@ impl RescueApp {
         app.ui.set_view(app.page.clone());
         let me = app.me.clone();
         app.ui.set_accelerator(move |e| me.upgrade().is_some_and(|app| app.accelerator(e)));
+        if app.helper.what_happened().is_some() {
+            app.left.set([Left::Unknown; 2]);
+        }
         app.show(Step::Backup);
         app.look_again();
         app
@@ -287,6 +304,7 @@ impl RescueApp {
             Step::Confirm => {
                 let plan = self.job.borrow_mut().as_mut().and_then(|job| job.plan.take());
                 if let Some((_, answer)) = plan {
+                    self.left.set([Left::Incomplete, self.left.get()[0]]); // unless it says later that nothing has changed
                     _ = answer.send(true);
                     self.show(Step::Working);
                 }
@@ -385,29 +403,52 @@ impl RescueApp {
             self.say(t!("This drive can't be used"), &why.why);
             return self.show(Step::Drive);
         }
+        // the engine says what has become of the drive
+        if ["Nothing on this drive has changed.", "Nothing was deleted."].iter().any(|x| why.why.contains(x)) {
+            self.left.set([self.left.get()[1]; 2]);
+        }
         *self.why.borrow_mut() = Some(why);
         self.show(Step::Failed);
     }
     fn ask_to_stop(&self) {
+        if self.ui.modal() {
+            return; // it stands there already
+        }
         let Some(stop) = self.job.borrow().as_ref().map(|job| job.stop.clone()) else { return };
-        let is_checking = lock(&self.far).phase == Phase::Checking;
-        let text = if is_checking {
-            t!("Nothing on the drive has changed yet.")
-        } else {
+        let dialog = Dialog::new(t!("Stop restoring?"), "", Dialog::WIDTH);
+        dialog.add_button(t!("Stop"), Look::Danger, move || stop.stop()).set_tag("yes");
+        dialog.add_button(t!("Go on"), Look::Plain, || {}).set_tag("cancel");
+        *self.question.borrow_mut() = Rc::downgrade(&dialog);
+        self.keep_question_true();
+        self.ui.open(dialog);
+    }
+    /// While somebody thinks about it, Furl may begin to write.
+    fn keep_question_true(&self) {
+        let Some(dialog) = self.question.borrow().upgrade() else { return };
+        let now = if is_writing(lock(&self.far).phase) {
             t!(
                 "The old contents of the drive are gone already, and the PC won't start from it until you restore a backup."
             )
+        } else {
+            t!("Nothing on the drive has changed yet.")
         };
-        let dialog = Dialog::new(t!("Stop restoring?"), text, Dialog::WIDTH);
-        dialog.add_button(t!("Stop"), Look::Danger, move || stop.stop()).set_tag("yes");
-        dialog.add_button(t!("Go on"), Look::Plain, || {}).set_tag("cancel");
-        self.ui.open(dialog);
+        if dialog.value() != now {
+            dialog.set_message(now);
+        }
     }
     fn ask_to_restart(&self) {
         if self.ui.modal() {
             return; // it stands there already
         }
-        let text = t!("Nothing on your drives has changed.");
+        let text = match self.left.get()[0] {
+            Left::Untouched => t!("Nothing on your drives has changed."),
+            Left::Incomplete => t!(
+                "The drive that you restored to is incomplete. The PC won't start from it until you restore a backup."
+            ),
+            Left::Unknown => t!(
+                "If a restore was running before, the drive is incomplete, and the PC won't start from it until you restore a backup."
+            ),
+        };
         let dialog = Dialog::new(t!("Close Furl Backup and restart the PC?"), text, Dialog::WIDTH);
         let helper = self.helper.clone();
         dialog.add_button(t!("Restart"), Look::Accent, move || helper.restart()).set_tag("yes");
@@ -619,6 +660,7 @@ impl RescueApp {
             page.add_text(&t!("{} of {}", format::size_round(far.done), format::size_round(far.total)));
         }
         page.buttons("", t!("Stop"), Look::Plain, true);
+        self.keep_question_true();
         self.ui.after(
             0.25,
             self.timer,
@@ -798,6 +840,10 @@ impl Drop for Turn {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
+}
+/// The old contents of the drive are gone then.
+fn is_writing(phase: Phase) -> bool {
+    matches!(phase, Phase::Extracting | Phase::Testing | Phase::Finishing)
 }
 fn lock<T>(x: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     x.lock().unwrap_or_else(PoisonError::into_inner)

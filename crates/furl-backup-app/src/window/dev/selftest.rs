@@ -60,6 +60,8 @@ const ALL: &[(&str, fn(&Report))] = &[
     ("stick-two-plans", stick::two_plans),
     ("stick-slow-drives", stick::slow_drives),
     ("stick-enter", stick::enter),
+    ("stick-close-after-failure", stick::close_after_failure),
+    ("stick-stop-too-late", stick::stop_too_late),
     ("stick-broken-restore", stick::broken_restore),
     ("words", |r| words_fit(r, 1.0, false, Language::English)),
     ("words-125", |r| words_fit(r, 1.25, false, Language::English)),

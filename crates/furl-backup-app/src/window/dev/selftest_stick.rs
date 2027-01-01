@@ -444,6 +444,57 @@ pub fn enter(r: &Report) {
     r.check(t.pc.restarts.load(Relaxed) == 0, "nor restart the PC in the middle of it");
 }
 
+/// What closing says after the old contents of the drive have gone.
+pub fn close_after_failure(r: &Report) {
+    let t = Test::new(r, "Closing after a restore that broke off", |pc| pc.stops_at.store(500, Relaxed));
+    t.to_the_plan();
+    t.go("next", Step::Working);
+    t.until(10.0, || t.says("Step 2 of 3"));
+    t.click("next");
+    t.pause(0.3);
+    t.click("yes");
+    t.until(10.0, || t.app().step() == Step::Failed);
+    t.pause(0.3);
+    let page = t.says("The old partitions on this drive are gone");
+    t.click("close");
+    t.pause(0.3);
+    r.check(page && !t.dialog().contains("Nothing on your drives has changed"), format!("it says {:?}", t.dialog()));
+    t.click("cancel");
+    t.pause(0.3);
+    // the next attempt stops before it writes, and the drive is as incomplete as it was
+    t.pc.stops_at.store(100, Relaxed);
+    t.go("back-button", Step::Backup);
+    t.to_the_plan();
+    t.go("next", Step::Working);
+    t.click("next");
+    t.pause(0.3);
+    t.click("yes");
+    t.until(10.0, || t.app().step() == Step::Failed);
+    t.pause(0.3);
+    let page = t.says("Nothing on this drive has changed.");
+    t.click("close");
+    t.pause(0.3);
+    r.check(page && t.dialog().contains("is incomplete"), format!("after the second attempt it says {:?}", t.dialog()));
+}
+
+/// Somebody is asked whether to stop, and while he thinks about it, Furl begins to write.
+pub fn stop_too_late(r: &Report) {
+    let t = Test::new(r, "A question that isn't true any more", |pc| pc.stops_at.store(200, Relaxed));
+    t.to_the_plan();
+    t.go("next", Step::Working);
+    t.click("next");
+    t.pause(0.3);
+    let before = t.dialog();
+    t.pc.stops_at.store(600, Relaxed);
+    t.until(10.0, || t.says("Step 2 of 3"));
+    t.pause(0.3);
+    let now = t.dialog();
+    r.check(
+        before.contains("Nothing on the drive has changed yet")
+            && !now.contains("Nothing on the drive has changed yet"),
+        format!("while it writes, the question is {now:?}"),
+    );
+}
 /// A mistake in the program must not look like work for ever.
 pub fn broken_restore(r: &Report) {
     let t = Test::new(r, "A restore that ends without a word", |pc| pc.breaks.store(true, Relaxed));

@@ -1081,5 +1081,11 @@ Looking at the backup and the drive. Nothing on it changes before you have confi
 The backups of {} on this drive will be deleted as well.
 此驱动器上 {} 的备份也将被删除。
 
+The drive that you restored to is incomplete. The PC won't start from it until you restore a backup.
+目标驱动器上的内容不完整。在您恢复备份之前，电脑无法从该驱动器启动。
+
+If a restore was running before, the drive is incomplete, and the PC won't start from it until you restore a backup.
+如果之前正在恢复，则驱动器上的内容不完整，在您恢复备份之前，电脑无法从该驱动器启动。
+
 On it now: {}. There are backups on it: {}
 现有内容：{}。其中有以下备份：{}
