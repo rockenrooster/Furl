@@ -530,8 +530,8 @@ fn virtual_disks_of_all_kinds() {
     let mut want: Files = below("1 FURL", files.clone()).collect();
     want.insert("2 Basic data partition (BitLocker).img".into(), locked.clone());
     want.insert("3 swap.img".into(), swap.clone());
-    // the library that distributions of Linux have may be too old for that
-    if cfg!(windows) || open_with(&raw, "").is_ok() {
+    // the library that distributions of Linux have may be too old for that: then it knows nothing of it, or sees a single partition over all of the disk
+    if cfg!(windows) || open_with(&raw, "").is_ok_and(|a| a.entries().len() > 1) {
         expect(&s, &raw, &want, &[], "sectors of 4 KB");
     }
     // the older table has no names, and from the fourth on they lie in a partition of their own

@@ -963,7 +963,7 @@ fn out_of_an_archive() {
     let with_password = || RestoreOptions { password: "secret".into(), ..at_size(size) };
     assert_eq!(wrong(&archive.join("other.vhdx"), with_password()), Errc::NotFound);
     assert_eq!(wrong(&s.join("none.furl"), with_password()), Errc::NotFound);
-    assert_eq!(wrong(s.path(), with_password()), Errc::AccessDenied);
+    assert_eq!(wrong(s.path(), with_password()), Errc::Unsupported, "a folder");
 }
 
 /// A disk is mostly empty, and a file with one takes no more room than what is on it. It may be larger than the drive on which it lies.

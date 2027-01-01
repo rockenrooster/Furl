@@ -299,6 +299,9 @@ fn spaces_of(disk: &Arc<dyn Disk>) -> Res<Vec<super::Space>> {
 /// Opens an image: a file, one in an archive, or the archive itself if there is only one in it. Also returns the drives in it that were in use when it was made.
 fn open_image(path: &Path, options: &RestoreOptions, stop: &StopToken) -> Res<(Arc<dyn Disk>, Vec<String>)> {
     let mut path = path.to_path_buf();
+    if path.is_dir() {
+        return Err(unusable("This is a folder. Choose the image of a drive, or the archive with it.", &path));
+    }
     if path.is_file() && format_of(&path) == Some(Format::Furl) {
         let a = match options.version {
             Some(n) => open_version(&path, &options.password, n, stop),
