@@ -359,17 +359,32 @@ fn backups_of_other_pcs() {
     assert_eq!(one.watch_server(true).len(), 1);
 
     // the server has crashed, and after the next start of the PC it isn't there either: both times it is started again
+    let folder = room.0.join("backups");
+    fs::write(folder.join("Furl Backup Server.json"), "").unwrap();
+    assert_eq!(keep(folder.to_str()), Answer::Done);
     drop(one);
-    server.0.lock().unwrap().folder = None;
+    *server.0.lock().unwrap() = There::default();
     let one = office();
-    let keeps = one.look(true).keeps.unwrap();
-    assert!(keeps.folder == "Q:\\Furl Backups" && keeps.problem.is_some(), "{keeps:?}");
+    let problem = || one.look(true).keeps.unwrap().problem;
+    assert!(Path::new(&one.look(true).keeps.unwrap().folder) == folder && problem().is_some());
     server.0.lock().unwrap().refuses = true;
-    one.watch_server(true);
-    assert_eq!(one.look(true).keeps.unwrap().problem.as_deref(), Some("no"));
+    assert!(one.watch_server(true).is_empty(), "a drive can take a moment");
+    assert_eq!(problem().as_deref(), Some("no"));
+    let news = one.watch_server(true);
+    assert!(news.len() == 1 && news[0].ends_with("no") && one.watch_server(true).is_empty(), "{news:?}");
     server.0.lock().unwrap().refuses = false;
     one.watch_server(true);
-    assert!(one.look(true).keeps.unwrap().problem.is_none());
+    assert!(problem().is_none());
+
+    // another drive is there now, or none: nobody begins anew without a word
+    server.0.lock().unwrap().folder = None;
+    fs::rename(&folder, room.0.join("away")).unwrap();
+    for news in [0, 1, 0] {
+        assert_eq!(one.watch_server(true).len(), news);
+        assert!(problem().unwrap().contains("isn't there any more") && !folder.exists());
+    }
+    fs::rename(room.0.join("away"), &folder).unwrap();
+    assert!(one.watch_server(true).is_empty() && one.look(true).keeps.unwrap().pcs.len() == 1);
     assert_eq!(act(&one, Command::KeepForOthers { folder: None }), Answer::Done);
     assert!(office().look(true).keeps.is_none() && server.0.lock().unwrap().folder.is_none());
 }

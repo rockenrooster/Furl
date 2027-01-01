@@ -123,16 +123,24 @@ impl Office {
         let Some(kept) = &self.kept else { return Vec::new() };
         let mut kept = lock(kept);
         let Some((folder, reader)) = kept.folder.clone() else { return Vec::new() };
-        let Some(keeps) = kept.neighbour.look().and_then(|x| x.keeps) else {
-            kept.problem = kept.neighbour.start(&folder, &reader).err();
-            return Vec::new();
+        let keeps = kept.neighbour.look().and_then(|x| x.keeps);
+        let problem = match &keeps {
+            Some(keeps) => keeps.problem.clone(),
+            // it would begin anew there, without any of the other PCs, and look as if all was well
+            None if !folder.join(crate::host::SETTINGS).exists() => Some(NO_FOLDER.into()),
+            None => kept.neighbour.start(&folder, &reader).err(),
         };
-        kept.problem = None;
+        // drives can take a moment after the PC has started
+        let lasts = problem.is_some() && problem == kept.problem;
+        kept.problem = problem;
         if !is_anybody_there {
             return Vec::new();
         }
-        let now: BTreeSet<String> =
-            keeps.pcs.iter().filter_map(|x| Some(about(&x.name, x.warning.as_ref()?))).collect();
+        let pcs = keeps.iter().flat_map(|x| &x.pcs);
+        let mut now: BTreeSet<String> = pcs.filter_map(|x| Some(about(&x.name, x.warning.as_ref()?))).collect();
+        if let Some(why) = kept.problem.as_ref().filter(|_| lasts) {
+            now.insert(format!("Your other PCs can't be backed up to this PC. {why}"));
+        }
         let mut told = lock(&self.told);
         let news = now.difference(&told).cloned().collect();
         *told = now;
@@ -413,6 +421,7 @@ pub(crate) fn some_number() -> u128 {
 // ---- in words
 
 const NO_SERVER: &str = "This PC doesn't keep backups for other PCs.";
+const NO_FOLDER: &str = "The folder with their backups isn't there any more. If it's on another drive, connect that drive. Otherwise, turn \"Keep backups for other PCs\" off and on again.";
 
 fn news_of(name: &str, trouble: Trouble, now: u64) -> String {
     let what = match trouble {
