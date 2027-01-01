@@ -275,7 +275,7 @@ Furl has had bugs too, and the [changelog](../CHANGELOG.md) names them. Version 
 
 ## Versions of a folder
 
-An archive can keep every state of a folder, like a backup that you make again and again. Furl looks at the size and date of each file, reads only those that have changed, and stores only what's new in them. You can open every version like an archive of its own, and delete old ones to get their space back. If the PC turns off halfway through, all earlier versions are still there.
+An archive can keep every state of a folder, like a backup that you make again and again. Furl looks at the size and date of each file, reads only those that have changed, and stores only what's new in them. You can open every version like an archive of its own, and delete old ones to get their space back. If the PC turns off halfway through, all earlier versions are still there. [Furl Backup](FURL-BACKUP.md) makes such archives on a schedule.
 
 <details>
 <summary><b>In more detail</b></summary>

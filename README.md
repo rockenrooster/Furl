@@ -1,13 +1,13 @@
 # Furl
 
 **Small archives in seconds.** Furl packs files about as small as 7-Zip Ultra, or smaller, while being much faster. An app for Windows, an entry in the right-click menu and a command line tool, for Linux a command line tool.
-It opens ZIP, 7z, RAR, TAR and many other archives as well.
+It opens ZIP, 7z, RAR, TAR and many other archives as well. With it comes **Furl Backup**, an app that backs up your PC on a schedule.
 
 In the Windows app, **Furl** packs your files into an archive and **Unfurl** extracts them to a folder. You can also use both commands from the right-click menu in File Explorer.
 
 **[Download Furl](https://github.com/rockenrooster/Furl/releases/latest)**
 
-- **Windows** — Run `Furl-Setup.exe` to install Furl, or download the portable ZIP and run `FurlApp.exe` from the extracted folder.
+- **Windows** — Run `Furl-Setup.exe` to install Furl, and tick **Install Furl Backup** if you want that too. Or download the portable ZIP, which only has Furl, and run `FurlApp.exe` from the extracted folder.
 - **Linux** — Download the command-line tool for x86-64 or ARM64.
 
 ![A .furl archive open in the Windows app](docs/images/archive.png)
@@ -42,7 +42,8 @@ The results depend on the files and the CPU. We ran these tests on a 12-core PC.
 
 ## What can I do with Furl?
 
-- **Browse archives.** Open ZIP, 7z, RAR, TAR and [other formats](docs/GUIDE.md#supported-formats), even virtual disks. Search by name and extract just the files you need.
+- **Browse archives.** Open ZIP, 7z, RAR, TAR, ZPAQ and [other formats](docs/GUIDE.md#supported-formats), even [virtual disks](docs/GUIDE.md#open-disk-images). Search by name and extract just the files you need.
+- **Back up your PC.** [Furl Backup](docs/FURL-BACKUP.md) saves your files or the whole PC to a drive, a shared folder or another of your PCs. If your PC doesn't start any more, you restore it from a USB stick.
 - **Save versions of a folder.** Keep multiple backups in one `.furl` archive. Each new version stores only the changes. You can browse, compare or restore any saved version.
 - **Compress files that are already compressed.** Furl can shrink some software packages, documents and images while preserving the original files byte for byte.
 - **Protect files with a password.** Furl uses AES-256 encryption for the contents and file names in password-protected `.furl` archives.
@@ -89,7 +90,7 @@ On processors without AVX2, Furl is 10–20% slower. The archives are identical.
 
 ## Learn more
 
-- [User guide](docs/GUIDE.md) · [How Furl works](docs/HOW-IT-WORKS.md) · [Benchmarks](docs/BENCHMARKS.md) · [Opening archives safely](docs/SAFETY.md)
+- [User guide](docs/GUIDE.md) · [Furl Backup](docs/FURL-BACKUP.md) · [How Furl works](docs/HOW-IT-WORKS.md) · [Benchmarks](docs/BENCHMARKS.md) · [Opening archives safely](docs/SAFETY.md)
 - [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 - [Development guide](docs/DEVELOPMENT.md) · [File format](docs/FORMAT.md) · [Contributing](CONTRIBUTING.md)
 

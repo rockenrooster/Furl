@@ -65,7 +65,7 @@ To see what changed, select a version and click **Changes**. Furl compares it wi
 |---|---|
 | Save a version of a folder | `furl s work.furl D:\Work` |
 | Save a version and keep the five most recent versions | `furl s work.furl D:\Work --keep 5` |
-| Save a version and keep one for each of the last 7 days, 4 weeks and 12 months | `furl s work.furl D:\Work --keep 7d4w12m` |
+| Save a version and keep one for each of the last 7 days, 4 weeks and 12 months. Days without a version don't count | `furl s work.furl D:\Work --keep 7d4w12m` |
 | List saved versions | `furl v work.furl` |
 | Show what changed in version 3 | `furl v work.furl 3` |
 | Show what changed between versions 1 and 3 | `furl v work.furl 1 3` |
@@ -79,7 +79,7 @@ To see what changed, select a version and click **Changes**. Furl compares it wi
 
 To save time, Furl only reads files that are new or may have changed. In [rare cases](ROADMAP.md#known-limitations), it can miss a change if the size and modification date stayed the same, for example on a network drive. Use `--read-all` to have Furl reread every file.
 
-**To back up on a schedule,** use [Furl Backup](FURL-BACKUP.md). It can also save whole drives and keep the backups of several PCs in one place.
+**To back up on a schedule,** use [Furl Backup](FURL-BACKUP.md). It can also save your whole PC, restore it from a USB stick, and keep the backups of several PCs in one place.
 
 ## Self-extracting archives
 
@@ -133,7 +133,7 @@ Run `furl` without arguments for the full command list. The examples use Windows
 Disk imaging is experimental and requires administrator privileges for physical drives. Furl extracts the image as a virtual disk (`.vhdx`), but you can [get single files](#open-disk-images) without extracting it.
 
 - `furl m backup.furl D:` saves an image of drive D.
-- `furl m system.furl C: --disk` saves the entire physical disk that contains drive C.
+- `furl m system.furl C: --disk` saves the entire physical disk that contains drive C. To do that on a schedule and restore the PC later, use [Furl Backup](FURL-BACKUP.md).
 - `furl l backup.furl/D.vhdx` lists the files on the saved drive D.
 - `furl x backup.furl/D.vhdx Users/Anna/letter.docx` gets one of them back. Add `-v 3` to get it from version 3 of the backup.
 
@@ -165,7 +165,7 @@ Furl reads ordinary ZIP files and ZPAQ archives directly. On Windows, it uses sy
 
 Furl opens virtual disks and images of drives like archives, so you can get single files out of them. Nothing has to be mounted, and Furl never changes the image. In the app, choose **Open archive** and then **Disk images** as the file type. A virtual disk that you drop on Furl gets furled like any other file.
 
-- **Each partition is a folder,** such as `3 Windows`. If there's only one, you see its files right away.
+- **Each partition is a folder** with a number and a name, such as `3 Windows`, or `3 Basic data partition` if the drive has no name. If there's only one, you see its files right away.
 - **Furl can read** NTFS, FAT, ext2, ext3, ext4, HFS+ and APFS. A partition with something else on it, such as XFS, Btrfs, exFAT, ReFS or a drive locked by BitLocker, is listed as a single file, such as `2 Data (BitLocker).img`.
 - **Some files have to stay behind:** those that Windows has encrypted (EFS), deduplicated, compressed in its own way or keeps in the cloud. In a fresh Windows 11, that's about 500 of 150,000 files, for example the program files of OneDrive. Furl names each of them.
 - **Snapshots** only contain the changes since another disk. Keep that disk in the same folder, and Furl shows the files as they were in the snapshot. That works for Hyper-V (VHD and VHDX), but not for VMware, VirtualBox and QCOW2.
@@ -185,9 +185,9 @@ On Windows, Furl never creates links when it extracts an archive. If an archive 
 
 ## Installation and updates
 
-The Windows installer puts Furl in Program Files. You can add Furl to the right-click menu, associate `.furl` files with Furl, include other formats in **Open with**, and add the `furl` command to PATH. You can change Explorer integration later in **Settings**.
+The Windows installer puts Furl in Program Files. You can add Furl to the right-click menu, associate `.furl` files with Furl, include other formats in **Open with**, and add the `furl` command to PATH. You can change Explorer integration later in **Settings**. To get [Furl Backup](FURL-BACKUP.md), tick it in the installer. You can run the installer again for that at any time.
 
-By default, Furl checks GitHub for updates a few seconds after it starts. If there's a new version, a banner under the title bar tells you. Furl downloads the installer only when you choose **Update now**, and verifies it before installing it. **Later** hides the banner, and **What's new** shows the changes. You can turn off automatic checks in **Settings**. If you use the portable version, download the new release manually.
+By default, Furl checks GitHub for updates a few seconds after it starts. If there's a new version, a banner under the title bar tells you. Furl downloads the installer only when you choose **Update now**, and verifies it before installing it. **Later** hides the banner, and **What's new** shows the changes. You can turn off automatic checks in **Settings**. If you use the portable version, download the new release manually. Furl Backup isn't part of it.
 
 To install an older version, uninstall the current one first. Check [archive compatibility](#limits) before downgrading.
 
@@ -199,7 +199,7 @@ On Linux, `.furl` archives preserve file permissions and symbolic links. They do
 
 ## Limits
 
-- **Compatibility.** Opening a `.furl` archive created by Furl 1.6 requires Furl 1.6 or later. Furl 1.6 can open earlier archives. Adding a version to an older archive upgrades its format. You'll need Furl 1.6 or later to open it afterward.
+- **Compatibility.** Opening a `.furl` archive created by Furl 1.6 or later requires at least Furl 1.6. Newer versions can open all earlier archives. Adding a version to an older archive upgrades its format. You'll need Furl 1.6 or later to open it afterward.
 - **Split archives.** Furl can open multipart archives but can't create them.
 - **Damage.** If part of an archive is damaged, or the disk can't read it, Furl may lose the files stored there. It extracts everything else it can and lists the files it couldn't recover. TAR archives such as `.tar.gz` have no checksum for each file, so Furl can only tell you that the archive is damaged. Check the files that come out of it.
 <!-- evidence: memory-used -->
