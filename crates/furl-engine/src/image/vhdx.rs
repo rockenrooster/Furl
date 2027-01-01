@@ -73,9 +73,7 @@ pub fn head(size: u64, sector: u64, blocks: &[u32], ids: [Id; 3]) -> Vec<u8> {
     let total = 3 * MB + table;
     let mut out: Vec<u8> = heap::filled(0, total as usize);
     out[..8].copy_from_slice(NAME);
-    for (to, c) in out[8..].chunks_exact_mut(2).zip("Furl".encode_utf16()) {
-        to.copy_from_slice(&c.to_le_bytes());
-    }
+    sign(&mut out, &[]);
     // two heads that take turns, of which the one with the higher number counts
     for (number, at) in [(1u64, 64 * KB), (2, 128 * KB)] {
         let mut w = ByteWriter::new();
@@ -147,8 +145,29 @@ pub fn head(size: u64, sector: u64, blocks: &[u32], ids: [Id; 3]) -> Vec<u8> {
     out
 }
 
+/// Who has made the file stands behind its first bytes, in any words, and nobody else reads that.
+const MAKER: core::ops::Range<usize> = 8..8 + 512;
+const IN_USE: &str = "Furl, read while in use: ";
+/// Says that it was Furl. `in_use`: drives that others could write to while they were read, for whoever restores them some day.
+pub fn sign(head: &mut [u8], in_use: &[String]) {
+    let text = if in_use.is_empty() { "Furl".into() } else { format!("{IN_USE}{}", in_use.join("|")) };
+    head[MAKER].fill(0);
+    // at least one zero stays at the end
+    for (to, c) in head[MAKER].chunks_exact_mut(2).zip(text.encode_utf16().take(255)) {
+        to.copy_from_slice(&c.to_le_bytes());
+    }
+}
+/// The drives that were in use, if `sign` has written that there are any.
+fn in_use(maker: &[u8]) -> Vec<String> {
+    let units = maker.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0);
+    let text: String = char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')).collect();
+    text.strip_prefix(IN_USE).map_or(Vec::new(), |names| names.split('|').map(String::from).collect())
+}
+
 /// A disk in a file that somebody else has made.
 pub struct Vhdx {
+    /// Drives on it that others could write to while the image was made.
+    pub in_use: Vec<String>,
     file: File,
     size: u64,
     sector: u64,
@@ -247,7 +266,8 @@ impl Vhdx {
                 _ => return Err(damaged()),
             }
         }
-        Ok(Self { file, size, sector, block, places })
+        let in_use = in_use(&part(MAKER.start as u64, MAKER.len())?);
+        Ok(Self { in_use, file, size, sector, block, places })
     }
 }
 impl Disk for Vhdx {
@@ -293,6 +313,22 @@ mod tests {
         assert_eq!(checksum(&[0; 32]), 0x8A91_36AA);
         assert_eq!(checksum(&[0xFF; 32]), 0x62A8_AB43);
         assert_eq!(checksum(b"123456789"), 0xE306_9283);
+    }
+
+    /// People hear of it when they restore the image, whatever their drives are called.
+    #[test]
+    fn who_has_made_it() {
+        let mut head = vec![7; 1000];
+        let with = |head: &mut [u8], names: &[&str]| {
+            sign(head, &names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+            in_use(&head[MAKER])
+        };
+        assert!(with(&mut head, &[]).is_empty() && head[8..20] == *b"F\0u\0r\0l\0\0\0\0\0");
+        assert_eq!(with(&mut head, &["D:\\", "C:\\mounted h\u{e4}re\\"]), ["D:\\", "C:\\mounted h\u{e4}re\\"]);
+        let long = "x".repeat(400);
+        assert_eq!(with(&mut head, &["D:\\", &long])[0], "D:\\");
+        assert!(head[..8] == [7; 8] && head[520..].iter().all(|b| *b == 7), "nothing else is touched");
+        assert!(in_use(&[0xFF; 512]).is_empty());
     }
 
     #[test]

@@ -275,7 +275,8 @@ impl Image {
             let size = copy.size().min(place.size);
             copies.add((place.at, Arc::new(Section { disk: copy, at: 0, size })));
         }
-        let (image, about) = Self::of(Arc::new(InUse { disk: whole, copies }), false, every_gap)?;
+        let (mut image, about) = Self::of(Arc::new(InUse { disk: whole, copies }), false, every_gap)?;
+        vhdx::sign(&mut image.head, &in_use);
         // what is not a copy may change at any time
         Ok((Self { still: false, _shadow: shadow, ..image }, ImageInfo { name, in_use, ..about }))
     }
