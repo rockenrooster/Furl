@@ -96,7 +96,7 @@ impl Service {
             Target::Server { fingerprint, name } => (name.into(), self.ways.get(fingerprint).cloned()),
         };
         let order = Order {
-            archive: archive_in(&folder, &self.pc, &profile),
+            archive: archive_in(&folder, &profile),
             way,
             had_one: self.keeper.past(id).is_some_and(|x| x.good.is_some()),
             shadow_copy: self.shadow_copies,
@@ -170,9 +170,13 @@ impl Service {
             }
             Some(old) => {
                 profile.reader.clone_from(&old.reader);
+                profile.pc.clone_from(&old.pc);
                 *old = profile;
             }
-            None => all.push(profile),
+            None => {
+                profile.pc.clone_from(&self.pc);
+                all.push(profile);
+            }
         }
         self.store.save_profiles(&all)?;
         self.profiles = all;

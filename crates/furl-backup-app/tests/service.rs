@@ -79,6 +79,11 @@ fn backups_come_by_themselves() {
     let states = service.states();
     assert!(matches!(states[0].last, Some(Last::Good(report)) if report.version == 2));
     assert_eq!(states[0].past.unwrap().good, Some(START + DAY));
+    // the PC has another name now, and its backups go on where they are
+    drop(service);
+    let program = Path::new(env!("CARGO_BIN_EXE_FurlBackup"));
+    let store = Store::new(&room.0.join("settings"));
+    let mut service = Service::new(store, program, "NEW NAME", false, START + DAY).unwrap();
     // and now, if somebody wants it
     assert!(service.back_up_now(2) && !service.back_up_now(3));
     finish(&mut service, DAY + HOUR);

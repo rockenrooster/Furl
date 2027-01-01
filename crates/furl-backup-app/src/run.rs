@@ -42,8 +42,8 @@ pub enum KeptAll {
 }
 
 /// Where the backups of a PC lie in the folder that somebody has chosen. Two PCs can have backups of the same name there.
-pub fn archive_in(folder: &Path, pc: &str, profile: &Profile) -> PathBuf {
-    folder.join(pc).join(format!("{}.furl", profile.file))
+pub fn archive_in(folder: &Path, profile: &Profile) -> PathBuf {
+    folder.join(&profile.pc).join(format!("{}.furl", profile.file))
 }
 /// What every version says about whose it is.
 fn mark(profile: &Profile) -> String {
@@ -220,10 +220,11 @@ mod tests {
         fn profile(&self, keep: u32) -> Profile {
             let what = What::Files(vec![self.0.join("Work")]);
             let keep = Some(Keep { last: keep, ..Default::default() });
-            Profile { keep, ..Profile::new(1, 77, "Work", what, Target::Folder(self.0.join("to"))) }
+            let pc = "PC".into();
+            Profile { keep, pc, ..Profile::new(1, 77, "Work", what, Target::Folder(self.0.join("to"))) }
         }
         fn archive(&self) -> PathBuf {
-            archive_in(&self.0.join("to"), "PC", &self.profile(1))
+            archive_in(&self.0.join("to"), &self.profile(1))
         }
         fn run(&self, profile: &Profile, had_one: bool) -> Result<Done> {
             back_up(profile, &self.archive(), None, had_one, false, None, None, &StopToken::new())
@@ -296,7 +297,7 @@ mod tests {
         assert_eq!(room.run(&ours, false).unwrap().version, 2);
         // with another name it is still the same backup
         let renamed = Profile { name: "Something else".into(), ..ours.clone() };
-        assert_eq!(archive_in(&room.0.join("to"), "PC", &renamed), room.archive());
+        assert_eq!(archive_in(&room.0.join("to"), &renamed), room.archive());
         // versions that somebody has added by hand stay, whatever the rule says
         let by_hand = CreateOptions { comment: "by hand".into(), ..Default::default() };
         snapshot(&room.archive(), &[room.0.join("Work").into()], &by_hand, None, &StopToken::new()).unwrap();

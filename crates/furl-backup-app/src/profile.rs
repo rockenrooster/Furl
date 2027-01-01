@@ -57,6 +57,8 @@ pub struct Profile {
     pub paused: bool,
     /// Who has set it up (SID). He can open the backup without more rights than he always has, and nobody else can. Empty if nobody knows.
     pub reader: String,
+    /// What this PC was called then. Its archives lie in a folder of this name, and stay there if people give the PC another one.
+    pub pc: String,
 }
 impl Profile {
     /// Every night at nine, with fewer versions the older they are, and out of everybody's way.
@@ -76,6 +78,7 @@ impl Profile {
             most_mb: 0,
             paused: false,
             reader: String::new(),
+            pc: String::new(),
         }
     }
     /// What has to be changed before this can be used.
@@ -148,14 +151,14 @@ impl Profile {
         let called = |x: Rank| RANKS.iter().find(|y| y.0 == x).map(|y| y.1);
         json!({
             "id": self.id, "owner": format!("{:032x}", self.owner), "name": self.name, "file": self.file, kind: sources, "to": target, "often": often, "keep": keep, "exclude": self.exclude, "cpu": called(self.cpu),
-            "disk": called(self.disk), "mostMB": self.most_mb, "paused": self.paused, "reader": self.reader,
+            "disk": called(self.disk), "mostMB": self.most_mb, "paused": self.paused, "reader": self.reader, "pc": self.pc,
         })
     }
     /// None if anything is missing, or is not known: a backup that does something else than people have chosen is worse than one that says it can't be read.
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
-        const KNOWN: [&str; 15] = [
+        const KNOWN: [&str; 16] = [
             "id", "owner", "name", "file", "drives", "files", "to", "often", "keep", "exclude", "cpu", "disk",
-            "mostMB", "paused", "reader",
+            "mostMB", "paused", "reader", "pc",
         ];
         let fields = known(v, &KNOWN)?;
         let (what, to, often) = (|name| fields.get(name).map(texts), &v["to"], &v["often"]);
@@ -199,6 +202,7 @@ impl Profile {
             most_mb: number(&v["mostMB"])?,
             paused: v["paused"].as_bool()?,
             reader: text(&v["reader"])?,
+            pc: text(&v["pc"])?,
         })
     }
 }
@@ -330,14 +334,14 @@ mod tests {
         let reads = |v: &Value| read(&v.to_string());
         for i in 0..2 {
             let names: Vec<String> = good["profiles"][i].as_object().unwrap().keys().cloned().collect();
-            assert_eq!(names.len(), 14);
+            assert_eq!(names.len(), 15);
             for name in &names {
                 let mut v = good.clone();
                 v["profiles"][i].as_object_mut().unwrap().remove(name);
                 assert_eq!(reads(&v), Err(Unreadable::Damaged), "without {name}");
                 for other in [json!(-1), json!(1.5), json!({}), json!([[]]), json!("?!"), json!(1u64 << 40)] {
                     // any text is a name, and the file does not say which ones are good
-                    if ["name", "file", "reader"].contains(&&name[..]) && other.is_string() {
+                    if ["name", "file", "reader", "pc"].contains(&&name[..]) && other.is_string() {
                         continue;
                     }
                     let mut v = good.clone();

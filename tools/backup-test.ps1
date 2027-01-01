@@ -38,7 +38,7 @@ $tools = {
         if (Wait-For $Seconds { $x = Get-Backup $Id; $x.state -eq 'good' -and $x.lastGood -ne $before }) { 'good' } else { Get-Backup $Id | ConvertTo-Json -Depth 9 -Compress }
     }
     function New-Profile([string]$Name, $To, [string[]]$Files, [string[]]$Drives) {
-        $p = @{ id = 0; owner = '0' * 32; name = $Name; file = $Name; to = $To; often = @{ hours = 1000 }; keep = $null; exclude = @(); cpu = 'normal'; disk = 'normal'; mostMB = 0; paused = $false; reader = '' }
+        $p = @{ id = 0; owner = '0' * 32; name = $Name; file = $Name; to = $To; often = @{ hours = 1000 }; keep = $null; exclude = @(); cpu = 'normal'; disk = 'normal'; mostMB = 0; paused = $false; reader = ''; pc = '' }
         if ($Drives) { $p.drives = $Drives } else { $p.files = $Files }
         @{ do = 'set'; profile = $p }
     }

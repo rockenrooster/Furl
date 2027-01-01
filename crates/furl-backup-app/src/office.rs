@@ -326,7 +326,7 @@ impl Desk for Office {
             Ok(service) => View {
                 problem: lock(&self.problem).clone(),
                 pc: service.pc().into(),
-                backups: service.states().iter().map(|x| backup(x, service.pc(), now)).collect(),
+                backups: service.states().iter().map(|x| backup(x, now)).collect(),
                 servers: servers(service, &lock(&self.abouts)),
                 drives,
                 update,
@@ -479,7 +479,7 @@ fn pair_with(address: &str, me: &Identity, code: &Code, pc: &str) -> Result<Stri
 
 // ---- to be seen
 
-fn backup(x: &service::State, pc: &str, now: u64) -> Backup {
+fn backup(x: &service::State, now: u64) -> Backup {
     let Profile { id: _, often, paused, target, .. } = x.profile;
     let new = Past::default();
     let past = x.past.unwrap_or(&new);
@@ -504,7 +504,7 @@ fn backup(x: &service::State, pc: &str, now: u64) -> Backup {
         _ => State::Good,
     };
     let archive = match target {
-        Target::Folder(folder) if past.good.is_some() => Some(archive_in(folder, pc, x.profile)),
+        Target::Folder(folder) if past.good.is_some() => Some(archive_in(folder, x.profile)),
         _ => None,
     };
     Backup {
