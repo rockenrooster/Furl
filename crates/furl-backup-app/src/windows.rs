@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use furl_app::shell::processes::running;
 use furl_app::update::installer::installed_folder;
 use furl_app::update::updates::RealUpdates;
-use furl_engine::{Rank, StopToken};
+use furl_engine::{Rank, StopToken, VERSION, local_date};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Security::*;
@@ -26,10 +26,12 @@ use windows_sys::Win32::System::Services::*;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::core::PWSTR;
 
+use crate::drivers::text_in;
 use crate::find;
 use crate::host::Host;
 use crate::keeper::Now;
 use crate::locked::{are_all_ours, is_safe_for_programs, lock_up};
+use crate::log;
 use crate::model::{self, Answer, Backend, Keeps, View};
 use crate::network::PORT;
 use crate::office::{Around, Neighbour, Office, time};
@@ -37,6 +39,7 @@ use crate::pipe::{Desk, NAME, Pipe, SERVER as SERVER_NAME, listen, stop_listenin
 use crate::renew::Renewal;
 use crate::store::{self, Store};
 use crate::tell::{sessions, tell};
+use crate::when::MINUTE;
 
 /// What Windows calls them. The names never change, or an update would leave the old ones behind.
 pub const SERVICE: &str = "FurlBackup";
@@ -459,17 +462,43 @@ fn answer_while(name: &str, desk: &Arc<impl Desk>, stop: &Stop, act: impl FnOnce
         stop_listening(name, &is_over);
     });
 }
+/// The first line in the log after each start: which program this is, and where it runs.
+fn note_begin(who: &str) {
+    let built = std::env::current_exe().and_then(|x| x.metadata()?.modified()).ok();
+    let built = built.and_then(|x| x.elapsed().ok()).and_then(|ago| local_date(time() - ago.as_nanos() as u64 / 100));
+    let [year, month, day, hour, minute] = built.unwrap_or_default();
+    let windows = text_in(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").unwrap_or_default();
+    let processors = std::thread::available_parallelism().map_or(0, |x| x.get());
+    log::note(&format!(
+        "{who} {VERSION} begins, built {year}-{month:02}-{day:02} {hour:02}:{minute:02}, Windows {windows}, {processors} processors, on for {} min",
+        now().on_for / MINUTE
+    ));
+}
+/// For the log: a PC that was asleep explains a lot, and so does a clock that was wrong, or a battery.
+fn note_time(last: u64, now: &Now) {
+    if now.time > last + MINUTE {
+        log::note(&format!("nothing for {} min, so this PC was asleep or had no time", (now.time - last) / MINUTE));
+    } else if last > now.time + MINUTE {
+        log::note(&format!("the clock of this PC went back by {} min", (last - now.time) / MINUTE));
+    }
+    log::note_change("power", if now.on_battery { "this PC runs on its battery" } else { "this PC is plugged in" });
+}
 /// Makes the backups of this PC.
 pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
     let begin = |folder: &Path| -> Result<_, store::Trouble> {
         let (program, pc) = (std::env::current_exe()?, std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()));
         crate::service::Service::new(Store::new(folder), &program, &pc, true, time())
+            .inspect_err(|why| log::note(&format!("can't make any backups, {why:?}")))
     };
     let office = match settings_folder() {
-        // whatever is wrong with the backups of this PC, those of the others go on
-        Ok(folder) => Office::new(begin(&folder), Around::REAL)
-            .with_server(Store::new(&folder), Box::new(ServerHere))
-            .with_sticks(Store::new(&folder)),
+        Ok(folder) => {
+            log::begin(&folder, "Furl Backup log.txt");
+            note_begin("Furl Backup");
+            // whatever is wrong with the backups of this PC, those of the others go on
+            Office::new(begin(&folder), Around::REAL)
+                .with_server(Store::new(&folder), Box::new(ServerHere))
+                .with_sticks(Store::new(&folder))
+        }
         Err(why) => Office::new(Err(store::Trouble::Disk(why)), Around::REAL),
     };
     let office = Arc::new(office);
@@ -487,24 +516,31 @@ pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
         let is_safe = installed_folder().is_some_and(|x| is_safe_for_programs(&x).unwrap_or(false));
         let folder = settings_folder().ok().filter(|_| is_safe);
         let mut updates = folder.map(|x| Renewal::new(Box::new(RealUpdates::of_service(x.join("Updates")))));
-        let mut round = 0u32;
+        let (mut round, mut last) = (0u32, time());
         loop {
             let now = now();
+            note_time(std::mem::replace(&mut last, now.time), &now);
             let mut news = office.news(now);
             if round.is_multiple_of(30) {
                 news.extend(office.watch_server(now.is_anybody_there));
                 if let Some(updates) = &mut updates {
                     updates.step(office.seen(now.time, nobody_uses_furl()));
-                    office.note_update(updates.update());
+                    let update = updates.update();
+                    log::note_change("update", &format!("the newer version of Furl is {update:?}"));
+                    office.note_update(update);
                 }
             }
-            news.iter().for_each(|text| tell(text));
+            for text in &news {
+                log::note(&format!("says to people, {text}"));
+                tell(text);
+            }
             round = round.wrapping_add(1);
             if stop.wait(Duration::from_secs(2)) {
                 break;
             }
         }
         office.end();
+        log::note("Furl Backup ends");
     });
 }
 /// The installer would end these in the middle of something.
@@ -517,6 +553,8 @@ pub fn keep_backups(words: &[OsString], stop: &Stop) {
     // Without one it was somebody else who has started this.
     let Some(folder) = words.first().map(PathBuf::from).filter(|x| x.is_absolute()) else { return };
     furl_engine::set_priority(Rank::Lowest, Rank::Low);
+    log::begin(&folder, "Furl Backup Server log.txt");
+    note_begin("Furl Backup Server");
     let door = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT)).map_err(|e| format!("Other PCs can't connect: {e}"));
     match door.and_then(|door| Host::open(&folder, door)) {
         Ok(host) => std::thread::scope(|scope| {
@@ -533,6 +571,7 @@ pub fn keep_backups(words: &[OsString], stop: &Stop) {
             });
         }),
         Err(why) => {
+            log::note(&format!("can't keep any backups, {why}"));
             let desk = Arc::new(Closed { folder, why });
             answer_while(SERVER_NAME, &desk, stop, || while !stop.wait(Duration::from_secs(60)) {});
         }

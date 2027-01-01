@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 
 use crate::job::{End, Job, Order, Report};
 use crate::keeper::{Keeper, Now};
+use crate::log;
 use crate::network::Way;
-use crate::profile::{Profile, Target, at_the_same_place};
+use crate::profile::{Profile, Target, What, at_the_same_place};
 use crate::run::archive_in;
 use crate::store::{Store, Trouble as StoreTrouble};
-use crate::when::{Calendar, Past, Trouble};
+use crate::when::{Calendar, MINUTE, Past, Trouble};
 
 /// How the last backup of a profile ended, in words for people.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -57,6 +58,8 @@ pub struct Service {
     job: Option<(u32, Job)>,
     /// Where the one goes that is going on, as `Target::place` has it. Somebody can choose another place meanwhile.
     goes_to: String,
+    /// When it began.
+    begun: u64,
     last: BTreeMap<u32, Last>,
     /// At the last `tick`.
     time: u64,
@@ -77,6 +80,7 @@ impl Service {
             ways,
             job: None,
             goes_to: String::new(),
+            begun: 0,
             last,
             time,
         })
@@ -92,6 +96,7 @@ impl Service {
         }
         if let Some(id) = self.keeper.next(&self.profiles, now, calendar) {
             self.goes_to = self.profiles.iter().find(|x| x.id == id).map_or(String::new(), |x| x.target.place());
+            self.begun = now.time;
             // it counts as running from here on, so a PC that goes off now tries it again
             let begun = self.store.save_past(&self.keeper).map(|()| self.begin(id));
             if !matches!(begun, Ok(Ok(()))) {
@@ -114,8 +119,18 @@ impl Service {
             // nothing is ever made there, it only is a name
             Target::Server { fingerprint, name } => (name.into(), self.ways.get(fingerprint).cloned()),
         };
+        let archive = archive_in(&folder, &profile);
+        let what = match &profile.what {
+            What::Drives(all) => all.iter().map(|x| x.to_string_lossy()).collect::<Vec<_>>().join(" "),
+            What::Files(all) => format!("{} files and folders", all.len()),
+        };
+        let place = match &profile.target {
+            Target::Folder(_) => archive.to_string_lossy().into_owned(),
+            Target::Server { name, .. } => format!("the backup server {name}"),
+        };
+        log::note(&format!("\"{}\" begins, {what}, to {place}", profile.name));
         let order = Order {
-            archive: archive_in(&folder, &profile),
+            archive,
             way,
             had_one: self.keeper.past(id).is_some_and(|x| x.had_one_at(&self.goes_to)),
             shadow_copy: self.shadow_copies,
@@ -129,7 +144,36 @@ impl Service {
         self.job = Some((id, Job::start(&self.program, &order)?));
         Ok(())
     }
+    /// For the log: how it went, and how long it took.
+    fn write_down(&self, id: u32, end: &End, time: u64) {
+        let name = self.profiles.iter().find(|x| x.id == id).map_or("a backup that was removed", |x| &x.name[..]);
+        let took = time.saturating_sub(self.begun) / (MINUTE / 60);
+        let how = match end {
+            End::Good(x) => {
+                let mut how =
+                    format!("is good after {took} s, version {}, the archive has {} MB", x.version, x.size / 1_000_000);
+                for (n, what) in [
+                    (x.skipped_count, "files couldn't be read"),
+                    (x.links_count, "links weren't followed"),
+                    (x.forgotten, "old versions were deleted"),
+                ] {
+                    if n != 0 {
+                        how += &format!(", {n} {what}");
+                    }
+                }
+                if !x.without_copy.is_empty() {
+                    how += &format!(", no shadow copy of {}", x.without_copy.join(" "));
+                }
+                how + &x.kept_all.as_ref().map_or(String::new(), |why| format!(", all old versions stay, {why}"))
+            }
+            End::Failed(why) => format!("failed after {took} s, {why}"),
+            End::Stopped => format!("was stopped after {took} s"),
+            End::Crashed => format!("ended unexpectedly after {took} s"),
+        };
+        log::note(&format!("\"{name}\" {how}"));
+    }
     fn ended(&mut self, id: u32, end: End, time: u64) {
+        self.write_down(id, &end, time);
         let last = match end {
             End::Good(report) => Some(Last::Good(report)),
             End::Failed(why) => Some(Last::Failed(why)),
@@ -185,8 +229,8 @@ impl Service {
         if at_the_same_place(&self.profiles, &profile).is_some() {
             return Err(Refusal::No("Another backup with this name is in the same place. Choose another name."));
         }
-        let mut all = self.profiles.clone();
-        match all.iter_mut().find(|x| x.id == profile.id) {
+        let (mut all, id) = (self.profiles.clone(), profile.id);
+        match all.iter_mut().find(|x| x.id == id) {
             // whose archive that is never changes, or it would belong to nobody
             Some(old) if (old.owner, &old.file) != (profile.owner, &profile.file) => {
                 return Err(Refusal::No("This backup was changed in the meantime. Please try again."));
@@ -212,11 +256,20 @@ impl Service {
         self.store.save_past(&self.keeper).map_err(StoreTrouble::Disk)?;
         self.store.save_profiles(&all)?;
         self.profiles = all;
+        if let Some(x) = self.profiles.iter().find(|x| x.id == id) {
+            let Profile { name, often, keep, paused, .. } = x;
+            log::note(&format!(
+                "\"{name}\" has new settings, {often:?}, {keep:?}{}",
+                if *paused { ", paused" } else { "" }
+            ));
+        }
         Ok(())
     }
     /// The PC is shutting down. What is going on breaks off, and is tried again after the next start.
     pub fn end(&mut self) {
-        self.job = None;
+        if self.job.take().is_some() {
+            log::note("the backup that was going on has been broken off");
+        }
     }
     /// It is not made any more. The archive stays, with all its versions.
     pub fn remove(&mut self, id: u32) -> Result<(), Refusal> {

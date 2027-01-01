@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use furl_engine::{Errc, Error, Progress, Rank, StopToken, set_priority, stay_awake};
 use serde_json::{Value, json};
 
+use crate::log;
 use crate::network::Way;
 use crate::profile::Profile;
 use crate::run::{Done, KeptAll, back_up};
@@ -21,6 +22,8 @@ pub const BACK_UP: &str = "--back-up";
 const STOP: &str = "stop";
 /// So many files that could not be read are named at most. How many there were is always said.
 const MOST_NAMED: usize = 1000;
+/// So many lines go into the log if it says what is wrong with itself.
+const MOST_WRONG: usize = 50;
 /// Between two lines about how far it is.
 const PACE: Duration = Duration::from_millis(200);
 
@@ -236,17 +239,25 @@ impl Job {
     /// `program`: this one.
     pub fn start(program: &Path, order: &Order) -> std::io::Result<Self> {
         let mut command = Command::new(program);
-        command.arg(BACK_UP).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        command.arg(BACK_UP).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // no window
         let mut child = command.spawn()?;
-        let (mut input, output) = (child.stdin.take(), child.stdout.take());
+        let (mut input, output, wrong) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let heard: Arc<Mutex<Heard>> = Arc::default();
         let its = heard.clone();
         let reader = std::thread::spawn(move || {
             for line in output.into_iter().flat_map(|x| BufReader::new(x).lines()).map_while(Result::ok) {
                 hear(&its, &line);
             }
+        });
+        // only a mistake in the program itself says something there
+        std::thread::spawn(move || {
+            let lines = wrong.into_iter().flat_map(|x| BufReader::new(x).lines()).map_while(Result::ok);
+            lines
+                .enumerate()
+                .filter(|x| x.0 < MOST_WRONG)
+                .for_each(|x| log::note(&format!("the backup says, {}", x.1)));
         });
         // if it is gone already, it has ended without a word
         let _ = input.as_mut().map(|x| writeln!(x, "{}", order.write()).and_then(|()| x.flush()));
@@ -265,8 +276,12 @@ impl Job {
     }
     /// None as long as it is going on.
     pub fn end(&mut self) -> Option<End> {
-        self.child.try_wait().ok()??;
-        Some(self.last())
+        let status = self.child.try_wait().ok()??;
+        let end = self.last();
+        if end == End::Crashed {
+            log::note(&format!("the backup has ended without a word, {status}"));
+        }
+        Some(end)
     }
     fn last(&mut self) -> End {
         if let Some(reader) = self.reader.take() {

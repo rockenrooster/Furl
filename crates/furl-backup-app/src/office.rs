@@ -14,6 +14,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use crate::keeper::Now;
+use crate::log;
 use crate::make::{Report, Stays};
 use crate::model::{
     Answer, Backend, Backup, Command, Drive, Keeps, Seen as SeenDrive, Server, State, Stick, StickStep, StickTo,
@@ -334,6 +335,12 @@ impl Office {
             let last = lock(&self.abouts).get(&way.fingerprint).map(|x| x.0);
             if last.is_none_or(|last| last.elapsed() >= ASK_AGAIN) {
                 let (about, program) = crate::network::about(way);
+                let how = match (&about, program) {
+                    (Some(_), _) => "answers",
+                    (None, 0) => "doesn't answer",
+                    (None, _) => "has another version of Furl Backup, and the two don't understand each other",
+                };
+                log::note_change(&way.fingerprint, &format!("the backup server at {} {how}", way.address));
                 lock(&self.abouts).insert(way.fingerprint.clone(), (Instant::now(), about, program));
             }
         }

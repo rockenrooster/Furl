@@ -243,6 +243,10 @@ fn seen(v: &Value) -> Option<Seen> {
     Some(Seen { drive, backups, unsure: maybe(v, "unsure", text)? })
 }
 
+/// What somebody wants, in a word or two for the log. Not what goes with it, as that can be a password or a code.
+pub fn word_for(x: &Command) -> String {
+    command_to_json(x)["do"].as_str().unwrap_or_default().into()
+}
 pub fn command_to_json(x: &Command) -> Value {
     match x {
         Command::BackUpNow { id } => json!({ "do": "back up", "id": id }),
@@ -485,7 +489,10 @@ pub(crate) mod tests {
             assert_eq!(view(&view_to_json(&x)), Some(x));
         }
         for x in commands() {
-            assert_eq!(command(&command_to_json(&x)), Some(x));
+            assert_eq!(command(&command_to_json(&x)), Some(x.clone()));
+            // one of our own words, and nothing of what somebody has typed
+            let word = word_for(&x);
+            assert!(!word.is_empty() && word.bytes().all(|c| c.is_ascii_alphabetic() || c == b' '), "{word}");
         }
         for x in [
             Answer::Done,

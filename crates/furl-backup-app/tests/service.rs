@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use furl_backup_app::keeper::Now;
+use furl_backup_app::log;
 use furl_backup_app::profile::{Profile, Target, What};
 use furl_backup_app::service::{Last, Refusal, Service};
 use furl_backup_app::store::Store;
@@ -88,6 +89,39 @@ fn backups_come_by_themselves() {
     assert!(service.back_up_now(2) && !service.back_up_now(3));
     finish(&mut service, DAY + HOUR);
     assert_eq!((room.versions("Daily"), room.versions("Other")), (2, 3));
+}
+
+/// Whoever wants to know later what happened at night finds it in the log: when a backup began, how it ended, and why it didn't work.
+#[test]
+fn what_is_in_the_log() {
+    let room = Room::new("log");
+    // other tests in this process write into it as well from now on
+    log::begin(&room.0, "log.txt");
+    let read = || fs::read_to_string(room.0.join("log.txt")).unwrap_or_default();
+    let mut service = room.service(0);
+    service.set(room.profile(1, "In the log")).unwrap();
+    finish(&mut service, 0);
+    fs::rename(room.0.join("to"), room.0.join("away")).unwrap();
+    service.back_up_now(1);
+    finish(&mut service, HOUR);
+    let text = read();
+    let said: Vec<&str> = text.lines().filter_map(|x| x.split_once("\"In the log\" ")).map(|x| x.1).collect();
+    let begins = format!("begins, 1 files and folders, to {}", room.0.join("to/PC/In the log.furl").display());
+    let begins = begins.replace('/', "\\");
+    let [set, one, good, two, failed] = said[..] else { panic!("{text}") };
+    assert!(set.starts_with("has new settings, Hours(24)") && [one, two] == [&begins[..]; 2], "{text}");
+    assert!(good.starts_with("is good after 0 s, version 1, the archive has 0 MB"), "{text}");
+    assert!(failed.starts_with("failed after 0 s, ") && failed.contains("isn't there any more"), "{text}");
+
+    // it crashes without a word
+    drop(service);
+    let other = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32/where.exe");
+    let mut service = room.with(&other, 2 * HOUR);
+    service.back_up_now(1);
+    finish(&mut service, 2 * HOUR);
+    let text = read();
+    assert!(text.contains("the backup has ended without a word, exit code: "), "{text}");
+    assert!(text.contains("\"In the log\" ended unexpectedly after 0 s"), "{text}");
 }
 
 /// Somebody chooses another folder. The next backup saves everything there, at once, and the old archive stays as it is. But if the new one is gone later, nobody begins anew without a word.

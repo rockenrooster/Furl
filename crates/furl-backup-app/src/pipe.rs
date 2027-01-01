@@ -27,6 +27,7 @@ use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 use windows_sys::core::w;
 
+use crate::log;
 use crate::model::{Answer, Backend, Command, View, Warning};
 use crate::said;
 
@@ -153,7 +154,13 @@ fn welcome(there: OwnedHandle, desk: &impl Desk) -> io::Result<()> {
         {
             said::answer_to_json(&Answer::No("Only administrators can change backups.".into()))
         }
-        (None, Some(command)) => said::answer_to_json(&desk.act(command, &who)),
+        (None, Some(command)) => {
+            let word = said::word_for(&command);
+            let answer = desk.act(command, &who);
+            let no = if let Answer::No(why) = &answer { format!(", and can't, {why}") } else { String::new() };
+            log::note(&format!("is asked to {word}{no}"));
+            said::answer_to_json(&answer)
+        }
         (None, None) => return Err(ErrorKind::InvalidData.into()),
     };
     in_time(PATIENCE, || send(&mut there, &answer).and_then(|()| there.sync_all())) // until he has read it

@@ -174,6 +174,8 @@ $more = {
     $id = Get-Number 'Share'
     Say (($x = Save-Now $id) -eq 'good') "which goes well: $x"
     Say (!(Select-String -Path 'C:\ProgramData\Furl Backup\*' -Pattern 'Otto-test-1' -Quiet)) 'and the password is in no file'
+    $story = [IO.File]::ReadAllText('C:\ProgramData\Furl Backup\Furl Backup log.txt')
+    Say ($story -match 'Furl Backup [\d.]+ begins, built 20' -and $story -match '"Work" is good after \d+ s, version 1,') 'the log says what happened'
 
     'a link in the place of a folder'
     New-Item -ItemType Directory C:\Elsewhere, E:\Linked | Out-Null; New-Item -ItemType Junction "E:\Linked\$env:COMPUTERNAME" -Target C:\Elsewhere | Out-Null

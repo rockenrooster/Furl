@@ -110,6 +110,8 @@ Furl Backup stays quiet as long as everything works. If a backup fails, it tries
 
 **This PC can't find the backup server.** Check that the other PC is on, awake and connected to the same network. If it has a new address, Furl Backup finds it by itself.
 
+**To find out what happened, and when,** look at the log: `C:\ProgramData\Furl Backup\Furl Backup log.txt`. It says when each backup began, how it ended and why one failed, when your PC was asleep, and much more. A PC that keeps backups for others also has a `Furl Backup Server log.txt`, in the folder with the backups. You need administrator rights to open them. They have names of backups, PCs, folders and files in them, but no passwords or codes, so read through a log before you send it to someone.
+
 ## Good to know
 
 - **Whole PC** only works for drives with NTFS or ReFS. For other drives and for drive pools, choose **Files and folders**.

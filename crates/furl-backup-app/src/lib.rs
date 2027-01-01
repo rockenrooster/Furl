@@ -13,6 +13,7 @@ pub mod job;
 pub mod keeper;
 #[cfg(windows)]
 pub mod locked;
+pub mod log;
 #[cfg(windows)]
 pub mod make;
 pub mod model;

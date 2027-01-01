@@ -33,6 +33,7 @@ From the schedule to the disk:
 - **The program only lies where administrators alone can change it** (`locked::is_safe_for_programs`): `--install` refuses any other folder, and the service doesn't update Furl if that lies in one, as Setup runs what is there.
 - **Old versions go by the date, and never by a number alone** (`profile::goes_by_date`). Whoever can make five versions in five minutes would get rid of all good ones.
 - No password and no key ever goes into a file, a command line or a message. Windows keeps them.
+- **Whatever the services do is a line in their log** (`log.rs`): without it nobody finds out why something went wrong on another PC at night. Only administrators get at it. Of what people type it has one of our own words (`said::word_for`), never more. Nothing waits for the log, and tests have none unless they call `log::begin`.
 - What can't be read isn't written over, and what isn't understood isn't guessed: profiles, settings of the server, and every message between window and service.
 - A backup that is gone is never begun anew without a word. That would look as if all was well.
 - **Only `make::onto` erases a drive**, a USB drive that somebody has confirmed, and it looks once more right before whether that is still the same one, with nothing on it that he hasn't read of (`Seen`). The stick itself restores with `furl_engine::restore`, which has its own checks.

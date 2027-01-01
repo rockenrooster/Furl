@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 
 use furl_backup::{About, Held, Identity, News, Pc as KnownPc, Server, Strange, from_text, listen, to_text};
 use furl_engine::archive::io::IN_USE;
-use furl_engine::{Errc, Error, Keep, StopToken, open};
+use furl_engine::{Errc, Error, Keep, StopToken, local_date, open};
 use serde_json::{Value, json};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
+use crate::log;
 use crate::model::{Answer, Command, Keeps, Pc, View, Warning};
 use crate::office::{some_number, time};
 use crate::pipe::Desk;
@@ -93,6 +94,8 @@ struct Seen {
     pcs: Option<(Instant, Vec<(KnownPc, Vec<Held>)>)>,
     /// Why nobody can come in any more.
     problem: Option<String>,
+    /// The newest version of each backup that the log knows of.
+    written: BTreeMap<String, Option<u64>>,
 }
 pub struct Host {
     folder: PathBuf,
@@ -126,6 +129,7 @@ impl Host {
         let its = host.clone();
         let listens = move || {
             let why = listen(&door, &Arc::new(me), &its.server);
+            log::note(&format!("nobody can connect any more, {why}"));
             lock(&its.seen).problem = Some(format!("Other PCs can't connect any more: {why}. Please restart this PC."));
         };
         std::thread::Builder::new().name("furl server".into()).spawn(listens).map_err(|e| e.to_string())?;
@@ -176,6 +180,7 @@ impl Host {
         self.say();
         self.forget_what_is_gone();
         let pcs = self.look_into_folders();
+        self.write_down(&pcs);
         self.hear(&pcs, time);
         let all: Vec<&Held> = pcs.iter().flat_map(|x| &x.1).collect();
         let is_over = |last: Option<u64>, wait: u64| {
@@ -197,6 +202,21 @@ impl Host {
             && is_over(last, TEST_AGAIN)
         {
             self.test(&next.archive, time, stop);
+        }
+    }
+    /// For the log: what the other PCs have saved since the last time.
+    fn write_down(&self, pcs: &[(KnownPc, Vec<Held>)]) {
+        let free = free_in(&self.folder) / 1_000_000_000;
+        log::note_change("pcs", &format!("keeps the backups of {} PCs", pcs.len()));
+        for x in pcs.iter().flat_map(|x| &x.1) {
+            let name = self.name_of(&x.archive);
+            let [_, month, day, hour, minute] = x.last.and_then(local_date).unwrap_or_default();
+            let last = format!("{month:02}-{day:02} {hour:02}:{minute:02}");
+            let size = x.size / 1_000_000;
+            // the room on the disk changes all the time, and by itself that's no news
+            if lock(&self.seen).written.insert(name.clone(), x.last) != Some(x.last) {
+                log::note(&format!("\"{name}\" has a version from {last}, {size} MB in all, {free} GB are free"));
+            }
         }
     }
     /// If somebody deletes an archive, and the PC begins a new one of this name, that is another one: it was never tested, and nobody has looked at any of its versions.
@@ -224,10 +244,17 @@ impl Host {
         for news in self.server.news() {
             let (archive, why) = match news {
                 // with the last try the code is gone, and the window shows that
-                News::WrongCode { .. } => continue,
+                News::WrongCode { left } => {
+                    log::note(&format!("somebody has typed a wrong code, {left} tries are left"));
+                    continue;
+                }
                 // and this one shows it as long as it goes on
-                News::Reader { .. } => continue,
+                News::Reader { folder } => {
+                    log::note(&format!("somebody with a code can read the backups of {}", self.name_of(&folder)));
+                    continue;
+                }
                 News::Full { folder } => {
+                    log::note_change(&self.name_of(&folder), &format!("{} has no room left", self.name_of(&folder)));
                     seen.full.insert(folder, time);
                     continue;
                 }
@@ -239,7 +266,10 @@ impl Host {
                 ),
                 News::Stuck { archive } => (archive, UNREADABLE.into()),
             };
-            seen.damaged.insert(self.name_of(&archive), why);
+            let name = self.name_of(&archive);
+            // a PC that somebody has taken over could fill the log with these
+            log::note_change(&name, &format!("\"{name}\", {why}"));
+            seen.damaged.insert(name, why);
         }
     }
     fn tidy(&self, archive: &Path, time: u64, stop: &StopToken) {
@@ -251,6 +281,15 @@ impl Host {
         let since = lock(&self.seen).put_off.get(&name).copied();
         let spares_readers = since.is_none_or(|since| time.saturating_sub(since) < READERS_GET);
         let done = self.server.tidy(archive, &keep, confirmed, PATIENCE, spares_readers, stop);
+        match &done {
+            Ok(x) if !x.gone.is_empty() => log::note(&format!("\"{name}\", old versions are deleted, {:?}", x.gone)),
+            Ok(x) if x.put_off => log::note(&format!("\"{name}\", somebody reads it, so old versions stay for now")),
+            Ok(x) => x
+                .held
+                .iter()
+                .for_each(|why| log::note(&format!("\"{name}\", all old versions stay because of {why:?}"))),
+            Err(e) => log::note(&format!("\"{name}\", old versions can't be deleted, {e}")),
+        }
         let mut seen = lock(&self.seen);
         if done.is_ok() {
             seen.untidy.remove(&name);
@@ -272,6 +311,7 @@ impl Host {
     }
     /// Unpacks every file of every version, and compares it with its checksum.
     fn test(&self, archive: &Path, time: u64, stop: &StopToken) {
+        let began = Instant::now();
         // with one thread, as there is no hurry
         let tested = open(archive, "", stop)
             .and_then(|there| Ok((there.info().flaw.clone(), there.test_with_threads(1, None, stop)?.skipped)));
@@ -285,6 +325,8 @@ impl Host {
             }),
         };
         let (name, is_good) = (self.name_of(archive), flaw.is_none());
+        let how = flaw.as_ref().map_or("all of it is good", |why| why);
+        log::note(&format!("\"{name}\" was tested for {} s, {how}", began.elapsed().as_secs()));
         if let Some(why) = flaw {
             lock(&self.seen).damaged.insert(name.clone(), why);
         }
