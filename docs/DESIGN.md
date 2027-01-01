@@ -443,7 +443,7 @@ A reason that is too long for the right end has the full width below. Skipped fi
 and says which backup comes next. Before a backup is removed, people hear that the backup files stay, and where.
 
 Without any backup the page has one sentence and the button `New backup`. If the service doesn't answer there is never an empty list, which would look like that, but "The backup service isn't answering" and `Try again`. It goes back by itself as soon as there is an answer. What
-somebody is typing into a form stays meanwhile. If something is wrong with all of Furl Backup, a red frame above every page says so.
+somebody is typing into a form stays meanwhile. If something is wrong with all of Furl Backup, a red frame above every page says so. If there's a newer Furl as well, its banner says both and has the button, because the newer one may put it right.
 
 ### New backup, Edit
 One page, with good answers filled in: the whole PC, the first server, every day at 9:00 PM. On the left what to back up: `Whole PC` with the drives, or `Files and folders` with a list. On the right the name, where to, when, old versions, and "Speed and priority". The name follows what was chosen until
