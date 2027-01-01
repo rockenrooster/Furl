@@ -109,7 +109,7 @@ $others = {
     "$script:wrong"
 }
 # What the stick has written about all that. It is for anybody to read, so there is no name in it.
-$log = {
+$whatItWrote = {
     Start-Sleep 5; $file = Get-Volume | Where-Object DriveLetter | ForEach-Object { "$($_.DriveLetter):\Furl Backup stick.log" } | Where-Object { Test-Path $_ } | Select-Object -First 1
     $said = if ($file) { [IO.File]::ReadAllText($file) } else { '' }
     $said -split "`r?`n" | Where-Object { $_ } | ForEach-Object { "    $_" }
@@ -343,7 +343,7 @@ try {
     }
     Wait-There
     Invoke-There ([scriptblock]::Create("$after".Replace('SIZE', "$Size")))
-    if (!$FromIso -and !$Bios) { Invoke-There ([scriptblock]::Create("$disksOn`n$log".Replace('CUT', "$Cut"))) }
+    if (!$FromIso -and !$Bios) { Invoke-There ([scriptblock]::Create("$disksOn`n$whatItWrote".Replace('CUT', "$Cut"))) }
 } catch {
     try { Save-Screen "$Log\when it broke off.png" } catch { }
     Write-Host "  WRONG   $_ $($_.ScriptStackTrace)"; $wrong++
