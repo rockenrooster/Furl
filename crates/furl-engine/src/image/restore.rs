@@ -645,6 +645,12 @@ pub fn drives(image: &Path) -> Result<Vec<DriveInfo>> {
 pub fn drives(_: &Path) -> Result<Vec<DriveInfo>> {
     Err(Error::new(Errc::Unsupported, "Furl can only restore to a drive on Windows. Here it makes a file.", ""))
 }
+/// Whether there is nothing on a drive that somebody could miss: no partitions at all, or only one that Windows keeps for itself. Windows doesn't show every partition. `drive`: as in `DriveInfo::path`.
+#[cfg(windows)]
+pub fn is_blank(drive: &Path) -> Result<bool> {
+    let number = super::disk_number(drive).ok_or_else(|| Error::new(Errc::InvalidArgument, "", drive))?;
+    Ok(volumes_on(number)?.is_empty() && what_it_has(&Drive::with_number(number)?)?.is_blank)
+}
 /// What must not be erased.
 #[cfg(windows)]
 struct Places {

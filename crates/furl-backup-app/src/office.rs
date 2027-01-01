@@ -14,16 +14,16 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use crate::keeper::Now;
-use crate::make::Report;
+use crate::make::{Report, Stays};
 use crate::model::{
-    Answer, Backend, Backup, Command, Drive, Keeps, Server, State, Stick, StickStep, StickTo, Sticks, Update, UsbDrive,
-    View, Warning,
+    Answer, Backend, Backup, Command, Drive, Keeps, Seen as SeenDrive, Server, State, Stick, StickStep, StickTo,
+    Sticks, Update, UsbDrive, View, Warning,
 };
 use crate::network::{PORT, Way};
 use crate::pipe::Desk;
 use crate::profile::{Profile, Target, Unreadable, is_whole};
 use crate::renew::Seen;
-use crate::rescue::READS;
+use crate::rescue::{Own, READS};
 use crate::run::archive_in;
 use crate::service::{self, Last, Refusal, Service};
 use crate::store::{Store, Trouble as StoreTrouble};
@@ -53,8 +53,8 @@ pub struct Around {
     pub is_closed: fn(&Path) -> Option<String>,
     pub sign_in: fn(&Path, &str, &str) -> Result<(), String>,
     /// See `make`.
-    pub usb_drives: fn(&[PathBuf]) -> Result<Vec<UsbDrive>, String>,
-    pub make_stick: fn(&StickTo, &[PathBuf], Report<'_>, &StopToken) -> Result<(), String>,
+    pub usb_drives: fn(&Stays) -> Result<Vec<SeenDrive>, String>,
+    pub make_stick: fn(&StickTo, &Stays, Option<&SeenDrive>, Report<'_>, &StopToken) -> Result<(), String>,
 }
 impl Around {
     pub const REAL: Self = Self {
@@ -177,23 +177,66 @@ impl Office {
                 .into(),
         )
     }
-    /// What must not be erased: where the backups of this PC go, and those that it keeps for others.
-    fn needed(&self) -> Vec<PathBuf> {
-        let folder = |x: service::State<'_>| match &x.profile.target {
-            Target::Folder(folder) => Some(folder.clone()),
-            Target::Server { .. } => None,
+    /// What must not be erased: where the backups of this PC go, and those that it keeps for others. An error if nobody can say that, for then the drive with the backups would look like any other.
+    fn stays(&self) -> Result<Stays, String> {
+        let unknown = |why: &str| {
+            format!("Furl Backup can't tell which drives your backups are on, so it makes no USB stick now. {why}")
         };
-        let mut all: Vec<PathBuf> =
-            self.service().as_ref().map_or(Vec::new(), |x| x.states().into_iter().filter_map(folder).collect());
-        all.extend(self.kept.as_ref().and_then(|x| Some(lock(x).folder.as_ref()?.0.clone())));
-        all
+        let (mut folders, mut own) = (Vec::new(), Own::default());
+        {
+            let service = self.service();
+            let service = service.as_ref().map_err(|why| unknown(why))?;
+            own.pcs.push(service.pc().to_string());
+            for x in service.states() {
+                own.owners.push(x.profile.owner);
+                own.pcs.push(x.profile.pc.clone());
+                folders.extend(match &x.profile.target {
+                    Target::Folder(folder) => Some(folder.clone()),
+                    Target::Server { .. } => None,
+                });
+            }
+        }
+        if let Some(kept) = self.kept.as_ref().map(lock) {
+            match (&kept.folder, &kept.problem) {
+                (Some((folder, _)), _) => own.keeps = Some(folder.clone()),
+                (None, Some(why)) => return Err(unknown(why)),
+                (None, None) => {}
+            }
+        }
+        own.pcs.retain(|x| !x.is_empty());
+        own.pcs.sort();
+        own.pcs.dedup();
+        folders.extend(own.keeps.clone());
+        Ok(Stays { folders, own })
+    }
+    /// A window that doesn't look at `Sticks::seen` couldn't tell people what else would go, so it gets a reason not to offer such a drive.
+    fn find_usb(&self) -> Result<Vec<UsbDrive>, String> {
+        lock(&self.bench).sticks.seen.clear();
+        let all = (self.around.usb_drives)(&self.stays()?)?;
+        lock(&self.bench).sticks.seen.clone_from(&all);
+        let plain = |x: SeenDrive| {
+            let why = match &x.backups[..] {
+                [] => x.unsure,
+                all => Some(format!("There are backups on this drive: {}.", all.join(", "))),
+            };
+            UsbDrive { refused: x.drive.refused.clone().or(why), ..x.drive }
+        };
+        Ok(all.into_iter().map(plain).collect())
     }
     /// In a thread of its own. The window sees from the `View` how it goes.
     fn make_stick(&self, to: StickTo) -> Answer {
-        let needed = self.needed();
+        let stays = match self.stays() {
+            Ok(stays) => stays,
+            Err(why) => return Answer::No(why),
+        };
         let stop = StopToken::new();
+        let told;
         {
             let mut bench = lock(&self.bench);
+            told = match &to {
+                StickTo::Usb(usb) => bench.sticks.seen.iter().find(|x| x.drive == *usb).cloned(),
+                StickTo::Iso(_) => None,
+            };
             if bench.sticks.making.is_some() {
                 return Answer::No("A USB stick is being made already.".into());
             }
@@ -204,7 +247,7 @@ impl Office {
         let (bench, make) = (self.bench.clone(), self.around.make_stick);
         let work = move || {
             let report = |step: StickStep, share: f64| lock(&bench).sticks.making = Some((step, share));
-            let done = std::panic::catch_unwind(AssertUnwindSafe(|| make(&to, &needed, &report, &stop)));
+            let done = std::panic::catch_unwind(AssertUnwindSafe(|| make(&to, &stays, told.as_ref(), &report, &stop)));
             let done = done.unwrap_or_else(|_| Err("Something unexpected went wrong in Furl Backup.".into()));
             let mut bench = lock(&bench);
             bench.sticks.making = None;
@@ -489,7 +532,7 @@ impl Desk for Office {
                 return Answer::Done;
             }
             Command::UpdateItself { on } => return self.update_itself(on),
-            Command::FindUsb => return (self.around.usb_drives)(&self.needed()).map_or_else(Answer::No, Answer::Usb),
+            Command::FindUsb => return self.find_usb().map_or_else(Answer::No, Answer::Usb),
             Command::MakeStick { to } => return self.make_stick(to),
             Command::StopStick => {
                 lock(&self.bench).stop.stop();

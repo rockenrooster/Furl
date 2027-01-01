@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use furl_backup::{Identity, Server, listen};
 use furl_backup_app::keeper::Now;
 use furl_backup_app::model::{
-    Answer, Backend, Command, Drive, Keeps, Pc, State, Stick, StickStep, StickTo, Sticks, Update, UsbDrive, View,
+    Answer, Backend, Command, Drive, Keeps, Pc, Seen, State, Stick, StickStep, StickTo, Sticks, Update, UsbDrive, View,
     Warning,
 };
 use furl_backup_app::office::{Around, Neighbour, Office, time};
@@ -69,20 +69,30 @@ const AROUND: Around = Around {
         fs::create_dir(std::env::temp_dir().join(signed_in())).map_err(|e| e.to_string())
     },
     // what must not go is in the name of the model
-    usb_drives: |needed| {
-        let model = needed.iter().map(|x| x.to_string_lossy()).collect::<Vec<_>>().join("|");
-        Ok(vec![UsbDrive {
-            number: 2,
-            model,
-            serial: "5".into(),
+    usb_drives: |stays| {
+        let model = stays.folders.iter().map(|x| x.to_string_lossy()).collect::<Vec<_>>().join("|");
+        let drive = |number: u32| UsbDrive {
+            number,
+            model: model.clone(),
+            serial: stays.own.owners.iter().map(|x| format!("{x:x}")).collect(),
             size: 1 << 34,
             volumes: vec!["E: (Photos)".into()],
             refused: None,
-        }])
+        };
+        let (backups, unsure) = (vec!["Laptop (Daily)".into()], Some("It's locked.".into()));
+        Ok(vec![
+            Seen { drive: drive(2), backups: Vec::new(), unsure: None },
+            Seen { drive: drive(3), backups, unsure: None },
+            Seen { drive: drive(4), backups: Vec::new(), unsure },
+        ])
     },
     // onto "good" works, onto "bad" doesn't, and with "slow" it waits until somebody stops it
-    make_stick: |to, _, report, stop| {
-        let StickTo::Iso(path) = to else { panic!("a mistake in there") };
+    make_stick: |to, _, told, report, stop| {
+        let StickTo::Iso(path) = to else {
+            let told = told.ok_or("nobody has seen it")?;
+            assert!(told.drive.number != 2, "a mistake in there");
+            return Err(format!("{} and {:?}", told.backups.join(", "), told.unsure));
+        };
         report(StickStep::Writing, 0.25);
         while path == "slow" && !stop.stopped() {
             std::thread::sleep(Duration::from_millis(5));
@@ -466,7 +476,8 @@ fn usb_sticks() {
     assert!(!office.seen(1, true).is_nearly_idle, "no update in the middle of it");
     assert_eq!(office.act(Command::StopStick, ""), Answer::Done);
     wait();
-    assert_eq!(sticks(), Sticks::default(), "whoever stops it knows why there is none");
+    let none = Sticks { seen: sticks().seen, ..Default::default() };
+    assert_eq!(sticks(), none, "whoever stops it knows why there is none");
     assert!(office.seen(1, true).is_nearly_idle);
 
     assert_eq!(make("bad"), Answer::Done);
@@ -500,4 +511,58 @@ fn usb_sticks() {
     assert_eq!(office.act(Command::ForgetStick { made: 5 }, ""), Answer::Done);
     let left = office.look(true).sticks;
     assert!(!left.is_too_old && left.made == made.made && begin().look(true).sticks.made == made.made);
+}
+
+/// What must not be erased, and what people have to read before a drive is.
+#[test]
+fn drives_for_a_stick() {
+    let room = Room::new("drives");
+    let settings = room.0.join("settings");
+    let server = Server2::default();
+    let begin = || {
+        let service = Service::new(Store::new(&settings), Path::new("none"), "PC", false, 1);
+        let office = Office::new(service, AROUND).with_server(Store::new(&settings), Box::new(server.clone()));
+        office.with_sticks(Store::new(&settings))
+    };
+    let (office, to) = (begin(), room.0.join("Backups"));
+    let set = Command::Set(Box::new(room.profile("Daily", Target::Folder(to.clone()))));
+    assert_eq!(act(&office, set), Answer::Done);
+    let Answer::Usb(plain) = act(&office, Command::FindUsb) else { panic!() };
+    let all = office.look(true).sticks.seen;
+    let owner = office.look(true).backups[0].profile.owner;
+    assert_eq!((&all[0].drive.model[..], &all[0].drive.serial), (&to.to_string_lossy()[..], &format!("{owner:x}")));
+    assert!(all[1].backups == ["Laptop (Daily)"] && all[2].unsure.is_some());
+    // A window that doesn't look at that offers none of these.
+    let why: Vec<Option<&str>> = plain.iter().map(|x| x.refused.as_deref()).collect();
+    assert_eq!(why, [None, Some("There are backups on this drive: Laptop (Daily)."), Some("It's locked.")]);
+
+    // whoever makes the stick hears what people have read, and of a drive that they haven't seen that nobody has
+    let make = |office: &Office, drive: &UsbDrive| {
+        let done = act(office, Command::MakeStick { to: StickTo::Usb(drive.clone()) });
+        while office.look(true).sticks.making.is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        (done, office.look(true).sticks.last.and_then(Result::err).unwrap_or_default())
+    };
+    assert_eq!(make(&office, &all[1].drive).1, "Laptop (Daily) and None");
+    assert!(make(&office, &all[2].drive).1.contains("It's locked"));
+    assert_eq!(make(&office, &UsbDrive { serial: "x".into(), ..all[1].drive.clone() }).1, "nobody has seen it");
+
+    // Nobody can read which backups there are, or whether this PC keeps those of others. Then the drive that they are on would look like any other.
+    for (file, text) in [("profiles.json", "{ \"version\": 99 }"), ("server.json", "{")] {
+        let before = fs::read(settings.join(file));
+        fs::write(settings.join(file), text).unwrap();
+        let office = begin();
+        let why = no(act(&office, Command::FindUsb));
+        assert!(why.contains("can't tell which drives your backups are on") && why.len() > 100, "{file}: {why}");
+        for to in [StickTo::Usb(all[0].drive.clone()), StickTo::Iso("good".into())] {
+            no(act(&office, Command::MakeStick { to }));
+        }
+        assert_eq!(office.look(true).sticks, Sticks::default(), "{file}");
+        match before {
+            Ok(before) => fs::write(settings.join(file), before).unwrap(),
+            Err(_) => fs::remove_file(settings.join(file)).unwrap(),
+        }
+    }
+    assert!(matches!(act(&begin(), Command::FindUsb), Answer::Usb(_)));
 }

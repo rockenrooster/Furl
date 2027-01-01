@@ -65,6 +65,8 @@ fn for_everybody(mut view: View, who: &str) -> View {
         x.links.clear();
         x.profile.owner = 0;
     }
+    // what others have on their drives
+    view.sticks.seen.clear();
     if let Some(keeps) = &mut view.keeps {
         (keeps.code, keeps.code_for) = (None, None);
         for pc in &mut keeps.pcs {
@@ -472,7 +474,10 @@ mod tests {
         assert!(for_everybody(his.clone(), "S-1-5-7").backups[0].may_stop);
         assert!(!for_everybody(his, "S-1-5-70").backups[0].may_stop);
         let text = said::view_to_json(&less).to_string();
-        assert!(!text.contains("K7QF") && !text.contains("ä.txt") && !text.contains('ö'), "{text}");
+        assert!(
+            !text.contains("K7QF") && !text.contains("Garage") && !text.contains("ä.txt") && !text.contains('ö'),
+            "{text}"
+        );
         assert!(all.backups.iter().all(|x| x.profile.owner != 0) && less.backups.iter().all(|x| x.profile.owner == 0));
         assert_eq!(less.backups.len(), all.backups.len());
         assert_eq!(less.backups[0].unread, all.backups[0].unread, "how many there were is no secret");

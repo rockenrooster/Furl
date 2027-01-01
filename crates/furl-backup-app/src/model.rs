@@ -37,6 +37,8 @@ pub struct Sticks {
     pub made: Vec<Stick>,
     /// This Furl writes backups that one of them can't read.
     pub is_too_old: bool,
+    /// The drives of the last `Command::FindUsb`, and what has to be read before one of them is erased. `Command::MakeStick` only takes a drive as it is in here. Only administrators get to see it.
+    pub seen: Vec<Seen>,
 }
 /// Nothing in here says what it is on: nobody has to know that, and it is somebody's drive.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -65,6 +67,15 @@ pub struct UsbDrive {
     pub volumes: Vec<String>,
     /// Why it has to stay as it is, in words for people.
     pub refused: Option<String>,
+}
+/// A USB drive, and what somebody has to know before he lets it be erased.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Seen {
+    pub drive: UsbDrive,
+    /// Backups on it that aren't this PC's, such as "Laptop (Daily)". They go as well, so people have to read that, and such a drive is never chosen by itself. One with backups of this PC is refused.
+    pub backups: Vec<String>,
+    /// Why nobody knows whether there are more, in words for people. Such a drive isn't chosen by itself either.
+    pub unsure: Option<String>,
 }
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum StickTo {
@@ -221,7 +232,7 @@ pub enum Command {
     UpdateItself {
         on: bool,
     },
-    /// Which USB drives there are for a stick. They come as `Answer::Usb`.
+    /// Which USB drives there are for a stick, which can take half a minute. They come as `Answer::Usb`, and by then `Sticks::seen` has the same ones with the backups that are on them. In the answer itself, one with backups on it is refused.
     FindUsb,
     /// Everything on it goes, and somebody has read and confirmed that.
     MakeStick {

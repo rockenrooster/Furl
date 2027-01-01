@@ -2,19 +2,25 @@
 //!
 //! It runs in Windows' recovery environment, as the system, with nobody signed in and nothing kept: when the PC restarts, all of it is gone.
 use std::fs;
+#[cfg(windows)]
+use std::path::Component;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use furl_backup::{Strange, strange};
 use furl_engine::archive::index::LATEST_VERSION;
+#[cfg(windows)]
+use furl_engine::archive::io::{key_of, key_of_path};
 use furl_engine::{DriveInfo, Errc, Error, ProgressFn, RestoreInfo, Result, StopToken, Version, open, open_version};
 
+#[cfg(windows)]
+use crate::host::SETTINGS as KEPT;
 use crate::run::MARK;
 
 /// So deep below the top of a drive somebody looks for backups: "E:\Backups\My PC\Daily.furl". Whoever has them further down can choose the folder.
 const DEEPEST: usize = 3;
 /// So many files and folders of a drive are looked at. Backups lie on top, and nobody wants to wait for a drive with millions of pictures.
-const MOST_LOOKED_AT: usize = 20_000;
+pub const MOST_LOOKED_AT: usize = 20_000;
 
 /// An archive with images of the drives of a PC.
 #[derive(Clone, PartialEq, Debug)]
@@ -189,6 +195,78 @@ fn walk(folder: &Path, most: usize, goes_on: &mut dyn FnMut() -> bool, show: &mu
         level = next;
     }
     Walked::All
+}
+
+/// Which backups are this PC's own, wherever they lie by now.
+#[cfg(windows)]
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Own {
+    /// As in `Profile::owner`, and what this PC is called, or was.
+    pub owners: Vec<u128>,
+    pub pcs: Vec<String>,
+    /// The folder in which it keeps the backups of other PCs.
+    pub keeps: Option<PathBuf>,
+}
+/// What lies on a drive that somebody wants to erase.
+#[cfg(windows)]
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct OnIt {
+    /// Backups of this PC, or the folder in which it keeps those of others.
+    pub has_own: bool,
+    /// Backups of other PCs, or of nobody knows whom, as people know them: "Laptop (Daily)".
+    pub others: Vec<String>,
+    /// Not all of it could be looked at.
+    pub is_unsure: bool,
+}
+#[cfg(windows)]
+impl Own {
+    /// Looks at all of the archives there: also those with files alone, and those that can't be opened. `stop`: nobody waits for it any more, or it takes too long.
+    pub fn look_on(&self, root: &Path, most: usize, stop: &dyn Fn() -> bool, on_it: &mut OnIt) {
+        let never = StopToken::new();
+        let mut show = |file: &Path| {
+            let (text, folder) =
+                (|x: &std::ffi::OsStr| x.to_string_lossy().into_owned(), file.parent().unwrap_or(root));
+            if file.file_name().is_some_and(|x| x.eq_ignore_ascii_case(KEPT)) {
+                // on another PC, or with another letter, it's the same folder
+                let below = |x: &Path| x.components().filter(|x| matches!(x, Component::Normal(_))).count();
+                let end = self.keeps.as_deref().filter(|own| below(own) != 0);
+                on_it.has_own |= end.is_some_and(|own| {
+                    let own: PathBuf = own.components().filter(|x| matches!(x, Component::Normal(_))).collect();
+                    key_of_path(folder.strip_prefix(root).unwrap_or(folder)) == key_of_path(&own)
+                });
+            }
+            if !is_archive(file) {
+                return;
+            }
+            let name = file.file_stem().map(text).unwrap_or_default();
+            let pc = folder.file_name().filter(|_| folder != root).map(text);
+            let in_folder = pc.as_ref().map_or_else(|| name.clone(), |pc| format!("{pc} ({name})"));
+            let a = match open(file, "", &never) {
+                Ok(a) => a,
+                // a text that somebody has called like that
+                Err(e) if e.code == Errc::NotAnArchive => return,
+                // it may be a backup, and people know better
+                Err(_) => return on_it.others.push(in_folder),
+            };
+            let info = a.info();
+            let mut marks = info.versions.iter().filter_map(|v| v.comment.strip_prefix(MARK)).peekable();
+            if marks.peek().is_none() {
+                // made by hand, or no backup at all
+                if a.entries().iter().any(|e| is_disk(&e.path)) {
+                    on_it.others.push(name);
+                }
+                return;
+            }
+            let is_own = marks.any(|mark| {
+                let owner = mark.get(..32).and_then(|x| u128::from_str_radix(x, 16).ok());
+                owner.is_some_and(|x| self.owners.contains(&x))
+            });
+            let is_called_so = pc.is_some_and(|pc| self.pcs.iter().any(|x| key_of(x) == key_of(&pc)));
+            if is_own || is_called_so { on_it.has_own = true } else { on_it.others.push(in_folder) }
+        };
+        on_it.is_unsure |= walk(root, most, &mut || !stop(), &mut show) != Walked::All;
+        on_it.others.sort();
+    }
 }
 
 #[cfg(windows)]
@@ -511,5 +589,68 @@ mod tests {
         stop.stop();
         let none = look_in(&drive, &stop);
         assert!(none.backups.is_empty() && none.not_all.is_empty(), "whoever goes back doesn't wait");
+    }
+
+    /// Before a drive is erased: this PC's own backups are known by what they say about themselves, wherever they lie, and all others by name.
+    #[cfg(windows)]
+    #[test]
+    fn whose_backups_these_are() {
+        let room = Room::new("whose");
+        let (drive, disk, stop) = (room.0.join("drive"), room.0.join("C.img"), StopToken::new());
+        fs::write(&disk, "something".repeat(1000)).unwrap();
+        let save = |archive: &str, comment: &str, is_image: bool| {
+            let archive = drive.join(archive);
+            fs::create_dir_all(archive.parent().unwrap()).unwrap();
+            if is_image {
+                image(&archive, std::slice::from_ref(&disk), &options(comment), NO_PROGRESS, &stop).unwrap();
+            } else {
+                snapshot(&archive, &[Input::from(disk.clone())], &options(comment), NO_PROGRESS, &stop).unwrap();
+            }
+        };
+        let own = Own { owners: vec![1, 0xABC], pcs: vec!["Desktop".into()], keeps: Some(r"E:\Furl Backups".into()) };
+        let look = |own: &Own, most: usize, stops: bool| {
+            let mut on_it = OnIt::default();
+            own.look_on(&drive, most, &|| stops, &mut on_it);
+            on_it
+        };
+        let mark = |owner: u128| format!("{MARK}{owner:032x}");
+        fs::create_dir_all(&drive).unwrap();
+        assert_eq!(look(&own, 100, false), OnIt::default());
+
+        save("Backups/Laptop/Daily.furl", &mark(7), true);
+        save("Backups/Laptop/Files.furl", &mark(8), false);
+        save("by hand.furl", "", true);
+        // no backups, and nobody has to hear of them
+        save("Photos.furl", "", false);
+        fs::write(drive.join("letter.furl"), "a letter").unwrap();
+        let mut cut = fs::read(drive.join("by hand.furl")).unwrap();
+        cut.truncate(100);
+        fs::write(drive.join("broken.furl"), cut).unwrap();
+        let others = ["Laptop (Daily)", "Laptop (Files)", "broken", "by hand"];
+        let now = look(&own, 100, false);
+        assert!(now.others == others && !now.has_own && !now.is_unsure, "{now:?}");
+        // not all of it was looked at
+        assert!(look(&own, 2, false).is_unsure && look(&own, 100, true).is_unsure);
+        let mut nowhere = OnIt::default();
+        own.look_on(&drive.join("no such folder"), 100, &|| false, &mut nowhere);
+        assert!(nowhere.is_unsure, "a drive that nobody can read isn't an empty one");
+
+        // one of this PC, in any folder
+        save("Old/Somewhere/Files.furl", &mark(0xABC), false);
+        assert!(look(&own, 100, false).has_own);
+        assert!(!look(&Own { owners: vec![1], ..own.clone() }, 100, false).has_own);
+        // one that the settings have forgotten, but the folder has the name of this PC
+        save("Backups/DESKTOP/Daily.furl", &mark(9), true);
+        assert!(look(&Own { owners: Vec::new(), ..own.clone() }, 100, false).has_own);
+        fs::remove_dir_all(drive.join("Old")).unwrap();
+        fs::remove_dir_all(drive.join("Backups").join("DESKTOP")).unwrap();
+        // the folder in which this PC keeps the backups of others, on a drive with another letter today
+        assert!(!look(&own, 100, false).has_own);
+        fs::create_dir_all(drive.join("Furl Backups")).unwrap();
+        fs::write(drive.join("Furl Backups").join(KEPT), "{}").unwrap();
+        assert!(look(&own, 100, false).has_own);
+        for keeps in [None, Some(r"E:\Other".into()), Some(r"E:\".into())] {
+            assert!(!look(&Own { keeps, ..own.clone() }, 100, false).has_own);
+        }
     }
 }

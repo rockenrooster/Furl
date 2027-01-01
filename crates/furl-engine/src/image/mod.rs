@@ -34,6 +34,8 @@ use crate::*;
 pub use moment::{Moment, pretend_copies};
 use ntfs::{Ntfs, Used};
 use plain::Plain;
+#[cfg(windows)]
+pub use restore::is_blank;
 pub use restore::{drives, restore};
 #[cfg(windows)]
 use shadow::Shadow;

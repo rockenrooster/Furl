@@ -208,7 +208,7 @@ fn sticks_to_json(x: &Sticks) -> Value {
     let step = |x: StickStep| STEPS.iter().find(|s| s.0 == x).map(|s| s.1);
     json!({
         "making": x.making.map(|(x, share)| (step(x), share)), "isTooOld": x.is_too_old, "last": x.last.as_ref().map(|x| json!({ "failed": x.as_ref().err() })),
-        "made": x.made.iter().map(|x| json!({ "made": x.made, "reads": x.reads })).collect::<Vec<_>>(),
+        "made": x.made.iter().map(|x| json!({ "made": x.made, "reads": x.reads })).collect::<Vec<_>>(), "seen": x.seen.iter().map(seen_to_json).collect::<Vec<_>>(),
     })
 }
 fn sticks(v: &Value) -> Option<Sticks> {
@@ -218,6 +218,7 @@ fn sticks(v: &Value) -> Option<Sticks> {
         last: maybe(v, "last", |v| Some(maybe(v, "failed", text)?.map_or(Ok(()), Err)))?,
         made: list(&v["made"], |v| Some(Stick { made: v["made"].as_u64()?, reads: small(&v["reads"])? }))?,
         is_too_old: v["isTooOld"].as_bool()?,
+        seen: list(&v["seen"], seen)?,
     })
 }
 fn usb_to_json(x: &UsbDrive) -> Value {
@@ -232,6 +233,14 @@ fn usb(v: &Value) -> Option<UsbDrive> {
         volumes: list(&v["volumes"], text)?,
         refused: maybe(v, "refused", text)?,
     })
+}
+
+fn seen_to_json(x: &Seen) -> Value {
+    json!({ "drive": usb_to_json(&x.drive), "backups": x.backups, "unsure": x.unsure })
+}
+fn seen(v: &Value) -> Option<Seen> {
+    let (drive, backups) = (usb(&v["drive"])?, list(&v["backups"], text)?);
+    Some(Seen { drive, backups, unsure: maybe(v, "unsure", text)? })
 }
 
 pub fn command_to_json(x: &Command) -> Value {
@@ -418,6 +427,10 @@ pub(crate) mod tests {
                 last: Some(Err("no room".into())),
                 made: vec![Stick { made: 9, reads: 6 }],
                 is_too_old: true,
+                seen: vec![
+                    Seen { drive: usb_drive(), backups: vec!["Garage (Daily)".into()], unsure: Some("x".into()) },
+                    Seen { drive: usb_drive(), backups: Vec::new(), unsure: None },
+                ],
             },
             may_change: true,
         }
@@ -476,6 +489,7 @@ pub(crate) mod tests {
             Answer::No("why".into()),
             Answer::Found(vec![("a".into(), "b".into())]),
             Answer::SignIn { pc: "c".into() },
+            Answer::Usb(vec![usb_drive()]),
         ] {
             assert_eq!(answer(&answer_to_json(&x)), Some(x));
         }

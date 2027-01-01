@@ -68,7 +68,7 @@ const NOTHING: Around = Around {
     is_closed: |_| None,
     sign_in: |_, _, _| Err("no".into()),
     usb_drives: |_| Ok(Vec::new()),
-    make_stick: |_, _, _, _| Err("no".into()),
+    make_stick: |_, _, _, _, _| Err("no".into()),
 };
 fn keeps(host: &Host) -> Keeps {
     host.look(true).keeps.unwrap()

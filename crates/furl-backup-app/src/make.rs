@@ -10,17 +10,18 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use furl_engine::archive::index::LATEST_VERSION;
 use furl_engine::archive::io::drives::{Taken, drives_of_windows, drives_under};
 use furl_engine::archive::io::{places_of, volumes};
-use furl_engine::{DriveInfo, StopToken, drives};
+use furl_engine::{DriveInfo, Errc, StopToken, drives, is_blank};
 use serde_json::json;
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS};
 
-use crate::model::{StickStep as Step, StickTo as To, UsbDrive};
-use crate::rescue::ABOUT;
-use crate::{drivers, iso};
+use crate::model::{Seen, StickStep as Step, StickTo as To, UsbDrive};
+use crate::rescue::{ABOUT, MOST_LOOKED_AT, OnIt, Own};
+use crate::{bitlocker, drivers, iso};
 
 /// FAT can't be larger with what Windows makes of it, and the stick needs less than two.
 const LARGEST: u64 = 32 << 30;
@@ -41,29 +42,95 @@ fn at(what: impl std::fmt::Display) -> impl FnOnce(io::Error) -> String {
 
 // ---- which drives there are
 
-/// USB drives that are large enough. The engine says which of them have to stay as they are, as it does for a restore: those that Windows runs from, or a storage pool, or on which one of the folders in `needed` lies, and also those of which Windows doesn't
-/// say that. If it can't say it of any, nobody gets one.
-pub fn usb_drives(needed: &[PathBuf]) -> Done<Vec<UsbDrive>> {
-    let mut all: Vec<UsbDrive> = Vec::new();
-    for (i, place) in std::iter::once(&windows_folder()).chain(needed).enumerate() {
-        let now = drives(place).map_err(|e| e.to_string())?;
-        for drive in now.iter().filter(|x| may_be_one(x) && x.size >= SMALLEST) {
-            let why = drive.refused.as_deref().map(in_our_words);
-            match all.iter_mut().find(|x| path_of(x) == drive.path) {
-                Some(known) => known.refused = known.refused.take().or(why),
-                None if i == 0 => all.extend(about(drive, why)),
-                // it has come just now, and nobody has asked about Windows
-                None => {}
-            }
+/// What must not be erased.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Stays {
+    /// Where backups go, as far as these folders are there just now.
+    pub folders: Vec<PathBuf>,
+    /// And by what this PC's backups are known if they aren't: the drive may have another letter today, or none.
+    pub own: Own,
+}
+/// So long somebody waits for a drive that is being looked through.
+const LOOKS: Duration = Duration::from_secs(20);
+
+/// USB drives that are large enough, and what is on them. The engine says which of them have to stay as they are, as it does for a restore: those that Windows runs from, or a storage pool, or on which one of the folders lies, and also those of which Windows
+/// doesn't say that. If it can't say it of any, nobody gets one. Then each of them is searched for backups.
+pub fn usb_drives(stays: &Stays) -> Done<Vec<Seen>> {
+    let first = drives(&windows_folder()).map_err(|e| e.to_string())?;
+    let mut others = Vec::new();
+    for folder in &stays.folders {
+        match drives(folder) {
+            Ok(all) => others.push(all),
+            // Its drive isn't connected. If it is, with another letter, the search finds what is on it.
+            Err(e) if e.code == Errc::NotFound => {}
+            Err(e) => return Err(e.to_string()),
         }
     }
-    Ok(all)
+    Ok(put_together(&first, &others, &may_be_one, &|drive| look_through(drive, &stays.own)))
 }
-fn path_of(x: &UsbDrive) -> PathBuf {
-    format!(r"\\.\PhysicalDrive{}", x.number).into()
+/// `first`: the drives, and whether Windows needs them. `others`: the same, asked for each folder that has to stay. `look`: what is on a drive, and why that isn't certain.
+fn put_together(
+    first: &[DriveInfo], others: &[Vec<DriveInfo>], may_be_one: &dyn Fn(&DriveInfo) -> bool,
+    look: &dyn Fn(&DriveInfo) -> (OnIt, Option<String>),
+) -> Vec<Seen> {
+    let mut all = Vec::new();
+    for drive in first.iter().filter(|x| may_be_one(x) && x.size >= SMALLEST) {
+        let mut why = drive.refused.as_deref();
+        // somebody may have pulled it out meanwhile, and another one has its number now
+        let is_same = |x: &&DriveInfo| {
+            DriveInfo { refused: None, ..(*x).clone() } == DriveInfo { refused: None, ..drive.clone() }
+        };
+        let again: Option<Vec<&DriveInfo>> = others.iter().map(|all| all.iter().find(is_same)).collect();
+        let Some(again) = again else { continue };
+        why = again.iter().fold(why, |why, x| why.or(x.refused.as_deref()));
+        let Some(mut usb) = about(drive, why.map(in_our_words)) else { continue };
+        // nobody has to wait for one that stays anyway
+        let (on_it, unsure) = if why.is_none() { look(drive) } else { Default::default() };
+        if on_it.has_own {
+            usb.refused = Some("There are backups of this PC on this drive.".into());
+        }
+        all.push(Seen { drive: usb, backups: on_it.others, unsure });
+    }
+    all
+}
+/// Searches all that Windows shows of a drive, also what has no letter.
+fn look_through(drive: &DriveInfo, own: &Own) -> (OnIt, Option<String>) {
+    let (mut on_it, mut why) = (OnIt::default(), None);
+    let number = number_of(drive);
+    let is_its = |name: &String| places_of(name).is_ok_and(|all| all.iter().any(|p| Some(p.disk) == number));
+    let roots: Vec<PathBuf> = volumes().unwrap_or_default().into_iter().filter(is_its).map(PathBuf::from).collect();
+    if roots.is_empty() && !is_blank(&drive.path).unwrap_or(false) {
+        why = Some(UNREADABLE);
+    }
+    let until = Instant::now() + LOOKS;
+    for root in roots {
+        if bitlocker::is_locked(&root) {
+            why = Some("It's locked with BitLocker, so Furl can't tell whether there are backups on it.");
+        } else if fs::read_dir(&root).is_err() {
+            why = why.or(Some(UNREADABLE));
+        } else {
+            own.look_on(&root, MOST_LOOKED_AT, &|| Instant::now() >= until, &mut on_it);
+        }
+    }
+    if on_it.is_unsure {
+        why = why
+            .or(Some("There's so much on it that Furl hasn't looked at all of it. There may be backups further down."));
+    }
+    (on_it, why.map(Into::into))
+}
+const UNREADABLE: &str = "Windows can't read everything on it, so Furl can't tell whether there are backups on it.";
+/// Whether somebody has agreed to all that would go. `told`: what he has seen.
+fn is_as_told(now: &Seen, told: &Seen) -> bool {
+    now.drive == told.drive
+        && now.drive.refused.is_none()
+        && now.backups.iter().all(|x| told.backups.contains(x))
+        && (now.unsure.is_none() || told.unsure.is_some())
+}
+fn number_of(x: &DriveInfo) -> Option<u32> {
+    x.path.to_str()?.rsplit_once("PhysicalDrive")?.1.parse().ok()
 }
 fn about(x: &DriveInfo, refused: Option<String>) -> Option<UsbDrive> {
-    let number = x.path.to_str()?.rsplit("PhysicalDrive").next()?.parse().ok()?;
+    let number = number_of(x)?;
     let volumes = x.volumes.iter().map(|(path, label)| shown(path, label)).collect();
     Some(UsbDrive { number, model: x.model.clone(), serial: x.serial.clone(), size: x.size, volumes, refused })
 }
@@ -93,9 +160,10 @@ fn shown(path: &str, label: &str) -> String {
 // ---- making it
 
 /// What the service does for the window, in a folder of its own.
-pub fn for_service(to: &To, needed: &[PathBuf], report: Report, stop: &StopToken) -> Done {
+/// `told`: what somebody has seen of the USB drive before he agreed.
+pub fn for_service(to: &To, stays: &Stays, told: Option<&Seen>, report: Report, stop: &StopToken) -> Done {
     let program = std::env::current_exe().map_err(at("Furl Backup"))?;
-    make(to, needed, &room()?, &program, report, stop)
+    make(to, stays, told, &room()?, &program, report, stop)
 }
 fn room() -> Done<PathBuf> {
     Ok(crate::windows::settings_folder().map_err(|e| e.to_string())?.join("Stick"))
@@ -115,11 +183,13 @@ fn alone() -> MutexGuard<'static, ()> {
     ONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 /// `room`: a folder that only the system and administrators can write to. Whatever is left in there from the last time goes.
-pub fn make(to: &To, needed: &[PathBuf], room: &Path, program: &Path, report: Report, stop: &StopToken) -> Done {
+pub fn make(
+    to: &To, stays: &Stays, told: Option<&Seen>, room: &Path, program: &Path, report: Report, stop: &StopToken,
+) -> Done {
     let _alone = alone();
     clear(room)?;
     fs::create_dir_all(room).map_err(at(room.display()))?;
-    let done = make_in(to, needed, room, program, report, stop);
+    let done = make_in(to, stays, told, room, program, report, stop);
     // if that doesn't work, the next one does it
     _ = clear(room);
     done
@@ -136,7 +206,9 @@ pub fn clear(room: &Path) -> Done {
         _ => Ok(()),
     }
 }
-fn make_in(to: &To, needed: &[PathBuf], room: &Path, program: &Path, report: Report, stop: &StopToken) -> Done {
+fn make_in(
+    to: &To, stays: &Stays, told: Option<&Seen>, room: &Path, program: &Path, report: Report, stop: &StopToken,
+) -> Done {
     report(Step::Preparing, 0.0);
     let windows = windows_folder();
     let files = room.join("files");
@@ -164,7 +236,10 @@ fn make_in(to: &To, needed: &[PathBuf], room: &Path, program: &Path, report: Rep
             iso::write(&files, &new, &windows, &|share| report(Step::Writing, share), stop)?;
             put(&new, path, &|share| report(Step::Comparing, share), stop)
         }
-        To::Usb(usb) => onto(usb, needed, &files, report, stop),
+        To::Usb(usb) => match told {
+            Some(told) if told.drive == *usb => onto(told, stays, &files, report, stop),
+            _ => Err("Choose the USB drive again.".into()),
+        },
     }
 }
 
@@ -329,17 +404,20 @@ fn boot_entry(store: &Path, loader: &str) -> Done {
 // ---- onto the drive
 
 /// From here on everything on the drive is gone. So it is looked at once more, right before.
-fn onto(usb: &UsbDrive, needed: &[PathBuf], files: &Path, report: Report, stop: &StopToken) -> Done {
-    // whatever was sent: only one that is offered right now, with the same things on it
-    if !usb_drives(needed)?.iter().any(|x| x == usb && x.refused.is_none()) {
-        return Err("This USB drive isn't there any more, or something on it has changed. Nothing was deleted. Choose it again.".into());
-    }
-    go_on(stop)?;
-    report(Step::Writing, 0.0);
+fn onto(told: &Seen, stays: &Stays, files: &Path, report: Report, stop: &StopToken) -> Done {
+    const CHANGED: &str =
+        "This USB drive isn't there any more, or something on it has changed. Nothing was deleted. Choose it again.";
+    let usb = &told.drive;
     let (disk, size) = (format!("select disk {}", usb.number), partition_size(usb.size));
     let orders = [&disk, "clean", "convert mbr", &size, "active", "format quick fs=fat32 label=\"FURL\""].join("\r\n");
     let script = files.with_file_name("orders.txt");
     fs::write(&script, orders + "\r\n").map_err(at("orders.txt"))?;
+    // whatever was sent: only one that is offered right now, with the same things on it
+    if !usb_drives(stays)?.iter().any(|now| is_as_told(now, told)) {
+        return Err(CHANGED.into());
+    }
+    go_on(stop)?;
+    report(Step::Writing, 0.0);
     tell("diskpart.exe", &["/s", &script.to_string_lossy()])?;
     let root =
         root_on(usb.number).ok_or("Windows doesn't show the new partition on the USB drive. Try another one.")?;
@@ -527,7 +605,7 @@ mod tests {
             ..Default::default()
         };
         let x = about(&drive, None).unwrap();
-        assert!(x.number == 12 && x.volumes == ["E: (Photos)", ""] && path_of(&x) == drive.path);
+        assert!(x.number == 12 && x.volumes == ["E: (Photos)", ""] && its_path(x.number) == drive.path);
         drive.path = "C.img".into();
         assert!(about(&drive, None).is_none());
         assert_eq!(in_our_words("This drive is part of a storage pool."), "This drive is part of a storage pool.");
@@ -538,6 +616,75 @@ mod tests {
         ] {
             assert!(!in_our_words(why).contains("image"), "{why}");
         }
+    }
+    fn its_path(number: u32) -> PathBuf {
+        format!(r"\\.\PhysicalDrive{number}").into()
+    }
+    /// What the engine says for each folder comes together with what was found on the drives themselves.
+    #[test]
+    fn which_drives_are_offered() {
+        let drive = |number: u32, refused: Option<&str>| DriveInfo {
+            path: its_path(number),
+            model: "Stick".into(),
+            serial: format!("S{number}"),
+            size: SMALLEST,
+            is_usb: true,
+            volumes: vec![(format!("{number}:"), String::new())],
+            refused: refused.map(Into::into),
+            ..Default::default()
+        };
+        let (on_windows, here) = ("Windows is running from this drive.", "The image is on this drive.");
+        let small = DriveInfo { size: SMALLEST - 1, ..drive(7, None) };
+        let inside = DriveInfo { is_usb: false, ..drive(8, None) };
+        let first = [drive(0, Some(on_windows)), drive(1, None), drive(2, None), drive(3, None), small, inside];
+        let first: Vec<DriveInfo> = first.into_iter().chain((4..7).map(|n| drive(n, None))).collect();
+        // the first folder is on drive 1, and the second one on drive 2
+        let mut others = vec![first.clone(), first.clone()];
+        others[0][1].refused = Some(here.into());
+        others[1][2].refused = Some(here.into());
+        // one has gone meanwhile, and another one has its number
+        others[1].retain(|x| x.path != its_path(5));
+        others[1].push(DriveInfo { serial: "another".into(), ..drive(5, None) });
+        let looked = std::cell::RefCell::new(Vec::new());
+        let look = |x: &DriveInfo| {
+            looked.borrow_mut().push(x.serial.clone());
+            let on_it = |has_own, others: &[&str]| OnIt {
+                has_own,
+                others: others.iter().map(|x| x.to_string()).collect(),
+                is_unsure: false,
+            };
+            match &x.serial[..] {
+                "S3" => (on_it(true, &[]), None),
+                "S4" => (on_it(false, &["Laptop (Daily)"]), None),
+                "S6" => (on_it(false, &[]), Some("nobody knows".into())),
+                _ => Default::default(),
+            }
+        };
+        let all = put_together(&first, &others, &|x| x.is_usb, &look);
+        let said = |n: u32| {
+            let x = all.iter().find(|x| x.drive.number == n)?;
+            Some((x.drive.refused.as_deref(), x.backups.len(), x.unsure.as_deref()))
+        };
+        assert_eq!(said(0), Some((Some(on_windows), 0, None)));
+        for n in [1, 2] {
+            assert_eq!(said(n), Some((Some("Your backups go to this drive."), 0, None)), "drive {n}");
+        }
+        assert_eq!(said(3), Some((Some("There are backups of this PC on this drive."), 0, None)));
+        assert_eq!((said(4), said(6)), (Some((None, 1, None)), Some((None, 0, Some("nobody knows")))));
+        assert_eq!([said(5), said(7), said(8)], [None; 3], "gone, too small, and no USB drive");
+        assert_eq!(*looked.borrow(), ["S3", "S4", "S6"], "nobody waits for those that stay anyway");
+        // without any folder there is only what Windows says, and what is on them
+        assert_eq!(put_together(&first, &[], &|x| x.is_usb, &look).len(), 7);
+
+        let (plain, with) =
+            (all.iter().find(|x| x.drive.number == 6).unwrap(), all.iter().find(|x| x.drive.number == 4).unwrap());
+        assert!(is_as_told(plain, plain) && is_as_told(with, with));
+        // somebody has read less than there is now, or of another drive
+        assert!(!is_as_told(with, &Seen { backups: Vec::new(), ..with.clone() }));
+        assert!(!is_as_told(plain, &Seen { unsure: None, ..plain.clone() }) && !is_as_told(plain, with));
+        assert!(is_as_told(&Seen { backups: Vec::new(), ..with.clone() }, with), "one is gone");
+        let stays = Seen { drive: UsbDrive { refused: Some("x".into()), ..with.drive.clone() }, ..with.clone() };
+        assert!(!is_as_told(&stays, &stays));
     }
     #[test]
     fn how_drives_are_called() {

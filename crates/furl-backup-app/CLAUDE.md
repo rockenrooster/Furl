@@ -34,7 +34,8 @@ From the schedule to the disk:
 - No password and no key ever goes into a file, a command line or a message. Windows keeps them.
 - What can't be read isn't written over, and what isn't understood isn't guessed: profiles, settings of the server, and every message between window and service.
 - A backup that is gone is never begun anew without a word. That would look as if all was well.
-- **Only `make::onto` erases a drive**, a USB drive that somebody has confirmed, and it looks once more right before whether that is still the same one. The stick itself restores with `furl_engine::restore`, which has its own checks.
+- **Only `make::onto` erases a drive**, a USB drive that somebody has confirmed, and it looks once more right before whether that is still the same one, with nothing on it that he hasn't read of (`Seen`). The stick itself restores with `furl_engine::restore`, which has its own checks.
+- **The drive with the backups must never look like any other.** As long as the settings can't be read, there is no stick (`Office::stays`). A folder that isn't there says nothing about the drive that has its letter now, so every drive is searched for backups (`rescue::Own`): with this PC's own it's refused, and others are named. What couldn't be searched says so.
 - On the stick, backups on a server are opened one at a time, and only for as long as somebody reads them (`Visit::open`). The code works once, so nothing that goes wrong may end the `Visit`.
 - Nothing disturbs: lowest priority by default, no message as long as all is well, and each problem is told once. Only a backup that has been stopped ends at normal priority, as somebody waits for it.
 - Tests stay away from real drives, services, the firewall, saved passwords and the network. `office::Around` is there for that. Services and the firewall are only tried in a virtual PC: `tools/backup-test.ps1`, and the USB stick with `tools/stick-test.ps1`.
