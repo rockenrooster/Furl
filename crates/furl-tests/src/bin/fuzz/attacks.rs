@@ -1500,7 +1500,8 @@ fn no_memory(desk: &Desk, rng: &mut Rng) {
             count(format!("no memory, {what}: {how}"));
         }
         begin_story(&format!("{before}; {what} after that"));
-        check(f().is_none(), format!("{what} does not recover"));
+        let after = f();
+        check(after.is_none(), format!("{what} does not recover: {after:?}"));
     };
     let threads = options().threads;
     attempt("open", 400, &|| code(&open_with(&desk.archive, "")));
