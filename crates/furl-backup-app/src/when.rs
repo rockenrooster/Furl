@@ -9,8 +9,8 @@ pub const HOUR: u64 = 60 * MINUTE;
 pub const DAY: u64 = 24 * HOUR;
 /// After a backup that failed, for as many times as there are numbers. Then it is the turn of the next one.
 const TRY_AGAIN: [u64; 2] = [10 * MINUTE, HOUR];
-/// So long may a backup be missing before somebody hears of it.
-const MISSING: u64 = 3 * DAY;
+/// So long may a backup be missing before somebody hears of it, and so long may one take.
+pub const MISSING: u64 = 3 * DAY;
 
 /// Year, month, day, hour and minute on the wall, or None if nobody knows. In the service that is `furl_engine::local_date`.
 pub type Calendar<'a> = &'a dyn Fn(u64) -> Option<[u16; 5]>;

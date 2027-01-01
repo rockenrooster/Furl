@@ -21,7 +21,7 @@ use crate::renew::Seen;
 use crate::run::archive_in;
 use crate::service::{self, Last, Refusal, Service};
 use crate::store::{Store, Trouble as StoreTrouble};
-use crate::when::{DAY, Past, Trouble};
+use crate::when::{DAY, MISSING, Past, Trouble};
 
 /// Nobody connects a drive more often than that, and to ask for them can take a while.
 const DRIVES_LAST: Duration = Duration::from_secs(10);
@@ -251,8 +251,13 @@ impl Office {
         let news = service.tick(now, &local_date).map_err(|e| in_words(&StoreTrouble::Disk(e)));
         *lock(&self.problem) = news.as_ref().err().cloned();
         let news = news?;
-        let name = |id| service.states().iter().find(|x| x.profile.id == id).map(|x| x.profile.name.clone());
-        Ok(news.into_iter().filter_map(|(id, trouble)| Some(news_of(&name(id)?, trouble, now.time))).collect())
+        let states = service.states();
+        let in_words = |(id, trouble)| {
+            let x = states.iter().find(|x| x.profile.id == id)?;
+            let since = x.progress.and(x.past?.began);
+            Some(news_of(&x.profile.name, trouble, since, now.time))
+        };
+        Ok(news.into_iter().filter_map(in_words).collect())
     }
     fn drives(&self) -> Vec<Drive> {
         let mut known = lock(&self.drives);
@@ -333,17 +338,21 @@ impl Desk for Office {
                 let problem = Some(why.clone());
                 View { problem, keeps, may_change, update, updates_itself, ..Default::default() }
             }
-            Ok(service) => View {
-                problem: lock(&self.problem).clone(),
-                pc: service.pc().into(),
-                backups: service.states().iter().map(|x| backup(x, now)).collect(),
-                servers: servers(service, &lock(&self.abouts)),
-                drives,
-                update,
-                updates_itself,
-                keeps,
-                may_change,
-            },
+            Ok(service) => {
+                let states = service.states();
+                let is_any_running = states.iter().any(|x| x.progress.is_some());
+                View {
+                    problem: lock(&self.problem).clone(),
+                    pc: service.pc().into(),
+                    backups: states.iter().map(|x| backup(x, is_any_running, now)).collect(),
+                    servers: servers(service, &lock(&self.abouts)),
+                    drives,
+                    update,
+                    updates_itself,
+                    keeps,
+                    may_change,
+                }
+            }
         }
     }
     fn is_his(&self, id: u32, who: &str) -> bool {
@@ -428,8 +437,15 @@ pub(crate) fn some_number() -> u128 {
 const NO_SERVER: &str = "This PC doesn't keep backups for other PCs.";
 const NO_FOLDER: &str = "The folder with their backups isn't there any more. If it's on another drive, connect that drive. Otherwise, turn \"Keep backups for other PCs\" off and on again.";
 
-fn news_of(name: &str, trouble: Trouble, now: u64) -> String {
+/// `since`: when this one began, if it is going on.
+fn news_of(name: &str, trouble: Trouble, since: Option<u64>, now: u64) -> String {
     let what = match trouble {
+        Trouble::Missing { .. } if since.is_some_and(|x| now.saturating_sub(x) >= MISSING) => {
+            let days = now.saturating_sub(since.unwrap_or(now)) / DAY;
+            return format!(
+                "The backup \"{name}\" has been running for {days} days. Open Furl Backup to see how far it is. If it doesn't get any further, stop it and start it again."
+            );
+        }
         Trouble::Failed => format!("The backup \"{name}\" has failed several times."),
         Trouble::Missing { since: None } => format!("The backup \"{name}\" has never been made so far."),
         Trouble::Missing { since: Some(since) } => {
@@ -500,7 +516,8 @@ fn pair_with(address: &str, me: &Identity, code: &Code, pc: &str) -> Result<Stri
 
 // ---- to be seen
 
-fn backup(x: &service::State, now: u64) -> Backup {
+/// `is_behind`: one is going on, this one or another.
+fn backup(x: &service::State, is_behind: bool, now: u64) -> Backup {
     let Profile { id: _, often, paused, target, .. } = x.profile;
     let new = Past::default();
     let past = x.past.unwrap_or(&new);
@@ -516,6 +533,9 @@ fn backup(x: &service::State, now: u64) -> Backup {
             let why = match last {
                 Some(Last::Failed(why)) => why.clone(),
                 // none was even tried for days
+                _ if past.failed == 0 && is_behind => {
+                    "Another backup has been running for days, and this one waits for it.".into()
+                }
                 _ if past.failed == 0 => "Your PC was on battery. Plug it in, or click \"Back up now\".".into(),
                 _ => String::new(),
             };
@@ -599,4 +619,34 @@ pub fn drives() -> Vec<Drive> {
         drives.push(Drive { label: text(&label), used: size.saturating_sub(free), size, is_system, as_image, root });
     }
     drives
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::What;
+
+    #[test]
+    fn one_that_takes_days() {
+        let (now, missing) = (100 * DAY, Trouble::Missing { since: Some(95 * DAY) });
+        assert!(news_of("A", missing, Some(96 * DAY), now).contains("running for 4 days"));
+        assert!(news_of("A", missing, Some(99 * DAY), now).contains("5 days old"));
+        assert!(news_of("A", missing, None, now).contains("5 days old"));
+        assert!(news_of("A", Trouble::Failed, Some(96 * DAY), now).contains("failed several times"));
+        // the one that waits for it says so, and not that the PC was on battery
+        let profile = Profile::new(1, 1, "B", What::Files(vec![]), Target::Folder("".into()));
+        let past = Past { good: Some(95 * DAY), began: Some(95 * DAY), ..Default::default() };
+        let state = service::State {
+            profile: &profile,
+            past: Some(&past),
+            last: None,
+            progress: None,
+            is_waiting: false,
+            trouble: Some(missing),
+        };
+        for (is_behind, says) in [(true, "waits for it"), (false, "battery")] {
+            let state = backup(&state, is_behind, now).state;
+            assert!(matches!(&state, State::Failed { why, .. } if why.contains(says)), "{state:?}");
+        }
+    }
 }

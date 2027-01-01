@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::profile::Profile;
-use crate::when::{Calendar, MINUTE, Past, Trouble};
+use crate::when::{Calendar, MINUTE, MISSING, Past, Trouble};
 
 /// After the PC has started, people want to work, and drives and networks may still be missing.
 const AFTER_START: u64 = 5 * MINUTE;
@@ -95,6 +95,10 @@ impl Keeper {
     pub fn trouble(&self, id: u32) -> Option<Trouble> {
         self.told.get(&id).copied()
     }
+    /// Since the one that is going on has begun for the first time.
+    pub fn runs_for(&self, time: u64) -> Option<u64> {
+        Some(time.saturating_sub(self.pasts.get(&self.running?)?.began?))
+    }
     pub fn running(&self) -> Option<u32> {
         self.running
     }
@@ -107,10 +111,13 @@ impl Keeper {
         if !now.is_anybody_there {
             return news;
         }
+        // perhaps it hangs, and as long as it does nothing else begins
+        let lasts_too_long = self.runs_for(now.time).is_some_and(|x| x >= MISSING);
         for x in profiles.iter().filter(|x| !x.paused) {
             let Some(past) = self.pasts.get(&x.id) else { continue };
-            let is_running = self.running == Some(x.id);
-            match past.trouble(&x.often, is_running, !now.on_battery, now.time, calendar) {
+            let is_running = self.running == Some(x.id) && !lasts_too_long;
+            let can_begin = !now.on_battery && !lasts_too_long;
+            match past.trouble(&x.often, is_running, can_begin, now.time, calendar) {
                 // It is about to be tried again. That is no news, neither good nor bad.
                 None if past.failed != 0 || past.is_due(&x.often, now.time, calendar) => {}
                 None => _ = self.told.remove(&x.id),
@@ -349,6 +356,26 @@ mod tests {
         k = Keeper::read(&k.write(), START + 2 * HOUR).unwrap();
         assert_eq!(k.hears(&all, 9 * HOUR), [(1, Trouble::Failed)]);
         assert_eq!(k.hears(&all, 9 * HOUR), []);
+    }
+    /// Perhaps it hangs, or the network is very slow. People hear of it, and of the other one that waits for it.
+    #[test]
+    fn one_that_never_ends() {
+        let (all, mut k) = (two(), Keeper::default());
+        for id in [1, 2] {
+            assert_eq!(k.at(&all, 0), Some(id));
+            k.end(true, START);
+        }
+        let mut heard = Vec::new();
+        for hour in 24..10 * 24 {
+            k.at(&all, hour * HOUR);
+            assert_eq!(k.running(), Some(1));
+            heard.extend(k.hears(&all, hour * HOUR).into_iter().map(|(id, _)| (hour, id)));
+        }
+        assert_eq!(heard, [(96, 1), (96, 2)]);
+        k.end(true, START + 10 * DAY);
+        assert_eq!((k.at(&all, 10 * DAY), k.hears(&all, 10 * DAY), k.trouble(1)), (Some(2), vec![], None));
+        k.end(true, START + 10 * DAY);
+        assert!(k.hears(&all, 10 * DAY).is_empty() && k.trouble(2).is_none());
     }
     /// Somebody pauses a backup that fails, makes one by hand, and lets it go on later. When it fails again, that is news.
     #[test]

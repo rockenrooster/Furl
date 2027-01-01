@@ -73,7 +73,7 @@ You can also back up to a shared folder on another PC or a NAS. If it has a pass
 
 ## If something goes wrong
 
-Furl Backup stays quiet as long as everything works. If a backup fails, it tries again after 10 minutes and after an hour. You get a message if that doesn't help, or if there's been no backup for three days.
+Furl Backup stays quiet as long as everything works. If a backup fails, it tries again after 10 minutes and after an hour. You get a message if that doesn't help, if there's been no backup for three days, or if one has been running for that long.
 
 **The drive isn't connected.** Connect it and click **Back up now**, or wait for the next scheduled backup.
 
