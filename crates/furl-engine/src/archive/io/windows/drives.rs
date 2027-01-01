@@ -46,6 +46,7 @@ fn open(path: &Path, access: u32) -> Result<File> {
 
 // kinds of connections
 const NOT_SAID: u8 = 0;
+const USB: u8 = 7;
 const ISCSI: u8 = 9;
 const VIRTUAL: u8 = 14;
 const IN_A_FILE: u8 = 15;
@@ -62,11 +63,14 @@ pub struct Drive {
     pub size: u64,
     pub sector: u32,
     /// No other one of the same model has it, so nobody takes one for the other if they change places. May be empty.
-    serial: String,
+    pub serial: String,
     /// How it is connected, as Windows counts that (STORAGE_BUS_TYPE).
     bus: u8,
 }
 impl Drive {
+    pub fn is_usb(&self) -> bool {
+        self.bus == USB
+    }
     /// Something that behaves like a drive, but lies on others: a virtual disk, a storage pool, or what a program makes up.
     pub fn is_made_up(&self) -> bool {
         matches!(self.bus, VIRTUAL | IN_A_FILE | POOL)

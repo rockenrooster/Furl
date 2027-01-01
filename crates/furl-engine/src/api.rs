@@ -798,6 +798,9 @@ pub struct DriveInfo {
     pub size: u64,
     /// Bytes in a sector.
     pub sector: u32,
+    /// Tells it from another one of the same model. May be empty.
+    pub serial: String,
+    pub is_usb: bool,
     /// Where people see what is on it, and what they call that: ("D:\", "Photos"). Both can be empty: a partition without a drive letter is erased like any other.
     pub volumes: Vec<(String, String)>,
     /// Why nobody can restore anything to it, if that is so.

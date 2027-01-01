@@ -752,6 +752,8 @@ fn about_drive(drive: &Drive, places: &Places, has: Option<HasOnIt>) -> Result<D
         model: drive.model.clone(),
         size: drive.size,
         sector: drive.sector,
+        serial: drive.serial.clone(),
+        is_usb: drive.is_usb(),
         volumes: seen.collect(),
         refused: stays.why().map(String::from),
     })
