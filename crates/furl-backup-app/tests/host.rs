@@ -107,10 +107,14 @@ fn the_backups_of_another_pc() {
     assert_eq!(act(&office, Command::Connect { address, code }), Answer::Done);
     assert!(keeps(&host).code.is_none());
     assert_eq!(office.look(true).servers[0].free, None, "nobody has asked so far");
+    let before = keeps(&host).free;
     office.ask_servers();
     let there = office.look(true).servers.remove(0);
     assert_eq!(there.keep, Some(keeps(&host).keep));
-    assert!(there.free.unwrap().abs_diff(keeps(&host).free) < 1 << 30, "{there:?}");
+    // others may write gigabytes to the same disk meanwhile
+    let (free, after) = (there.free.unwrap(), keeps(&host).free);
+    let between = before.min(after).saturating_sub(1 << 30)..=before.max(after) + (1 << 30);
+    assert!(between.contains(&free), "{between:?}, {there:?}");
     let fingerprint = there.fingerprint;
 
     // the first backup

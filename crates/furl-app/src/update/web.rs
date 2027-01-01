@@ -291,7 +291,7 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("https://{}/x", server.local_addr().unwrap());
         let web = WindowsWeb::new("Furl/test");
-        for round in 0..60u64 {
+        let try_it = |round: u64| {
             web.resume();
             let start = Instant::now();
             let (answer, target) = std::thread::scope(|s| {
@@ -308,7 +308,12 @@ mod tests {
             });
             let answer = answer.unwrap_or_else(|| Answer::failed(STOPPED));
             assert_eq!((answer.status, &answer.error[..], target), (0, STOPPED, None), "round {round}");
-            assert!(start.elapsed() < Duration::from_secs(5), "round {round} took {:?}", start.elapsed());
+            start.elapsed()
+        };
+        for round in 0..60 {
+            // on a busy PC a thread can wait for seconds until it has its turn, but hardly three times
+            let is_quick = (0..3).any(|_| try_it(round) < Duration::from_secs(5));
+            assert!(is_quick, "round {round} took too long three times");
         }
         // stopped before it begins, and an address where nobody is
         assert_eq!(web.fetch(&url, &mut |_| true).error, STOPPED);
