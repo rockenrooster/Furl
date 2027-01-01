@@ -176,6 +176,33 @@ fn a_history_that_is_lost() {
     assert_eq!((room.versions("Daily"), matches!(service.states()[0].last, Some(Last::Good(_)))), (5, true));
 }
 
+/// The disk takes no more just when somebody removes a backup or makes another one. What is known about those that stay is still known, also after the next start.
+#[test]
+fn a_change_that_cannot_be_saved() {
+    let room = Room::new("unsaved");
+    let mut service = room.service(0);
+    service.set(room.profile(1, "Daily")).unwrap();
+    finish(&mut service, 0);
+    // in the place of the file that would become the new one
+    let new = room.0.join("settings/profiles.new");
+    fs::create_dir(&new).unwrap();
+    assert!(matches!(service.remove(1), Err(Refusal::Store(_))));
+    assert!(matches!(service.set(room.profile(2, "Other")), Err(Refusal::Store(_))));
+    fs::rename(room.0.join("to"), room.0.join("away")).unwrap();
+    for day in [1, 2] {
+        finish(&mut service, day * DAY);
+        let states = service.states();
+        assert!(states.len() == 1 && states[0].past.unwrap().good == Some(START));
+        assert!(matches!(states[0].last, Some(Last::Failed(why)) if why.contains("isn't there any more")));
+        assert!(!room.0.join("to").exists(), "nobody begins anew without a word");
+        drop(service);
+        service = room.service(day * DAY);
+    }
+    fs::remove_dir(&new).unwrap();
+    service.remove(1).unwrap();
+    assert!(service.states().is_empty());
+}
+
 #[test]
 fn changing_and_removing() {
     let room = Room::new("changes");
