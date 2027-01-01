@@ -9,7 +9,8 @@ use furl_engine::{
     StopToken, Version, disk_of, forget, image, open, snapshot,
 };
 
-use crate::profile::{Profile, What};
+use crate::network::{Way, mount_to_add};
+use crate::profile::{Profile, Target, What};
 
 /// What became of a backup that has a new version. That one is complete, whatever else is in here.
 #[derive(Default, Debug)]
@@ -48,12 +49,12 @@ fn mark(profile: &Profile) -> String {
 }
 /// Nobody makes a new archive in place of one that has gone: that would look as if all was well, without any of the old versions. And if a drive is missing, its folder may still be there and
 /// belong to another one.
-fn prepare(archive: &Path, profile: &Profile, had_one: bool, stop: &StopToken) -> Result {
+fn prepare(archive: &Path, profile: &Profile, had_one: bool, is_elsewhere: bool, stop: &StopToken) -> Result {
     let failed = |e: std::io::Error, path: &Path| {
         let code = if e.kind() == ErrorKind::NotFound { Errc::NotFound } else { Errc::Io };
         Error { code, os_code: e.raw_os_error().unwrap_or(0) as u32, path: path.into(), ..Default::default() }
     };
-    match fs::metadata(archive) {
+    match if is_elsewhere { Ok(()) } else { fs::metadata(archive).map(|_| ()) } {
         // Also if there has been no good one so far: the PC may have gone off just after the first one. And somebody may have added a version by hand.
         Ok(_) if open(archive, "", stop)?.info().versions.iter().any(|v| v.comment == mark(profile)) => Ok(()),
         Ok(_) => {
@@ -73,12 +74,24 @@ fn prepare(archive: &Path, profile: &Profile, had_one: bool, stop: &StopToken) -
     }
 }
 
-/// `had_one`: there has been a good backup before. `shadow_copy`: the service always wants them; tests never, as they are about real drives.
+/// `way`: to the server, if that has the archive. Then `archive` only is a name for it here. `had_one`: there has been a good backup before. `shadow_copy`: the service always wants them; tests never, as they are about real drives.
 pub fn back_up(
-    profile: &Profile, archive: &Path, had_one: bool, shadow_copy: bool, progress: Option<ProgressFn<'_>>,
-    stop: &StopToken,
+    profile: &Profile, archive: &Path, way: Option<&Way>, had_one: bool, shadow_copy: bool,
+    progress: Option<ProgressFn<'_>>, stop: &StopToken,
 ) -> Result<Done> {
-    prepare(archive, profile, had_one, stop)?;
+    let there = match (&profile.target, way) {
+        (Target::Folder(_), None) => None,
+        (Target::Server { .. }, Some(way)) => Some(mount_to_add(way, &profile.file, had_one, archive)?),
+        (Target::Server { name, .. }, None) => {
+            let why = format!("This PC isn't connected to the backup server {name}. Connect to it again.");
+            return Err(Error::new(Errc::NotFound, why, ""));
+        }
+        (Target::Folder(_), Some(_)) => return Err(Errc::InvalidArgument.into()),
+    };
+    // one that the server has just made has nothing in it that could belong to anybody
+    if !matches!(there, Some((_, true))) {
+        prepare(archive, profile, had_one, there.is_some(), stop)?;
+    }
     let options = CreateOptions {
         // at the next one it takes ten times as long to get a single file out of an image
         level: Level::Balanced,
@@ -110,7 +123,7 @@ pub fn back_up(
     };
     let mut done = tell(stats, &images);
     // on a server that is up to the server
-    if let Some(keep) = profile.keep {
+    if let Some(keep) = profile.keep.filter(|_| there.is_none()) {
         match clean_up(archive, profile, &keep, &done, progress, stop) {
             Ok(n) => done.forgotten = n,
             Err(why) => done.kept_all = Some(why),
@@ -186,7 +199,7 @@ mod tests {
             archive_in(&self.0.join("to"), "PC", &self.profile(1))
         }
         fn run(&self, profile: &Profile, had_one: bool) -> Result<Done> {
-            back_up(profile, &self.archive(), had_one, false, None, &StopToken::new())
+            back_up(profile, &self.archive(), None, had_one, false, None, &StopToken::new())
         }
         fn versions(&self) -> Vec<u32> {
             let there = open(&self.archive(), "", &StopToken::new()).unwrap();
@@ -322,7 +335,7 @@ mod tests {
         room.write("a.txt", "text");
         let stop = StopToken::new();
         stop.stop();
-        let e = back_up(&room.profile(1), &room.archive(), false, false, None, &stop).unwrap_err();
+        let e = back_up(&room.profile(1), &room.archive(), None, false, false, None, &stop).unwrap_err();
         assert_eq!(e.code, Errc::Cancelled);
         assert!(!room.archive().exists());
         // a file is where the folder should be

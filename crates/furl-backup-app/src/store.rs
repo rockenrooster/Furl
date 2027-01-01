@@ -1,10 +1,13 @@
-//! The two files of the service: the profiles, and what has become of their backups.
+//! The files of the service: the profiles, the ways to servers, and what has become of the backups.
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use crate::keeper::Keeper;
+use crate::network::Way;
 use crate::profile::{self, Profile, Unreadable};
+use serde_json::{Value, json};
 
 /// Where they are. Only administrators and the service may write there, or whoever can would decide what the service does with its rights.
 pub struct Store {
@@ -39,6 +42,22 @@ impl Store {
     pub fn save_profiles(&self, all: &[Profile]) -> Result<(), Trouble> {
         self.load_profiles()?;
         Ok(write(&self.profiles(), &profile::write(all))?)
+    }
+    fn ways(&self) -> PathBuf {
+        self.folder.join("servers.json")
+    }
+    /// By the fingerprints of the servers.
+    pub fn load_ways(&self) -> Result<BTreeMap<String, Way>, Trouble> {
+        let Some(text) = read(&self.ways())? else { return Ok(BTreeMap::new()) };
+        let all = serde_json::from_str::<Value>(&text).ok();
+        let all = all.and_then(|v| v["servers"].as_array()?.iter().map(Way::from_json).collect::<Option<Vec<_>>>());
+        let all = all.ok_or(Trouble::Profiles(Unreadable::Damaged))?;
+        Ok(all.into_iter().map(|x| (x.fingerprint.clone(), x)).collect())
+    }
+    pub fn save_ways(&self, all: &BTreeMap<String, Way>) -> Result<(), Trouble> {
+        self.load_ways()?;
+        let all: Vec<Value> = all.values().map(Way::to_json).collect();
+        Ok(write(&self.ways(), &format!("{:#}\n", json!({ "servers": all })))?)
     }
     /// If it cannot be read nobody knows how the backups went. Then all of them are due, and an archive that is there is recognised by what its versions say.
     pub fn load_past(&self, now: u64) -> io::Result<Keeper> {

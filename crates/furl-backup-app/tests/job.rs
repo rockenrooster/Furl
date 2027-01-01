@@ -23,7 +23,7 @@ impl Room {
         let (what, to) = (What::Files(vec![self.0.join("Work")]), self.0.join("to"));
         // all versions stay, also several of the same day
         let profile = Profile { keep: None, ..Profile::new(1, 2, "Work", what, Target::Folder(to.clone())) };
-        Order { profile, archive: to.join("Work.furl"), had_one: false, shadow_copy: false }
+        Order { profile, archive: to.join("Work.furl"), way: None, had_one: false, shadow_copy: false }
     }
     /// So much that it takes a moment.
     fn fill(&self, files: u64) {

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::job::{End, Job, Order, Report};
 use crate::keeper::{Keeper, Now};
+use crate::network::Way;
 use crate::profile::{Profile, Target, at_the_same_place};
 use crate::run::archive_in;
 use crate::store::{Store, Trouble as StoreTrouble};
@@ -48,15 +49,17 @@ pub struct Service {
     shadow_copies: bool,
     profiles: Vec<Profile>,
     keeper: Keeper,
+    /// To the servers that this PC is connected to, by their fingerprints.
+    ways: BTreeMap<String, Way>,
     job: Option<(u32, Job)>,
     last: BTreeMap<u32, Last>,
 }
 impl Service {
     /// An error if the profiles can't be read: then nothing is backed up, and nobody writes over them.
     pub fn new(store: Store, program: &Path, pc: &str, shadow_copies: bool, time: u64) -> Result<Self, StoreTrouble> {
-        let (profiles, keeper) = (store.load_profiles()?, store.load_past(time)?);
+        let (profiles, keeper, ways) = (store.load_profiles()?, store.load_past(time)?, store.load_ways()?);
         let (program, pc, last) = (program.into(), pc.into(), BTreeMap::new());
-        Ok(Self { store, program, pc, shadow_copies, profiles, keeper, job: None, last })
+        Ok(Self { store, program, pc, shadow_copies, profiles, keeper, ways, job: None, last })
     }
 
     /// Returns what people should hear now. An error if the history can't be written. Then no backup begins, as nobody would know of it after the next start of the PC.
@@ -83,11 +86,14 @@ impl Service {
     }
     fn begin(&mut self, id: u32) -> io::Result<()> {
         let profile = self.profiles.iter().find(|x| x.id == id).ok_or(io::ErrorKind::NotFound)?.clone();
-        let Target::Folder(folder) = &profile.target else {
-            return Err(io::Error::other("Furl Backup can't back up to a server yet."));
+        let (folder, way) = match &profile.target {
+            Target::Folder(folder) => (folder.clone(), None),
+            // nothing is ever made there, it only is a name
+            Target::Server { fingerprint, name } => (name.into(), self.ways.get(fingerprint).cloned()),
         };
         let order = Order {
-            archive: archive_in(folder, &self.pc, &profile),
+            archive: archive_in(&folder, &self.pc, &profile),
+            way,
             had_one: self.keeper.past(id).is_some_and(|x| x.good.is_some()),
             shadow_copy: self.shadow_copies,
             profile,
@@ -162,6 +168,14 @@ impl Service {
         self.profiles = all;
         self.stop(id);
         self.last.remove(&id);
+        Ok(())
+    }
+    /// This PC is connected to that server now, or the server has another address.
+    pub fn know(&mut self, way: Way) -> Result<(), Refusal> {
+        let mut all = self.ways.clone();
+        all.insert(way.fingerprint.clone(), way);
+        self.store.save_ways(&all)?;
+        self.ways = all;
         Ok(())
     }
     /// For a new one. Numbers of backups that are gone may still stand in the history until the next `tick`.

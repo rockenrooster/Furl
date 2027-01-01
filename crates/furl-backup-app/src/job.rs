@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use furl_engine::{Errc, Error, Progress, StopToken, set_priority, stay_awake};
 use serde_json::{Value, json};
 
+use crate::network::Way;
 use crate::profile::Profile;
 use crate::run::{Done, KeptAll, back_up};
 
@@ -28,6 +29,8 @@ const PACE: Duration = Duration::from_millis(200);
 pub struct Order {
     pub profile: Profile,
     pub archive: PathBuf,
+    /// If that is on a server.
+    pub way: Option<Way>,
     /// See `run::back_up`.
     pub had_one: bool,
     pub shadow_copy: bool,
@@ -35,7 +38,7 @@ pub struct Order {
 impl Order {
     fn write(&self) -> String {
         let archive = self.archive.to_string_lossy();
-        json!({ "profile": self.profile.to_json(), "archive": archive, "hadOne": self.had_one, "shadowCopy": self.shadow_copy })
+        json!({ "profile": self.profile.to_json(), "archive": archive, "way": self.way.as_ref().map(Way::to_json), "hadOne": self.had_one, "shadowCopy": self.shadow_copy })
             .to_string()
     }
     fn read(line: &str) -> Option<Self> {
@@ -43,6 +46,7 @@ impl Order {
         Some(Self {
             profile: Profile::from_json(&v["profile"])?,
             archive: v["archive"].as_str()?.into(),
+            way: if v.get("way")?.is_null() { None } else { Some(Way::from_json(&v["way"])?) },
             had_one: v["hadOne"].as_bool()?,
             shadow_copy: v["shadowCopy"].as_bool()?,
         })
@@ -157,7 +161,15 @@ pub fn work(input: impl BufRead + Send + 'static, mut output: impl Write + Send)
             let _ = output.flush();
         }
     };
-    let done = back_up(&order.profile, &order.archive, order.had_one, order.shadow_copy, Some(&tell), &stop);
+    let done = back_up(
+        &order.profile,
+        &order.archive,
+        order.way.as_ref(),
+        order.had_one,
+        order.shadow_copy,
+        Some(&tell),
+        &stop,
+    );
     let last = match done {
         Ok(done) => json!({ "good": Report::of(done).to_json() }),
         Err(Error { code: Errc::Cancelled, .. }) => json!({ "stopped": true }),
@@ -261,9 +273,14 @@ mod tests {
     fn what_is_said_arrives() {
         let what = What::Files(vec!["a \"b\"\n".into()]);
         let profile = Profile::new(3, 4, "Täglich", what, Target::Folder("x".into()));
-        let order = Order { profile, archive: "x/y.furl".into(), had_one: true, shadow_copy: false };
-        let line = order.write();
-        assert!(!line.contains('\n') && Order::read(&line) == Some(order), "{line}");
+        let way =
+            Way { address: "a:1".into(), fingerprint: "ab".into(), key: "k".into(), certificate: vec![0, 1, 255] };
+        for way in [None, Some(way)] {
+            let order =
+                Order { profile: profile.clone(), archive: "x/y.furl".into(), way, had_one: true, shadow_copy: false };
+            let line = order.write();
+            assert!(!line.contains('\n') && Order::read(&line) == Some(order), "{line}");
+        }
         let report = Report {
             version: 7,
             size: 1 << 40,

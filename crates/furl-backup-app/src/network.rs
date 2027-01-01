@@ -1,0 +1,67 @@
+//! Backups on a Furl Backup Server: how this PC gets there, and the archive over there as one that the engine can add to.
+use std::net::ToSocketAddrs;
+use std::path::Path;
+use std::sync::Arc;
+
+use furl_backup::{Identity, connect, from_text};
+use furl_engine::{Errc, Error, Result, mount, unmount};
+use serde_json::{Value, json};
+
+/// What it takes to reach a server. Nothing in here is a secret: the key itself never leaves the key store of Windows.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Way {
+    /// Name or number of the PC, and the port: "192.168.1.5:47820". It can change, and another server at the same place is noticed by its certificate.
+    pub address: String,
+    /// The server's certificate, as in `Target::Server`.
+    pub fingerprint: String,
+    /// What the key of this PC is called in the key store, and the certificate for it.
+    pub key: String,
+    pub certificate: Vec<u8>,
+}
+impl Way {
+    pub(crate) fn to_json(&self) -> Value {
+        let certificate: String = self.certificate.iter().map(|x| format!("{x:02x}")).collect();
+        json!({ "address": self.address, "fingerprint": self.fingerprint, "key": self.key, "certificate": certificate })
+    }
+    pub(crate) fn from_json(v: &Value) -> Option<Self> {
+        let text = |name: &str| v[name].as_str().map(String::from);
+        let digits = text("certificate")?.chars().map(|x| x.to_digit(16)).collect::<Option<Vec<u32>>>()?;
+        let (bytes, rest) = digits.as_chunks();
+        let certificate = bytes.iter().map(|[a, b]| (a << 4 | b) as u8).collect();
+        let way = Self { address: text("address")?, fingerprint: text("fingerprint")?, key: text("key")?, certificate };
+        rest.is_empty().then_some(way)
+    }
+}
+
+/// An archive on the server under this path, for as long as this is there. Nobody else can add to it meanwhile.
+pub struct Mounted<'a>(&'a Path);
+impl Drop for Mounted<'_> {
+    fn drop(&mut self) {
+        unmount(self.0);
+    }
+}
+/// `had_one`: there has been a good backup before. Then the server has to have it, or that is an error: nobody begins anew without knowing. The result also says whether the archive is new.
+pub fn mount_to_add<'a>(way: &Way, name: &str, had_one: bool, path: &'a Path) -> Result<(Mounted<'a>, bool)> {
+    let unknown = || {
+        Error::new(Errc::InvalidArgument, "The settings for the backup server are damaged. Connect to it again.", "")
+    };
+    let server = from_text(&way.fingerprint).ok_or_else(unknown)?;
+    let me = Identity::open(&way.key, &way.certificate)?;
+    let nowhere = || Error::new(Errc::NotFound, "This PC can't find the backup server on the network.", "");
+    let places = way.address.to_socket_addrs().map_err(|_| nowhere())?;
+    // a name can stand for several numbers, and not all of them lead there
+    let mut link = Err(nowhere());
+    for place in places {
+        link = connect(place, &me, &server);
+        // whoever answers there and is another one counts more than one who does not answer
+        if link.as_ref().err().is_none_or(|e| e.code != Errc::NotFound) {
+            break;
+        }
+    }
+    let mut link = link?;
+    // The first one can have come through although this PC has never heard so, or went off right after it.
+    let is_there = had_one || link.list()?.iter().any(|x| x.name == name);
+    let far = if is_there { link.begin(name) } else { link.begin_new(name) }?;
+    mount(path, Arc::new(far));
+    Ok((Mounted(path), !is_there))
+}
