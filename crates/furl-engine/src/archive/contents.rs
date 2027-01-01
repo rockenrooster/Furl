@@ -499,27 +499,6 @@ impl<K: Kind> Contents<K> {
     }
 
     fn test_files(&self, threads: u32, status: &Status, stop: &StopToken) -> Res<Stats> {
-        /// Those that are not good, each once, and why.
-        #[derive(Default)]
-        struct Nowhere(Mutex<BTreeMap<u32, Error>>);
-        impl Target for Nowhere {
-            unsafe fn write(&self, _: u32, _: u64, _: &[u8]) -> Res {
-                Ok(())
-            }
-            fn close(&self, i: u32, good: bool) -> Res {
-                if good { Ok(()) } else { self.refuse(i, not_good(Path::new(""))) }
-            }
-            fn refuse(&self, i: u32, why: Error) -> Res {
-                lock(&self.0).entry(i).or_insert(why);
-                Ok(())
-            }
-            fn keeps_a_list(&self) -> bool {
-                true
-            }
-            fn is_a_test(&self) -> bool {
-                true
-            }
-        }
         let info = &self.list.info;
         let more = self.kind.all_there_is()?.map(|items| Listing {
             path: self.list.path.clone(),
@@ -540,7 +519,7 @@ impl<K: Kind> Contents<K> {
         let job = Job { pool: &pool, stop, bytes_done: &status.bytes_done };
         let nowhere = Nowhere::default();
         self.kind.decode(list, Request { items, target: &nowhere, job, status, limit: None })?;
-        let bad = nowhere.0.into_inner().unwrap_or_else(|e| e.into_inner());
+        let bad = nowhere.take();
         // in a ZIP file that can be a folder as well
         let lost = bad.keys().map(|&i| list.item(i)).filter(|x| !x.folder);
         let (lost_files, lost_bytes) = lost.fold((0, 0), |(n, bytes), x| (n + 1, bytes + x.size));
@@ -586,6 +565,33 @@ impl<K: Kind> Contents<K> {
         let limit = (n < e.size).then_some(n);
         self.kind.decode(list, Request { items, target: &memory, job, status: &status, limit })?;
         Ok(memory.take())
+    }
+}
+/// Where files go that are only tested. It keeps those that are not good, each once, and why.
+#[derive(Default)]
+pub struct Nowhere(Mutex<BTreeMap<u32, Error>>);
+impl Target for Nowhere {
+    unsafe fn write(&self, _: u32, _: u64, _: &[u8]) -> Res {
+        Ok(())
+    }
+    fn close(&self, i: u32, good: bool) -> Res {
+        if good { Ok(()) } else { self.refuse(i, not_good(Path::new(""))) }
+    }
+    fn refuse(&self, i: u32, why: Error) -> Res {
+        lock(&self.0).entry(i).or_insert(why);
+        Ok(())
+    }
+    fn keeps_a_list(&self) -> bool {
+        true
+    }
+    fn is_a_test(&self) -> bool {
+        true
+    }
+}
+impl Nowhere {
+    /// By the numbers of the items.
+    pub fn take(self) -> BTreeMap<u32, Error> {
+        self.0.into_inner().unwrap_or_else(|e| e.into_inner())
     }
 }
 /// For a single item.

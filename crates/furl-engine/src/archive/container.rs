@@ -278,6 +278,13 @@ impl Container {
     pub fn read_what_is_left(&self, group: &Group, block: usize, stop: &StopToken) -> Res<Buffer<u8>> {
         self.load(group, block, Some(stop))
     }
+    /// Whether a block is still what was stored there. It is only read, and not unpacked. `careful`: what the disk does not read is damage as well, as in `read_what_is_left`.
+    pub fn is_good(&self, group: &Group, block: usize, careful: Option<&StopToken>) -> Res<bool> {
+        match self.load(group, block, careful) {
+            Err(e) if e.is_damage() => Ok(false),
+            payload => Ok(group.blocks[block].is(&payload?)),
+        }
+    }
     fn load(&self, group: &Group, block: usize, careful: Option<&StopToken>) -> Res<Buffer<u8>> {
         let plain_size = group.blocks[block].size as usize;
         let size = plain_size + if self.cipher.is_some() { Cipher::OVERHEAD } else { 0 };

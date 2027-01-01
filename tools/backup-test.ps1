@@ -207,6 +207,9 @@ $more = {
     $could = try { Rename-Item E:\Backups Away -ErrorAction Stop; 'somebody can' } catch { 'no' }
     Say ($could -eq 'no') "nobody can put another folder in the place of this one meanwhile: $could"
     Say (Wait-For 1500 { (Get-Backup $id).state -eq 'good' }) "goes well, $([math]::Round((Get-Backup $id).size / 1GB, 1)) GB: $((Get-Backup $id).state | ConvertTo-Json -Compress)"
+    # ten minutes after the last backup at the earliest, and only if nothing else is going on
+    Say (Wait-For 1200 { (Get-Backup 1).test.everyFile }) "the first one has been tested by itself: $((Get-Backup 1).test | ConvertTo-Json -Compress -Depth 5)"
+    Say (!(Get-Backup 1).test.flaw) 'and all of it is good'
 
     'a message'
     Act @{ do = 'set rule'; keep = @(0, 7, 4, 12, 0); limit = 1 } | Out-Null

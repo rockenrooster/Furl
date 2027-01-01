@@ -8,6 +8,7 @@
 use super::group::RawBytes;
 use crate::Level;
 use crate::base::bytes::{ByteReader, ByteWriter};
+use crate::base::hash::hash_leaf;
 use crate::base::heap::{self, Roomy};
 use crate::base::pool::{Priority, for_many};
 use crate::base::{Buffer, Fault, Res};
@@ -132,6 +133,10 @@ impl Default for Block {
 impl Block {
     pub fn content(&self) -> u64 {
         self.pieces.iter().map(|p| u64::from(p.coded)).sum()
+    }
+    /// Whether this is what was stored for it.
+    pub fn is(&self, payload: &[u8]) -> bool {
+        hash_leaf(payload, 0) as u32 == self.check
     }
 }
 

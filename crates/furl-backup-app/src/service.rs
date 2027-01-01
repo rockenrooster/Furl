@@ -13,6 +13,8 @@ use crate::profile::{Profile, Target, What, at_the_same_place};
 use crate::readers::{Readers, Reading};
 use crate::run::archive_in;
 use crate::store::{Store, Trouble as StoreTrouble};
+use crate::tested::{self, Test};
+use crate::tester::{How, Next, Outcome, Tested, Tester};
 use crate::when::{Calendar, MINUTE, Past, Trouble};
 
 /// How the last backup of a profile ended, in words for people.
@@ -32,6 +34,17 @@ pub struct State<'a> {
     pub is_waiting: bool,
     /// What people have heard about it.
     pub trouble: Option<Trouble>,
+    /// None if it's on a server, or if there is no backup yet.
+    pub tested: Option<&'a Tested>,
+    /// Somebody tests it just now.
+    pub testing: Option<(How, HowFar)>,
+}
+/// Something that people have to hear about a backup.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum News {
+    Trouble(Trouble),
+    /// A test has found damage.
+    Damaged,
 }
 /// Why a change was not made.
 #[derive(Debug)]
@@ -59,6 +72,10 @@ pub struct Service {
     /// To the servers that this PC is connected to, by their fingerprints.
     ways: BTreeMap<String, Way>,
     job: Option<(u32, Job)>,
+    tester: Tester,
+    test: Option<Test>,
+    /// When that was written down the last time.
+    tests_saved: u64,
     /// Who reads the backups of this PC on a server just now.
     readers: Arc<Readers>,
     /// Where the one goes that is going on, as `Target::place` has it. Somebody can choose another place meanwhile.
@@ -74,8 +91,8 @@ impl Service {
     pub fn new(store: Store, program: &Path, pc: &str, shadow_copies: bool, time: u64) -> Result<Self, StoreTrouble> {
         let (profiles, ways) = (store.load_profiles()?, store.load_ways()?);
         let keeper = store.load_past(&profiles, time)?;
-        let (program, pc, last) = (program.into(), pc.into(), store.load_last());
-        Ok(Self {
+        let (program, pc, last, tester) = (program.into(), pc.into(), store.load_last(), store.load_tests());
+        let mut service = Self {
             store,
             program,
             pc,
@@ -84,23 +101,33 @@ impl Service {
             keeper,
             ways,
             job: None,
+            tester,
+            test: None,
+            tests_saved: 0,
             readers: Arc::default(),
             goes_to: String::new(),
             begun: 0,
             last,
             time,
-        })
+        };
+        service.tester.follow(&service.to_test());
+        Ok(service)
     }
 
     /// Returns what people should hear now. An error if the history can't be written. Then no backup begins, as nobody would know of it after the next start of the PC.
-    pub fn tick(&mut self, now: Now, calendar: Calendar) -> io::Result<Vec<(u32, Trouble)>> {
+    pub fn tick(&mut self, now: Now, calendar: Calendar) -> io::Result<Vec<(u32, News)>> {
         self.time = now.time;
         if let Some((id, end)) = self.job.as_mut().and_then(|(id, job)| Some((*id, job.end()?))) {
             let far = self.job.take().map(|x| x.1.progress()).unwrap_or_default();
             self.ended(id, end, far, now.time);
             self.store.save_past(&self.keeper)?;
         }
-        if let Some(id) = self.keeper.next(&self.profiles, now, calendar) {
+        let is_about_to = self.keeper.choose(&self.profiles, now, calendar).is_some();
+        self.look_after_tests(now, self.job.is_none() && !is_about_to);
+        // deleting old versions needs the archive alone
+        if self.test.is_none()
+            && let Some(id) = self.keeper.next(&self.profiles, now, calendar)
+        {
             self.goes_to = self.profiles.iter().find(|x| x.id == id).map_or(String::new(), |x| x.target.place());
             self.begun = now.time;
             // it counts as running from here on, so a PC that goes off now tries it again
@@ -116,7 +143,81 @@ impl Service {
             // if that can't be written people hear it once more after the next start, and that's better than not at all
             _ = self.store.save_past(&self.keeper);
         }
-        Ok(news)
+        let damaged = self.tester.news(now.is_anybody_there);
+        if !damaged.is_empty() {
+            self.save_tests();
+        }
+        let news = news.into_iter().map(|(id, x)| (id, News::Trouble(x)));
+        Ok(news.chain(damaged.into_iter().map(|id| (id, News::Damaged))).collect())
+    }
+    /// What is written down about tests can be made anew, so nobody hears of it if that doesn't work.
+    fn save_tests(&mut self) {
+        self.tests_saved = self.time;
+        _ = self.store.save_tests(&self.tester);
+    }
+    /// The backups that can be tested here: a good one is there, and not on a server, which does that itself.
+    fn to_test(&self) -> Vec<(u32, String)> {
+        let place = |x: &Profile| {
+            let (Target::Folder(_), place) = (&x.target, x.target.place()) else { return None };
+            self.keeper.past(x.id)?.good.filter(|_| self.keeper.past(x.id).is_some_and(|x| x.had_one_at(&place)))?;
+            Some((x.id, place))
+        };
+        self.profiles.iter().filter_map(place).collect()
+    }
+    /// `is_free`: no backup is going on or about to begin.
+    fn look_after_tests(&mut self, now: Now, is_free: bool) {
+        /// What was read since then is read again if the power fails.
+        const SAVE: u64 = 5 * MINUTE;
+        self.tester.follow(&self.to_test());
+        self.hear_test();
+        if let Some((outcome, how)) = self.test.as_mut().and_then(Test::end) {
+            self.hear_test(); // all that it has said at the end
+            self.test = None;
+            let name = self
+                .tester
+                .running()
+                .and_then(|(id, _)| self.name(id))
+                .unwrap_or("a backup that was removed")
+                .to_string();
+            log::note(&format!("the test of \"{name}\" {}", in_words(&outcome, &how)));
+            self.tester.end(outcome, now.time);
+            self.save_tests();
+        } else if self.test.is_some() && now.time.abs_diff(self.tests_saved) >= SAVE {
+            self.save_tests();
+        }
+        match self.tester.next(now, is_free) {
+            Next::Nothing => {}
+            Next::Stop => self.test.iter_mut().for_each(Test::stop),
+            Next::Begin(id, how) => {
+                self.save_tests();
+                let Some(profile) = self.profiles.iter().find(|x| x.id == id) else { return };
+                let Target::Folder(folder) = &profile.target else { return };
+                let (archive, known) = (archive_in(folder, profile), self.tester.known(id));
+                let what = match how {
+                    How::EveryFile => "every file is tested".into(),
+                    How::Reading => format!("it's read and compared, {} parts are done already", known.len()),
+                };
+                log::note(&format!("a test of \"{}\" begins, {what}", profile.name));
+                match Test::start(&self.program, &tested::Order { archive, how, known }) {
+                    Ok(test) => self.test = Some(test),
+                    Err(e) => {
+                        log::note(&format!("the test can't begin, {e}"));
+                        self.tester.end(Outcome::Later, now.time);
+                    }
+                }
+            }
+        }
+    }
+    fn hear_test(&mut self) {
+        let Some(test) = &self.test else { return };
+        let far = test.progress();
+        self.tester.note_progress(far.done, far.total, far.seconds);
+        for (number, is_good) in test.read() {
+            self.tester.note_read(number, is_good);
+        }
+    }
+    fn name(&self, id: u32) -> Option<&str> {
+        self.profiles.iter().find(|x| x.id == id).map(|x| &x.name[..])
     }
     fn begin(&mut self, id: u32) -> io::Result<()> {
         let profile = self.profiles.iter().find(|x| x.id == id).ok_or(io::ErrorKind::NotFound)?.clone();
@@ -203,6 +304,7 @@ impl Service {
             End::Stopped => None,
         };
         self.keeper.end(matches!(last, Some(Last::Good(_))), time);
+        self.tester.backed_up(id, time);
         if self.profiles.iter().any(|x| x.id == id && x.target.place() != self.goes_to) {
             self.keeper.move_from(id, self.goes_to.clone());
         }
@@ -225,6 +327,12 @@ impl Service {
                 progress: job.map(|x| x.1.progress()),
                 is_waiting: self.keeper.is_waiting(profile.id),
                 trouble: self.keeper.trouble(profile.id),
+                tested: self.tester.of(profile.id),
+                testing: self
+                    .tester
+                    .running()
+                    .filter(|x| x.0 == profile.id)
+                    .and_then(|x| Some((x.1, self.test.as_ref()?.progress()))),
             });
         }
         all
@@ -234,6 +342,8 @@ impl Service {
         let is_there = self.profiles.iter().any(|x| x.id == id);
         if is_there {
             self.keeper.ask(id);
+            // nobody has to wait for the next tick
+            self.test.iter_mut().for_each(Test::stop);
         }
         is_there
     }
@@ -306,8 +416,17 @@ impl Service {
     }
     /// The PC is shutting down. What is going on breaks off, and is tried again after the next start.
     pub fn end(&mut self) {
+        // both at once, as Windows doesn't wait for long
+        self.test.iter_mut().for_each(Test::stop);
         if self.job.take().is_some() {
             log::note("the backup that was going on has been broken off");
+        }
+        if let Some(test) = &mut self.test {
+            test.wait();
+            self.hear_test();
+            self.test = None;
+            self.tester.end(Outcome::Stopped, self.time);
+            self.save_tests();
         }
     }
     /// It is not made any more. The archive stays, with all its versions.
@@ -353,5 +472,18 @@ impl Service {
     /// For a new one. Numbers of backups that are gone may still stand in the history until the next `tick`.
     pub fn free_id(&self) -> u32 {
         (1..).find(|id| self.profiles.iter().all(|x| x.id != *id) && self.keeper.past(*id).is_none()).unwrap_or(0)
+    }
+}
+/// For the log. `more`: what the test itself has to say.
+fn in_words(outcome: &Outcome, more: &str) -> String {
+    match outcome {
+        Outcome::Done(None) => "is done, all of it is good".into(),
+        Outcome::Done(Some(x)) => match x.files.first() {
+            Some((path, _)) => format!("has found damage in {path} and {} more, {}", x.count - 1, x.why),
+            None => format!("has found damage, {}", x.why),
+        },
+        Outcome::Later => format!("isn't possible just now, {more}"),
+        Outcome::Stopped => "stops for now".into(),
+        Outcome::Crashed => more.into(),
     }
 }

@@ -7,7 +7,7 @@ use furl_app::gfx::theme::Tok;
 use furl_app::t;
 use furl_engine::{Keep, Rank};
 
-use crate::model::{Backup, Drive, HowFar, Pc, State, View, Warning};
+use crate::model::{Backup, Drive, Flaw, HowFar, Pc, State, Test, View, Warning};
 use crate::profile::{Target, What};
 use crate::when::Trouble;
 
@@ -93,7 +93,12 @@ pub fn status(b: &Backup) -> Status {
         State::Good => {
             let versions = b.versions.filter(|&n| n > 0).map(|n| format::plural(n.into(), "version", "versions"));
             let facts: Vec<String> = versions.into_iter().chain(size).collect();
-            of(b.last_good.map_or_else(none, backed_up), Tok::Good, facts.join(", "))
+            let when = b.last_good.map_or_else(none, backed_up);
+            // somebody who only reads the green line would believe that all is well
+            if b.test.as_ref().is_some_and(|x| x.flaw.is_some()) {
+                return of(t!("Part of this backup is damaged").into(), Tok::Bad, when);
+            }
+            of(when, Tok::Good, facts.join(", "))
         }
         State::Running(HowFar { is_finishing: true, .. }) => {
             Status { progress: Some(1.0), ..of(t!("Finishing...").into(), Tok::Accent, String::new()) }
@@ -132,6 +137,52 @@ fn none_for(days: i64) -> String {
     match days {
         ..=1 => t!("No backup for a day").into(),
         days => t!("No backup for {} days", days),
+    }
+}
+/// Whether a backup is still good, as far as anybody knows. "Every file was tested" is only said if each was unpacked and compared. That the saved data is unchanged says less, and nobody may take one for the other.
+pub fn is_good(x: &Test) -> String {
+    if let Some(now) = x.running {
+        return match now.every_file {
+            true => t!("Testing every file, {}%", now.percent),
+            false => t!("Checking that the saved data is unchanged, {}%", now.percent),
+        };
+    }
+    let found =
+        |at| dated(at, ["Damage was found today at {}", "Damage was found yesterday at {}", "Damage was found on {}"]);
+    let all = |at| {
+        dated(
+            at,
+            [
+                "Every file was tested today at {}",
+                "Every file was tested yesterday at {}",
+                "Every file was tested on {}",
+            ],
+        )
+    };
+    let unchanged = |at| {
+        dated(
+            at,
+            [
+                "The saved data was unchanged today at {}",
+                "The saved data was unchanged yesterday at {}",
+                "The saved data was unchanged on {}",
+            ],
+        )
+    };
+    match (x.every_file, x.read) {
+        (every_file, read) if x.flaw.is_some() => every_file.max(read).map_or_else(String::new, found),
+        (None, None) => t!("Not tested yet").into(),
+        (None, Some(read)) => t!("{}. Not every file has been tested yet.", unchanged(read)),
+        (Some(at), Some(read)) if read > at => t!("{}. {}.", all(at), unchanged(read)),
+        (Some(at), _) => all(at),
+    }
+}
+/// The button that leads to more about it.
+pub fn more_about(x: &Flaw) -> String {
+    if x.count == 0 {
+        t!("What's damaged?").into()
+    } else {
+        format::plural(x.count.into(), "damaged file", "damaged files")
     }
 }
 pub fn skipped(n: u32) -> String {

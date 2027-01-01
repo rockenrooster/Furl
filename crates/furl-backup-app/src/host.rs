@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use furl_backup::{About, Held, Identity, News, Pc as KnownPc, Server, Strange, from_text, listen, to_text};
 use furl_engine::archive::io::IN_USE;
-use furl_engine::{Errc, Error, Keep, StopToken, local_date, open};
+use furl_engine::{Errc, Error, Keep, StopToken, local_date};
 use serde_json::{Value, json};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
@@ -19,6 +19,7 @@ use crate::office::{some_number, time};
 use crate::pipe::Desk;
 use crate::profile::{CHOOSE_A_RULE, goes_by_date, keep_from_json, keep_to_json};
 use crate::store;
+use crate::tested::every_file;
 use crate::when::DAY;
 
 /// In the folder with the backups.
@@ -312,16 +313,15 @@ impl Host {
     /// Unpacks every file of every version, and compares it with its checksum.
     fn test(&self, archive: &Path, time: u64, stop: &StopToken) {
         let began = Instant::now();
-        // with one thread, as there is no hurry
-        let tested = open(archive, "", stop)
-            .and_then(|there| Ok((there.info().flaw.clone(), there.test_with_threads(1, None, stop)?.skipped)));
-        let flaw = match tested {
+        let flaw = match every_file(archive, None, stop) {
             Err(e) if is_for_later(&e) => return,
             Err(e) => Some(format!("A test of this backup failed: {e}")),
-            Ok((flaw, _)) if !flaw.is_empty() => Some(flaw),
-            Ok((_, damaged)) => damaged.first().map(|first| match (first.path.display(), damaged.len() - 1) {
-                (path, 0) => format!("A test has found damage in {path}."),
-                (path, n) => format!("A test has found damage in {path} and {n} more."),
+            Ok(found) => found.map(|x| match (&x.files[..], x.count) {
+                ([(path, _), ..], 1) if x.why.is_empty() => format!("A test has found damage in {path}."),
+                ([(path, _), ..], n) if x.why.is_empty() => {
+                    format!("A test has found damage in {path} and {} more.", n - 1)
+                }
+                _ => x.why,
             }),
         };
         let (name, is_good) = (self.name_of(archive), flaw.is_none());

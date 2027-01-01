@@ -191,21 +191,14 @@ impl Speed {
     }
 }
 
-/// Does what the first line says. `input`, `output`: the pipes to the service.
-pub fn work(input: impl BufRead + Send + 'static, mut output: impl Write + Send) {
+/// What the service wants from this process, which the first line says, and how it stops that again. `read`: understands the line, and sets the priority, before anybody can stop it and set another one.
+pub(crate) fn listen<T>(
+    input: impl BufRead + Send + 'static, read: impl FnOnce(&str) -> Option<T>,
+) -> Option<(T, Arc<StopToken>)> {
     let (stop, input) = (Arc::new(StopToken::new()), Arc::new(Mutex::new(input)));
     let mut line = String::new();
     let _ = lock(&input).read_line(&mut line);
-    let Some(order) = Order::read(&line) else {
-        let _ = writeln!(
-            output,
-            "{}",
-            json!({ "failed": "Furl Backup and its service are from different versions. Please restart your PC." })
-        );
-        return;
-    };
-    // before anybody can stop it, as that sets another one
-    set_priority(order.profile.cpu, order.profile.disk);
+    let order = read(&line)?;
     let its_stop = stop.clone();
     // it waits for ever, and goes with the process
     std::thread::spawn(move || {
@@ -216,6 +209,23 @@ pub fn work(input: impl BufRead + Send + 'static, mut output: impl Write + Send)
         // Somebody waits for the end now, maybe Windows itself. At the lowest priority that took 45 seconds while other programs wanted all processors.
         set_priority(Rank::Normal, Rank::Normal);
     });
+    Some((order, stop))
+}
+/// Does what the first line says. `input`, `output`: the pipes to the service.
+pub fn work(input: impl BufRead + Send + 'static, mut output: impl Write + Send) {
+    let begin = |line: &str| {
+        let order = Order::read(line);
+        order.iter().for_each(|x| set_priority(x.profile.cpu, x.profile.disk));
+        order
+    };
+    let Some((order, stop)) = listen(input, begin) else {
+        let _ = writeln!(
+            output,
+            "{}",
+            json!({ "failed": "Furl Backup and its service are from different versions. Please restart your PC." })
+        );
+        return;
+    };
     #[cfg(windows)]
     order.profile.paths().for_each(crate::shares::enter);
     stay_awake(true);
@@ -268,41 +278,90 @@ struct Heard {
     progress: HowFar,
     end: Option<End>,
 }
-/// A backup that is going on. Whoever drops it stops it, and waits until it has ended.
-pub struct Job {
+/// This program once more, with something to do. Whoever drops it stops it, and waits until it has ended.
+pub(crate) struct Process {
     child: Child,
     input: Option<ChildStdin>,
-    heard: Arc<Mutex<Heard>>,
     reader: Option<JoinHandle<()>>,
-    was_stopped: AtomicBool,
+    /// Nobody waits for it any more.
+    is_given_up: bool,
 }
-impl Job {
-    /// `program`: this one.
-    pub fn start(program: &Path, order: &Order) -> std::io::Result<Self> {
+impl Process {
+    /// `word`: says what kind of work that is. `hear`: gets every line that it says.
+    pub fn start(
+        program: &Path, word: &str, order: &str, mut hear: impl FnMut(&str) + Send + 'static,
+    ) -> std::io::Result<Self> {
         let mut command = Command::new(program);
-        command.arg(BACK_UP).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.arg(word).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // no window
         let mut child = command.spawn()?;
         let (mut input, output, wrong) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-        let heard: Arc<Mutex<Heard>> = Arc::default();
-        let its = heard.clone();
         let reader = std::thread::spawn(move || {
             for line in output.into_iter().flat_map(|x| BufReader::new(x).lines()).map_while(Result::ok) {
-                hear(&its, &line);
+                hear(&line);
             }
         });
         // only a mistake in the program itself says something there
+        let what = if word == BACK_UP { "backup" } else { "test" };
         std::thread::spawn(move || {
             let lines = wrong.into_iter().flat_map(|x| BufReader::new(x).lines()).map_while(Result::ok);
             lines
                 .enumerate()
                 .filter(|x| x.0 < MOST_WRONG)
-                .for_each(|x| log::note(&format!("the backup says, {}", x.1)));
+                .for_each(|x| log::note(&format!("the {what} says, {}", x.1)));
         });
         // if it is gone already, it has ended without a word
-        let _ = input.as_mut().map(|x| writeln!(x, "{}", order.write()).and_then(|()| x.flush()));
-        Ok(Self { child, input, heard, reader: Some(reader), was_stopped: AtomicBool::new(false) })
+        let _ = input.as_mut().map(|x| writeln!(x, "{order}").and_then(|()| x.flush()));
+        Ok(Self { child, input, reader: Some(reader), is_given_up: false })
+    }
+    pub fn stop(&mut self) {
+        if let Some(mut input) = self.input.take() {
+            let _ = writeln!(input, "{STOP}");
+        }
+    }
+    /// For one that doesn't listen. Whatever it does just now breaks off, or never ends if a drive doesn't answer, and nobody waits for that.
+    pub fn kill(&mut self) {
+        self.is_given_up = true;
+        let _ = self.child.kill();
+    }
+    /// None as long as it is going on. Then everything has been heard that it has said.
+    pub fn end(&mut self) -> Option<String> {
+        if self.is_given_up {
+            return Some("it didn't stop".into());
+        }
+        let status = self.child.try_wait().ok()??;
+        self.hear_all();
+        Some(status.to_string())
+    }
+    fn hear_all(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.stop();
+        if !self.is_given_up {
+            let _ = self.child.wait();
+            self.hear_all();
+        }
+    }
+}
+/// A backup that is going on. Whoever drops it stops it, and waits until it has ended.
+pub struct Job {
+    process: Process,
+    heard: Arc<Mutex<Heard>>,
+    was_stopped: AtomicBool,
+}
+impl Job {
+    /// `program`: this one.
+    pub fn start(program: &Path, order: &Order) -> std::io::Result<Self> {
+        let heard: Arc<Mutex<Heard>> = Arc::default();
+        let its = heard.clone();
+        let process = Process::start(program, BACK_UP, &order.write(), move |line| hear(&its, line))?;
+        Ok(Self { process, heard, was_stopped: AtomicBool::new(false) })
     }
     pub fn progress(&self) -> HowFar {
         lock(&self.heard).progress
@@ -310,32 +369,18 @@ impl Job {
     /// It ends soon after that, and the archive is as it was. Unless it was done already.
     pub fn stop(&mut self) {
         self.was_stopped.store(true, Ordering::Relaxed);
-        if let Some(mut input) = self.input.take() {
-            let _ = writeln!(input, "{STOP}");
-        }
+        self.process.stop();
     }
     /// None as long as it is going on.
     pub fn end(&mut self) -> Option<End> {
-        let status = self.child.try_wait().ok()??;
-        let end = self.last();
+        let status = self.process.end()?;
+        let was_stopped = self.was_stopped.load(Ordering::Relaxed);
+        let without_a_word = if was_stopped { End::Stopped } else { End::Crashed };
+        let end = lock(&self.heard).end.clone().unwrap_or(without_a_word);
         if end == End::Crashed {
             log::note(&format!("the backup has ended without a word, {status}"));
         }
         Some(end)
-    }
-    fn last(&mut self) -> End {
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join(); // all that it has said
-        }
-        let was_stopped = self.was_stopped.load(Ordering::Relaxed);
-        lock(&self.heard).end.clone().unwrap_or(if was_stopped { End::Stopped } else { End::Crashed })
-    }
-}
-impl Drop for Job {
-    fn drop(&mut self) {
-        self.stop();
-        let _ = self.child.wait();
-        self.last();
     }
 }
 fn hear(heard: &Mutex<Heard>, line: &str) {

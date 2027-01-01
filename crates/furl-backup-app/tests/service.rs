@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use furl_backup_app::keeper::Now;
 use furl_backup_app::log;
 use furl_backup_app::profile::{Profile, Target, What};
-use furl_backup_app::service::{Last, Refusal, Service};
+use furl_backup_app::service::{Last, News, Refusal, Service};
 use furl_backup_app::store::Store;
+use furl_backup_app::tester::{TEST_AGAIN, Tested};
 use furl_backup_app::when::{DAY, HOUR, MINUTE, Often, Trouble};
 use furl_engine::{StopToken, open};
 
@@ -46,12 +47,26 @@ impl Drop for Room {
     }
 }
 fn tick(service: &mut Service, time: u64) -> Vec<(u32, Trouble)> {
+    let trouble = |(id, x)| if let News::Trouble(x) = x { Some((id, x)) } else { None };
+    all_news(service, time).into_iter().filter_map(trouble).collect()
+}
+fn all_news(service: &mut Service, time: u64) -> Vec<(u32, News)> {
     service.tick(Now { time: START + time, on_for: DAY, on_battery: false, is_anybody_there: true }, &|_| None).unwrap()
+}
+/// There is only one for all tests in this process, so whoever looks for something looks for its name.
+fn log_file() -> &'static Path {
+    static FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    FILE.get_or_init(|| {
+        let folder = std::env::temp_dir().join(format!("furl-backup-service-log-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        log::begin(&folder, "log.txt");
+        folder.join("log.txt")
+    })
 }
 /// Until nothing is going on, while the clock stands still.
 fn finish(service: &mut Service, time: u64) -> Vec<(u32, Trouble)> {
     let (began, mut news) = (Instant::now(), tick(service, time));
-    while service.states().iter().any(|x| x.progress.is_some()) {
+    while service.states().iter().any(|x| x.progress.is_some() || x.testing.is_some()) {
         assert!(began.elapsed() < Duration::from_secs(60), "it never ends");
         std::thread::sleep(Duration::from_millis(5));
         news.extend(tick(service, time));
@@ -95,9 +110,7 @@ fn backups_come_by_themselves() {
 #[test]
 fn what_is_in_the_log() {
     let room = Room::new("log");
-    // other tests in this process write into it as well from now on
-    log::begin(&room.0, "log.txt");
-    let read = || fs::read_to_string(room.0.join("log.txt")).unwrap_or_default();
+    let read = || fs::read_to_string(log_file()).unwrap_or_default();
     let mut service = room.service(0);
     service.set(room.profile(1, "In the log")).unwrap();
     finish(&mut service, 0);
@@ -322,4 +335,185 @@ fn changing_and_removing() {
     assert_eq!(service.free_id(), 2);
     finish(&mut service, 5 * DAY);
     assert_eq!((service.states().len(), room.versions("Daily"), service.free_id()), (0, 2, 1));
+}
+
+// ---- tests of backups
+
+/// Files with so much that is new in each version, so the archive has many parts.
+fn grow(room: &Room, service: &mut Service, versions: u64) {
+    for n in 0..versions {
+        let mut x = n * 7919 + 1;
+        let noise = std::iter::repeat_with(|| {
+            (x ^= x << 13, x ^= x >> 7, x ^= x << 17);
+            (x >> 32) as u8
+        });
+        fs::write(room.0.join("Work").join(format!("{n}.bin")), noise.take(200_000).collect::<Vec<u8>>()).unwrap();
+        service.back_up_now(1);
+        finish(service, 0);
+    }
+}
+fn known(service: &Service) -> Tested {
+    service.states()[0].tested.unwrap().clone()
+}
+fn log_in(name: &str) -> impl Fn() -> Vec<String> {
+    let (path, name) = (log_file(), format!("\"{name}\""));
+    move || fs::read_to_string(path).unwrap_or_default().lines().filter(|x| x.contains(&name)).map(Into::into).collect()
+}
+/// A new backup is tested as a whole, and then read once a month. What the drive has lost people hear once, and the window names the files.
+#[test]
+fn backups_in_folders_are_tested() {
+    let room = Room::new("tested");
+    let mut service = room.service(0);
+    service.set(room.profile(1, "Is tested")).unwrap();
+    finish(&mut service, 0);
+    grow(&room, &mut service, 3);
+    // from now on it's only about the tests
+    service.set(Profile { paused: true, ..room.profile(1, "Is tested") }).unwrap();
+    assert_eq!(known(&service), known(&room.service(0)), "nothing so far");
+    finish(&mut service, 9 * MINUTE);
+    assert!(known(&service).every_file.is_none(), "somebody may want to take the drive along");
+    finish(&mut service, 10 * MINUTE);
+    let x = known(&service);
+    assert_eq!((x.every_file, x.read, x.flaw.as_ref()), (Some(START + 10 * MINUTE), None, None));
+    let month = 10 * MINUTE + TEST_AGAIN;
+    finish(&mut service, month);
+    assert_eq!((known(&service).every_file, known(&service).read), (x.every_file, Some(START + month)));
+
+    // a byte turns over on the drive, in the middle of one file
+    let archive = room.0.join("to/PC/Is tested.furl");
+    let (good, wanted) = (fs::read(&archive).unwrap(), fs::read(room.0.join("Work/1.bin")).unwrap());
+    let at = good.windows(64).position(|x| *x == wanted[100_000..100_064]).expect("noise lies there as it is");
+    let mut bad = good.clone();
+    bad[at] ^= 1;
+    fs::write(&archive, &bad).unwrap();
+    finish(&mut service, 2 * month - DAY);
+    assert!(known(&service).flaw.is_none(), "not every day");
+    let (mut news, began) = (Vec::new(), Instant::now());
+    while news.is_empty() {
+        news = all_news(&mut service, 2 * month);
+        assert!(began.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(news, [(1, News::Damaged)]);
+    let flaw = known(&service).flaw.unwrap();
+    assert!(flaw.count == 1 && flaw.files[0].0 == "Work/1.bin" && flaw.why.is_empty(), "{flaw:?}");
+    // also after the PC was off, and when the next test finds the same
+    drop(service);
+    let mut service = room.service(2 * month);
+    for time in [2 * month + DAY, 3 * month + DAY] {
+        assert!(all_news(&mut service, time).is_empty());
+        finish(&mut service, time);
+        assert!(all_news(&mut service, time).is_empty() && known(&service).flaw.as_ref() == Some(&flaw));
+    }
+    fs::write(&archive, good).unwrap();
+    finish(&mut service, 4 * month + 2 * DAY);
+    assert!(known(&service).flaw.is_none(), "it's good again");
+}
+/// What was read before the PC went off isn't read again. What was written down about it comes from a file: if that makes no sense, or is far too large, everything begins anew, and nothing worse happens.
+#[test]
+fn a_test_goes_on_where_it_was() {
+    let room = Room::new("goes-on");
+    let said = log_in("Goes on");
+    let mut service = room.service(0);
+    service.set(room.profile(1, "Goes on")).unwrap();
+    finish(&mut service, 0);
+    grow(&room, &mut service, 8);
+    service.set(Profile { paused: true, ..room.profile(1, "Goes on") }).unwrap();
+    finish(&mut service, HOUR);
+    drop(service);
+    let (archive, path) = (room.0.join("to/PC/Goes on.furl"), room.0.join("settings/tests.json"));
+    // as if that had been interrupted in the middle of a round
+    let mut parts = Vec::new();
+    let never = StopToken::new();
+    furl_engine::recheck(&archive, &Default::default(), &mut |number, _| parts.push(number), None, &never).unwrap();
+    assert!(parts.len() > 6, "{}", parts.len());
+    let text = fs::read_to_string(&path).unwrap();
+    let half: Vec<String> = parts[..5].iter().map(|x| format!("[{x},true]")).collect();
+    let halfway = text.replace("\"known\":[]", &format!("\"known\":[{}]", half.join(",")));
+    assert_ne!(text, halfway);
+    fs::write(&path, &halfway).unwrap();
+    let mut service = room.service(0);
+    finish(&mut service, 31 * DAY);
+    assert!(known(&service).read == Some(START + 31 * DAY) && known(&service).flaw.is_none());
+    assert!(said().iter().any(|x| x.contains("5 parts are done already")), "{:#?}", said());
+    drop(service);
+
+    let too_large = || {
+        let mut large = halfway.trim_end().to_string().into_bytes();
+        large.resize(65 << 20, b' ');
+        large
+    };
+    for (what, bytes) in [
+        ("cut off", halfway.as_bytes()[..halfway.len() / 2].to_vec()),
+        ("nothing", Vec::new()),
+        ("no text", vec![0xff; 1000]),
+        ("something else", b"{\"tests\":[{\"id\":1}]}".to_vec()),
+        ("much too large", too_large()),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        let mut service = room.service(31 * DAY);
+        assert!(service.states()[0].tested.is_none_or(|x| x.every_file.is_none() && x.read.is_none()), "{what}");
+        finish(&mut service, 31 * DAY);
+        assert_eq!(known(&service).every_file, Some(START + 31 * DAY), "{what}: it's tested anew");
+    }
+    fs::remove_file(&path).unwrap();
+    finish(&mut room.service(31 * DAY), 31 * DAY);
+}
+/// A backup never waits for a test, and a drive that isn't there is no damage.
+#[test]
+fn a_test_is_never_in_the_way() {
+    let room = Room::new("in-the-way");
+    let said = log_in("In the way");
+    let mut service = room.service(0);
+    service.set(room.profile(1, "In the way")).unwrap();
+    finish(&mut service, 0);
+    grow(&room, &mut service, 4);
+    let begins = || said().iter().filter(|x| x.contains("a test of") && x.contains("begins")).count();
+    all_news(&mut service, HOUR);
+    assert!(service.states()[0].testing.is_some() && begins() == 1);
+    // somebody wants one now
+    service.back_up_now(1);
+    let began = Instant::now();
+    while service.states()[0].progress.is_none() {
+        all_news(&mut service, HOUR);
+        assert!(began.elapsed() < Duration::from_secs(20), "the backup waits for the test");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(service.states()[0].testing.is_none(), "deleting old versions needs the archive alone");
+    finish(&mut service, HOUR);
+    assert_eq!(room.versions("In the way"), 6);
+    // it is due by itself
+    all_news(&mut service, 2 * HOUR);
+    finish(&mut service, DAY + 2 * HOUR);
+    assert_eq!(room.versions("In the way"), 7);
+
+    // the drive is unplugged, and comes back
+    service.set(Profile { paused: true, ..room.profile(1, "In the way") }).unwrap();
+    let month = 40 * DAY;
+    finish(&mut service, 2 * DAY);
+    assert!(known(&service).every_file.is_some());
+    fs::rename(room.0.join("to"), room.0.join("away")).unwrap();
+    finish(&mut service, month);
+    let before = begins();
+    finish(&mut service, month + 30 * MINUTE);
+    assert!(known(&service).read.is_none() && known(&service).flaw.is_none() && begins() == before);
+    assert!(said().iter().any(|x| x.contains("isn't possible just now")), "{:#?}", said());
+    fs::rename(room.0.join("away"), room.0.join("to")).unwrap();
+    finish(&mut service, month + 2 * HOUR);
+    assert_eq!(known(&service).read, Some(START + month + 2 * HOUR));
+    // the PC shuts down, and somebody takes the backup off the list, both in the middle of a test
+    all_news(&mut service, 3 * month);
+    service.end();
+    assert!(service.states()[0].testing.is_none());
+    all_news(&mut service, 3 * month);
+    service.remove(1).unwrap();
+    let began = Instant::now();
+    while said().iter().filter(|x| x.contains("the test of")).count() < begins() {
+        all_news(&mut service, 3 * month);
+        if began.elapsed() > Duration::from_secs(5) {
+            break; // its name is gone by then, or the PC has shut down
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(service.states().is_empty());
 }

@@ -24,7 +24,7 @@ use furl_app::ui::widget::{Mods, Role, Widget, WidgetExt, key};
 use furl_engine::{Keep, Rank};
 
 use super::{SCENES, reading, stage};
-use crate::model::{Command, State, StickStep, StickTo, Update, View};
+use crate::model::{Command, HowFar, State, StickStep, StickTo, Update, View};
 use crate::profile::{Target, What};
 use crate::when::Often;
 use crate::window::app::{App, Place};
@@ -52,6 +52,7 @@ const ALL: &[(&str, fn(&Report))] = &[
     ("sizes", sizes),
     ("closing", closing),
     ("on-a-server", on_a_server),
+    ("tested", tested),
     ("reading", reading::reads),
     ("reading-broken-lines", reading::broken_lines),
     ("reading-words", reading::words_fit),
@@ -336,6 +337,41 @@ fn on_a_server(r: &Report) {
     t.key(key::ESCAPE);
     t.pause(0.3);
     r.check(t.told().is_empty(), "and the service hears nothing of it");
+}
+/// Whether a backup is still good, and nobody may take "unchanged" for "tested".
+fn tested(r: &Report) {
+    let t = Test::new(r, "What is known about tests", pretended::tested());
+    let says = |i: usize| t.card(i).label();
+    r.check(says(0).contains("Not tested yet"), "one that nobody has tested says so");
+    r.check(says(1).contains("Every file was tested today") && !says(1).contains("unchanged"), "one that is new");
+    r.check(
+        says(2).contains("Every file was tested on") && says(2).contains("The saved data was unchanged on"),
+        "a month later both are there, each by its name",
+    );
+    let only_read = says(3).contains("unchanged on") && says(3).contains("Not every file has been tested yet");
+    r.check(only_read && !says(3).contains("was tested"), "one that was only read never counts as tested");
+    r.check(says(4).contains("Testing every file, 42%") && says(5).contains("unchanged, 7%"), "and what is going on");
+    let all_tell = (6..9).all(|i| says(i).contains("Part of this backup is damaged"));
+    r.check(all_tell && says(6).contains("Damage was found on"), "damage stands in place of when it was made");
+    r.check(t.card(6).damaged.text() == "3 damaged files", "with a button that leads to it");
+
+    t.news(|v| v.backups.retain(|x| x.profile.id == 7));
+    t.pause(0.3);
+    t.click("damaged");
+    t.pause(0.4);
+    let text = t.dialog();
+    r.check(text.contains("can't read these files") && text.contains("on another drive"), "people read what to do");
+    t.key(key::ESCAPE);
+    t.pause(0.3);
+    // the names of files can be those of other people
+    t.news(|v| v.may_change = false);
+    t.click("damaged");
+    t.pause(0.4);
+    r.check(t.dialog().contains("administrator rights"), "but not everybody gets to see which files");
+    t.key(key::ESCAPE);
+    t.pause(0.3);
+    t.news(|v| v.backups[0].state = State::Running(HowFar::default()));
+    r.check(!t.card(0).damaged.visible() && !t.card(0).label().contains("Damage"), "a backup that runs says enough");
 }
 fn commands(r: &Report) {
     let t = Test::new(r, "What people do with a backup", pretended::usual_view());

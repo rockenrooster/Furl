@@ -10,6 +10,7 @@ use crate::model::Stick;
 use crate::network::Way;
 use crate::profile::{self, Profile, Unreadable};
 use crate::service::Last;
+use crate::tester::Tester;
 use serde_json::{Value, json};
 
 /// Where they are. Only administrators and the service may write there, or whoever can would decide what the service does with its rights.
@@ -113,6 +114,19 @@ impl Store {
     }
     pub fn save_past(&self, keeper: &Keeper) -> io::Result<()> {
         write(&self.past(), &keeper.write())
+    }
+    fn tests(&self) -> PathBuf {
+        self.folder.join("tests.json")
+    }
+    /// What has come of the tests. If nobody can read that, or it's much larger than it can ever be, everything is tested anew.
+    pub fn load_tests(&self) -> Tester {
+        const MOST: u64 = 64 << 20;
+        let is_small = fs::metadata(self.tests()).is_ok_and(|x| x.len() <= MOST);
+        let text = is_small.then(|| read(&self.tests()).ok().flatten()).flatten();
+        text.and_then(|text| Tester::read(&text)).unwrap_or_default()
+    }
+    pub fn save_tests(&self, all: &Tester) -> io::Result<()> {
+        write(&self.tests(), &all.write())
     }
     fn last(&self) -> PathBuf {
         self.folder.join("reports.json")

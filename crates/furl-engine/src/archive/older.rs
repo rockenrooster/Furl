@@ -20,7 +20,7 @@ use super::ledger::Sheet;
 use super::progress::Status;
 use super::read::{Kept, decode_items, restore};
 use crate::base::bytes::{ByteReader, ByteWriter};
-use crate::base::hash::{fold_multiply, hash_leaf};
+use crate::base::hash::fold_multiply;
 use crate::base::heap::{self, Roomy, RoomyTable};
 use crate::base::pool::{Pool, Priority, lock};
 use crate::base::sha256::sha256;
@@ -644,9 +644,9 @@ impl<'a> Older<'a> {
             if hands.stop.stopped() {
                 return Err(Fault::Cancelled);
             }
-            *is_good = match c.read(group, *b) {
-                Ok(x) if hash_leaf(&x, 0) as u32 == group.blocks[*b].check => true,
-                Ok(_) => {
+            *is_good = match c.is_good(group, *b, None) {
+                Ok(true) => true,
+                Ok(false) => {
                     self.note_damage(&Fault::Damaged);
                     false
                 }

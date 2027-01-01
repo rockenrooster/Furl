@@ -7,6 +7,7 @@ One program, `FurlBackup.exe`. What it does depends on its first word:
 | (nothing) | whoever opens it | the window |
 | `--service` | the system | schedule, backups, settings |
 | `--back-up` | the system, one process for each backup | one backup; the service tells it which one through a pipe |
+| `--test` | the system, one process for each test | tests one backup in a folder or on a drive, in the same way |
 | `--server` | an account of its own with few rights | keeps the backups of other PCs ([furl-backup](../furl-backup/CLAUDE.md)) |
 | `--tell TEXT` | whoever is signed in | shows one message from the service, in the language that they have chosen in Furl |
 | `--open NUMBER NAME` | whoever is signed in, without administrator rights | Furl's window with a backup that lies on a server, which the service reads for it |
@@ -19,6 +20,7 @@ From the schedule to the disk:
 - `when`: when a backup is due; `keeper`: which one is next, and what people have heard. Plain functions of a pretended clock.
 - `profile`: what is backed up, where to, and how; `store`: the files of the service.
 - `service`: the loop; `job`: the process for a backup; `run`: the backup itself; `network`: the way to a server.
+- `tester`: which backup in a folder is tested next, and what is known about it, also a plain function of a pretended clock; `tested`: the process for that, and the test itself, which the server uses as well.
 - `host`: looks after the backups of other PCs: old versions, a monthly test, warnings.
 - `model`: what window and service tell each other, and the only thing that the window knows; `said`: the same as text; `pipe`: how it gets there; `office`: answers the window.
 - `readers`: who reads a backup on a server through the service just now.
@@ -46,5 +48,8 @@ From the schedule to the disk:
 - **A backup that is gone for a moment never ends a restore,** wherever it is: the old contents of the drive are gone by then. Everything on the stick opens backups with `Stick::open`, and behind that is `furl_backup::Lasting`. Whether a file is gone or only a place in it is bad, no error code says for certain, so `reach` looks whether the file is there.
 - Whatever a window asks for anew, the old answer goes at once, and so does what was chosen from it. An answer that comes too late is thrown away.
 - On the stick, backups on a server are opened one at a time, and only for as long as somebody reads them (`Visit::open`). The code works once, so nothing that goes wrong may end the `Visit`.
+- **"Tested" is only said of a backup of which every file was unpacked and compared.** After that it's read once a month and compared with its checksums, and that is called "unchanged". If the PC is never on for long enough for the first one, it's only read, and the window says that not every file was tested.
+- **A test is never in the way.** It ends before a backup begins, as `forget` needs the archive alone, and one that doesn't end within a minute is ended. What it has read stays in `tests.json`, and whatever makes no sense in there means that it begins anew. A drive that isn't there, or that is in use, says nothing about the backup.
+- **A test reads from the drive, and not from the memory of Windows** (`furl_engine::past_the_cache`): right after a backup that would only say that the memory is good.
 - Nothing disturbs: lowest priority by default, no message as long as all is well, and each problem is told once. Only a backup that has been stopped ends at normal priority, as somebody waits for it.
 - Tests stay away from real drives, services, the firewall, saved passwords and the network. `office::Around` is there for that. Services and the firewall are only tried in a virtual PC: `tools/backup-test.ps1`, and the USB stick with `tools/stick-test.ps1`.

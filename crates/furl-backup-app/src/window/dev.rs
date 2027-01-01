@@ -98,6 +98,12 @@ fn readonly(mut view: View) -> View {
     view.may_change = false;
     view
 }
+/// Only that one of `pretended::tested`.
+fn damaged(id: u32) -> View {
+    let mut view = pretended::tested();
+    view.backups.retain(|x| x.profile.id == id);
+    view
+}
 fn only(f: impl Fn(&crate::model::Backup) -> bool) -> View {
     let mut view = pretended::many(30);
     view.backups.retain(f);
@@ -187,6 +193,31 @@ const SCENES: &[(&str, fn(&Stage))] = &[
     ("links-may-only-look", |s| {
         show(s, readonly(only(|b| b.profile.id == 2)));
         s.click("links");
+        s.advance(0.5);
+    }),
+    ("tests", |s| show(s, pretended::tested())),
+    ("tests-end", |s| {
+        show(s, pretended::tested());
+        scroll(s, 1e5);
+    }),
+    ("damage", |s| {
+        show(s, damaged(7));
+        s.click("damaged");
+        s.advance(0.5);
+    }),
+    ("damage-much", |s| {
+        show(s, damaged(8));
+        s.click("damaged");
+        s.advance(0.5);
+    }),
+    ("damage-of-the-archive", |s| {
+        show(s, damaged(9));
+        s.click("damaged");
+        s.advance(0.5);
+    }),
+    ("damage-may-only-look", |s| {
+        show(s, readonly(damaged(7)));
+        s.click("damaged");
         s.advance(0.5);
     }),
     ("refused", |s| {

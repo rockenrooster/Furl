@@ -130,6 +130,9 @@ An archive that keeps versions grows in place.
   whatever lies in a damaged one counts as new. What is left of the limit goes to reading back the new files, which `finish` in `versions.rs` does. Whoever finds damage calls `note_damage`, so that people hear of it and `--keep` deletes nothing this time.
 - `forget.rs` takes versions out: `what_is_needed` goes through the groups from the last one on, `renew` packs one once more in place, `close_gaps` moves payloads.
 
+- `recheck.rs` says whether an archive is still what was written, without unpacking it, and can go on where it was interrupted. Each group has a number made of where it lies and what it should have there, so one that `forget` has moved is read again. Whether a block is good, everybody asks `Container::is_good` or `Block::is`. The same damage has to lead to the same answer
+  as `Archive::test`: a test damages all kinds of places and compares the two. Damaged fingerprints are in neither: the next version leaves them out.
+
 **Somebody can open an archive while a version is added to it.** So whoever only reads asks for the size of the file after he has read the pages, and not before, and looks at a page that makes no sense a second time (`open_book`, `settled_pages`). Otherwise the newest version would look damaged to him, and with a password nearly always, as the key takes a while. Whoever changes an archive locks it before he looks at anything, and `forget` needs it alone.
 
 Whatever such an archive is changed by, `turn_page` is the only thing that makes it count, and before that it reads back the page itself (a number beyond its limit would make the whole page unreadable) and what is `Fresh`: new sheets, and the files of a new

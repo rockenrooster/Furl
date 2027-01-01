@@ -66,6 +66,18 @@ If a drive is locked with BitLocker, the stick needs its password or its recover
 
 **To make your own rule,** choose **Custom...** at the end of the list, and type how many days, weeks, months and years you want. If you back up every hour, you can also keep some of the newest versions, such as the last 24, even if they're from the same day. The PC that keeps your backups has the same choice. Its rule goes for the backups of all your PCs.
 
+## Is a backup still good?
+
+Drives can lose data without anybody noticing. So Furl Backup tests your backups on USB drives, in folders and in shared folders by itself. When a backup is new, it unpacks every file in it and compares it. After that, it reads the whole backup once a month and compares it with its checksums, which shows whether anything has changed on the drive since. Each backup in Furl Backup says when that last happened:
+
+- **Every file was tested on December 12:** every file was unpacked and compared.
+- **The saved data was unchanged on January 11:** everything was read, and it's still what was saved.
+- **Not every file has been tested yet:** your PC was never on long enough at a stretch. Furl Backup tries it again after your PC has been on for longer.
+
+Tests run at the lowest priority, never on battery, and never while a backup is running. If you unplug the drive or turn your PC off, the monthly check goes on later where it was. While a backup is being tested, Windows may say that the drive is in use when you want to remove it.
+
+If something is damaged, Furl Backup tells you once, and **damaged files** on the backup shows which ones they are. The files on your PC aren't affected. Make a new backup on another drive, and keep the damaged one until that's done: everything else in it is still good. A backup on a backup server is tested there.
+
 ## Keep backups on another PC
 
 One of your PCs can keep the backups of all the others. This is the safest way: **your other PCs can add and restore backups, but never delete them.** Even if one of them gets hacked, its old backups survive.

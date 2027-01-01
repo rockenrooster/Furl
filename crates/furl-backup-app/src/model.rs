@@ -115,6 +115,33 @@ pub struct Backup {
     pub is_on_server: bool,
     /// Whoever has opened the window is an administrator or has set it up. He may read it, too.
     pub may_stop: bool,
+    /// None if it's on a server, which does that itself, or if there is no backup yet.
+    pub test: Option<Test>,
+}
+/// What is known about whether a backup is still good, see `tester`.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Test {
+    /// When every file was unpacked and compared. None if that has never come to an end.
+    pub every_file: Option<u64>,
+    /// When the archive was read and compared with its checksums. That says that nothing has changed on the drive, and no more.
+    pub read: Option<u64>,
+    pub running: Option<Testing>,
+    /// What was wrong the last time.
+    pub flaw: Option<Flaw>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Testing {
+    pub every_file: bool,
+    pub percent: u32,
+}
+/// Damage in a backup.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Flaw {
+    /// What is wrong with the archive itself, in words for people. Otherwise empty.
+    pub why: String,
+    /// Files that are lost, and why. Not all of them if there are very many, and `count` is how many there are.
+    pub files: Vec<(String, String)>,
+    pub count: u32,
 }
 /// How far a backup is that is going on.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]

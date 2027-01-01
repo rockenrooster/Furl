@@ -32,6 +32,8 @@ use furl_tests::*;
 mod histories;
 #[path = "versions/on_another_pc.rs"]
 mod on_another_pc;
+#[path = "versions/recheck.rs"]
+mod recheck;
 
 /// One test at a time: some change how the engine goes about its work.
 fn alone() -> MutexGuard<'static, ()> {

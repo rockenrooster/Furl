@@ -1747,3 +1747,75 @@ This PC isn't connected to the backup server any more.
 
 There are too many windows open with backups from a backup server. Close one of them, then try again.
 打开的备份服务器备份窗口过多。请关闭其中一个，然后重试。
+
+Part of this backup is damaged
+此备份的一部分已损坏
+
+Testing every file, {}%
+正在测试每个文件，{}%
+
+Checking that the saved data is unchanged, {}%
+正在检查已保存的数据是否未变，{}%
+
+Damage was found today at {}
+今天 {} 发现损坏
+
+Damage was found yesterday at {}
+昨天 {} 发现损坏
+
+Damage was found on {}
+{}发现损坏
+
+Every file was tested today at {}
+今天 {} 已测试每个文件
+
+Every file was tested yesterday at {}
+昨天 {} 已测试每个文件
+
+Every file was tested on {}
+{}已测试每个文件
+
+The saved data was unchanged today at {}
+今天 {} 已保存的数据没有变化
+
+The saved data was unchanged yesterday at {}
+昨天 {} 已保存的数据没有变化
+
+The saved data was unchanged on {}
+{}已保存的数据没有变化
+
+Not tested yet
+尚未测试
+
+{}. Not every file has been tested yet.
+{}。尚未测试每个文件。
+
+{}. {}.
+{}。{}。
+
+What's damaged?
+哪里损坏了？
+
+{} damaged files
+{} 个损坏的文件
+
+The files on your PC weren't touched. The drive with the backup may be failing, so make a new backup on another drive, and keep this one until that's done.
+您电脑上的文件没有受到影响。存放备份的驱动器可能即将损坏，因此请在另一个驱动器上新建备份，并在完成之前保留此备份。
+
+Furl Backup can't read these files in the backup any more, or older versions of them. Everything else in it is fine.
+Furl Backup 无法再读取备份中的这些文件或它们的旧版本。备份中的其他内容都完好。
+
+ Here are the first {}.
+ 以下是前 {} 个。
+
+Furl Backup can't read some files in this backup any more. They may belong to other people, so you need administrator rights to see which ones they are.
+Furl Backup 无法再读取此备份中的某些文件。这些文件可能属于其他人，因此您需要管理员权限才能查看是哪些文件。
+
+Part of "{}" is damaged
+“{}”的一部分已损坏
+
+Damaged files
+损坏的文件
+
+Part of the backup "{}" is damaged. Open Furl Backup to see which files that is about and what you can do.
+备份“{}”的一部分已损坏。请打开 Furl Backup，查看涉及哪些文件以及您可以怎么做。

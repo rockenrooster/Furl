@@ -36,6 +36,10 @@ struct Shown {
     icon: Icon,
     unread: u32,
     unfollowed: u32,
+    /// Whether it's still good, as far as anybody knows.
+    tested: String,
+    /// What the button says that leads to the damage, if there is any.
+    damaged: String,
 }
 #[derive(Clone, Copy, Default)]
 struct Places {
@@ -51,6 +55,8 @@ struct Places {
     is_below: bool,
     /// The links that nobody followed, in a line of their own.
     links: Rect,
+    damaged: Rect,
+    tested: Rect,
     track: Rect,
     /// Below that, in as many lines as it takes.
     facts: Rect,
@@ -73,6 +79,7 @@ pub struct Card {
     pub more: Rc<Button>,
     pub skipped: Rc<Button>,
     pub links: Rc<Button>,
+    pub damaged: Rc<Button>,
     places: Cell<Places>,
 }
 impl Card {
@@ -88,6 +95,7 @@ impl Card {
             more: Button::new("", Icon::More, Look::Plain),
             skipped: Button::new("", Icon::Warning, Look::Ghost),
             links: Button::new("", Icon::None, Look::Ghost),
+            damaged: Button::new("", Icon::Warning, Look::Ghost),
             places: Cell::default(),
         });
         let me = &card.me;
@@ -97,6 +105,7 @@ impl Card {
             (&card.open, "open"),
             (&card.more, "more"),
             (&card.links, "links"),
+            (&card.damaged, "damaged"),
         ] {
             card.add(button.clone()).set_tag(tag);
         }
@@ -104,6 +113,8 @@ impl Card {
         card.skipped.set_quiet(true);
         card.links.on_click(when(me, Self::show_links));
         card.links.set_quiet(true);
+        card.damaged.on_click(when(me, Self::show_damage));
+        card.damaged.set_quiet(true);
         card.main.on_click(when(me, Self::do_main));
         card.open.on_click(when(me, Self::open_archive));
         card.more.on_click(when(me, Self::open_menu));
@@ -124,6 +135,15 @@ impl Card {
             icon: say::icon(&b.profile.what, &b.profile.target),
             unread: if matches!(b.state, State::Good) { b.unread } else { 0 },
             unfollowed: if matches!(b.state, State::Good) { b.unfollowed } else { 0 },
+            // while a backup is going on that says enough
+            tested: match &b.test {
+                Some(x) if !matches!(b.state, State::Running(_)) => say::is_good(x),
+                _ => String::new(),
+            },
+            damaged: match b.test.as_ref().and_then(|x| x.flaw.as_ref()) {
+                Some(x) if !matches!(b.state, State::Running(_)) => say::more_about(x),
+                _ => String::new(),
+            },
         }
     }
     fn what_main_does(&self) -> Main {
@@ -166,6 +186,8 @@ impl Card {
         self.skipped.set_text(say::skipped(words.unread));
         self.links.show(words.unfollowed > 0);
         self.links.set_text(say::unfollowed(words.unfollowed));
+        self.damaged.show(!words.damaged.is_empty());
+        self.damaged.set_text(&words.damaged);
         let before = self.shown.replace(words);
         if *self.shown.borrow() != before {
             self.relayout();
@@ -278,6 +300,32 @@ impl Card {
         let all = all.into_iter().map(|(link, to)| (link, t!("Leads to {}", to))).collect();
         self.show_list(&say::unfollowed(count), text, secret, t!("Links that weren't followed"), all);
     }
+    fn show_damage(&self) {
+        let Some(x) = self.backup.borrow().test.as_ref().and_then(|x| x.flaw.clone()) else { return };
+        let to_do = t!(
+            "The files on your PC weren't touched. The drive with the backup may be failing, so make a new backup on another drive, and keep this one until that's done."
+        );
+        let text = if x.count == 0 {
+            format!("{} {to_do}", words::of_any(&x.why))
+        } else {
+            let what = t!(
+                "Furl Backup can't read these files in the backup any more, or older versions of them. Everything else in it is fine."
+            );
+            let is_cut = x.count as usize > x.files.len() && !x.files.is_empty();
+            let first = if is_cut { t!(" Here are the first {}.", x.files.len()) } else { String::new() };
+            format!("{what} {to_do}{first}")
+        };
+        let secret = format!(
+            "{} {to_do}",
+            t!(
+                "Furl Backup can't read some files in this backup any more. They may belong to other people, so you need administrator rights to see which ones they are."
+            )
+        );
+        let secret = if x.count == 0 { &text } else { &secret };
+        let all = x.files.into_iter().map(|(path, why)| (path, words::of_any(&why))).collect();
+        let title = t!("Part of \"{}\" is damaged", self.shown.borrow().name);
+        self.show_list(&title, &text, secret, t!("Damaged files"), all);
+    }
     /// `secret`: instead of the text, for those who don't get to see the list.
     fn show_list(&self, title: &str, text: &str, secret: &str, name: &'static str, all: Vec<(String, String)>) {
         let may_see = self.app.upgrade().and_then(|app| app.view()).is_some_and(|view| view.may_change);
@@ -348,6 +396,20 @@ impl Card {
             p.links = rect(left.x - 10.0, r.y + 4.0, self.links.measure(0.0).w, row + 6.0);
             r.y = p.links.bottom() - 2.0;
         }
+        if !shown.tested.is_empty() {
+            let (mut x, mut y) = (left.x, r.y + 6.0);
+            if !shown.damaged.is_empty() {
+                // its words are in line with everything above
+                p.damaged = rect(x - 10.0, y - 3.0, self.damaged.measure(0.0).w, row + 6.0);
+                x = p.damaged.right() + 4.0;
+            }
+            if x + wide(&shown.tested, Type::Row) > all.right() - 18.0 && p.damaged.w > 0.0 {
+                (x, y) = (left.x, p.damaged.bottom() + 1.0);
+            }
+            let w = all.right() - 18.0 - x;
+            p.tested = rect(x, y, w, text.measure_in(&shown.tested, Type::Row.wrapped(), w).h.ceil());
+            r.y = p.tested.bottom();
+        }
         if matches!(self.backup.borrow().state, State::Running(_)) {
             p.track = rect(r.x, r.y + 12.0, r.w, 4.0);
             r.y += 16.0;
@@ -395,6 +457,9 @@ impl Widget for Card {
         if self.links.visible() {
             self.links.place(p.links);
         }
+        if self.damaged.visible() {
+            self.damaged.place(p.damaged);
+        }
         self.places.set(p);
     }
     /// For the tooltip.
@@ -438,6 +503,9 @@ impl Widget for Card {
         } else {
             c.text(p.line, &status.line, Type::Row.end().tabular(), c[Tok::Text2]);
         }
+        if !shown.tested.is_empty() {
+            c.text_top(p.tested, &shown.tested, Type::Row.wrapped(), c[Tok::Text2]);
+        }
         if p.track.h > 0.0 {
             c.fill(p.track, c[Tok::Surface3], 2.0);
             let done = rect(p.track.x, p.track.y, p.track.w * status.progress.unwrap_or(0.0), p.track.h);
@@ -454,7 +522,8 @@ impl Widget for Card {
         let line =
             if s.status.line.is_empty() { String::new() } else { format!(" {}.", s.status.line.trim_end_matches('.')) };
         let all = t!("{}. {}, to {}. {}.{}", s.name, s.what, s.to, s.status.head, line);
-        if s.status.facts.is_empty() { all } else { format!("{all} {}", s.status.facts) }
+        let more = [&s.status.facts, &s.tested];
+        more.into_iter().filter(|x| !x.is_empty()).fold(all, |all, x| format!("{all} {x}"))
     }
 }
 

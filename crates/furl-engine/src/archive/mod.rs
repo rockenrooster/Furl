@@ -37,6 +37,7 @@ pub mod pieces;
 pub mod program;
 pub mod progress;
 pub mod read;
+pub mod recheck;
 pub mod repeats;
 pub mod salvage;
 pub mod same;

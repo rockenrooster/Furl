@@ -3,6 +3,7 @@ pub mod drives;
 mod fresh;
 mod mapping;
 mod names;
+mod past_the_cache;
 mod volumes;
 
 use core::ffi::c_void;
@@ -29,6 +30,7 @@ pub use names::{
     CASE_MATTERS, Name, archive_name, disk_name, key_of, key_of_path, name_for, name_for_others, name_from_outside,
     name_length, pattern_for, shown_path, text_from_outside, usual_path, without_case,
 };
+pub use past_the_cache::past_the_cache;
 pub use volumes::{Place, name_of_volume, paths_of, places_of, volume_with, volumes};
 
 use super::scan::Facts;
@@ -280,6 +282,12 @@ impl File {
         let file = Self::open_handle(&name_for(&self.path), GENERIC_READ, Self::ALL, OPEN_EXISTING, how)?;
         let (n, mut got, mut place) = (Sector::SIZE as u32, 0, at(offset, null_mut()));
         Some(unsafe { ReadFile(file.as_raw_handle(), to.0.as_mut_ptr(), n, &mut got, &mut place) } != 0 && got != 0)
+    }
+    /// For `PastTheCache`.
+    fn open_past_the_cache(path: &Path) -> Result<OwnedHandle> {
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        let h = Self::open_handle(&name_for(path), GENERIC_READ, share, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING);
+        h.ok_or_else(|| last_error(path))
     }
     fn parallel(&self) -> Option<&OwnedHandle> {
         let open = || {

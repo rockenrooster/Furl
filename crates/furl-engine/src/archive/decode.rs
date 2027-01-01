@@ -10,7 +10,6 @@ use super::index::*;
 use crate::base::agenda::{Agenda, Team};
 use crate::base::aside::Aside;
 use crate::base::bytes::ByteReader;
-use crate::base::hash::hash_leaf;
 use crate::base::heap::{self, Roomy};
 use crate::base::memory::{Lease, Stock};
 use crate::base::per_thread::PerThread;
@@ -385,7 +384,7 @@ impl Decoder<'_> {
     fn checked(&self, block: usize) -> Res<Buffer<u8>> {
         self.job.check()?;
         let p = (self.ends.payload)(block)?;
-        good(hash_leaf(&p, 0) as u32 == self.group.blocks[block].check)?;
+        good(self.group.blocks[block].is(&p))?;
         Ok(p)
     }
     /// The words of the group, read when somebody needs them. Empty if there is no dictionary.

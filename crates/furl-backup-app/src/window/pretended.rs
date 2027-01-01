@@ -115,6 +115,8 @@ impl Backend for Pretended {
             // as the service does it: these can be names of other people's files, and the code is for administrators
             view.backups.iter_mut().for_each(|b| b.skipped.clear());
             view.backups.iter_mut().for_each(|b| b.links.clear());
+            let tests = view.backups.iter_mut().filter_map(|b| b.test.as_mut());
+            tests.filter_map(|x| x.flaw.as_mut()).for_each(|x| x.files.clear());
             // as if he had set up number 3
             view.backups.iter_mut().for_each(|b| b.may_stop = b.profile.id == 3);
             view.keeps.iter_mut().for_each(|k| k.code = None);
@@ -251,6 +253,7 @@ fn one(profile: Profile, state: State) -> Backup {
         archive: None,
         is_on_server: false,
         may_stop: true,
+        test: None,
     }
 }
 fn on_attic() -> Target {
@@ -345,9 +348,50 @@ pub fn usual_view() -> View {
         size: Some(88 * GB),
         next: None,
         archive: Some(r"\\NAS\Backup\Music.furl".into()),
+        test: Some(Test { every_file: Some(at(11, 23, 40)), ..Test::default() }),
         ..one(music, State::Paused)
     };
     View { backups: vec![whole, documents, projects, music], ..many(0) }
+}
+/// Everything that can be known about whether a backup is still good.
+pub fn tested() -> View {
+    let gone = |count: u32| Flaw { why: String::new(), files: (0..count.min(100)).map(lost).collect(), count };
+    let known = |every_file: Option<u64>, read: Option<u64>| Test { every_file, read, ..Test::default() };
+    let (long_ago, last_week) = (Some(at(48, 11, 20)), Some(at(7, 13, 5)));
+    let all = [
+        known(None, None),
+        known(Some(at(0, 0, 10)), None),
+        known(long_ago, last_week),
+        known(None, last_week),
+        Test { running: Some(Testing { every_file: true, percent: 42 }), ..Test::default() },
+        Test { running: Some(Testing { every_file: false, percent: 7 }), ..known(long_ago, last_week) },
+        Test { flaw: Some(gone(3)), ..known(long_ago, last_week) },
+        Test { flaw: Some(gone(240)), ..known(last_week, None) },
+        Test {
+            flaw: Some(Flaw {
+                why: "A newer version is damaged. The latest readable version is 7.".into(),
+                ..Flaw::default()
+            }),
+            ..known(long_ago, last_week)
+        },
+    ];
+    let mut view = many(0);
+    for (i, test) in (1..).zip(all) {
+        let to = Target::Folder(if i % 3 == 0 { r"\\NAS\Backup" } else { r"E:\Backups" }.into());
+        let profile = Profile::new(i, i.into(), &format!("Documents {i}"), files(&[r"D:\Documents"]), to);
+        view.backups.push(Backup {
+            last_good: Some(at(1, 21, 0)),
+            versions: Some(12),
+            size: Some(31 * GB),
+            archive: Some(format!(r"E:\Backups\Desktop\Documents {i}.furl")),
+            test: Some(test),
+            ..one(profile, State::Good)
+        });
+    }
+    view
+}
+fn lost(i: u32) -> (String, String) {
+    (format!("Documents/Letters/letter {}.docx", i + 1), "The archive is damaged.".into())
 }
 /// So many, in turn in every state there is, and some with long names.
 pub fn many(n: u32) -> View {

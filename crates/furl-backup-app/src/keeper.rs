@@ -7,7 +7,7 @@ use crate::profile::Profile;
 use crate::when::{Calendar, MINUTE, MISSING, Past, Trouble};
 
 /// After the PC has started, people want to work, and drives and networks may still be missing.
-const AFTER_START: u64 = 5 * MINUTE;
+pub const AFTER_START: u64 = 5 * MINUTE;
 
 /// What the service sees of the PC.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,25 +32,29 @@ pub struct Keeper {
 impl Keeper {
     /// The one to begin, if none is running. It counts as running from then on, until `end`.
     pub fn next(&mut self, profiles: &[Profile], now: Now, calendar: Calendar) -> Option<u32> {
-        self.follow(profiles, now.time);
-        if self.running.is_some() {
-            return None;
-        }
-        let asked = !self.asked.is_empty();
-        let id = match asked {
-            // whoever asks for one does not want to wait
-            true => self.asked.remove(0),
-            false if now.on_for < AFTER_START || now.on_battery => return None,
-            false => {
-                let is_due = |x: &&Profile| !x.paused && self.pasts[&x.id].is_due(&x.often, now.time, calendar);
-                // the one that has waited longest, so that one that fails again and again is in nobody's way
-                profiles.iter().filter(is_due).min_by_key(|x| self.pasts[&x.id].began)?.id
-            }
-        };
+        let (id, asked) = self.choose(profiles, now, calendar)?;
+        self.asked.retain(|x| *x != id);
         let often = &profiles.iter().find(|x| x.id == id)?.often;
         self.pasts.get_mut(&id)?.begin(often, asked, now.time, calendar);
         self.running = Some(id);
         Some(id)
+    }
+    /// The one that would begin now, and whether somebody has asked for it. Nobody has to have begun it after that.
+    pub fn choose(&mut self, profiles: &[Profile], now: Now, calendar: Calendar) -> Option<(u32, bool)> {
+        self.follow(profiles, now.time);
+        if self.running.is_some() {
+            return None;
+        }
+        // whoever asks for one does not want to wait
+        if let Some(id) = self.asked.first() {
+            return Some((*id, true));
+        }
+        if now.on_for < AFTER_START || now.on_battery {
+            return None;
+        }
+        let is_due = |x: &&Profile| !x.paused && self.pasts[&x.id].is_due(&x.often, now.time, calendar);
+        // the one that has waited longest, so that one that fails again and again is in nobody's way
+        Some((profiles.iter().filter(is_due).min_by_key(|x| self.pasts[&x.id].began)?.id, false))
     }
     /// For these there was something written down, and nobody can read it. All are due, and each adds a version if its archive is there.
     pub fn forgotten(profiles: &[Profile], time: u64) -> Self {

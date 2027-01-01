@@ -74,6 +74,7 @@ fn for_everybody(mut view: View, who: &str) -> View {
         x.may_stop = x.profile.reader == who;
         x.skipped.clear();
         x.links.clear();
+        x.test.iter_mut().filter_map(|x| x.flaw.as_mut()).for_each(|x| x.files.clear());
         x.profile.owner = 0;
     }
     if let Some(keeps) = &mut view.keeps {

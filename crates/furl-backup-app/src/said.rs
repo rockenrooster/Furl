@@ -87,7 +87,7 @@ fn state(v: &Value) -> Option<State> {
 fn backup_to_json(x: &Backup) -> Value {
     json!({
         "profile": x.profile.to_json(), "state": state_to_json(&x.state), "lastGood": x.last_good, "versions": x.versions, "size": x.size, "next": x.next, "skipped": x.skipped,
-        "mayStop": x.may_stop, "unread": x.unread, "links": x.links, "unfollowed": x.unfollowed, "archive": x.archive, "isOnServer": x.is_on_server,
+        "mayStop": x.may_stop, "unread": x.unread, "links": x.links, "unfollowed": x.unfollowed, "archive": x.archive, "isOnServer": x.is_on_server, "test": x.test.as_ref().map(test_to_json),
     })
 }
 fn backup(v: &Value) -> Option<Backup> {
@@ -105,7 +105,27 @@ fn backup(v: &Value) -> Option<Backup> {
         archive: maybe(v, "archive", text)?,
         is_on_server: v["isOnServer"].as_bool()?,
         may_stop: v["mayStop"].as_bool()?,
+        test: maybe(v, "test", test)?,
     })
+}
+fn test_to_json(x: &Test) -> Value {
+    let running = x.running.map(|x| json!({ "everyFile": x.every_file, "percent": x.percent }));
+    json!({ "everyFile": x.every_file, "read": x.read, "running": running, "flaw": x.flaw.as_ref().map(flaw_to_json) })
+}
+fn test(v: &Value) -> Option<Test> {
+    let running = |v: &Value| Some(Testing { every_file: v["everyFile"].as_bool()?, percent: small(&v["percent"])? });
+    Some(Test {
+        every_file: maybe(v, "everyFile", Value::as_u64)?,
+        read: maybe(v, "read", Value::as_u64)?,
+        running: maybe(v, "running", running)?,
+        flaw: maybe(v, "flaw", flaw)?,
+    })
+}
+pub(crate) fn flaw_to_json(x: &Flaw) -> Value {
+    json!({ "why": x.why, "files": x.files, "count": x.count })
+}
+pub(crate) fn flaw(v: &Value) -> Option<Flaw> {
+    Some(Flaw { why: text(&v["why"])?, files: list(&v["files"], pair)?, count: small(&v["count"])? })
 }
 fn server_to_json(x: &Server) -> Value {
     json!({ "name": x.name, "fingerprint": x.fingerprint, "free": x.free, "keep": x.keep.as_ref().map(keep_to_json) })
@@ -408,6 +428,16 @@ pub(crate) mod tests {
             archive: some.map(|_| "E:\\a.furl".into()),
             is_on_server: true,
             may_stop: true,
+            test: some.map(|n| Test {
+                every_file: (n % 4 == 0).then_some(n),
+                read: Some(7),
+                running: (n % 4 == 2).then_some(Testing { every_file: true, percent: 50 }),
+                flaw: (n % 4 == 0).then(|| Flaw {
+                    why: "x".into(),
+                    files: vec![("a".into(), "b".into())],
+                    count: 5000,
+                }),
+            }),
         };
         let warnings = [
             Warning::Full,

@@ -441,6 +441,7 @@ One card for each backup: a sign for what it is, its name, what goes where ("Dri
 | State | In bold | Below |
 |---|---|---|
 | good | Backed up today at 9:04 PM (green) | 23 versions, 214 GB |
+| a test has found damage | Part of this backup is damaged (red) | Backed up today at 9:04 PM |
 | running | Backing up, 41% (accent), and a bar | 1.2 GB of 2.9 GB |
 | deletes old versions | Finishing... (accent), and a full bar | |
 | waits for another one | Waiting | Starts when the other backup is done |
@@ -451,7 +452,20 @@ One card for each backup: a sign for what it is, its name, what goes where ("Dri
 
 Below the bar of a backup that's running are its numbers, in as many lines as they need: "85 MB/s · 3,420 of 12,041 files · up to 1.2 GB of memory · 310 MB added to the backup · running for 1:15 · about 1:46 left". What isn't known isn't there. The speed is that of the last few seconds, and the time left goes by the average, as in Furl's own window.
 
-A reason that is too long for the right end has the full width below. Skipped files are a quiet button on the card, "3 files skipped", which opens a list with the reasons. Links that lead out of the backup have a quiet line of their own at the bottom of the card, "3 links weren't followed", which opens the same kind of list. The line at the bottom leads to "Backups of other PCs", with a warning sign if something is wrong there,
+A reason that is too long for the right end has the full width below. Skipped files are a quiet button on the card, "3 files skipped", which opens a list with the reasons. Links that lead out of the backup have a quiet line of their own at the bottom of the card, "3 links weren't followed", which opens the same kind of list. Backups in folders and on drives have one more line, which says whether they are still good. It never says more than what really happened:
+
+| What happened | The line |
+|---|---|
+| nothing so far | Not tested yet |
+| every file was unpacked and compared | Every file was tested on December 12 |
+| and a month later the archive was compared with its checksums | Every file was tested on December 12. The saved data was unchanged on January 11. |
+| only that, as the PC is never on for long enough | The saved data was unchanged on January 11. Not every file has been tested yet. |
+| just now | "Testing every file, 42%" or "Checking that the saved data is unchanged, 7%" |
+| damage | a button, "3 damaged files", and "Damage was found on January 11" |
+
+The button opens a list with the files. Above it stands that the files on the PC weren't touched, and what to do: make a new backup on another drive, and keep this one until that's done. Whoever isn't an administrator doesn't see the names. A backup on a server has no such line, as the server tests it and tells its owner.
+
+The line at the bottom leads to "Backups of other PCs", with a warning sign if something is wrong there,
 and says which backup comes next. Before a backup is removed, people hear that the backup files stay, and where.
 
 Without any backup the page has one sentence and the button `New backup`. If the service doesn't answer there is never an empty list, which would look like that, but "The backup service isn't answering" and `Try again`. It goes back by itself as soon as there is an answer. What

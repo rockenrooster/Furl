@@ -41,6 +41,8 @@ pub mod stick;
 pub mod store;
 #[cfg(windows)]
 pub mod tell;
+pub mod tested;
+pub mod tester;
 pub mod when;
 #[cfg(windows)]
 pub mod window;
@@ -52,6 +54,9 @@ pub fn main() {
     let word = std::env::args().nth(1).unwrap_or_default();
     if word == job::BACK_UP {
         return job::work(std::io::BufReader::new(std::io::stdin()), std::io::stdout());
+    }
+    if word == tested::TEST {
+        return tested::work(std::io::BufReader::new(std::io::stdin()), std::io::stdout());
     }
     #[cfg(windows)]
     {

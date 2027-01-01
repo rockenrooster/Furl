@@ -17,8 +17,8 @@ use crate::keeper::Now;
 use crate::log;
 use crate::make::{Report, Stays};
 use crate::model::{
-    Answer, Backend, Backup, Command, Drive, Keeps, Seen as SeenDrive, Server, State, Stick, StickStep, StickTo,
-    Sticks, Update, View, Warning,
+    Answer, Backend, Backup, Command, Drive, HowFar, Keeps, Seen as SeenDrive, Server, State, Stick, StickStep,
+    StickTo, Sticks, Test, Testing, Update, View, Warning,
 };
 use crate::network::{PORT, Way};
 use crate::pipe::Desk;
@@ -27,8 +27,9 @@ use crate::readers::Reading;
 use crate::renew::Seen;
 use crate::rescue::{Own, READS};
 use crate::run::archive_in;
-use crate::service::{self, Last, Refusal, Service};
+use crate::service::{self, Last, News, Refusal, Service};
 use crate::store::{Store, Trouble as StoreTrouble};
+use crate::tester::{How, Tested};
 use crate::when::{DAY, MISSING, Past, Trouble};
 
 /// Nobody connects a drive more often than that, and to ask for them can take a while.
@@ -411,10 +412,20 @@ impl Office {
         *lock(&self.problem) = news.as_ref().err().cloned();
         let news = news?;
         let states = service.states();
-        let in_words = |(id, trouble)| {
+        let in_words = |(id, news)| {
             let x = states.iter().find(|x| x.profile.id == id)?;
+            let name = &x.profile.name;
+            let trouble = match news {
+                News::Trouble(trouble) => trouble,
+                // no names of files: they may belong to somebody else
+                News::Damaged => {
+                    return Some(format!(
+                        "Part of the backup \"{name}\" is damaged. Open Furl Backup to see which files that is about and what you can do."
+                    ));
+                }
+            };
             let since = x.progress.and(x.past?.began);
-            Some(news_of(&x.profile.name, trouble, since, now.time))
+            Some(news_of(name, trouble, since, now.time))
         };
         Ok(news.into_iter().filter_map(in_words).collect())
     }
@@ -764,7 +775,15 @@ fn backup(x: &service::State, is_behind: bool, now: u64) -> Backup {
         archive: archive.map(|x| x.to_string_lossy().into_owned()),
         is_on_server: is_there && matches!(target, Target::Server { .. }),
         may_stop: true,
+        test: x.tested.map(|tested| test(tested, x.testing)),
     }
+}
+fn test(x: &Tested, now: Option<(How, HowFar)>) -> Test {
+    let running = now.map(|(how, far)| Testing {
+        every_file: how == How::EveryFile,
+        percent: (far.done as f64 * 100.0 / far.total.max(1) as f64).min(100.0) as u32,
+    });
+    Test { every_file: x.every_file, read: x.read, running, flaw: x.flaw.clone() }
 }
 /// As people call them: that is in the backups that go there, and otherwise there is only the address.
 fn servers(service: &Service, abouts: &BTreeMap<String, (Instant, Option<About>, u32)>) -> Vec<Server> {
@@ -846,6 +865,8 @@ mod tests {
             progress: None,
             is_waiting: false,
             trouble: Some(missing),
+            tested: None,
+            testing: None,
         };
         for (is_behind, says) in [(true, "waits for it"), (false, "battery")] {
             let state = backup(&state, is_behind, now).state;
