@@ -22,6 +22,7 @@ From the schedule to the disk:
 - `model`: what window and service tell each other, and the only thing that the window knows; `said`: the same as text; `pipe`: how it gets there; `office`: answers the window.
 - `rescue`: finds backups and the disks in them, for the USB stick; `stick`: does for its window what this PC really can. The window (`window/rescue.rs`) only knows the trait between them, so tests have a PC that isn't there.
 - `make`: makes the stick, out of this PC's own recovery environment; `drivers`: which drivers go along; `iso`: the same as an ISO file; `bitlocker`: unlocks drives when the PC has started from the stick.
+- `reach`: keeps a backup that is a file readable while its drive or the network is gone for a moment.
 - `windows`, `tell`, `shares`, `find`: services, messages, folders on other PCs, servers on the network.
 
 ## Rules
@@ -35,8 +36,10 @@ From the schedule to the disk:
 - What can't be read isn't written over, and what isn't understood isn't guessed: profiles, settings of the server, and every message between window and service.
 - A backup that is gone is never begun anew without a word. That would look as if all was well.
 - **Only `make::onto` erases a drive**, a USB drive that somebody has confirmed, and it looks once more right before whether that is still the same one, with nothing on it that he hasn't read of (`Seen`). The stick itself restores with `furl_engine::restore`, which has its own checks.
-- **The drive with the backups must never look like any other.** As long as the settings can't be read, there is no stick (`Office::stays`). A folder that isn't there says nothing about the drive that has its letter now, so every drive is searched for backups (`rescue::Own`): with this PC's own it's refused, and others are named. What couldn't be searched says so.
+- **The drive with the backups must never look like any other.** As long as the settings can't be read, there is no stick (`Office::stays`). A folder that isn't there says nothing about the drive that has its letter now, so every drive is searched for backups (`rescue::Own`): with this PC's own it's refused, and others are named. What couldn't be searched says so. There are two searches: `rescue::look_in` finds a backup quickly for whoever wants one back, and leaves out a lot. Before something is erased only `Own::look_on` counts, which leaves out nothing: "nothing found" is only said if all of it was looked at.
 - **The recovery environment for the stick is the one that Windows uses** (`make::recovery`), never one that only has the right name: on a second partition, anybody could put one there, and it would run with all rights.
+- **A backup that is gone for a moment never ends a restore,** wherever it is: the old contents of the drive are gone by then. Everything on the stick opens backups with `Stick::open`, and behind that is `furl_backup::Lasting`. Whether a file is gone or only a place in it is bad, no error code says for certain, so `reach` looks whether the file is there.
+- Whatever a window asks for anew, the old answer goes at once, and so does what was chosen from it. An answer that comes too late is thrown away.
 - On the stick, backups on a server are opened one at a time, and only for as long as somebody reads them (`Visit::open`). The code works once, so nothing that goes wrong may end the `Visit`.
 - Nothing disturbs: lowest priority by default, no message as long as all is well, and each problem is told once. Only a backup that has been stopped ends at normal priority, as somebody waits for it.
 - Tests stay away from real drives, services, the firewall, saved passwords and the network. `office::Around` is there for that. Services and the firewall are only tried in a virtual PC: `tools/backup-test.ps1`, and the USB stick with `tools/stick-test.ps1`.

@@ -29,7 +29,7 @@ use furl_engine::{DriveInfo, Phase, StopToken};
 use super::parts::{DropDown, Stack, Tick, Words};
 use super::say;
 use super::sheet::{Goes, Sheet, as_sold};
-use crate::rescue::{Backup, Disk, Failure, Found, Helper, Plan, Saved, Wish};
+use crate::rescue::{Away, Backup, Disk, Failure, Found, Helper, Plan, Saved, Wish};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Step {
@@ -504,6 +504,9 @@ impl RescueApp {
                     back = t!("Choose another version");
                 }
                 page.head(t!("The PC wasn't restored"), &about);
+                if !why.is_damaged && !why.is_untouched {
+                    page.add_text(t!("Your backup is unharmed, so you can try again."));
+                }
                 page.buttons(back, t!("Restart"), Look::Plain, true);
             }
         }
@@ -615,11 +618,10 @@ impl RescueApp {
                     }
                 }),
             );
-            if self.helper.is_trying_again() {
-                t!("The connection to the backup server is gone. Furl is trying to connect again.")
-            } else {
-                t!("Looking at the backup and the drive. Nothing on it changes before you have confirmed that.")
-            }
+            self.helper.is_trying_again().map_or(
+                t!("Looking at the backup and the drive. Nothing on it changes before you have confirmed that."),
+                gone,
+            )
         } else {
             t!("Your PC goes onto this drive. It can be smaller than the old one if everything fits.")
         };
@@ -691,12 +693,8 @@ impl RescueApp {
             Phase::Extracting | Phase::Testing | Phase::Finishing => t!("Don't turn off the PC."),
             _ => t!("Nothing on the drive has changed yet."),
         };
-        // the connection to a server, and as soon as it is there again, all goes on where it was
-        let about = if self.helper.is_trying_again() {
-            t!("The connection to the backup server is gone. Furl is trying to connect again.")
-        } else {
-            about
-        };
+        // as soon as it is there again, all goes on where it was
+        let about = self.helper.is_trying_again().map_or(about, gone);
         page.head(&t!("Step {} of 3: {}", number, text), about);
         page.bar.set(from + (to - from) * share.min(1.0));
         page.bar.show(true);
@@ -895,7 +893,7 @@ fn show_servers(field: &Rc<TextField>, found: &Rc<Stack>, all: Vec<(String, Stri
     found.relayout();
 }
 /// It is no answer of the engine, so nobody knows how far it has come.
-const BROKEN: &str = "Something went wrong in Furl Backup itself. If it was writing already, the drive is incomplete, and the PC won't start from it. Your backup is unharmed, so you can start again.";
+const BROKEN: &str = "Something went wrong in Furl Backup itself. If it was writing already, the drive is incomplete, and the PC won't start from it.";
 /// As long as it is there, nobody else gets one.
 struct Turn(Arc<AtomicBool>);
 impl Turn {
@@ -906,6 +904,14 @@ impl Turn {
 impl Drop for Turn {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
+    }
+}
+/// What is gone, and what Furl does about it.
+fn gone(what: Away) -> &'static str {
+    match what {
+        Away::Server => t!("The connection to the backup server is gone. Furl is trying to connect again."),
+        Away::Folder => t!("The connection to the shared folder is gone. Furl is trying to connect again."),
+        Away::Drive => t!("The drive with the backup is gone. Connect it again, and Furl goes on by itself."),
     }
 }
 /// The old contents of the drive are gone then.
@@ -933,7 +939,10 @@ fn name_of(backup: &Backup) -> String {
 }
 fn about_of(backup: &Backup) -> String {
     let newest = backup.versions.first().map_or(String::new(), |v| version(v, false));
-    t!("Newest version: {}. {} versions, {}", newest, backup.versions.len(), backup.place)
+    match backup.versions.len() {
+        1 => t!("Only version: {}, {}", newest, backup.place),
+        n => t!("Newest version: {}. {} versions, {}", newest, n, backup.place),
+    }
 }
 fn version(v: &Saved, is_newest: bool) -> String {
     let when = say::on(v.created);

@@ -1709,7 +1709,7 @@ fn a_code_goes_with_its_pc() {
 }
 
 /// A line to a server for somebody who may only read there. `breaks`: after how many bytes from the server it is gone, for one connection after the other. 0: nobody gets through at all. Afterwards it lasts.
-fn lines_that_break(server: &Arc<Server>, folder: &Path, breaks: Vec<usize>) -> (Dial, Arc<AtomicUsize>) {
+fn lines_that_break(server: &Arc<Server>, folder: &Path, breaks: Vec<usize>) -> (DialServer, Arc<AtomicUsize>) {
     let (server, tries) = (server.clone(), Arc::new(AtomicUsize::new(0)));
     let (pc, its) = (Pc { fingerprint: [5; 32], folder: folder.into(), only_reads: true }, tries.clone());
     let dial = move |_: Duration| {
@@ -1833,7 +1833,7 @@ fn a_line_that_stays_broken() {
     save(s.join("files").join("new.txt"), "one more");
     good(keep_there(&folder, "Files", &s.join("files")), "another version");
     let e = far.read_at(0, &mut to).unwrap_err();
-    assert!(e.detail.contains("has changed on the backup server"), "{e:?}");
+    assert!(e.detail.contains("has changed in the meantime"), "{e:?}");
     // the same if it isn't there any more
     let (far, ..) = lasting(vec![FIRST], 60_000, &never());
     fs::remove_file(folder.join("Files.furl")).unwrap();

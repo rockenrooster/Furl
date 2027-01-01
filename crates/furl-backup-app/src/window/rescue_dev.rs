@@ -14,7 +14,7 @@ use furl_engine::{
 
 use super::pretended::at;
 use super::rescue::{RescueApp, Step};
-use crate::rescue::{Ask, Backup, Disk, Failure, Found, Helper, Plan, Saved, Wish};
+use crate::rescue::{Ask, Away, Backup, Disk, Failure, Found, Helper, Plan, Saved, Wish};
 
 const GB: u64 = 1_000_000_000;
 
@@ -22,8 +22,8 @@ pub struct PretendedPc {
     pub found: Mutex<Found>,
     pub drives: Mutex<Vec<DriveInfo>>,
     pub disks: Mutex<Vec<Disk>>,
-    /// The connection to the server is gone.
-    pub is_lost: std::sync::atomic::AtomicBool,
+    /// What is gone just now.
+    pub is_lost: Mutex<Option<Away>>,
     /// Of the window before this one.
     pub error: Mutex<Option<String>>,
     /// What lies on a drive besides, and why that may not be all.
@@ -97,7 +97,7 @@ impl PretendedPc {
                 drive(2, "Crucial CT500MX500SSD1", 500 * GB, &[("D:\\", "Photos"), ("F:\\", ""), ("", "")], None),
             ]),
             disks: Mutex::new(vec![Disk { file: "C.vhdx".into(), name: "C".into() }]),
-            is_lost: Default::default(),
+            is_lost: Mutex::default(),
             error: Mutex::default(),
             on_it: Mutex::default(),
             refuses: Mutex::default(),
@@ -150,8 +150,8 @@ impl PretendedPc {
     }
 }
 impl Helper for PretendedPc {
-    fn is_trying_again(&self) -> bool {
-        self.is_lost.load(Relaxed)
+    fn is_trying_again(&self) -> Option<Away> {
+        *self.is_lost.lock().unwrap()
     }
     fn what_happened(&self) -> Option<String> {
         self.error.lock().unwrap().clone()
@@ -398,7 +398,7 @@ pub const SCENES: &[(&str, fn(&Stage))] = &[
     ("4-checking", |s| to_the_work(s, 150)),
     ("4-writing", |s| to_the_work(s, 620)),
     ("4-lost", |s| {
-        s.more.is_lost.store(true, Relaxed);
+        *s.more.is_lost.lock().unwrap() = Some(Away::Server);
         to_the_work(s, 620);
     }),
     ("4-stop", |s| {

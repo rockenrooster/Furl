@@ -13,7 +13,7 @@ Both sides of Furl Backup, as a library: no window, no service and no schedule. 
 | `wire.rs` | the messages and their limits |
 | `pairing.rs`, `identity.rs`, `tls.rs`, `net.rs` | the code, the key of a PC, TLS, sockets. The last three only on Windows |
 | `far.rs` | the PC's side: an archive on the server as a file for the engine (`MadeUp`) |
-| `lasting.rs` | the same for somebody who only reads, such as the USB stick: if the connection breaks it gets a new one |
+| `lasting.rs` | an archive for somebody who only reads, such as the USB stick: if it's gone, on a server, in a shared folder or with its drive, it is opened again |
 
 ## Rules that are easy to break
 

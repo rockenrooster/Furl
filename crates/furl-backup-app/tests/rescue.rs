@@ -255,6 +255,19 @@ fn a_network_that_breaks() {
     assert!(soon(|| !t.server.is_busy()), "the connection is closed again");
 }
 
+/// The server goes away while its backups are looked at. What is known by then is there, and nobody waits for each of the others.
+#[test]
+fn a_server_that_goes_away() {
+    let names: Vec<String> = (1..=8).map(|i| format!("Backup {i}")).collect();
+    let (t, network, stop) = (there("goes", &names, 200_000), Arc::new(Network::default()), StopToken::new());
+    network.breaks.lock().unwrap().push(60_000);
+    let (address, began) = (network.before(&t.address), Instant::now());
+    let visit = Visit::within(Duration::from_secs(2), &address, &t.code(), &|| {}, &stop).unwrap();
+    assert!(network.is_down.load(Relaxed), "it has gone while somebody was reading");
+    let (found, unread) = (visit.found.backups.len(), visit.found.unreadable.len());
+    assert!(found + unread == 8 && unread > 3, "{found} {unread}");
+    assert!(began.elapsed() < Duration::from_secs(9), "{:?}", began.elapsed());
+}
 /// It has just woken up, or has a lot to do, and needs 8 s for the first answer to everybody. The first try is over before that, and a later one has more patience. Whoever doesn't want to wait for it any more doesn't have to.
 #[test]
 fn a_slow_server() {

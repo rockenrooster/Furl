@@ -324,7 +324,7 @@ impl Own {
 }
 
 #[cfg(windows)]
-pub use server::{Opened, Visit};
+pub use server::Visit;
 #[cfg(windows)]
 mod server {
     use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
@@ -334,10 +334,10 @@ mod server {
     use furl_backup::{
         AT_FIRST, Code, Fingerprint, Identity, Lasting, Persistence, aside, connect_soon, is_lost, visit,
     };
-    use furl_engine::{mount, unmount};
 
     use super::*;
     use crate::network::PORT;
+    use crate::reach::Opened;
 
     /// The backups of one PC on a Furl Backup Server, which somebody may read who has typed the code. He never has to type it again as long as this is there, whatever happens to the network.
     pub struct Visit {
@@ -353,23 +353,6 @@ mod server {
         fn drop(&mut self) {
             self.me = None;
             _ = Identity::delete(&self.key);
-        }
-    }
-    /// An archive that can be read under this path as long as this is there. One on a server has a connection for as long.
-    pub struct Opened {
-        pub path: PathBuf,
-        is_far: bool,
-    }
-    impl Opened {
-        pub fn here(path: &Path) -> Self {
-            Self { path: path.into(), is_far: false }
-        }
-    }
-    impl Drop for Opened {
-        fn drop(&mut self) {
-            if self.is_far {
-                unmount(&self.path);
-            }
         }
     }
     /// As `connect_soon` says it.
@@ -405,16 +388,16 @@ mod server {
             };
             let (is_trying, found) = (Arc::default(), Found::default());
             let mut it = Self { me: Some(me), key, at, server, is_trying, found };
-            it.look(stop).map_err(|e| e.to_string())?;
+            it.look(patience, stop).map_err(|e| e.to_string())?;
             Ok(it)
         }
         fn how(&self, patience: Duration, stop: &StopToken) -> Persistence {
             Persistence { patience, is_trying: self.is_trying.clone(), ..Persistence::new(stop) }
         }
         /// What there is. Each backup is opened for a moment, one after the other, and one that can't be opened is in nobody's way.
-        fn look(&mut self, stop: &StopToken) -> Result {
+        fn look(&mut self, patience: Duration, stop: &StopToken) -> Result {
             let me = self.me.clone().expect("it is there");
-            let all = self.how(AT_FIRST, stop).try_to(|patience| {
+            let all = self.how(patience, stop).try_to(|patience| {
                 let link = connect_soon(self.at, &me, &self.server, patience, stop);
                 match link.and_then(|mut link| link.list()) {
                     Err(e) if e.code == Errc::NotFound || is_lost(&e) => Ok(Err(e)),
@@ -430,7 +413,7 @@ mod server {
                     self.found.unreadable.push((path, why.to_string()));
                     continue;
                 }
-                let there = self.open(&path, stop);
+                let there = self.open_within(patience, &path, stop);
                 gone = there.as_ref().err().filter(|e| e.detail == UNREACHABLE).cloned();
                 match there.and_then(|there| look_at(&there.path, stop)) {
                     // the folder is no PC here
@@ -448,19 +431,21 @@ mod server {
         }
         /// So that it can be read, for as long as the result is there. If the connection breaks it comes back by itself, or there is an error after ten minutes.
         pub fn open(&self, archive: &Path, stop: &StopToken) -> Result<Opened> {
+            self.open_within(furl_backup::PATIENCE, archive, stop)
+        }
+        fn open_within(&self, patience: Duration, archive: &Path, stop: &StopToken) -> Result<Opened> {
             let (at, server, me) = (self.at, self.server, self.me.clone().expect("it is there"));
             let name = archive.file_stem().unwrap_or_default().to_string_lossy();
             let its = stop.clone();
             let dial = Box::new(move |patience| connect_soon(at, &me, &server, patience, &its));
-            let far = Lasting::open(dial, Some(at), &name, self.how(furl_backup::PATIENCE, stop));
+            let far = Lasting::open(dial, Some(at), &name, self.how(patience, stop));
             let far =
                 far.map_err(|e| if e.path.as_os_str().is_empty() { Error { path: archive.into(), ..e } } else { e })?;
             // two can be at the same archive at once, and neither may end what the other one reads
             static NUMBER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let folder = archive.parent().unwrap_or(Path::new("")).join(NUMBER.fetch_add(1, Relaxed).to_string());
             let path = folder.join(archive.file_name().unwrap_or_default());
-            mount(&path, Arc::new(far));
-            Ok(Opened { path, is_far: true })
+            Ok(Opened::mounted(path, far))
         }
         /// The connection is gone, and this tries to get a new one.
         pub fn is_trying_again(&self) -> bool {
@@ -516,6 +501,13 @@ pub struct Plan {
 }
 /// Asks whether everything on a drive may go, and waits for the answer.
 pub type Ask<'a> = &'a (dyn Fn(&Plan) -> bool + Sync);
+/// Where a backup is that is gone for a moment.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Away {
+    Server,
+    Folder,
+    Drive,
+}
 /// Whoever does the work for the window. Everything here can take long, so the window asks in other threads. Errors are in words for people.
 pub trait Helper: Send + Sync {
     /// If the window had to be opened a second time: why, and what that means.
@@ -531,10 +523,10 @@ pub trait Helper: Send + Sync {
     fn on_server(
         &self, address: &str, code: &str, unknown: &dyn Fn(), stop: &StopToken,
     ) -> std::result::Result<Found, String>;
-    /// The connection to the server is gone, in the middle of a restore or of anything else, and this tries to get a new one. As soon as it has one, all goes on where it was. After ten minutes that ends with an error, and somebody can try the same again
+    /// What is gone, in the middle of a restore or of anything else, while this waits for it. As soon as it has one, all goes on where it was. After ten minutes that ends with an error, and somebody can try the same again
     /// without a new code.
-    fn is_trying_again(&self) -> bool {
-        false
+    fn is_trying_again(&self) -> Option<Away> {
+        None
     }
     fn disks(&self, archive: &Path, version: u32) -> std::result::Result<Vec<Disk>, String>;
     /// Those of this PC, without the stick.
@@ -573,12 +565,19 @@ impl From<Error> for Failure {
         // with what it means for the drive, the engine only has words for it
         let is_damaged = e.code == Errc::Corrupt || e.detail.contains(" is damaged.");
         let is_untouched = e.drive_left() == Some(DriveLeft::Untouched);
-        let e = Error { detail: of_backups(&e.detail), ..e };
+        // people know the drive that they have chosen, and not by this name
+        let path = if e.path.starts_with(r"\\.\") { PathBuf::new() } else { e.path };
+        let e = Error { detail: without_file(&of_backups(&e.detail)).into(), path, ..e };
         let why = if e.code == Errc::Cancelled && !e.detail.is_empty() { e.detail } else { e.to_string() };
         Self { why, is_damaged, is_untouched }
     }
 }
 
+/// What has happened, without the file in front of it: "Whole PC.furl": The connection ...
+fn without_file(why: &str) -> &str {
+    let name = why.strip_prefix('"').and_then(|x| x.split_once('"')).and_then(|(_, rest)| rest.strip_prefix(": "));
+    name.map_or(why, without_file)
+}
 /// The engine speaks of images. Nobody has made one who wants to have his PC back: he knows backups.
 pub fn of_backups(why: &str) -> String {
     // not every "image": files can be called like that

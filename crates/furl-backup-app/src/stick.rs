@@ -3,17 +3,19 @@ use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use furl_backup::AT_FIRST;
+use furl_backup::{AT_FIRST, Persistence};
 use furl_engine::{DriveInfo, Errc, Error, ProgressFn, RestoreInfo, RestoreOptions, StopToken, drives, restore};
 use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, GetVolumeInformationW};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::make::look_through;
+use crate::reach::{Opened, Typed, volume_of};
 use crate::rescue::{
-    Ask, Disk, Failure, Found, Helper, Opened, Own, Plan, Visit, Wish, disks_in, is_the_stick, look_in, of_backups,
+    Ask, Away, Disk, Failure, Found, Helper, Own, Plan, Visit, Wish, disks_in, is_the_stick, look_in, of_backups,
 };
 use crate::{bitlocker, find, shares, window};
 
@@ -86,12 +88,21 @@ struct Stick {
     error: Option<String>,
     /// The server that somebody has typed a code for. It stays until there is another one, so that nobody needs a new code after something has gone wrong.
     visit: Mutex<Option<Arc<Visit>>>,
+    typed: Mutex<Vec<Typed>>,
+    /// A backup that is a file is gone for a moment: where that was, and whether somebody waits for it.
+    place: Mutex<Option<Away>>,
+    is_waiting: Arc<AtomicBool>,
 }
 impl Stick {
     /// So that this archive can be read, for as long as the result is there.
     fn open(&self, archive: &Path, stop: &StopToken) -> furl_engine::Result<Opened> {
         let visit = lock(&self.visit).clone().filter(|x| x.has(archive));
-        visit.map_or_else(|| Ok(Opened::here(archive)), |visit| visit.open(archive, stop))
+        if let Some(visit) = visit {
+            return visit.open(archive, stop);
+        }
+        *lock(&self.place) = Some(if archive.starts_with(r"\\") { Away::Folder } else { Away::Drive });
+        let how = Persistence { is_trying: self.is_waiting.clone(), ..Persistence::new(stop) };
+        Opened::lasting(archive, lock(&self.typed).clone(), how)
     }
 }
 /// "E:\" and so on, without the drive that the recovery environment itself lies on, which is only in memory.
@@ -153,7 +164,9 @@ impl Helper for Stick {
         all
     }
     fn unlock(&self, drive: &str, secret: &str) -> Result<(), String> {
-        bitlocker::unlock(drive, secret)
+        bitlocker::unlock(drive, secret)?;
+        lock(&self.typed).extend(volume_of(drive).map(|volume| Typed::Drive(volume, secret.into())));
+        Ok(())
     }
     fn servers(&self) -> Vec<(String, String)> {
         find::servers(LISTEN)
@@ -162,6 +175,7 @@ impl Helper for Stick {
         let path = Path::new(folder);
         if folder.starts_with(r"\\") && !(user.is_empty() && password.is_empty()) {
             shares::visit(path, user, password)?;
+            lock(&self.typed).push(Typed::Share(path.into(), user.into(), password.into()));
         }
         if let Some(pc) = shares::is_closed(path) {
             return Err(format!("{pc} needs a user name and a password."));
@@ -241,8 +255,9 @@ impl Helper for Stick {
             }
         })
     }
-    fn is_trying_again(&self) -> bool {
-        lock(&self.visit).as_ref().is_some_and(|x| x.is_trying_again())
+    fn is_trying_again(&self) -> Option<Away> {
+        let server = lock(&self.visit).as_ref().is_some_and(|x| x.is_trying_again()).then_some(Away::Server);
+        server.or_else(|| lock(&self.place).filter(|_| self.is_waiting.load(Relaxed)))
     }
     fn restart(&self) {
         // the process that looks after this one does it

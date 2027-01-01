@@ -211,6 +211,19 @@ mod tests {
     use crate::tls::tests::Somebody;
     use crate::{FINGERPRINT, to_text};
 
+    /// A call of Windows takes as long as it takes, and nobody has to wait for that who has stopped.
+    #[test]
+    fn nobody_waits_for_windows() {
+        let (stop, began) = (StopToken::new(), Instant::now());
+        assert_eq!(aside(&stop, || 7).unwrap(), 7);
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| aside(&stop, || std::thread::sleep(Duration::from_secs(20))).is_err());
+            std::thread::sleep(Duration::from_millis(50));
+            stop.stop();
+            assert!(waits.join().unwrap());
+        });
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+    }
     /// Whoever says nothing, or one byte now and then, is gone when his time is up. That goes for all of it together, and not for each byte.
     #[test]
     fn a_stranger_who_takes_his_time() {

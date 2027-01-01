@@ -13,7 +13,7 @@ use furl_app::ui::text_field::TextField;
 use furl_app::ui::widget::{WidgetExt, key};
 use furl_engine::DriveInfo;
 
-use crate::rescue::{Disk, Failure, Found};
+use crate::rescue::{Away, Disk, Failure, Found};
 use crate::window::create_rescue;
 use crate::window::rescue::{RescueApp, Step};
 use crate::window::rescue_dev::{PretendedPc, SCENES, stage};
@@ -108,9 +108,15 @@ pub fn pages(r: &Report) {
     t.go("next", Step::Working);
     let writes = t.until(10.0, || t.says("Step 2 of 3: Writing to the drive"));
     r.check(t.agreed() == 1 && writes && t.says("Don't turn off the PC."), "a yes starts it");
-    t.pc.is_lost.store(true, Relaxed);
-    r.check(t.until(5.0, || t.says("Furl is trying to connect again.")), "a lost connection is said");
-    t.pc.is_lost.store(false, Relaxed);
+    for (what, says) in [
+        (Away::Server, "The connection to the backup server is gone."),
+        (Away::Folder, "The connection to the shared folder is gone."),
+        (Away::Drive, "The drive with the backup is gone. Connect it again"),
+    ] {
+        *t.pc.is_lost.lock().unwrap() = Some(what);
+        r.check(t.until(5.0, || t.says(says)), format!("says what is gone: {what:?}"));
+    }
+    *t.pc.is_lost.lock().unwrap() = None;
     r.check(t.until(5.0, || t.says("Don't turn off the PC.")), "until it is there again");
     t.click("next");
     t.pause(0.2);

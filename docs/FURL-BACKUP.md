@@ -53,7 +53,7 @@ If a drive is locked with BitLocker, the stick needs its password or its recover
 3. Furl Backup looks for backups on all drives. If yours isn't in the list, click **In a shared folder...** or **On a backup server...**. For a backup server, you also need a code: open Furl Backup on the server, go to **Backups of other PCs**, and choose **Restore this PC** in the menu of your PC.
 4. Choose the backup and the version. If your files were encrypted or deleted, take a version from before that.
 5. Choose the drive that your PC goes onto. **Everything on it will be deleted**, and you see once more what that is. The drive can be smaller than the old one if everything fits.
-6. Click **Delete everything and restore**. Furl checks the whole backup first. If something is wrong with it, nothing is deleted.
+6. Click **Delete everything and restore**. Furl checks the whole backup first. If something is wrong with it, nothing is deleted. If the network fails later or a cable comes loose, Furl waits up to 10 minutes for the backup and then goes on by itself.
 7. When your PC is restored, remove the stick and click **Restart**.
 
 **If you only backed up files and folders,** install Windows and your programs again. Then [get your files back](#getting-files-back) from the backup.

@@ -1073,8 +1073,20 @@ Furl Backup 意外退出（错误 {}）。如果当时正在恢复，则目标�
 Something went wrong in Furl Backup
 Furl Backup 出现问题
 
-Something went wrong in Furl Backup itself. If it was writing already, the drive is incomplete, and the PC won't start from it. Your backup is unharmed, so you can start again.
-Furl Backup 自身出现问题。如果已经开始写入，则驱动器上的内容不完整，电脑无法从该驱动器启动。您的备份完好无损，可以重新开始。
+Something went wrong in Furl Backup itself. If it was writing already, the drive is incomplete, and the PC won't start from it.
+Furl Backup 自身出现问题。如果已经开始写入，则驱动器上的内容不完整，电脑无法从该驱动器启动。
+
+Your backup is unharmed, so you can try again.
+您的备份完好无损，可以重试。
+
+The connection to the shared folder is gone. Furl is trying to connect again.
+与共享文件夹的连接已断开。Furl 正在尝试重新连接。
+
+The drive with the backup is gone. Connect it again, and Furl goes on by itself.
+存放备份的驱动器已断开。请重新连接，Furl 会自动继续。
+
+Only version: {}, {}
+唯一版本：{}，{}
 
 There isn't enough memory to restore. Restart the PC and try again.
 内存不足，无法恢复。请重新启动电脑后重试。
@@ -1338,6 +1350,15 @@ The backup server doesn't have enough memory to check the new version. All earli
 The connection to the backup server was lost.
 与备份服务器的连接已断开。
 
+The connection to the shared folder was lost.
+与共享文件夹的连接已断开。
+
+The drive with the backup isn't connected any more.
+存放备份的驱动器已断开。
+
+This backup isn't there any more.
+此备份已不存在。
+
 The name of this PC is too long for the backup server.
 这台电脑的名称过长，备份服务器无法使用。
 
@@ -1392,8 +1413,8 @@ Something else on the backup server has this name. Choose another one for the ba
 The backup server doesn't have this backup, or not any more.
 备份服务器上没有此备份，或此备份已不存在。
 
-This backup has changed on the backup server in the meantime. Choose it again.
-备份服务器上的此备份在此期间发生了变化。请重新选择。
+This backup has changed in the meantime. Choose it again.
+此备份在此期间发生了变化。请重新选择。
 
 This PC can't reach the backup server.
 这台电脑无法连接到备份服务器。

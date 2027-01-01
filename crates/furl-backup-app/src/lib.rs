@@ -23,6 +23,8 @@ pub mod office;
 pub mod pipe;
 pub mod profile;
 #[cfg(windows)]
+pub mod reach;
+#[cfg(windows)]
 pub mod renew;
 pub mod rescue;
 pub mod run;
