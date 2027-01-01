@@ -24,6 +24,7 @@ features = [
     "Win32_Security_Credentials",
     "Win32_Security_Cryptography",
     "Win32_System_IO",
+    "Win32_System_Power",
 ]
 
 [lints]

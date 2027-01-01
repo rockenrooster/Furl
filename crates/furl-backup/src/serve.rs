@@ -8,7 +8,7 @@ use furl_engine::archive::io::{File, disk_name, key_of};
 use furl_engine::archive::ledger::PAGE;
 use furl_engine::base::pool::attempt;
 use furl_engine::base::{Fault, Res};
-use furl_engine::{EXTENSION, Errc, Error};
+use furl_engine::{EXTENSION, Errc, Error, stay_awake};
 
 use crate::kept::{self, size_of};
 use crate::pairing::PROOF;
@@ -52,8 +52,23 @@ fn name_of(archive: &Path) -> Option<&str> {
 enum Open {
     Nothing,
     /// Somebody only reads it.
-    Reading(File),
-    Adding(Kept),
+    Reading(File, Awake),
+    Adding(Kept, Awake),
+}
+/// This PC stays awake as long as this is there. Nobody sits in front of it, and a connection alone doesn't count as use for Windows: it would go to sleep in the middle of a restore that takes hours, after the other PC has lost everything on its drive.
+///
+/// It belongs to the thread of the connection, so it is over when that ends, however that comes.
+struct Awake;
+impl Awake {
+    fn new() -> Self {
+        stay_awake(true);
+        Self
+    }
+}
+impl Drop for Awake {
+    fn drop(&mut self) {
+        stay_awake(false);
+    }
 }
 struct Session<'a> {
     visit: &'a Visit,
@@ -106,14 +121,14 @@ impl Session<'_> {
             Ask::Open => {
                 let file = kept::open(&self.go_to(body)?)?;
                 answer.add(&file.size()?.to_le_bytes());
-                self.open = Open::Reading(file);
+                self.open = Open::Reading(file, Awake::new());
                 self.visit.only_reads();
             }
             Ask::Begin => {
                 let path = self.go_to(body)?;
                 let kept = Kept::begin(&path).inspect_err(|e| self.tell_if_stuck(&path, e))?;
                 answer.add(&kept.end().to_le_bytes());
-                self.open = Open::Adding(kept);
+                self.open = Open::Adding(kept, Awake::new());
             }
             Ask::New => {
                 let path = self.go_to(body)?;
@@ -122,13 +137,13 @@ impl Session<'_> {
                 }
                 let kept = Kept::new(&path)?;
                 answer.add(&kept.end().to_le_bytes());
-                self.open = Open::Adding(kept);
+                self.open = Open::Adding(kept, Awake::new());
             }
             Ask::Read => {
                 let file = match &self.open {
                     Open::Nothing => return Err(no("No backup is open on the backup server.")),
-                    Open::Reading(file) => file,
-                    Open::Adding(kept) => kept.file(),
+                    Open::Reading(file, _) => file,
+                    Open::Adding(kept, _) => kept.file(),
                 };
                 let (place, size) = body.split_first_chunk().ok_or_else(makes_no_sense)?;
                 let size = u32::from_le_bytes(size.try_into().map_err(|_| makes_no_sense())?) as usize;
@@ -165,7 +180,7 @@ impl Session<'_> {
     }
     fn kept(&mut self) -> Res<&mut Kept> {
         match &mut self.open {
-            Open::Adding(kept) => Ok(kept),
+            Open::Adding(kept, _) => Ok(kept),
             _ => Err(no("Nobody has asked the backup server to add to a backup.")),
         }
     }
@@ -255,3 +270,81 @@ pub fn serve(line: &mut (impl Read + Write), visit: &Visit, pc: &Pc, own: &Finge
     }
 }
 const _: () = assert!(MOST_BACKUPS * (8 + 1 + MOST_NAME) <= MOST_DATA && MOST_NAME <= u8::MAX as usize && HEAD == 5);
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::time::Duration;
+
+    use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+
+    use super::*;
+    use crate::Server;
+
+    /// A PC at the other end that says one thing after the other, and looks each time whether this thread keeps the PC awake. Only the thread itself can say that.
+    struct Line {
+        asks: Receiver<Vec<u8>>,
+        rest: Vec<u8>,
+        seen: Sender<bool>,
+    }
+    fn is_awake() -> bool {
+        let before = unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+        unsafe { SetThreadExecutionState(before | ES_CONTINUOUS) };
+        before & ES_SYSTEM_REQUIRED != 0
+    }
+    impl Read for Line {
+        fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+            if self.rest.is_empty() {
+                // it has done what it was asked to, and waits for more
+                _ = self.seen.send(is_awake());
+                self.rest = self.asks.recv().unwrap_or_default();
+            }
+            let n = self.rest.len().min(to.len());
+            to[..n].copy_from_slice(&self.rest.drain(..n).collect::<Vec<_>>());
+            Ok(n)
+        }
+    }
+    impl Write for Line {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The PC with the backups stays awake while somebody reads one or adds to it, and not because somebody is merely connected.
+    #[test]
+    fn who_keeps_this_pc_awake() {
+        let root = std::env::temp_dir().join(format!("furl-awake-{}", std::process::id()));
+        let folder = root.join("Laptop");
+        fs::create_dir_all(&folder).unwrap();
+        let (say, asks) = channel();
+        let (seen, sees) = channel();
+        let (server, its) = (Server::new(&root), folder.clone());
+        let thread = std::thread::spawn(move || {
+            let pc = Pc { fingerprint: [1; 32], folder: its, only_reads: false };
+            let visit = server.enter(|| {}).unwrap();
+            let mut line = Line { asks, rest: Vec::new(), seen };
+            _ = serve(&mut line, &visit, &pc, &[2; 32]);
+            is_awake()
+        });
+        let wait = || sees.recv_timeout(Duration::from_secs(30)).expect("it has done that");
+        let ask = |kind: Ask, name: &str| {
+            say.send([&[kind as u8][..], &(name.len() as u32).to_le_bytes(), name.as_bytes()].concat()).unwrap();
+            wait()
+        };
+        assert!(!wait());
+        let mut hello = Vec::new();
+        Hello::send(&mut hello).unwrap();
+        say.send(hello).unwrap();
+        assert!(!wait() && !ask(Ask::List, ""), "he is only connected");
+        assert!(ask(Ask::New, "Daily"), "he adds to a backup");
+        assert!(ask(Ask::List, "") && ask(Ask::About, ""), "and goes on with that");
+        assert!(!ask(Ask::Open, "no such backup"), "the first one is closed by now, and there is no other");
+        assert!(ask(Ask::Open, "Daily"), "he reads it");
+        drop(say); // he hangs up
+        assert!(!thread.join().unwrap(), "nobody is there any more");
+        fs::remove_dir_all(root).unwrap();
+    }
+}

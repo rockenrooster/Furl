@@ -104,6 +104,8 @@ The settings are made in the Furl Backup window on that PC, and only by administ
 
 Every backup is unpacked and checked once when it's new, and then once a month. If something is wrong with a backup, its owner hears about it.
 
+While somebody is adding to a backup or reading one, the PC with the backups doesn't go to sleep by itself. As soon as no backup is open any more, it may.
+
 ## On the server's disk
 
 Every PC has a folder of its own, and no request leads out of it.
