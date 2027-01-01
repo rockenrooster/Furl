@@ -26,8 +26,8 @@ use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::Touch::*;
 use windows::Win32::UI::Shell::*;
-pub use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
 use windows::Win32::UI::WindowsAndMessaging::*;
+pub use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE};
 use windows::core::*;
 pub use windows::core::{PCWSTR, w};
 
@@ -43,7 +43,7 @@ use crate::core::settings::{Settings, ThemeChoice, WindowPlace};
 use crate::core::worker::Inbox;
 use crate::gfx::canvas::Canvas;
 use crate::gfx::density;
-use crate::gfx::device::{Gfx, Handed, WindowSurface, render_offscreen};
+use crate::gfx::device::{Gfx, Handed, WindowSurface, composes, render_offscreen};
 use crate::gfx::text::{TextEngine, Type};
 use crate::gfx::theme::{Theme, Tok};
 use crate::ui::anim::enable_motion;
@@ -359,7 +359,8 @@ impl<A: Program> WindowOf<A> {
                 ..Default::default()
             };
             RegisterClassExW(&class);
-            let mut extra = WS_EX_NOREDIRECTIONBITMAP;
+            // without this, Windows would keep a picture of its own that nobody needs, unless that is the one which is shown
+            let mut extra = if composes() { WS_EX_NOREDIRECTIONBITMAP } else { WINDOW_EX_STYLE(0) };
             if o.test {
                 extra |= WS_EX_NOACTIVATE | if o.force_mica { WINDOW_EX_STYLE(0) } else { WS_EX_TOOLWINDOW };
             }
@@ -756,8 +757,8 @@ impl<A: Program> WindowOf<A> {
     fn apply_backdrop(&self) {
         self.theme_changed(self.app().theme().dark);
         // Mica needs Windows 11 22H2, transparency effects, and no high contrast theme. Otherwise the plain colour.
-        let possible = platform::uses_transparency() && !platform::uses_high_contrast();
-        let wanted = self.options.force_mica || possible;
+        let possible = composes() && platform::uses_transparency() && !platform::uses_high_contrast();
+        let wanted = self.options.force_mica && composes() || possible;
         let kind = if wanted { DWMSBT_MAINWINDOW } else { DWMSBT_NONE };
         self.mica.set(self.attribute(DWMWA_SYSTEMBACKDROP_TYPE, &kind).is_ok() && wanted);
         // One pixel keeps the shadow and the border line. Extending the frame further is not needed for Mica, which lies
