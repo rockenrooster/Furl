@@ -98,7 +98,7 @@ struct There {
     server: Arc<Server>,
     address: String,
     disk: Vec<u8>,
-    _key: Key,
+    key: Key,
 }
 fn there(name: &str, backups: &[String], size: usize) -> There {
     let room = Room(std::env::temp_dir().join(format!("furl-rescue-{name}-{}", std::process::id())));
@@ -123,7 +123,7 @@ fn there(name: &str, backups: &[String], size: usize) -> There {
     let (server, door) = (Server::new(&root), TcpListener::bind("127.0.0.1:0").unwrap());
     let (address, me, its) = (door.local_addr().unwrap().to_string(), key.1.clone(), server.clone());
     std::thread::spawn(move || listen(&door, &me, &its));
-    There { room, server, address, disk, _key: key }
+    There { room, server, address, disk, key }
 }
 impl There {
     fn code(&self) -> String {
@@ -238,4 +238,20 @@ fn a_network_that_breaks() {
         assert!(!visit.is_trying_again() && fs::read(&to).unwrap() == t.disk, "round {round}");
     }
     assert!(soon(|| !t.server.is_busy()), "the connection is closed again");
+}
+
+/// A name can lead to several addresses of the same server, as with a cable and Wi-Fi. One wrong code is one try.
+#[test]
+fn a_server_with_two_addresses() {
+    let t = there("two", &["Daily".into()], 1000);
+    let port = t.address.rsplit(':').next().unwrap().to_string();
+    // without IPv6 there is only one
+    let Ok(second) = TcpListener::bind(format!("[::1]:{port}")) else { return };
+    let (me, its) = (t.key.1.clone(), t.server.clone());
+    std::thread::spawn(move || listen(&second, &me, &its));
+    let code = t.code();
+    let (wrong, address) = (if code == "AAAA-AAAA" { "BBBB-BBBB" } else { "AAAA-AAAA" }, format!("localhost:{port}"));
+    assert!(Visit::new(&address, wrong, &StopToken::new()).err().unwrap().contains("isn't the code"));
+    assert_eq!(t.server.news(), [News::WrongCode { left: 4 }]);
+    assert_eq!(Visit::new(&address, &code, &StopToken::new()).unwrap().found.backups.len(), 1);
 }

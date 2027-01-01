@@ -288,7 +288,7 @@ mod server {
             self.is_trying.load(Relaxed)
         }
     }
-    /// The first one of these that knows the code.
+    /// A name can stand for several addresses of the same server, and the code has only so many tries. So whoever can be reached hears it, and nobody after him.
     fn say_the_code(
         places: &[SocketAddr], me: &Identity, code: &Code,
     ) -> std::result::Result<(SocketAddr, Fingerprint), String> {
@@ -296,7 +296,8 @@ mod server {
         for place in places {
             match visit(*place, me, code) {
                 Ok(server) => return Ok((*place, server)),
-                Err(e) => why = e.to_string(),
+                Err(e) if e.code == Errc::NotFound => why = e.to_string(),
+                Err(e) => return Err(e.to_string()),
             }
         }
         Err(why)
