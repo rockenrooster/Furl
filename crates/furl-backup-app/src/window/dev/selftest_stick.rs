@@ -324,3 +324,122 @@ pub fn words_fit(r: &Report) {
     let next = s.app.ui().find("next").expect("the button").rect();
     r.check(next.bottom() <= 600.0 && next.h > 20.0, "with many partitions the buttons are still there");
 }
+
+/// Somebody goes back while Furl still works out what would be on the drive, and chooses an older version, as the newest one is full of encrypted files.
+pub fn late_plan(r: &Report) {
+    let t = Test::new(r, "A plan that comes too late", |pc| {
+        pc.stops_at.store(100, Relaxed);
+        *pc.slow.lock().unwrap() = Some(r"\\.\PhysicalDrive2".into());
+        pc.waits.store(true, Relaxed);
+    });
+    t.go("next", Step::Drive);
+    t.app().choose_drive(2);
+    t.pause(0.1);
+    t.click("next");
+    t.pause(0.2);
+    t.go("back-button", Step::Backup);
+    t.click("version");
+    t.pause(0.2);
+    t.app().ui().top().expect("the versions").invoke_item(5);
+    t.until(5.0, || t.app().is_idle());
+    t.pause(0.3);
+    t.pc.waits.store(false, Relaxed);
+    let asks = t.until(3.0, || t.app().step() == Step::Confirm);
+    r.check(!asks, "nobody is asked about a plan that he has left");
+    if asks {
+        t.pause(0.3);
+        let said = t.everything().iter().find(|x| x.name.contains("After that, Furl restores")).map(|x| x.name.clone());
+        t.go("next", Step::Working);
+        t.until(5.0, || !t.pc.wished.lock().unwrap().is_empty());
+        let version = t.pc.wished.lock().unwrap()[0].version;
+        r.check(
+            version == 18,
+            format!("the page says {said:?}, which is version 18, and version {version} is restored"),
+        );
+    }
+}
+
+/// The first drive was a mistake, and somebody takes another one before Furl has asked.
+pub fn two_plans(r: &Report) {
+    let t = Test::new(r, "Two plans at once", |pc| {
+        pc.stops_at.store(500, Relaxed);
+        *pc.slow.lock().unwrap() = Some(r"\\.\PhysicalDrive2".into());
+        pc.waits.store(true, Relaxed);
+    });
+    t.go("next", Step::Drive);
+    t.app().choose_drive(2);
+    t.pause(0.1);
+    t.click("next");
+    t.pause(0.2);
+    t.app().choose_drive(0);
+    t.pause(0.1);
+    t.go("next", Step::Confirm);
+    t.go("next", Step::Working);
+    t.until(10.0, || t.says("Step 2 of 3"));
+    t.pc.waits.store(false, Relaxed);
+    let asks = t.until(3.0, || t.app().step() == Step::Confirm);
+    r.check(!asks, "nobody is asked about the other drive while this one is being written");
+    if asks {
+        t.pause(0.3);
+        let photos = t.says("D: (Photos)");
+        t.click("close");
+        t.pause(0.3);
+        r.check(
+            !t.dialog().contains("Nothing on your drives has changed"),
+            format!("closing says {:?} while {} restore is writing", t.dialog(), t.pc.at_work.load(Relaxed)),
+        );
+        t.click("cancel");
+        t.pause(0.3);
+        t.click("next");
+        t.pause(0.5);
+        let n = t.pc.at_work.load(Relaxed);
+        r.check(n == 1, format!("{n} restores at once, the second one onto the drive with the photos: {photos}"));
+    }
+}
+
+/// The drives are still being looked through when somebody types the code of the server, which works only once.
+pub fn slow_drives(r: &Report) {
+    let t =
+        Test::new(r, "A server while the drives are looked through", |pc| *pc.found.lock().unwrap() = Found::default());
+    t.pc.looks_for_long.store(true, Relaxed);
+    t.app().look_again();
+    t.pause(0.3);
+    t.click("on-server");
+    t.until(5.0, || t.says("Attic"));
+    t.pause(0.3);
+    t.fill("code", "R4WN-8TCH");
+    t.click("look");
+    t.until(5.0, || !t.modal());
+    t.until(5.0, || t.app().is_idle());
+    t.pause(0.5);
+    r.check(t.says("2 versions, Attic"), "the backups of the server are still in the list");
+}
+
+/// Somebody who has no mouse presses Enter a few times more.
+pub fn enter(r: &Report) {
+    let t = Test::new(r, "Enter while it writes", |pc| {
+        pc.stops_at.store(500, Relaxed);
+        pc.drives.lock().unwrap().truncate(1);
+    });
+    t.key(key::ENTER);
+    t.until(10.0, || t.app().step() == Step::Drive);
+    t.pause(0.3);
+    t.key(key::ENTER);
+    t.until(10.0, || t.app().step() == Step::Confirm);
+    t.pause(0.3);
+    t.key(key::TAB);
+    t.key(key::TAB);
+    t.key(key::ENTER);
+    t.until(10.0, || t.says("Step 2 of 3"));
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        t.key(key::ENTER);
+        t.pause(0.7);
+        seen.push(format!("{:?} {:?} restarts {}", t.app().step(), t.dialog(), t.pc.restarts.load(Relaxed)));
+    }
+    r.check(
+        t.app().step() == Step::Working && t.pc.at_work.load(Relaxed) == 1,
+        format!("Enter doesn't stop a restore: {seen:#?}"),
+    );
+    r.check(t.pc.restarts.load(Relaxed) == 0, "nor restart the PC in the middle of it");
+}

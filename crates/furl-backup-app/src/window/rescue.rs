@@ -1,6 +1,7 @@
 //! What can be seen when a PC starts from the USB stick: choose a backup, choose a drive, read what will be deleted, and wait. One thing on each page, as whoever sits there has lost a PC.
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender as Answers, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -45,9 +46,19 @@ enum News {
     Found(Found),
     Disks(Result<Vec<Disk>, String>),
     Drives(Result<Vec<DriveInfo>, String>),
-    /// The restore is ready to begin and waits for an answer.
-    Asks(Box<RestoreInfo>, Answers<bool>),
-    Ended(Result<Box<RestoreInfo>, Failure>),
+    /// The job with this number is ready to begin and waits for an answer. If nobody takes it, that is a no.
+    Asks(u32, Box<RestoreInfo>, Answers<bool>),
+    Ended(u32, Result<(), Failure>),
+}
+/// A restore, from the moment at which somebody has chosen a drive until it has ended. There is never more than one, and whatever another one still has to say is not heard.
+struct Job {
+    number: u32,
+    /// What people read before they agree, and this is what is restored: both are from the moment at which it began, whatever is chosen in the lists since then.
+    backup: String,
+    created: u64,
+    stop: StopToken,
+    /// What is going to happen, and who waits for a yes.
+    plan: Option<(RestoreInfo, Answers<bool>)>,
 }
 /// How far it is. Written by the thread that works, read when the window has time for it.
 #[derive(Clone, Copy, Default)]
@@ -79,11 +90,10 @@ pub struct RescueApp {
     disk: Cell<usize>,
     drives: RefCell<Vec<DriveInfo>>,
     drive: Cell<Option<usize>>,
-    /// What is going to happen, and who waits for a yes.
-    plan: RefCell<Option<RestoreInfo>>,
-    answer: RefCell<Option<Answers<bool>>>,
+    job: RefCell<Option<Job>>,
+    /// Whoever has a yes needs this, and there is only one.
+    turn: Arc<AtomicBool>,
     far: Arc<Mutex<Far>>,
-    stop: RefCell<StopToken>,
     /// Why it did not work.
     why: RefCell<Option<Failure>>,
     timer: u32,
@@ -120,10 +130,9 @@ impl RescueApp {
             disk: Cell::default(),
             drives: RefCell::default(),
             drive: Cell::default(),
-            plan: RefCell::default(),
-            answer: RefCell::default(),
+            job: RefCell::default(),
+            turn: Arc::default(),
             far: Arc::default(),
-            stop: RefCell::default(),
             why: RefCell::default(),
             timer: next_id(),
         });
@@ -163,22 +172,21 @@ impl RescueApp {
     fn sender(&self) -> Sender<News> {
         self.inbox.borrow().as_ref().expect("it is there from the beginning").sender(&*self.host())
     }
-    /// In a thread of its own. What comes of it is the next news.
+    /// In a thread of its own. What comes of it is the next news, unless somebody has asked for something else since then.
     fn ask(&self, work: impl FnOnce(&dyn Helper, &StopToken) -> News + Send + 'static) {
-        let (helper, sender) = (self.helper.clone(), self.sender());
-        self.opener.run(
-            &*self.host(),
-            move |stop: &StopToken| {
-                sender.send(work(&*helper, stop));
-                Some(())
-            },
-            |()| {},
-        );
+        let (helper, me) = (self.helper.clone(), self.me.clone());
+        let work = move |stop: &StopToken| Some(work(&*helper, stop));
+        self.opener.run(&*self.host(), work, move |news: News| {
+            if let Some(app) = me.upgrade() {
+                app.hear(news);
+            }
+        });
     }
 
     // ---- the first page: which backup
 
     pub fn look_again(&self) {
+        self.drop_plan();
         self.is_looking.set(true);
         self.ask(|helper, stop| News::Found(helper.on_drives(stop)));
         self.show(Step::Backup);
@@ -186,7 +194,6 @@ impl RescueApp {
     fn hear(&self, news: News) {
         match news {
             News::Found(found) => {
-                self.is_looking.set(false);
                 self.take_found(found);
             }
             News::Disks(Ok(disks)) => {
@@ -211,17 +218,30 @@ impl RescueApp {
                 drop(drives);
                 self.show(Step::Drive);
             }
-            News::Asks(plan, answer) => {
-                *self.plan.borrow_mut() = Some(*plan);
-                *self.answer.borrow_mut() = Some(answer);
+            News::Asks(number, plan, answer) => {
+                // nobody hears this answer any more if somebody has gone back meanwhile, and that is a no
+                let mut job = self.job.borrow_mut();
+                let Some(its) = job.as_mut().filter(|job| job.number == number) else { return };
+                its.plan = Some((*plan, answer));
+                drop(job);
                 self.show(Step::Confirm);
             }
-            News::Ended(Ok(_)) => self.show(Step::Done),
-            News::Ended(Err(why)) => self.failed(why),
+            News::Ended(number, done) => {
+                if self.job.borrow_mut().take_if(|job| job.number == number).is_none() {
+                    return;
+                }
+                match done {
+                    Ok(()) => self.show(Step::Done),
+                    Err(why) => self.failed(why),
+                }
+            }
         }
     }
     /// These stand in the list from now on, and the newest is chosen.
     fn take_found(&self, found: Found) {
+        // the drives may still be looked through, and what is found there would take the place of this
+        self.opener.cancel();
+        self.is_looking.set(false);
         *self.found.borrow_mut() = found;
         self.choose(0);
     }
@@ -255,7 +275,8 @@ impl RescueApp {
             }
             Step::Drive => self.begin(),
             Step::Confirm => {
-                if let Some(answer) = self.answer.take() {
+                let plan = self.job.borrow_mut().as_mut().and_then(|job| job.plan.take());
+                if let Some((_, answer)) = plan {
                     _ = answer.send(true);
                     self.show(Step::Working);
                 }
@@ -282,10 +303,12 @@ impl RescueApp {
     }
     fn go_back(&self) {
         match self.step() {
-            Step::Drive => self.show(Step::Backup),
+            Step::Drive => {
+                self.drop_plan();
+                self.show(Step::Backup);
+            }
             Step::Confirm => {
-                // he hears no, and nothing has happened
-                self.answer.take();
+                self.drop_plan();
                 self.show(Step::Drive);
             }
             // the list is still right, and somebody may want an older version of the same backup
@@ -293,37 +316,57 @@ impl RescueApp {
             _ => {}
         }
     }
+    /// Somebody has gone back, or chosen something else. Nobody has said yes so far, and a job that hears nothing takes that for a no.
+    fn drop_plan(&self) {
+        if self.step() != Step::Working
+            && let Some(job) = self.job.take()
+        {
+            job.stop.stop();
+        }
+    }
     /// The drive is chosen. Furl works out what will be on it, and asks before it does anything.
     fn begin(&self) {
+        self.drop_plan();
         let (Some(backup), Some(drive)) = (self.chosen(), self.drive.get()) else { return };
         let Some(disk) = self.disks.borrow().get(self.disk.get()).cloned() else { return };
+        let Some(version) = backup.versions.iter().find(|v| v.number == self.version.get()) else { return };
+        if self.job.borrow().is_some() {
+            return; // one is writing
+        }
         let drive = self.drives.borrow()[drive].path.clone();
-        let wish = Wish { archive: backup.archive, version: self.version.get(), disk, drive };
-        let stop = StopToken::new();
-        *self.stop.borrow_mut() = stop.clone();
+        let (number, stop) = (next_id(), StopToken::new());
+        let wish = Wish { archive: backup.archive.clone(), version: version.number, disk, drive };
+        let (name, created) = (name_of(&backup), version.created);
+        *self.job.borrow_mut() = Some(Job { number, backup: name, created, stop: stop.clone(), plan: None });
         *lock(&self.far) = Far::default();
-        self.page.next.iter().for_each(|next| next.enable(false));
         let (helper, sender, far) = (self.helper.clone(), self.sender(), self.far.clone());
+        let turn = self.turn.clone();
         let work = move || {
-            let (asks, asked) = (Mutex::new(sender.clone()), Mutex::new(false));
+            let asks = Mutex::new(sender.clone());
+            // from the yes until all of it is over
+            let mine = Mutex::new(None);
             let ask = |plan: &RestoreInfo| {
                 let (answer, answers) = channel();
-                lock(&asks).send(News::Asks(Box::new(plan.clone()), answer));
-                // nobody answers any more if somebody has gone back
-                let yes = answers.recv().unwrap_or(false);
-                *lock(&asked) = !yes;
-                yes
+                lock(&asks).send(News::Asks(number, Box::new(plan.clone()), answer));
+                *lock(&mine) = answers.recv().unwrap_or(false).then(|| Turn::take(&turn)).flatten();
+                lock(&mine).is_some()
             };
             let report = |p: &furl_engine::Progress| {
                 *lock(&far) = Far { phase: p.phase, done: p.bytes_done, total: p.bytes_total };
             };
-            let done = helper.restore(&wish, &ask, &report, &stop);
-            // whoever has said no has seen the page before already
-            if !*lock(&asked) {
-                sender.send(News::Ended(done.map(Box::new)));
-            }
+            let done = helper.restore(&wish, &ask, &report, &stop).map(drop);
+            sender.send(News::Ended(number, done));
         };
-        elsewhere(work, |work| std::thread::Builder::new().name("furl restore".into()).spawn(work).map(drop));
+        // not in this thread if there is no other: it would wait for an answer that only this one can give
+        if std::thread::Builder::new().name("furl restore".into()).spawn(work).is_err() {
+            self.job.take();
+            return self.failed("There isn't enough memory to restore. Restart the PC and try again.".into());
+        }
+        self.show(Step::Drive);
+    }
+    /// Nothing is written at this moment: the plan is being made.
+    fn is_planning(&self) -> bool {
+        self.job.borrow().as_ref().is_some_and(|job| job.plan.is_none()) && self.step() == Step::Drive
     }
     fn failed(&self, why: Failure) {
         if self.step() == Step::Drive {
@@ -335,6 +378,7 @@ impl RescueApp {
         self.show(Step::Failed);
     }
     fn ask_to_stop(&self) {
+        let Some(stop) = self.job.borrow().as_ref().map(|job| job.stop.clone()) else { return };
         let is_checking = lock(&self.far).phase == Phase::Checking;
         let text = if is_checking {
             t!("Nothing on the drive has changed yet.")
@@ -344,7 +388,6 @@ impl RescueApp {
             )
         };
         let dialog = Dialog::new(t!("Stop restoring?"), text, Dialog::WIDTH);
-        let stop = self.stop.borrow().clone();
         dialog.add_button(t!("Stop"), Look::Danger, move || stop.stop()).set_tag("yes");
         dialog.add_button(t!("Go on"), Look::Plain, || {}).set_tag("cancel");
         self.ui.open(dialog);
@@ -493,10 +536,12 @@ impl RescueApp {
     }
     fn show_drives(&self) {
         let (page, drives) = (&self.page, self.drives.borrow());
-        page.head(
-            t!("Choose a drive"),
-            t!("Your PC goes onto this drive. It can be smaller than the old one if everything fits."),
-        );
+        let about = if self.is_planning() {
+            t!("Looking at the backup and the drive. Nothing on it changes before you have confirmed that.")
+        } else {
+            t!("Your PC goes onto this drive. It can be smaller than the old one if everything fits.")
+        };
+        page.head(t!("Choose a drive"), about);
         for (i, drive) in drives.iter().enumerate() {
             let has_twin = drives.iter().filter(|x| (&x.model, x.size) == (&drive.model, drive.size)).count() > 1;
             let icon = if drive.is_usb { Icon::Usb } else { Icon::Drive };
@@ -511,24 +556,24 @@ impl RescueApp {
                 "No drive was found. If the PC has one, it may need a driver that isn't on this stick."
             ));
         }
-        page.buttons(t!("Back"), t!("Next"), Look::Accent, self.drive.get().is_some());
+        page.buttons(t!("Back"), t!("Next"), Look::Accent, self.drive.get().is_some() && !self.is_planning());
     }
     pub fn choose_drive(&self, i: usize) {
+        if self.step() != Step::Drive {
+            return;
+        }
+        self.drop_plan();
         self.drive.set(Some(i));
         self.show(Step::Drive);
     }
     fn show_plan(&self) {
-        let (page, plan) = (&self.page, self.plan.borrow());
-        let Some(plan) = &*plan else { return };
+        let (page, job) = (&self.page, self.job.borrow());
+        let Some((job, (plan, _))) = job.as_ref().and_then(|job| Some((job, job.plan.as_ref()?))) else { return };
         page.head(t!("Everything on this drive will be deleted"), "");
         if let Some(drive) = &plan.drive {
             page.list.add(Goes::new(&what_goes(drive), &drive_name(drive, true)));
         }
-        let backup = self.chosen();
-        let when = backup.as_ref().and_then(|x| x.versions.iter().find(|v| v.number == self.version.get()));
-        if let Some((backup, when)) = backup.as_ref().zip(when) {
-            page.add_text(&t!("After that, Furl restores {} from {} to it.", name_of(backup), say::from(when.created)));
-        }
+        page.add_text(&t!("After that, Furl restores {} from {} to it.", job.backup, say::from(job.created)));
         for p in plan.partitions.iter().filter(|p| p.size != p.size_before) {
             let name = if p.name.is_empty() { t!("Partition {}", p.number) } else { p.name.clone() };
             let (before, now) = (as_sold(p.size_before), as_sold(p.size));
@@ -729,6 +774,18 @@ fn show_servers(field: &Rc<TextField>, found: &Rc<Stack>, all: Vec<(String, Stri
     }
     found.relayout();
 }
+/// As long as it is there, nobody else gets one.
+struct Turn(Arc<AtomicBool>);
+impl Turn {
+    fn take(from: &Arc<AtomicBool>) -> Option<Self> {
+        (!from.swap(true, Ordering::AcqRel)).then(|| Self(from.clone()))
+    }
+}
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 fn lock<T>(x: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     x.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -856,5 +913,27 @@ impl Program for RescueApp {
             _ => self.ask_to_restart(),
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever the pages do: two restores never write at the same time.
+    #[test]
+    fn only_one_has_its_turn() {
+        let turn = Arc::default();
+        let first = Turn::take(&turn);
+        assert!(first.is_some() && Turn::take(&turn).is_none());
+        drop(first);
+        assert!(Turn::take(&turn).is_some());
+        // also after a mistake in the middle of it
+        let broken = turn.clone();
+        let done = std::thread::spawn(move || {
+            let _mine = Turn::take(&broken);
+            panic!("a mistake on purpose");
+        });
+        assert!(done.join().is_err() && Turn::take(&turn).is_some());
     }
 }

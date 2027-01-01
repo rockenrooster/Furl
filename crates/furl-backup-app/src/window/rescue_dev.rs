@@ -30,6 +30,15 @@ pub struct PretendedPc {
     /// So often has somebody said yes.
     pub agreed: AtomicU32,
     pub restarts: AtomicU32,
+    /// Working out what would be on this drive takes as long as `waits` is true.
+    pub slow: Mutex<Option<PathBuf>>,
+    pub waits: std::sync::atomic::AtomicBool,
+    /// Looking through the drives takes until somebody stops it.
+    pub looks_for_long: std::sync::atomic::AtomicBool,
+    /// What is really restored, in the order in which somebody has agreed.
+    pub wished: Mutex<Vec<Wish>>,
+    /// So many restores are going on.
+    pub at_work: AtomicU32,
 }
 pub fn backup(pc: &str, name: &str, place: &str, versions: &[u64]) -> Backup {
     let all = versions.iter().enumerate();
@@ -79,6 +88,11 @@ impl PretendedPc {
             stops_at: AtomicU64::new(1000),
             agreed: AtomicU32::default(),
             restarts: AtomicU32::default(),
+            slow: Mutex::default(),
+            waits: Default::default(),
+            looks_for_long: Default::default(),
+            wished: Mutex::default(),
+            at_work: AtomicU32::default(),
         }
     }
     fn plan(&self, wish: &Wish) -> RestoreInfo {
@@ -108,7 +122,14 @@ impl Helper for PretendedPc {
     fn what_happened(&self) -> Option<String> {
         self.error.lock().unwrap().clone()
     }
-    fn on_drives(&self, _: &StopToken) -> Found {
+    fn on_drives(&self, stop: &StopToken) -> Found {
+        // as `rescue::look_in` does it: whoever stops it gets what was found until then
+        while self.looks_for_long.load(Relaxed) {
+            if stop.stopped() {
+                return Found::default();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
         self.found.lock().unwrap().clone()
     }
     fn unlock(&self, _: &str, secret: &str) -> Result<(), String> {
@@ -147,11 +168,24 @@ impl Helper for PretendedPc {
         if let Some(why) = self.refuses.lock().unwrap().clone() {
             return Err(why[..].into());
         }
+        let is_slow = self.slow.lock().unwrap().as_ref() == Some(&wish.drive);
+        while is_slow && self.waits.load(Relaxed) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         let plan = self.plan(wish);
         if !ask(&plan) {
             return Err("Cancelled.".into());
         }
         self.agreed.fetch_add(1, Relaxed);
+        self.wished.lock().unwrap().push(wish.clone());
+        self.at_work.fetch_add(1, Relaxed);
+        struct Done<'a>(&'a AtomicU32);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Relaxed);
+            }
+        }
+        let _done = Done(&self.at_work);
         let total = 84 * GB;
         for n in 0..1000 {
             while n >= self.stops_at.load(Relaxed) && !stop.stopped() {
