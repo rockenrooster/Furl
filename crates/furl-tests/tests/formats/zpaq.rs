@@ -1326,7 +1326,13 @@ fn sectors_that_cannot_be_read() {
     let s = Scratch::new("zpaq-sectors");
     let mut c = Content::new("zpaq-sectors");
     let mut j = Journal { block: 12_000, ..Default::default() };
-    let all = many_versions(&mut j, 3, &mut c);
+    let mut all = many_versions(&mut j, 3, &mut c);
+    // where a sector is refused Furl has such bytes, so here they are right by chance, and so is the file
+    let same = [0xff; 20_000];
+    j.version(&[Step::Put("same", &same)]);
+    let mut last = all[all.len() - 1].clone();
+    last.insert("same".into(), same.to_vec());
+    all.push(last);
     let (original, blocks) = (j.bytes, j.blocks);
     side_by_side(original.len().div_ceil(SECTOR), |n| {
         let path = s.fresh().join("a.zpaq");
@@ -1354,6 +1360,13 @@ fn sectors_that_cannot_be_read() {
                         "refused: {is_refused}, blocks {hit:?}, {} of {files} files, {versions} versions",
                         there.len()
                     );
+                    let is_right = is_refused && original[place.clone()].iter().all(|b| *b == 0xff);
+                    if is_right {
+                        // but that the disk fails is said all the same
+                        assert!(!complaint && a.check().is_ok_and(|r| r.disk_fails), "{what}, {about}");
+                        assert!(Some(&there) == all.last(), "{what}");
+                        continue;
+                    }
                     assert!(complaint || n != 0 && a.check().is_err(), "{what}: nobody hears of it, {about}");
                     assert!(!a.check().is_ok_and(|r| r.disk_fails), "{what}");
                     there
@@ -1369,7 +1382,8 @@ fn sectors_that_cannot_be_read() {
             found.push(there);
         }
         repair(&path);
-        assert!(found[0] == found[1], "{what}: {:?} and {:?}", found[0].keys(), found[1].keys());
+        let all_the_same = found.windows(2).all(|x| x[0] == x[1]);
+        assert!(all_the_same, "{what}: {:?}", found.iter().map(|x| x.keys().collect::<Vec<_>>()).collect::<Vec<_>>());
     });
 }
 
