@@ -3,7 +3,7 @@
 # Git for Windows, see build-linux.sh). Run from PowerShell 7. release.ps1 calls this, signs the result and publishes it.
 #
 #   .\build.ps1                 everything
-#   .\build.ps1 -ProgramsOnly   only target\release\FurlApp.exe, furl.exe, FurlNoAVX2.dll, Furl.sfx and FurlMenu.dll
+#   .\build.ps1 -ProgramsOnly   only target\release\FurlApp.exe, furl.exe, FurlBackup.exe, FurlNoAVX2.dll, Furl.sfx and FurlMenu.dll
 #
 # The version stands in Cargo.toml, under [workspace.package].
 param([switch]$ProgramsOnly)
@@ -20,18 +20,18 @@ function Run {
 if ((Get-Content (Join-Path $root 'Cargo.toml') -Raw) -notmatch '(?m)^version = "(\d+\.\d+\.\d+)"') { throw 'No version in Cargo.toml.' }
 $version = $matches[1]
 
-# Cargo reads .cargo\config.toml (static C runtime, AVX2) and rust-toolchain.toml from the current folder. Only these two
+# Cargo reads .cargo\config.toml (static C runtime, AVX2) and rust-toolchain.toml from the current folder. Only these
 # packages: the tests switch on things in the engine that the programs must not have.
 # Messages about mistakes name the source file that they come from. Where that lies on this PC, with the name of its user, is
 # nobody's business.
 $hide = "target.x86_64-pc-windows-msvc.rustflags=['--remap-path-prefix=$HOME=~', '--remap-path-prefix=$root=.']"
-# FurlNoAVX2.dll is both of them once more, for processors without AVX2: see crates\furl-no-avx2. Furl.sfx, which self-extracting archives begin with, is the app with next to nothing in it: see
+# FurlNoAVX2.dll is all three of them once more, for processors without AVX2: see crates\furl-no-avx2. Furl.sfx, which self-extracting archives begin with, is the app with next to nothing in it: see
 # crates\furl-app\src\extractor.rs. Like FurlMenu.dll for the right-click menu of Windows 11 it has to be small, and to work on every processor, as nothing lies beside it.
 # All of them are made at the same time, in folders of their own. The linker writes down where every function has come to lie (NAME.map).
 $noAvx2 = '.cargo\no-avx2.toml'
 $map = "target.x86_64-pc-windows-msvc.rustflags=['-C', 'link-arg=/MAP']"
 $builds = @(
-    , @('build', '--release', '--locked', '--config', $hide, '--config', $map, '-p', 'furl-app', '-p', 'furl-cli')
+    , @('build', '--release', '--locked', '--config', $hide, '--config', $map, '-p', 'furl-app', '-p', 'furl-cli', '-p', 'furl-backup-app')
     , @('build', '--release', '--locked', '--config', $hide, '--config', $noAvx2, '-p', 'furl-no-avx2', '--target-dir', 'target\no-avx2')
     , @('build', '--profile', 'small', '--locked', '--config', $hide, '--config', $noAvx2, '-p', 'furl-app', '--features', 'furl-app/extractor', '-p', 'furl-menu', '--target-dir', 'target\extractor')
 )
@@ -46,8 +46,8 @@ Copy-Item "$root\target\extractor\small\FurlApp.exe" "$root\target\release\Furl.
 Copy-Item "$root\target\extractor\small\FurlMenu.dll" "$root\target\release" -Force
 Copy-Item "$root\target\no-avx2\release\FurlNoAVX2.dll" "$root\target\release" -Force
 $programs = 'FurlApp.exe', 'furl.exe', 'FurlNoAVX2.dll', 'Furl.sfx' | ForEach-Object { Join-Path $root "target\release\$_" }
-$library = Join-Path $root 'target\release\FurlMenu.dll'
-foreach ($program in $programs + $library) {
+$library, $backup = 'FurlMenu.dll', 'FurlBackup.exe' | ForEach-Object { Join-Path $root "target\release\$_" }
+foreach ($program in $programs + $library + $backup) {
     $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($program))
     # They must start on a clean Windows, where there is no runtime of Visual C++.
     if ($text -match '(?i)vcruntime\d+\.dll|api-ms-win-crt-') {
@@ -62,7 +62,7 @@ foreach ($program in $programs + $library) {
 $python = Get-Command python -ErrorAction SilentlyContinue
 if ($python) {
     Run $python.Source "$root\tools\no_avx2.py" check "$root\target\no-avx2\release\deps\FurlNoAVX2.dll" "$root\target\extractor\small\deps\FurlApp.exe" "$root\target\extractor\small\deps\FurlMenu.dll"
-    Run $python.Source "$root\tools\no_avx2.py" begins "$root\target\release\deps\furl.exe" "$root\target\release\deps\FurlApp.exe"
+    Run $python.Source "$root\tools\no_avx2.py" begins "$root\target\release\deps\furl.exe" "$root\target\release\deps\FurlApp.exe" "$root\target\release\deps\FurlBackup.exe"
 } else {
     Write-Warning 'Python is not there, so nobody has looked for instructions that processors without AVX2 lack.'
 }
@@ -131,7 +131,7 @@ archives. See "7-Zip License.txt".
 [IO.File]::WriteAllText("$folder\Read me.txt", ($readme -replace "`r?`n", "`r`n") + "`r`n")
 [IO.Compression.ZipFile]::CreateFromDirectory($folder, $archive, [IO.Compression.CompressionLevel]::SmallestSize, $true)
 # Only an administrator can add these to Windows, for everybody. A copy that somebody has unpacked is for that person alone.
-Copy-Item $library $folder
+Copy-Item $library, $backup $folder
 & "$root\installer\package\pack.ps1" "$folder\Furl.msix"
 
 $iscc = Get-ChildItem "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" -ErrorAction SilentlyContinue |

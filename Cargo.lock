@@ -234,6 +234,7 @@ version = "1.7.2"
 dependencies = [
  "embed-resource",
  "furl-app",
+ "furl-backup-app",
  "furl-cli",
  "furl-engine",
 ]

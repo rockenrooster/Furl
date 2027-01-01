@@ -17,6 +17,7 @@ doctest = false
 
 [dependencies]
 furl-app = { path = "../furl-app" }
+furl-backup-app = { path = "../furl-backup-app" }
 furl-cli = { path = "../furl-cli" }
 furl-engine.workspace = true
 

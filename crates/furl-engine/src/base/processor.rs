@@ -8,10 +8,12 @@
 //! On ARM64 it is the instructions for CRC-32C that the very first processors did not have.
 pub use super::system::look_at_processor;
 
-/// Who looks: the other build has both programs inside. `ALONE` hands over to nobody.
+/// Who looks: the other build has all three programs inside. `ALONE` hands over to nobody.
 pub const ALONE: u32 = 0;
 pub const TOOL: u32 = 1;
 pub const APP: u32 = 2;
+/// Furl Backup, on Windows alone.
+pub const BACKUP: u32 = 3;
 
 /// Whether this build does without AVX2 ...
 pub const WITHOUT_AVX2: bool = cfg!(all(target_arch = "x86_64", not(target_feature = "avx2")));
@@ -53,7 +55,7 @@ pub const MISSING: &str = if cfg!(windows) {
     "furl: this CPU has no AVX2, so furl has to start furl-no-avx2 from the same folder, but couldn't. Check that the file is there and that /proc is mounted. Download: https://github.com/rockenrooster/Furl/releases\n"
 };
 
-/// For the programs, with `ALONE`, `TOOL` or `APP`.
+/// For the programs, with `ALONE`, `TOOL`, `APP` or `BACKUP`.
 #[macro_export]
 macro_rules! checks_processor {
     ($who:expr) => {

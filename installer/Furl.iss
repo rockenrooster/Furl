@@ -1,4 +1,4 @@
-; Furl: the app, the command line tool and 7-Zip's library, installed for everybody who uses the PC. build.ps1 compiles this.
+; Furl: the app, the command line tool, 7-Zip's library, and Furl Backup for those who want it, installed for everybody who uses the PC. build.ps1 compiles this.
 ;
 ; Versions 1.0 and 1.1 were installed for one user, in AppData, with the same AppId. The app moves away from such a copy when
 ; it is asked to, and tells what that had switched on (crates\furl-app\src\shell\old_copy.rs). So updates from there end up
@@ -37,6 +37,13 @@
   #define ForApp ""
   #define Package SourceDir + "\Furl.msix"
 #endif
+#ifdef Test
+  #define CloseBackup ""
+  #define BoxOfBackup ""
+#else
+  #define CloseBackup ",FurlBackup.exe"
+  #define BoxOfBackup " + ',' + Box('backup', BackupWasThere)"
+#endif
 
 [Setup]
 AppId={{#Id}
@@ -70,7 +77,7 @@ ChangesEnvironment=yes
 ; the boxes show how things stand, not how they were chosen some time
 UsePreviousTasks=no
 CloseApplications=yes
-CloseApplicationsFilter={#ExeName},furl.exe
+CloseApplicationsFilter={#ExeName},furl.exe{#CloseBackup}
 RestartApplications=no
 VersionInfoVersion={#AppVersion}
 VersionInfoCompany=rockenrooster
@@ -84,6 +91,10 @@ Name: "open"; Description: "Open .furl files with Furl"; GroupDescription: "Expl
 Name: "others"; Description: "Offer Furl for ZIP, 7z, RAR and other archive formats"; GroupDescription: "Explorer:"
 Name: "path"; Description: "Add the furl command to PATH"; GroupDescription: "More:"
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "More:"; Flags: unchecked
+#ifndef Test
+; it runs in the background all the time, so nobody gets it who hasn't asked for it
+Name: "backup"; Description: "Install Furl Backup, which backs up this PC on a schedule"; GroupDescription: "Backups:"; Flags: unchecked
+#endif
 
 [Files]
 Source: "{#SourceDir}\FurlApp.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -96,12 +107,18 @@ Source: "{#SourceDir}\7z.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\FurlMenu.dll"; DestDir: "{app}"; Flags: ignoreversion; MinVersion: 10.0.22000; BeforeInstall: MakeRoomForLibrary
 Source: "{#Package}"; DestDir: "{app}"; Flags: ignoreversion; MinVersion: 10.0.22000
 Source: "..\assets\furl.png"; DestDir: "{app}"; DestName: "Furl.png"; Flags: ignoreversion; MinVersion: 10.0.22000
+#ifndef Test
+Source: "{#SourceDir}\FurlBackup.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: WantsBackup
+#endif
 Source: "{#SourceDir}\7-Zip License.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\License.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\Third-party notices.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#ExeName}"
+#ifndef Test
+Name: "{autoprograms}\Furl Backup"; Filename: "{app}\FurlBackup.exe"; Check: WantsBackup
+#endif
 
 #ifndef Test
 [Registry]
@@ -110,10 +127,15 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#ExeNa
 
 [Run]
 Filename: "{app}\{#ExeName}"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\FurlBackup.exe"; Description: "Open Furl Backup"; Flags: nowait postinstall skipifsilent runasoriginaluser; Tasks: backup
 Filename: "ms-settings:defaultapps?registeredAppMachine={#AppName}"; Description: "Choose which archive types open with Furl in Windows Settings"; Flags: shellexec nowait postinstall skipifsilent unchecked runasoriginaluser; Tasks: open
 #endif
 
 [UninstallRun]
+#ifndef Test
+; its services; backups and settings stay
+Filename: "{app}\FurlBackup.exe"; Parameters: "--remove"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "Backup"
+#endif
 ; closes the app and takes away what it has written for Explorer
 Filename: "{app}\{#ExeName}"; Parameters: "--clean-up{#StringChange(More, '"', '""')}"; Flags: runhidden waituntilterminated; RunOnceId: "Explorer"
 
@@ -184,6 +206,70 @@ function SomebodyChose: Boolean;
 begin
   Result := not WizardSilent or (ExpandConstant('{param:TASKS|?}') <> '?');
 end;
+
+#ifndef Test
+// ---- Furl Backup
+
+function BackupExe: String;
+begin
+  Result := ExpandConstant('{app}\FurlBackup.exe');
+end;
+
+// Its service says so, wherever the files lie.
+function BackupWasThere: Boolean;
+begin
+  Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\FurlBackup');
+end;
+
+function WantsBackup: Boolean;
+begin
+  if SomebodyChose then
+    Result := WizardIsTaskSelected('backup')
+  else
+    Result := BackupWasThere;
+end;
+
+// Without a window. Returns whether it has worked.
+function AskBackup(const Word: String): Boolean;
+var
+  Code: Integer;
+begin
+  Result := False;
+  if not FileExists(BackupExe) then
+    exit;
+  try
+    Result := Exec(BackupExe, Word, '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+    Log('Furl Backup ' + Word + ': ' + IntToStr(Code));
+  except
+    Log('Furl Backup ' + Word + ': ' + GetExceptionMessage);
+  end;
+end;
+
+// Its services use the files that are replaced now. A backup that is going on breaks off, and begins again later.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if BackupWasThere and FileExists(BackupExe) then
+    if not AskBackup('--stop') then
+      Result := 'Furl Backup is still running and couldn''t be stopped. Restart your PC, then run Setup again.';
+end;
+
+procedure SetBackup;
+begin
+  if WantsBackup then
+  begin
+    if not AskBackup('--install') then
+      SuppressibleMsgBox('Furl is installed, but Windows couldn''t start Furl Backup. Restart your PC and run Setup again to fix that.', mbError, MB_OK, IDOK);
+  end
+  else if FileExists(BackupExe) then
+  begin
+    // the box was cleared
+    AskBackup('--remove');
+    DeleteFile(BackupExe);
+    DeleteFile(ExpandConstant('{autoprograms}\Furl Backup.lnk'));
+  end;
+end;
+#endif
 
 function DesktopIcon: String;
 begin
@@ -319,7 +405,7 @@ begin
   BoxesSet := True;
   State := Ask(AddBackslash(Before) + '{#ExeName}', '--state', False);
   WizardSelectTasks(Box('menu', State and InMenu <> 0) + ',' + Box('open', State and OpensOwn <> 0) + ',' +
-    Box('others', State and ForOthers <> 0) + ',' + Box('path', IsInPath) + ',' + Box('desktopicon', FileExists(DesktopIcon)));
+    Box('others', State and ForOthers <> 0) + ',' + Box('path', IsInPath) + ',' + Box('desktopicon', FileExists(DesktopIcon)){#BoxOfBackup});
 end;
 
 function Wish(const Open, Menu, Others: Boolean): String;
@@ -360,6 +446,9 @@ begin
     SetDesktopIcon(Old and OnDesktop <> 0);
   end;
   Ask(App, '--register "' + Wanted + '"', False);
+#ifndef Test
+  SetBackup;
+#endif
   // It opens again. An entry of [Run] would be too early: Setup looks at those before it comes here, and only here it
   // turns out whether there was an old copy.
   if IsUpdate then

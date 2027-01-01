@@ -86,9 +86,11 @@ END
         println!("cargo:rustc-link-arg-cdylib=/DEPENDENTLOADFLAG:0x800"); // the same as below
         if is_without_avx2 {
             // The command line tool does without them, and it takes a while to load them all.
-            println!("cargo:rerun-if-changed=of-the-app.txt");
-            for library in fs::read_to_string(here.join("of-the-app.txt")).unwrap().lines() {
-                println!("cargo:rustc-link-arg-cdylib=/DELAYLOAD:{library}");
+            for list in ["of-the-app.txt", "of-the-backup.txt"] {
+                println!("cargo:rerun-if-changed={list}");
+                for library in fs::read_to_string(here.join(list)).unwrap().lines() {
+                    println!("cargo:rustc-link-arg-cdylib=/DELAYLOAD:{library}");
+                }
             }
             println!("cargo:rustc-link-arg-cdylib=delayimp.lib");
         }
