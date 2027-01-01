@@ -1,7 +1,7 @@
 //! Hostile archives of other kinds: ZIP, TAR, ZPAQ and 7z files put together from random parts, TAR files packed with GZIP, LZ4, BZIP2, XZ or Zstandard, and disks. Their checksums are right,
 //! but sizes, offsets, names, kinds and flags often are not. The engine may refuse them. It must not crash or hang, list
 //! names that lead elsewhere or come twice, write outside the chosen folder, keep quiet about files that are missing, or
-//! change or lose anything in an update that only adds a file. All of that goes for a disk that does not read some places as well, and there
+//! change or lose anything in an update that only adds a file, whether they lie in a folder or in an archive. All of that goes for a disk that does not read some places as well, and there
 //! nothing may come out that is wrong.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -975,10 +975,21 @@ pub fn run(seconds: f64) {
             }
             pretend_bad(BadDisk { file: file.clone(), places, code: BAD_SECTOR, ..Default::default() });
         }
+        // the same where nobody has extracted it, in an archive
+        let around = base.join("around.furl");
+        let is_inside = !by_disk && rng.one_in(5);
+        if is_inside {
+            tally("in an archive");
+            let options = CreateOptions { level: Level::Fast, ..Default::default() };
+            check(furl_tests::make(&around, &[input(file.clone(), name)], &options).is_ok(), "cannot be packed");
+        }
         begin_case();
-        examine(&base, &file, &bytes, &right, &cut);
+        examine(&base, &if is_inside { around.join(name) } else { file.clone() }, &bytes, &right, &cut);
         end_case();
         repair(&file);
+        if is_inside {
+            fs::remove_file(&around).unwrap(); // or somebody still has it open
+        }
     });
     allow_more_memory(0);
     print_tally();
