@@ -280,10 +280,29 @@ impl Web for WindowsWeb {
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
     use super::*;
 
+    struct Over<'a>(&'a AtomicBool);
+    impl Drop for Over<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    /// How long threads had to wait for their turn so far, because the PC has a lot to do. This one only wants it for a moment, again and again, and everything beyond a tenth of a second is time that nobody here is to blame for.
+    fn watch_the_pc(stuck: &AtomicU64, turns: &AtomicU64, over: &AtomicBool) {
+        while !over.load(Ordering::Relaxed) {
+            let asleep = Instant::now();
+            std::thread::sleep(Duration::from_millis(10));
+            let late = asleep.elapsed();
+            if late > Duration::from_millis(100) {
+                stuck.fetch_add(late.as_millis() as u64, Ordering::Relaxed);
+            }
+            turns.fetch_add(1, Ordering::Release);
+        }
+    }
     /// Somebody takes the call and never says a word. Whenever one gives up, that has to work at once, and nothing may be left over for
     /// the next request.
     #[test]
@@ -291,30 +310,46 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("https://{}/x", server.local_addr().unwrap());
         let web = WindowsWeb::new("Furl/test");
-        let try_it = |round: u64| {
-            web.resume();
-            let start = Instant::now();
-            let (answer, target) = std::thread::scope(|s| {
-                let asked = s.spawn(|| {
-                    if round % 2 == 0 {
-                        (Some(web.fetch(&url, &mut |_| true)), None)
-                    } else {
-                        (None, web.leads_to(&url))
-                    }
+        let (stuck, turns, over) = (AtomicU64::new(0), AtomicU64::new(0), AtomicBool::new(false));
+        std::thread::scope(|all| {
+            all.spawn(|| watch_the_pc(&stuck, &turns, &over));
+            // also if something is wrong, or nobody would ever hear of it
+            let _over = Over(&over);
+            for round in 0..60u64 {
+                web.resume();
+                let stuck_before = stuck.load(Ordering::Relaxed);
+                let (answer, target, took) = std::thread::scope(|s| {
+                    let asked = s.spawn(|| {
+                        if round % 2 == 0 {
+                            (Some(web.fetch(&url, &mut |_| true)), None)
+                        } else {
+                            (None, web.leads_to(&url))
+                        }
+                    });
+                    std::thread::sleep(Duration::from_micros(round * round * 40));
+                    let stopped = Instant::now();
+                    web.stop();
+                    let (answer, target) = asked.join().unwrap();
+                    (answer, target, stopped.elapsed())
                 });
-                std::thread::sleep(Duration::from_micros(round * round * 40));
-                web.stop();
-                asked.join().unwrap()
-            });
-            let answer = answer.unwrap_or_else(|| Answer::failed(STOPPED));
-            assert_eq!((answer.status, &answer.error[..], target), (0, STOPPED, None), "round {round}");
-            start.elapsed()
-        };
-        for round in 0..60 {
-            // on a busy PC a thread can wait for seconds until it has its turn, but hardly three times
-            let is_quick = (0..3).any(|_| try_it(round) < Duration::from_secs(5));
-            assert!(is_quick, "round {round} took too long three times");
-        }
+                let answer = answer.unwrap_or_else(|| Answer::failed(STOPPED));
+                assert_eq!((answer.status, &answer.error[..], target), (0, STOPPED, None), "round {round}");
+                if took < Duration::from_secs(5) {
+                    continue;
+                }
+                // it may still be stuck itself, and only then does it say for how long
+                let turn = turns.load(Ordering::Acquire);
+                while turns.load(Ordering::Acquire) == turn {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                // several threads wait for each other here, and each of them may have been stuck
+                let stuck = Duration::from_millis(stuck.load(Ordering::Relaxed) - stuck_before);
+                assert!(
+                    took < Duration::from_secs(5) + 3 * stuck,
+                    "round {round} took {took:?}, the PC was stuck for {stuck:?}"
+                );
+            }
+        });
         // stopped before it begins, and an address where nobody is
         assert_eq!(web.fetch(&url, &mut |_| true).error, STOPPED);
         web.resume();
