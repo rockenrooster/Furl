@@ -54,9 +54,11 @@ pub fn needs_rights(command: &Command) -> bool {
 
 // ---- in the service
 
-/// What somebody without the rights of an administrator gets to see. With the code he could connect a PC of his, and the names of files can be those of other people.
+/// What somebody without the rights of an administrator gets to see. With the code he could connect a PC of his, and the names of files can be those of other people. With the number of a backup he could make an archive that looks like
+/// that of the backup, and the service would add everybody's files to it.
 fn for_everybody(mut view: View) -> View {
     view.backups.iter_mut().for_each(|x| x.skipped.clear());
+    view.backups.iter_mut().for_each(|x| x.profile.owner = 0);
     view.keeps.iter_mut().for_each(|x| x.code = None);
     view
 }
@@ -424,6 +426,7 @@ mod tests {
         let (all, less) = (full(), for_everybody(full()));
         let text = said::view_to_json(&less).to_string();
         assert!(!text.contains("K7QF") && !text.contains("ä.txt"), "{text}");
+        assert!(all.backups.iter().all(|x| x.profile.owner != 0) && less.backups.iter().all(|x| x.profile.owner == 0));
         assert_eq!(less.backups.len(), all.backups.len());
         assert_eq!(less.backups[0].unread, all.backups[0].unread, "how many there were is no secret");
         assert!(needs_rights(&Command::Invite) && needs_rights(&Command::FindServers));
