@@ -30,6 +30,7 @@ serde_json.workspace = true
 [target.'cfg(windows)'.dependencies.windows-sys]
 workspace = true
 features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",
     "Win32_NetworkManagement_WNet",
     "Win32_Security",
@@ -43,12 +44,29 @@ features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
     "Win32_System_Power",
+    "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_Services",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+]
+
+# For ISO files. Furl's own app uses the same crate.
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.101"
+default-features = false
+features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Storage_Imapi",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Rpc",
+    "Win32_System_Variant",
+    "Win32_System_Wmi",
+    "Win32_UI_Shell",
 ]
 
 # The window is made of the parts of Furl's own app.

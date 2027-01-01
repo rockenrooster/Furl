@@ -194,6 +194,7 @@ dependencies = [
  "furl-backup",
  "furl-engine",
  "serde_json",
+ "windows",
  "windows-sys 0.101.0",
 ]
 

@@ -11,7 +11,11 @@ mod others;
 mod parts;
 #[cfg(any(test, feature = "dev"))]
 pub mod pretended;
+pub mod rescue;
+#[cfg(feature = "dev")]
+mod rescue_dev;
 mod say;
+mod sheet;
 mod sign_in;
 
 mod silent;
@@ -38,12 +42,20 @@ fn create(options: Options, backend: Arc<dyn Backend>) -> Option<std::rc::Rc<Win
     Window::create(options)
 }
 
+/// The one of the USB stick.
+fn create_rescue(
+    options: Options, helper: Arc<dyn crate::rescue::Helper>,
+) -> Option<std::rc::Rc<WindowOf<rescue::RescueApp>>> {
+    rescue::helped_by(helper);
+    WindowOf::create(options)
+}
+
 /// "--settings FILE": those of Furl, for trying things out without touching the real ones.
 pub const SETTINGS: &str = "--settings";
 /// Whether this word is for the window.
 #[cfg(feature = "dev")]
 pub fn is_known(word: &str) -> bool {
-    ["--shot", "--selftest", "--monkey", "--pretend"].contains(&word)
+    ["--shot", "--selftest", "--monkey", "--pretend", "--shot-stick", "--pretend-stick"].contains(&word)
 }
 
 /// Shows the window until somebody closes it, and ends the process.
@@ -66,6 +78,19 @@ pub fn open(backend: Arc<dyn Backend>) -> ! {
         window.show_as_started();
         window.run();
         window.app().finish();
+        0
+    })
+}
+
+/// The window of the USB stick, over the whole screen: there is nothing else on it. The program ends when somebody has closed it.
+pub fn open_rescue(helper: Arc<dyn crate::rescue::Helper>) -> ! {
+    furl_app::base::words::also_speaks(CHINESE);
+    furl_app::start(say::NAME, move || {
+        let Some(window) = create_rescue(Options { software: true, ..Default::default() }, helper) else {
+            return furl_app::could_not_open(say::NAME);
+        };
+        window.show(furl_app::shell::window::SW_SHOWMAXIMIZED);
+        window.run();
         0
     })
 }

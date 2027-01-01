@@ -1,0 +1,157 @@
+//! The program on the USB stick, in Windows' recovery environment: it runs as the system, nobody is signed in, and nothing outlives a restart.
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use furl_engine::{DriveInfo, Errc, ProgressFn, RestoreInfo, RestoreOptions, StopToken, drives, restore};
+use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, GetVolumeInformationW};
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+use crate::rescue::{Ask, Disk, Failure, Found, Helper, Visit, Wish, disks_in, is_the_stick, look_in};
+use crate::{bitlocker, find, shares, window};
+
+/// How the stick starts this program.
+pub const STICK: &str = "--stick";
+/// In place of the name of a drive, which nobody can read then.
+const LOCKED: &str = "locked with BitLocker";
+/// So long do servers have to answer.
+const LISTEN: Duration = Duration::from_secs(3);
+
+pub fn run() -> ! {
+    // Starts the network, as the recovery environment does for its own programs. That takes some seconds, and nobody has to wait for it who has a drive with backups.
+    _ = std::thread::Builder::new().name("furl network".into()).spawn(|| tell("wpeinit.exe", &[]));
+    window::open_rescue(Arc::new(Stick::default()))
+}
+/// Starts a program of Windows that nobody sees, and waits for it.
+fn tell(program: &str, words: &[&str]) -> bool {
+    Command::new(program).args(words).creation_flags(CREATE_NO_WINDOW).output().is_ok_and(|x| x.status.success())
+}
+fn lock<T>(x: &Mutex<T>) -> MutexGuard<'_, T> {
+    x.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Default)]
+struct Stick {
+    /// The server whose backups are in the list. It goes when something else is opened.
+    visit: Mutex<Option<Visit>>,
+}
+/// "E:\" and so on, without the drive that the recovery environment itself lies on, which is only in memory.
+fn roots() -> Vec<PathBuf> {
+    let there = unsafe { GetLogicalDrives() };
+    let own = std::env::var("SystemDrive").unwrap_or_default();
+    let all = (0..26).filter(|i| there >> i & 1 != 0).map(|i| format!("{}:", (b'A' + i) as char));
+    all.filter(|x| !x.eq_ignore_ascii_case(&own)).map(|x| PathBuf::from(x + "\\")).collect()
+}
+/// "E: (Backups)"
+fn called(root: &Path) -> String {
+    let letter = root.to_string_lossy().trim_end_matches('\\').to_string();
+    let wide: Vec<u16> = root.to_string_lossy().encode_utf16().chain([0]).collect();
+    let (mut label, none) = ([0u16; 261], std::ptr::null_mut());
+    let to = label.as_mut_ptr();
+    let asked = unsafe { GetVolumeInformationW(wide.as_ptr(), to, 260, none, none, none, std::ptr::null_mut(), 0) };
+    let label = String::from_utf16_lossy(&label[..label.iter().position(|c| *c == 0).unwrap_or(0)]);
+    if asked == 0 || label.is_empty() { letter } else { format!("{letter} ({label})") }
+}
+fn put(found: &mut Found, place: &str) {
+    found.backups.iter_mut().for_each(|x| x.place = place.into());
+}
+impl Helper for Stick {
+    fn on_drives(&self, stop: &StopToken) -> Found {
+        lock(&self.visit).take();
+        let mut all = Found::default();
+        for root in roots().into_iter().filter(|root| !is_the_stick(root)) {
+            if bitlocker::is_locked(&root) {
+                all.locked.push(root.to_string_lossy().trim_end_matches('\\').into());
+                continue;
+            }
+            let mut found = look_in(&root, stop);
+            put(&mut found, &called(&root));
+            all.backups.append(&mut found.backups);
+            all.unreadable.append(&mut found.unreadable);
+        }
+        all.sort();
+        all
+    }
+    fn unlock(&self, drive: &str, secret: &str) -> Result<(), String> {
+        bitlocker::unlock(drive, secret)
+    }
+    fn servers(&self) -> Vec<(String, String)> {
+        find::servers(LISTEN)
+    }
+    fn in_folder(&self, folder: &str, user: &str, password: &str) -> Result<Found, String> {
+        let path = Path::new(folder);
+        if folder.starts_with(r"\\") && !(user.is_empty() && password.is_empty()) {
+            shares::visit(path, user, password)?;
+        }
+        if let Some(pc) = shares::is_closed(path) {
+            return Err(format!("{pc} needs a user name and a password."));
+        }
+        if let Err(e) = std::fs::read_dir(path) {
+            return Err(format!("Windows can't open this folder: {e}"));
+        }
+        let mut found = look_in(path, &StopToken::new());
+        put(&mut found, folder);
+        Ok(found)
+    }
+    fn on_server(&self, address: &str, code: &str) -> Result<Found, String> {
+        let visit = Visit::new(address, code, &StopToken::new())?;
+        let mut found = visit.found.clone();
+        put(&mut found, address.split(':').next().unwrap_or(address));
+        *lock(&self.visit) = Some(visit);
+        Ok(found)
+    }
+    fn disks(&self, archive: &Path, version: u32) -> Result<Vec<Disk>, String> {
+        disks_in(archive, version, &StopToken::new()).map_err(|e| e.to_string())
+    }
+    fn drives(&self, archive: &Path) -> Result<Vec<DriveInfo>, String> {
+        let mut all = drives(archive).map_err(|e| e.to_string())?;
+        for (path, label) in all.iter_mut().flat_map(|d| &mut d.volumes) {
+            if !path.is_empty() && bitlocker::is_locked(Path::new(path)) {
+                *label = LOCKED.into();
+            }
+        }
+        // nobody wants to restore a PC onto the stick
+        all.retain(|d| !d.volumes.iter().any(|(path, _)| !path.is_empty() && is_the_stick(Path::new(path))));
+        Ok(all)
+    }
+    fn restore(
+        &self, wish: &Wish, ask: Ask<'_>, progress: ProgressFn<'_>, stop: &StopToken,
+    ) -> Result<RestoreInfo, Failure> {
+        let image = wish.archive.join(&wish.disk.file);
+        // First only how it would be: the engine keeps a question for as long as it likes, and this one has to be answered by somebody who sits in front of the window.
+        let seen: Arc<Mutex<Option<RestoreInfo>>> = Arc::default();
+        let its = seen.clone();
+        let look = Arc::new(move |plan: &RestoreInfo| {
+            *lock(&its) = Some(plan.clone());
+            false
+        });
+        let options = RestoreOptions { version: Some(wish.version), confirm: look, ..Default::default() };
+        let said = restore(&image, &wish.drive, &options, None, stop);
+        let Some(plan) = lock(&seen).take() else {
+            return Err(said.err().map_or_else(|| "Nobody was asked.".into(), Failure::from));
+        };
+        if !ask(&plan) {
+            return Err("Cancelled.".into());
+        }
+        // only if it is still exactly what somebody has agreed to
+        let agreed = plan.clone();
+        let confirm =
+            Arc::new(move |now: &RestoreInfo| (&now.drive, &now.partitions) == (&agreed.drive, &agreed.partitions));
+        let options = RestoreOptions { confirm, ..options };
+        restore(&image, &wish.drive, &options, Some(progress), stop).map_err(|e| {
+            let has_changed = e.code == Errc::Cancelled && e.detail.is_empty() && !stop.stopped();
+            match has_changed {
+                true => "The drives of this PC have changed in the meantime. Nothing was deleted. Try again.".into(),
+                false => e.into(),
+            }
+        })
+    }
+    fn restart(&self) {
+        // the recovery environment restarts the PC when its program ends, if this does not work
+        if !tell("wpeutil.exe", &["reboot"]) {
+            std::process::exit(0);
+        }
+    }
+}

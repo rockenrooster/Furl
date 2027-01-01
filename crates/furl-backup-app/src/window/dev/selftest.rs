@@ -1,4 +1,7 @@
 //! Drives the real window off screen, on the pretended service, and says what is wrong. Each part has a window of its own.
+#[path = "selftest_stick.rs"]
+mod stick;
+
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ops::Deref;
@@ -46,6 +49,12 @@ const ALL: &[(&str, fn(&Report))] = &[
     ("reader", reader),
     ("sizes", sizes),
     ("closing", closing),
+    ("stick", stick::pages),
+    ("stick-keyboard", stick::keyboard),
+    ("stick-keyboard-elsewhere", stick::keyboard_elsewhere),
+    ("stick-elsewhere", stick::elsewhere),
+    ("stick-closing", stick::closing),
+    ("stick-words", stick::words_fit),
     ("words", |r| words_fit(r, 1.0, false, Language::English)),
     ("words-125", |r| words_fit(r, 1.25, false, Language::English)),
     ("words-150", |r| words_fit(r, 1.5, false, Language::English)),

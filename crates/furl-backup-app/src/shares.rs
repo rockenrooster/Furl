@@ -74,8 +74,8 @@ pub fn enter(path: &Path) {
         CredFree(kept.cast());
     }
 }
-/// Tries the name and the password, and only if they are right Windows keeps them. An error is in words for people.
-pub fn sign_in(path: &Path, user: &str, password: &str) -> Result<(), String> {
+/// Tries the name and the password until Windows restarts. Returns what the PC is called. An error is in words for people.
+pub fn visit(path: &Path, user: &str, password: &str) -> Result<String, String> {
     let (pc, share) = share_of(path).ok_or("This folder isn't on another PC.")?;
     connect(&pc, &share, &wide(user), &wide(password)).map_err(|error| match error {
         ERROR_LOGON_FAILURE | ERROR_INVALID_PASSWORD | ERROR_BAD_USERNAME => {
@@ -84,6 +84,11 @@ pub fn sign_in(path: &Path, user: &str, password: &str) -> Result<(), String> {
         ERROR_ACCESS_DENIED => format!("{user} may not open this folder on {pc}."),
         error => format!("{pc} doesn't let Furl Backup in: {}", io::Error::from_raw_os_error(error as i32)),
     })?;
+    Ok(pc)
+}
+/// The same, and if they are right Windows keeps them.
+pub fn sign_in(path: &Path, user: &str, password: &str) -> Result<(), String> {
+    let pc = visit(path, user, password)?;
     let (mut target, mut name) = (called(&pc), wide(user));
     // without the zero at the end
     let mut secret: Vec<u16> = password.encode_utf16().collect();

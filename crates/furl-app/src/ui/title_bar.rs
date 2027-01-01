@@ -146,6 +146,11 @@ impl TitleBar {
         self.settings.show(false);
         self.maximize.show(false);
     }
+    /// For a window over the whole screen, with nothing behind it.
+    pub fn set_only_close(&self) {
+        self.set_small();
+        self.minimize.show(false);
+    }
     /// After the view has changed.
     pub fn show_title(&self, title: String, has_back: bool) {
         self.back.show(!self.small.get() && has_back);

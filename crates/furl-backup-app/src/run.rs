@@ -45,9 +45,10 @@ pub enum KeptAll {
 pub fn archive_in(folder: &Path, profile: &Profile) -> PathBuf {
     folder.join(&profile.pc).join(format!("{}.furl", profile.file))
 }
-/// What every version says about whose it is.
+/// What every version of ours says first, and behind it whose it is.
+pub const MARK: &str = "Furl Backup ";
 fn mark(profile: &Profile) -> String {
-    format!("Furl Backup {:032x}", profile.owner)
+    format!("{MARK}{:032x}", profile.owner)
 }
 /// Nobody makes a new archive in place of one that has gone: that would look as if all was well, without any of the old versions. And if a drive is missing, its folder may still be there and
 /// belong to another one.

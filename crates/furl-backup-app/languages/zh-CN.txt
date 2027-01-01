@@ -693,3 +693,372 @@ Off
 
 To install it, continue as administrator.
 若要安装，请以管理员身份继续。
+
+# The window of the USB stick, in Windows' recovery environment.
+
+Restore a PC
+恢复电脑
+
+Choose the backup that you want to restore.
+选择要恢复的备份。
+
+Looking for backups on the drives of this PC...
+正在这台电脑的驱动器上查找备份...
+
+There are no backups of a whole PC on the drives here. Connect the drive with your backups, or look somewhere else:
+这里的驱动器上没有整台电脑的备份。请连接存有备份的驱动器，或在其他位置查找：
+
+In a shared folder...
+在共享文件夹中...
+
+On a backup server...
+在备份服务器上...
+
+Look again
+重新查找
+
+Next
+下一步
+
+Version
+版本
+
+Drive in the backup
+备份中的驱动器
+
+Newest version: {}. {} versions, {}
+最新版本：{}。共 {} 个版本，{}
+
+{} (newest)
+{}（最新）
+
+{}, unusually much new
+{}，新数据异常多
+
+This version has far more new data than usual. If your files were encrypted by ransomware, choose an older one.
+此版本包含的新数据远多于平时。如果您的文件被勒索软件加密，请选择较早的版本。
+
+{} can't be read: {}
+无法读取 {}：{}
+
+This version can't be read
+无法读取此版本
+
+Today at {}
+今天 {}
+
+Yesterday at {}
+昨天 {}
+
+today at {}
+今天 {}
+
+yesterday at {}
+昨天 {}
+
+Backups in a shared folder
+共享文件夹中的备份
+
+Such as \\NAS\Backups
+例如 \\NAS\Backups
+
+Backups on a backup server
+备份服务器上的备份
+
+Name or address, such as 192.168.1.20
+名称或地址，例如 192.168.1.20
+
+On the server, open Furl Backup and choose "Backups of other PCs". In the menu of your PC, choose "Restore this PC". Then you see the code.
+在服务器上打开 Furl Backup，选择“其他电脑的备份”。在您电脑的菜单中选择“恢复这台电脑”，即可看到代码。
+
+Show backups
+显示备份
+
+Looking for backups...
+正在查找备份...
+
+There are no backups of a whole PC there.
+那里没有整台电脑的备份。
+
+Choose a drive
+选择驱动器
+
+Your PC goes onto this drive. It can be smaller than the old one if everything fits.
+您的电脑将恢复到此驱动器。只要装得下所有内容，它可以比原来的驱动器小。
+
+Windows doesn't say which drives there are
+Windows 没有提供驱动器列表
+
+No drive was found. If the PC has one, it may need a driver that isn't on this stick.
+未找到驱动器。如果电脑装有驱动器，可能需要此 U 盘上没有的驱动程序。
+
+This drive can't be used
+无法使用此驱动器
+
+The backup is on this drive.
+备份就在此驱动器上。
+
+Unknown drive
+未知驱动器
+
+{}, serial number ends with {}
+{}，序列号末尾为 {}
+
+On it now: {}
+现有内容：{}
+
+Empty, as far as Windows knows
+据 Windows 所知为空
+
+Nothing that Windows knows
+没有 Windows 能识别的内容
+
+{} partitions without a name
+{} 个无名称的分区
+
+Everything on this drive will be deleted
+此驱动器上的所有内容都将被删除
+
+After that, Furl restores {} from {} to it.
+然后，Furl 会将 {}（{}）恢复到此驱动器。
+
+Partition {}
+分区 {}
+
+{} will have {} instead of {}.
+{} 的大小将为 {}，而不是 {}。
+
+Other programs could write to {} while this backup was made. Files there may be damaged.
+创建此备份时，其他程序可能正在写入 {}。那里的文件可能已损坏。
+
+Furl checks the whole backup first. If something is wrong with it, nothing is deleted.
+Furl 会先检查整个备份。如果备份有问题，则不会删除任何内容。
+
+Delete everything and restore
+删除所有内容并恢复
+
+Step {} of 3: {}
+第 {} 步，共 3 步：{}
+
+Checking the backup
+正在检查备份
+
+Writing to the drive
+正在写入驱动器
+
+Comparing the drive with the backup
+正在将驱动器与备份进行比较
+
+Progress
+进度
+
+Nothing on the drive has changed yet.
+驱动器上的内容尚未更改。
+
+Don't turn off the PC.
+请勿关闭电脑。
+
+Stop restoring?
+要停止恢复吗？
+
+The old contents of the drive are gone already, and the PC won't start from it until you restore a backup.
+驱动器上原来的内容已被删除。在您恢复备份之前，电脑无法从此驱动器启动。
+
+Go on
+继续
+
+Your PC is restored
+您的电脑已恢复
+
+Everything was compared with the backup. Remove the USB stick, then restart.
+所有内容均已与备份进行比较。请拔出 U 盘，然后重新启动。
+
+Restart
+重新启动
+
+The PC wasn't restored
+电脑未能恢复
+
+An older version may still be fine. Go back and choose one.
+较早的版本可能仍然完好。请返回并选择一个。
+
+Choose another version
+选择其他版本
+
+Close Furl Backup and restart the PC?
+要关闭 Furl Backup 并重新启动电脑吗？
+
+Nothing on your drives has changed.
+您的驱动器上没有任何更改。
+
+Locked with BitLocker. If your backups are on it, click here to unlock it.
+已用 BitLocker 锁定。如果您的备份在此驱动器上，请单击此处解锁。
+
+Unlock drive {}
+解锁驱动器 {}
+
+Unlock
+解锁
+
+Password or recovery key
+密码或恢复密钥
+
+You find the recovery key in your Microsoft account, at account.microsoft.com/devices/recoverykey, or where you have saved it.
+您可以在 Microsoft 帐户中找到恢复密钥（account.microsoft.com/devices/recoverykey），或在您保存它的位置查找。
+
+# The page that makes the USB stick.
+
+USB stick for emergencies
+应急 U 盘
+
+Making a USB stick...
+正在制作 U 盘...
+
+USB stick is too old
+U 盘版本过旧
+
+If this PC doesn't start any more, or gets a new drive, start it from this stick. It finds your backup of the whole PC and restores it.
+如果这台电脑无法启动或更换了驱动器，请从此 U 盘启动。它会找到整台电脑的备份并进行恢复。
+
+A stick that you have made is too old for new backups. Make a new one, and remove the old one from the list.
+您制作的某个 U 盘过旧，无法读取新的备份。请制作新的 U 盘，并从列表中移除旧的。
+
+Looking for USB drives...
+正在查找 U 盘...
+
+Plug in a USB drive with at least 2 GB.
+请插入容量至少为 2 GB 的 U 盘。
+
+To make one, you need administrator rights.
+制作 U 盘需要管理员权限。
+
+Stick from {}
+U 盘，制作时间：{}
+
+Remove from the list
+从列表中移除
+
+Save as an ISO file...
+保存为 ISO 文件...
+
+Choose a folder for the ISO file
+选择保存 ISO 文件的文件夹
+
+Make USB stick
+制作 U 盘
+
+Delete everything and make the stick
+删除所有内容并制作 U 盘
+
+Putting everything together from this PC
+正在从这台电脑收集所需内容
+
+Writing
+正在写入
+
+Checking what was written
+正在检查写入的内容
+
+This takes a few minutes. You can close this window, and Furl Backup goes on.
+这需要几分钟。您可以关闭此窗口，Furl Backup 会继续制作。
+
+Your USB stick is ready
+U 盘已制作完成
+
+Keep it in a safe place. If this PC doesn't start any more, or gets a new drive, plug it in, turn on the PC and press the key for the boot menu, often F12, F11, F8 or Esc.
+请将它妥善保管。如果这台电脑无法启动或更换了驱动器，请插入 U 盘，打开电脑，然后按下启动菜单键，通常是 F12、F11、F8 或 Esc。
+
+The USB stick couldn't be made
+无法制作 U 盘
+
+That didn't work
+操作未成功
+
+# What the stick and the service say when something doesn't work.
+
+This image needs a drive with at least {}.
+此映像需要容量至少为 {} 的驱动器。
+
+This image needs a drive with at least {}. Furl can't make partition {} smaller, because {}.
+此映像需要容量至少为 {} 的驱动器。Furl 无法缩小分区 {}，原因是：{}。
+
+This image needs a drive with at least {}. On a smaller one, partition {} would have to move, and {} wouldn't start any more.
+此映像需要容量至少为 {} 的驱动器。在更小的驱动器上，分区 {} 必须移动，{} 将无法启动。
+
+its file system has errors
+其文件系统存在错误
+
+Nothing on this drive has changed.
+此驱动器上没有任何更改。
+
+"{}" is damaged. Nothing on this drive has changed.
+“{}”已损坏。此驱动器上没有任何更改。
+
+{} Nothing on this drive has changed.
+{}此驱动器上没有任何更改。
+
+The restore didn't finish, and Furl can't tell whether the old partitions on this drive still work.
+恢复未完成，Furl 无法确定此驱动器上原来的分区是否仍可使用。
+
+{} The restore didn't finish, and Furl can't tell whether the old partitions on this drive still work.
+{}恢复未完成，Furl 无法确定此驱动器上原来的分区是否仍可使用。
+
+The restore didn't finish. The old partitions on this drive are gone, and the new ones aren't complete.
+恢复未完成。此驱动器上原来的分区已被删除，新的分区尚不完整。
+
+{} The restore didn't finish. The old partitions on this drive are gone, and the new ones aren't complete.
+{}恢复未完成。此驱动器上原来的分区已被删除，新的分区尚不完整。
+
+{} The check after writing failed, so don't rely on this drive.
+{}写入后的检查失败，请不要依赖此驱动器。
+
+The drives of this PC have changed in the meantime. Nothing was deleted. Try again.
+这台电脑的驱动器在此期间发生了变化。没有删除任何内容。请重试。
+
+This image is from a drive with sectors of {} bytes, and this one has {}. Windows couldn't start from it.
+此映像来自扇区大小为 {} 字节的驱动器，而此驱动器为 {} 字节。Windows 将无法从中启动。
+
+This backup was made by a newer version of Furl. Make a new stick on a PC with Furl Backup, and start from that one.
+此备份由较新版本的 Furl 创建。请在装有 Furl Backup 的电脑上制作新的 U 盘，并从该 U 盘启动。
+
+The password or the recovery key isn't right.
+密码或恢复密钥不正确。
+
+This drive has no password. Type its recovery key, which has 48 digits.
+此驱动器没有密码。请输入其 48 位数字的恢复密钥。
+
+{} needs a user name and a password.
+{} 需要用户名和密码。
+
+This PC has no recovery environment of Windows, and the stick is made from it. Make the stick on another PC with Furl Backup.
+这台电脑没有 Windows 恢复环境，而 U 盘需要用它来制作。请在另一台装有 Furl Backup 的电脑上制作 U 盘。
+
+This USB drive isn't there any more, or something on it has changed. Nothing was deleted. Choose it again.
+此 U 盘已不存在，或其内容已发生变化。没有删除任何内容。请重新选择。
+
+{} isn't what was written. Try another USB drive.
+{} 与写入的内容不一致。请换一个 U 盘。
+
+Your USB stick for restoring this PC is too old for new backups. Open Furl Backup and make a new one.
+用于恢复这台电脑的 U 盘过旧，无法读取新的备份。请打开 Furl Backup 制作新的 U 盘。
+
+Your backups go to this drive.
+您的备份会保存到此驱动器。
+
+Furl can't tell whether your backups go to this drive. Delete the partitions on it first, or use another one.
+Furl 无法确定您的备份是否保存到此驱动器。请先删除其中的分区，或使用其他驱动器。
+
+Furl can't tell whether the backup is on this drive. Delete the partitions on the drive first, or copy the backup to an ordinary drive.
+Furl 无法确定备份是否在此驱动器上。请先删除此驱动器上的分区，或将备份复制到普通驱动器。
+
+Windows is running from this drive.
+Windows 正在从此驱动器运行。
+
+This drive is part of a storage pool.
+此驱动器属于某个存储池。
+
+This is a dynamic disk, which can belong together with other drives.
+这是动态磁盘，可能与其他驱动器关联。
+
+Windows is running from a virtual disk, and Furl can't tell whether that is on this drive. Delete the partitions on the drive first.
+Windows 正在从虚拟磁盘运行，Furl 无法确定该虚拟磁盘是否在此驱动器上。请先删除此驱动器上的分区。

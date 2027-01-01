@@ -1,0 +1,328 @@
+//! The window of the USB stick on a PC that isn't there: for pictures, the self-test, and to look at it.
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use furl_app::dev::stage::{Setup, StageOf};
+use furl_app::shell::window::Program as _;
+use furl_app::ui::host::Host;
+use furl_engine::{DriveInfo, Phase, Progress, ProgressFn, RestoreInfo, RestoredPartition, StopToken};
+
+use super::pretended::at;
+use super::rescue::{RescueApp, Step};
+use crate::rescue::{Ask, Backup, Disk, Failure, Found, Helper, Saved, Wish};
+
+const GB: u64 = 1_000_000_000;
+
+pub struct PretendedPc {
+    pub found: Mutex<Found>,
+    pub drives: Mutex<Vec<DriveInfo>>,
+    pub disks: Mutex<Vec<Disk>>,
+    /// Why the restore doesn't work, before or after somebody has agreed.
+    pub refuses: Mutex<Option<String>>,
+    pub fails: Mutex<Option<Failure>>,
+    /// It stops there and waits, in thousandths of all of it.
+    pub stops_at: AtomicU64,
+    /// So often has somebody said yes.
+    pub agreed: AtomicU32,
+    pub restarts: AtomicU32,
+}
+pub fn backup(pc: &str, name: &str, place: &str, versions: &[u64]) -> Backup {
+    let all = versions.iter().enumerate();
+    Backup {
+        archive: PathBuf::from(format!(r"{place}\{pc}\{name}.furl")),
+        pc: pc.into(),
+        name: name.into(),
+        versions: all
+            .map(|(i, at)| Saved { number: (versions.len() - i) as u32, created: *at, is_unusual: false })
+            .collect(),
+        flaw: String::new(),
+        place: place.into(),
+    }
+}
+fn drive(number: u32, model: &str, size: u64, volumes: &[(&str, &str)], refused: Option<&str>) -> DriveInfo {
+    DriveInfo {
+        path: format!(r"\\.\PhysicalDrive{number}").into(),
+        model: model.into(),
+        size,
+        sector: 512,
+        serial: format!("S6B1NX0W90{number}41"),
+        is_usb: false,
+        volumes: volumes.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+        refused: refused.map(Into::into),
+    }
+}
+impl PretendedPc {
+    pub fn new() -> Self {
+        let days: Vec<u64> = (0..23).map(|day| at(day, 21, 4)).collect();
+        Self {
+            found: Mutex::new(Found {
+                backups: vec![
+                    backup("Desktop", "Whole PC", "E: (Backups)", &days),
+                    backup("Laptop", "Whole PC", "E: (Backups)", &days[3..9]),
+                ],
+                ..Default::default()
+            }),
+            drives: Mutex::new(vec![
+                drive(0, "Samsung SSD 990 PRO 1TB", 1000 * GB, &[], None),
+                drive(1, "WDC WD40EFRX", 4000 * GB, &[("E:\\", "Backups")], Some("The image is on this drive.")),
+                drive(2, "Crucial CT500MX500SSD1", 500 * GB, &[("D:\\", "Photos"), ("F:\\", ""), ("", "")], None),
+            ]),
+            disks: Mutex::new(vec![Disk { file: "C.vhdx".into(), name: "C".into() }]),
+            refuses: Mutex::default(),
+            fails: Mutex::default(),
+            stops_at: AtomicU64::new(1000),
+            agreed: AtomicU32::default(),
+            restarts: AtomicU32::default(),
+        }
+    }
+    fn plan(&self, wish: &Wish) -> RestoreInfo {
+        let drive = self.drives.lock().unwrap().iter().find(|d| d.path == wish.drive).cloned();
+        let size = drive.as_ref().map_or(0, |d| d.size);
+        let part = |number, name: &str, before: u64, size: u64| RestoredPartition {
+            number,
+            name: name.into(),
+            size_before: before,
+            size,
+            ..Default::default()
+        };
+        RestoreInfo {
+            size_before: 2000 * GB,
+            size,
+            partitions: vec![
+                part(1, "EFI system partition", GB / 10, GB / 10),
+                part(3, "Windows", 1998 * GB, size - 2 * GB),
+                part(4, "Windows recovery", GB, GB),
+            ],
+            drive,
+            ..Default::default()
+        }
+    }
+}
+impl Helper for PretendedPc {
+    fn on_drives(&self, _: &StopToken) -> Found {
+        self.found.lock().unwrap().clone()
+    }
+    fn unlock(&self, _: &str, secret: &str) -> Result<(), String> {
+        if secret != "right" {
+            return Err("The password or the recovery key isn't right.".into());
+        }
+        let mut found = self.found.lock().unwrap();
+        found.locked.clear();
+        found.backups.push(backup("Desktop", "Whole PC", "K: (Safe)", &[at(2, 21, 0)]));
+        Ok(())
+    }
+    fn servers(&self) -> Vec<(String, String)> {
+        vec![("Attic".into(), "192.168.1.20:47820".into())]
+    }
+    fn in_folder(&self, folder: &str, _: &str, password: &str) -> Result<Found, String> {
+        if password == "wrong" {
+            return Err("NAS doesn't know this name, or the password is wrong.".into());
+        }
+        Ok(Found { backups: vec![backup("Desktop", "Whole PC", folder, &[at(1, 21, 0)])], ..Default::default() })
+    }
+    fn on_server(&self, _: &str, code: &str) -> Result<Found, String> {
+        if code != "R4WN-8TCH" {
+            return Err("This isn't the code that the backup server shows.".into());
+        }
+        Ok(Found { backups: vec![backup("", "Whole PC", "Attic", &[at(0, 0, 4), at(1, 0, 4)])], ..Default::default() })
+    }
+    fn disks(&self, _: &Path, _: u32) -> Result<Vec<Disk>, String> {
+        Ok(self.disks.lock().unwrap().clone())
+    }
+    fn drives(&self, _: &Path) -> Result<Vec<DriveInfo>, String> {
+        Ok(self.drives.lock().unwrap().clone())
+    }
+    fn restore(
+        &self, wish: &Wish, ask: Ask<'_>, progress: ProgressFn<'_>, stop: &StopToken,
+    ) -> Result<RestoreInfo, Failure> {
+        if let Some(why) = self.refuses.lock().unwrap().clone() {
+            return Err(why[..].into());
+        }
+        let plan = self.plan(wish);
+        if !ask(&plan) {
+            return Err("Cancelled.".into());
+        }
+        self.agreed.fetch_add(1, Relaxed);
+        let total = 84 * GB;
+        for n in 0..1000 {
+            while n >= self.stops_at.load(Relaxed) && !stop.stopped() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let (phase, done) = match n {
+                0..400 => (Phase::Checking, n * total / 400),
+                400..900 => (Phase::Extracting, (n - 400) * total / 500),
+                _ => (Phase::Testing, (n - 900) * total / 100),
+            };
+            if stop.stopped() {
+                return Err(if n < 400 {
+                    "Nothing on this drive has changed."
+                } else {
+                    "The restore didn't finish. The old partitions on this drive are gone, and the new ones aren't complete."
+                }
+                .into());
+            }
+            progress(&Progress { phase, bytes_done: done, bytes_total: total, ..Default::default() });
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        self.fails.lock().unwrap().clone().map_or(Ok(plan), Err)
+    }
+    fn restart(&self) {
+        self.restarts.fetch_add(1, Relaxed);
+    }
+}
+
+pub type Stage = StageOf<RescueApp, Arc<PretendedPc>>;
+pub fn stage(setup: Setup) -> Option<Stage> {
+    let s = Stage::with(setup, |host, text| {
+        let (weak, pc): (Weak<dyn Host>, _) = (Rc::downgrade(host) as _, Arc::new(PretendedPc::new()));
+        let app = RescueApp::new(&weak, text.clone(), &setup.settings(), pc.clone());
+        app.use_theme(setup.theme());
+        (app, pc)
+    })?;
+    settle(&s);
+    Some(s)
+}
+fn settle(s: &Stage) {
+    s.wait_for(|| s.app.is_idle());
+    s.advance(0.5);
+}
+/// Once more from the beginning, after something has changed on this PC.
+fn anew(s: &Stage) {
+    s.app.look_again();
+    settle(s);
+}
+fn next(s: &Stage, step: Step) {
+    s.click("next");
+    s.wait_for(|| s.app.step() == step);
+    s.advance(0.5);
+}
+fn to_the_plan(s: &Stage) {
+    next(s, Step::Drive);
+    // the one with something on it: that is the case that counts
+    s.app.choose_drive(2);
+    s.advance(0.3);
+    next(s, Step::Confirm);
+}
+fn to_the_work(s: &Stage, stops_at: u64) {
+    s.more.stops_at.store(stops_at, Relaxed);
+    to_the_plan(s);
+    next(s, Step::Working);
+    std::thread::sleep(Duration::from_millis(600));
+    s.advance(0.6);
+    s.advance(0.6);
+}
+pub const SCENES: &[(&str, fn(&Stage))] = &[
+    ("1-backup", |s| s.advance(0.5)),
+    ("1-none", |s| {
+        *s.more.found.lock().unwrap() = Found::default();
+        anew(s);
+    }),
+    ("1-trouble", |s| {
+        {
+            let mut found = s.more.found.lock().unwrap();
+            found.backups[0].flaw = "The newest version can't be read. What you see is the one before it.".into();
+            found.unreadable.push((r"E:\Backups\Old PC\Whole PC.furl".into(), crate::rescue::STICK_TOO_OLD.into()));
+            let disk = |name: &str| Disk { file: format!("{name}.vhdx"), name: name.into() };
+            *s.more.disks.lock().unwrap() = vec![disk("C"), disk("D")];
+        }
+        anew(s);
+    }),
+    ("1-locked", |s| {
+        *s.more.found.lock().unwrap() = Found { locked: vec!["K:".into()], ..Default::default() };
+        anew(s);
+    }),
+    ("1-unlock", |s| {
+        s.more.found.lock().unwrap().locked.push("K:".into());
+        anew(s);
+        s.click("locked");
+        s.advance(0.5);
+    }),
+    ("1-folder", |s| {
+        s.click("in-folder");
+        s.advance(0.5);
+    }),
+    ("1-folder-wrong", |s| {
+        s.click("in-folder");
+        s.advance(0.3);
+        for (tag, text) in [("folder", r"\\NAS\Backups"), ("user", "Mara"), ("password", "wrong")] {
+            s.app.ui().find(tag).inspect(|w| w.set_value(text));
+        }
+        s.click("look");
+        std::thread::sleep(Duration::from_millis(200));
+        s.advance(0.5);
+    }),
+    ("1-server", |s| {
+        s.click("on-server");
+        std::thread::sleep(Duration::from_millis(200));
+        s.advance(0.5);
+    }),
+    ("1-encrypted", |s| {
+        s.more.found.lock().unwrap().backups[0].versions[0].is_unusual = true;
+        anew(s);
+    }),
+    ("1-encrypted-menu", |s| {
+        s.more.found.lock().unwrap().backups[0].versions[0].is_unusual = true;
+        anew(s);
+        s.click("version");
+        s.advance(0.5);
+    }),
+    ("close", |s| {
+        s.app.may_close();
+        s.advance(0.5);
+    }),
+    ("2-drive", |s| next(s, Step::Drive)),
+    ("2-refused", |s| {
+        {
+            let why = "Furl can't tell whether the image is on this drive. Delete the partitions on the drive first, or copy the image to an ordinary drive.";
+            let mut all = s.more.drives.lock().unwrap();
+            all[0].refused = Some("This is a dynamic disk, which can belong together with other drives.".into());
+            all[2].refused = Some(why.into());
+        }
+        next(s, Step::Drive);
+    }),
+    ("2-twins", |s| {
+        {
+            let mut all = s.more.drives.lock().unwrap();
+            let twin = DriveInfo { serial: "S6B1NX0W90777".into(), volumes: Vec::new(), ..all[2].clone() };
+            all.push(twin);
+            all[0].is_usb = true;
+        }
+        next(s, Step::Drive);
+    }),
+    ("2-too-small", |s| {
+        *s.more.refuses.lock().unwrap() = Some("This image needs a drive with at least 612 GB.".into());
+        next(s, Step::Drive);
+        s.app.ui().find("drive").inspect(|w| w.click());
+        s.advance(0.3);
+        s.click("next");
+        std::thread::sleep(Duration::from_millis(200));
+        s.advance(0.5);
+    }),
+    ("3-confirm", to_the_plan),
+    ("4-checking", |s| to_the_work(s, 150)),
+    ("4-writing", |s| to_the_work(s, 620)),
+    ("4-stop", |s| {
+        to_the_work(s, 620);
+        s.click("next");
+        s.advance(0.5);
+    }),
+    ("5-done", |s| {
+        to_the_plan(s);
+        next(s, Step::Working);
+        s.wait_for(|| s.app.step() == Step::Done);
+        s.advance(0.5);
+    }),
+    ("5-failed", |s| {
+        *s.more.fails.lock().unwrap() = Some(Failure {
+            why: "\"Whole PC.furl\" is damaged. Nothing on this drive has changed.".into(),
+            is_damaged: true,
+        });
+        to_the_plan(s);
+        next(s, Step::Working);
+        s.wait_for(|| s.app.step() == Step::Failed);
+        s.advance(0.5);
+    }),
+];

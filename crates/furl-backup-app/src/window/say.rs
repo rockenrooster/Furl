@@ -22,6 +22,24 @@ fn dated(at: u64, [today, yesterday, other]: [&'static str; 3]) -> String {
         _ => words::fill(words::of(other), &[&format::month_and_day(at)]),
     }
 }
+/// So many partitions of a drive that have neither a letter nor a name.
+pub fn nameless(n: usize) -> String {
+    format::plural(n as u64, "partition without a name", "partitions without a name")
+}
+/// When a version is from, with the time of day.
+pub fn on(at: u64) -> String {
+    match format::days_until(at) {
+        0 | -1 => dated(at, ["Today at {}", "Yesterday at {}", ""]),
+        _ => format::date(at),
+    }
+}
+/// The same within a sentence.
+pub fn from(at: u64) -> String {
+    match format::days_until(at) {
+        0 | -1 => dated(at, ["today at {}", "yesterday at {}", ""]),
+        _ => format::date(at),
+    }
+}
 pub fn backed_up(at: u64) -> String {
     dated(at, ["Backed up today at {}", "Backed up yesterday at {}", "Backed up on {}"])
 }

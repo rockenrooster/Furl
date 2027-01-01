@@ -1,0 +1,320 @@
+//! The window of the USB stick, on a PC that is not there.
+use std::ops::Deref;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+
+use furl_app::base::geom::size;
+use furl_app::base::words::Language;
+use furl_app::dev::drive::Drive;
+use furl_app::dev::selftest::Report;
+use furl_app::dev::stage::Setup;
+use furl_app::shell::window::{Options, Program, SW_SHOWNOACTIVATE};
+use furl_app::ui::text_field::TextField;
+use furl_app::ui::widget::{WidgetExt, key};
+use furl_engine::DriveInfo;
+
+use crate::rescue::{Failure, Found};
+use crate::window::create_rescue;
+use crate::window::rescue::{RescueApp, Step};
+use crate::window::rescue_dev::{PretendedPc, SCENES, stage};
+
+struct Test<'a> {
+    drive: Drive<'a, RescueApp>,
+    pc: Arc<PretendedPc>,
+}
+impl<'a> Deref for Test<'a> {
+    type Target = Drive<'a, RescueApp>;
+    fn deref(&self) -> &Self::Target {
+        &self.drive
+    }
+}
+impl<'a> Test<'a> {
+    fn new(r: &'a Report, name: &str, change: impl FnOnce(&PretendedPc)) -> Self {
+        r.section(name);
+        let pc = Arc::new(PretendedPc::new());
+        change(&pc);
+        let window = create_rescue(Options { test: true, ..Default::default() }, pc.clone()).expect("a window");
+        let t = Self { drive: Drive::new(r, window), pc };
+        t.window().show(SW_SHOWNOACTIVATE);
+        t.until(10.0, || t.app().is_idle());
+        t.pause(0.3);
+        t
+    }
+    fn says(&self, text: &str) -> bool {
+        self.everything().iter().any(|x| x.name.contains(text))
+    }
+    /// "Title|text" of the dialog that is open.
+    fn dialog(&self) -> String {
+        self.app().ui().top().map_or(String::new(), |d| format!("{}|{}", d.label(), d.value()))
+    }
+    fn go(&self, tag: &str, to: Step) -> bool {
+        self.click(tag);
+        let there = self.until(10.0, || self.app().step() == to);
+        self.pause(0.3);
+        there
+    }
+    fn fill(&self, tag: &str, text: &str) {
+        self.click(tag);
+        self.find(tag).as_a::<TextField>().expect("a field").select_all();
+        self.type_in(text);
+    }
+    fn to_the_plan(&self) {
+        self.go("next", Step::Drive);
+        self.app().choose_drive(2);
+        self.pause(0.1);
+        self.go("next", Step::Confirm);
+    }
+    fn agreed(&self) -> u32 {
+        self.pc.agreed.load(Relaxed)
+    }
+}
+
+pub fn pages(r: &Report) {
+    let t = Test::new(r, "The USB stick", |pc| {
+        pc.found.lock().unwrap().backups[0].versions[0].is_unusual = true;
+    });
+    r.check(t.says("Desktop (Whole PC)") && t.says("Laptop (Whole PC)"), "shows the backups on the drives");
+    r.check(t.says("If your files were encrypted by ransomware"), "warns of a newest version that is unusual");
+    t.click("version");
+    t.pause(0.2);
+    let menu = t.app().ui().top().expect("the versions");
+    let marked = menu.items().filter(|&i| menu.item(i).name.contains("unusually much new")).count();
+    r.check(menu.items().len() == 23 && marked == 1, "and marks it among all versions");
+    menu.invoke_item(1);
+    t.until(5.0, || t.app().is_idle());
+    t.pause(0.3);
+    r.check(!t.says("ransomware") && t.says("Yesterday at"), "an older one can be chosen, and needs no warning");
+
+    t.go("next", Step::Drive);
+    r.check(!t.find("next").enabled(), "of several drives, none is chosen already");
+    r.check(t.says("The backup is on this drive."), "the one with the backup can't be chosen");
+    t.app().choose_drive(2);
+    t.pause(0.1);
+    t.go("next", Step::Confirm);
+    r.check(
+        t.says("D: (Photos), F:, 1 partition without a name") && t.says("serial number ends with 0241"),
+        "says what will be deleted, and on which drive",
+    );
+    r.check(t.says("After that, Furl restores Desktop (Whole PC) from yesterday at"), "and what comes onto it");
+    t.key(key::ENTER);
+    t.pause(0.2);
+    r.check(t.app().step() == Step::Confirm && t.agreed() == 0, "Enter alone deletes nothing");
+    t.go("back-button", Step::Drive);
+    t.pause(0.2);
+    r.check(t.agreed() == 0 && t.app().step() == Step::Drive, "going back is a no");
+
+    t.pc.stops_at.store(500, Relaxed);
+    t.go("next", Step::Confirm);
+    t.go("next", Step::Working);
+    let writes = t.until(10.0, || t.says("Step 2 of 3: Writing to the drive"));
+    r.check(t.agreed() == 1 && writes && t.says("Don't turn off the PC."), "a yes starts it");
+    t.click("next");
+    t.pause(0.2);
+    r.check(t.dialog().contains("The old contents of the drive are gone already"), "stopping says what that means");
+    t.click("cancel");
+    t.pc.stops_at.store(1000, Relaxed);
+    r.check(t.until(20.0, || t.app().step() == Step::Done), "and it goes on to the end");
+    t.pause(0.3);
+    t.click("next");
+    t.pause(0.1);
+    r.check(t.pc.restarts.load(Relaxed) == 1, "then the PC restarts");
+}
+
+/// There may be no driver for a touchpad.
+pub fn keyboard(r: &Report) {
+    let t = Test::new(r, "The USB stick without a mouse", |pc| pc.drives.lock().unwrap().truncate(1));
+    let press = |vk: u16, to: Step| {
+        t.key(vk);
+        let there = t.until(10.0, || t.app().step() == to);
+        t.pause(0.3);
+        there
+    };
+    r.check(press(key::ENTER, Step::Drive), "Enter goes on");
+    r.check(press(key::ESCAPE, Step::Backup), "Escape goes back");
+    press(key::ENTER, Step::Drive);
+    r.check(press(key::ENTER, Step::Confirm), "with the only drive");
+    press(key::ENTER, Step::Confirm);
+    r.check(t.agreed() == 0, "but it deletes nothing");
+    t.key(key::TAB);
+    t.key(key::TAB);
+    r.check(press(key::ENTER, Step::Working) && t.agreed() == 1, "only once somebody has gone to that button");
+    t.until(20.0, || t.app().step() == Step::Done);
+    t.pause(0.3);
+    t.app().ui().focus(None, false);
+    t.key(key::ENTER);
+    t.pause(0.1);
+    r.check(t.pc.restarts.load(Relaxed) == 1, "and in the end Enter restarts");
+}
+
+/// The same with a backup that lies somewhere else. `tools/stick-test.ps1` presses exactly these keys.
+pub fn keyboard_elsewhere(r: &Report) {
+    let t = Test::new(r, "A backup somewhere else, without a mouse", |pc| {
+        pc.drives.lock().unwrap().truncate(1);
+        *pc.found.lock().unwrap() = Found { locked: vec!["K:".into()], ..Default::default() };
+    });
+    let press = |keys: &[u16]| keys.iter().for_each(|k| t.key(*k));
+    let back_to_the_list = || {
+        let closed = t.until(5.0, || !t.modal() && t.app().is_idle());
+        t.pause(0.3);
+        closed
+    };
+    let goes_on = || {
+        t.key(key::ENTER);
+        let there = t.until(5.0, || t.app().step() == Step::Drive);
+        t.pause(0.3);
+        t.key(key::ESCAPE);
+        t.pause(0.3);
+        there
+    };
+    press(&[key::TAB, key::ENTER]);
+    t.pause(0.3);
+    t.type_in("right");
+    t.key(key::ENTER);
+    r.check(back_to_the_list() && t.says("K: (Safe)") && goes_on(), "a locked drive");
+    *t.pc.found.lock().unwrap() = Found::default();
+    t.app().look_again();
+    back_to_the_list();
+    press(&[key::TAB, key::ENTER]);
+    t.pause(0.3);
+    t.type_in(r"\\NAS\Backups");
+    t.key(key::TAB);
+    t.type_in("Mara");
+    t.key(key::TAB);
+    t.type_in("right");
+    t.key(key::ENTER);
+    r.check(back_to_the_list() && t.says(r"\\NAS\Backups") && goes_on(), "a shared folder");
+    t.app().look_again();
+    back_to_the_list();
+    press(&[key::TAB, key::TAB, key::ENTER]);
+    t.until(5.0, || t.says("Attic"));
+    t.pause(0.3);
+    t.key(key::TAB);
+    t.type_in("R4WN-8TCH");
+    t.key(key::ENTER);
+    r.check(back_to_the_list() && t.says("2 versions, Attic") && goes_on(), "a backup server");
+}
+
+pub fn elsewhere(r: &Report) {
+    let t = Test::new(r, "The USB stick without a backup beside it", |pc| {
+        *pc.found.lock().unwrap() = Found::default();
+        pc.drives.lock().unwrap().truncate(1);
+    });
+    r.check(t.says("There are no backups of a whole PC") && !t.find("next").enabled(), "says so, and goes no further");
+    t.pc.found.lock().unwrap().locked.push("K:".into());
+    t.click("again");
+    t.until(5.0, || t.app().is_idle());
+    t.pause(0.3);
+    r.check(t.says("Locked with BitLocker"), "a locked drive says so");
+    t.click("locked");
+    t.pause(0.2);
+    t.fill("secret", "wrong");
+    t.click("look");
+    r.check(t.until(5.0, || t.says("isn't right")) && t.modal(), "a wrong key is said");
+    t.fill("secret", "right");
+    t.click("look");
+    t.until(5.0, || !t.modal() && t.app().is_idle());
+    t.pause(0.3);
+    r.check(t.says("K: (Safe)") && !t.says("Locked with"), "the right one shows what is on it");
+
+    t.click("in-folder");
+    t.pause(0.2);
+    for (tag, text) in [("folder", r"\\NAS\Backups"), ("user", "Mara"), ("password", "wrong")] {
+        t.fill(tag, text);
+    }
+    t.click("look");
+    let refused = t.until(5.0, || t.says("the password is wrong"));
+    r.check(refused && t.modal() && t.find("look").enabled(), "a wrong password is said, and can be corrected");
+    t.fill("password", "right");
+    t.click("look");
+    t.until(5.0, || !t.modal() && t.app().is_idle());
+    t.pause(0.3);
+    r.check(t.says(r"\\NAS\Backups") && t.find("next").enabled(), "the right one shows the backups");
+
+    t.click("on-server");
+    let found = t.until(5.0, || t.says("Attic"));
+    let address = t.find("address").as_a::<TextField>().expect("a field").text();
+    r.check(found && address == "192.168.1.20:47820", "the only server on the network is filled in");
+    t.fill("code", "R4WN-8TCH");
+    t.click("look");
+    t.until(5.0, || !t.modal() && t.app().is_idle());
+    t.pause(0.3);
+    r.check(t.says("2 versions, Attic"), "a code shows what is on it");
+    t.go("next", Step::Drive);
+    r.check(t.find("next").enabled(), "the only drive is chosen");
+    *t.pc.refuses.lock().unwrap() = Some("This image needs a drive with at least 2 TB.".into());
+    t.click("next");
+    t.until(5.0, || t.modal());
+    r.check(t.dialog().contains("at least 2 TB") && t.app().step() == Step::Drive, "one that is too small is refused");
+    t.click("ok");
+    t.pause(0.3);
+    *t.pc.refuses.lock().unwrap() = None;
+    *t.pc.fails.lock().unwrap() = Some(Failure { why: "\"Whole PC.furl\" is damaged.".into(), is_damaged: true });
+    t.go("next", Step::Confirm);
+    t.go("next", Step::Working);
+    t.until(20.0, || t.app().step() == Step::Failed);
+    t.pause(0.3);
+    r.check(t.says("An older version may still be fine."), "after a damaged backup it says what is left");
+    t.go("back-button", Step::Backup);
+    r.check(t.says("2 versions, Attic"), "and the versions are still there");
+}
+
+pub fn closing(r: &Report) {
+    let t = Test::new(r, "Closing the window of the USB stick", |pc| pc.stops_at.store(500, Relaxed));
+    let restarts = || t.pc.restarts.load(Relaxed);
+    t.click("close");
+    t.pause(0.2);
+    r.check(t.modal() && t.says("Close Furl Backup and restart the PC?") && restarts() == 0, "asks first");
+    t.click("cancel");
+    t.pause(0.3);
+    t.to_the_plan();
+    t.go("next", Step::Working);
+    t.until(10.0, || t.says("Step 2 of 3"));
+    t.click("close");
+    t.pause(0.2);
+    r.check(t.modal() && t.says("Stop restoring?"), "while it writes, it asks whether to stop");
+    t.click("yes");
+    r.check(t.until(10.0, || t.app().step() == Step::Failed), "a yes stops the restore");
+    t.pause(0.3);
+    r.check(t.says("the new ones aren't complete") && restarts() == 0, "and says how the drive is now");
+    t.click("close");
+    t.pause(0.2);
+    t.click("yes");
+    t.pause(0.1);
+    r.check(restarts() == 1, "then closing restarts the PC");
+}
+
+/// Every text has room, on screens as the recovery environment has them, and with the longest names.
+pub fn words_fit(r: &Report) {
+    r.section("The words of the USB stick");
+    for (language, compact) in [(Language::English, false), (Language::Chinese, false), (Language::English, true)] {
+        for (w, h) in [(1024.0, 768.0), (800.0, 600.0)] {
+            for (name, scene) in SCENES {
+                let setup = Setup { language, compact, size: size(w, h), ..Default::default() };
+                let Some(s) = stage(setup) else {
+                    r.check(false, "a stage");
+                    return;
+                };
+                scene(&s);
+                s.draw();
+                let cut: Vec<String> = s.text.cut_off.borrow().iter().cloned().collect();
+                r.check(cut.is_empty(), format!("{name}, {language:?}, {w} x {h}: {cut:?}"));
+            }
+        }
+    }
+    furl_app::base::words::speak(Language::English);
+    let all = [("", ""), ("C:\\", "A drive with a very long name that somebody gave it"), ("D:\\", "Photos")];
+    let volumes: Vec<(String, String)> =
+        all.iter().cycle().take(24).map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    let setup = Setup { size: size(800.0, 600.0), ..Default::default() };
+    let Some(s) = stage(setup) else {
+        r.check(false, "a stage");
+        return;
+    };
+    for d in s.more.drives.lock().unwrap().iter_mut() {
+        *d = DriveInfo { volumes: volumes.clone(), ..d.clone() };
+    }
+    SCENES.iter().find(|x| x.0 == "3-confirm").expect("the page").1(&s);
+    s.draw();
+    let next = s.app.ui().find("next").expect("the button").rect();
+    r.check(next.bottom() <= 600.0 && next.h > 20.0, "with many partitions the buttons are still there");
+}

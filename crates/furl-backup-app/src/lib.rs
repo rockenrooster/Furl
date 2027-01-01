@@ -1,5 +1,7 @@
 //! Furl Backup: backs up drives and folders on a schedule, into archives that Furl opens like any other.
 #[cfg(windows)]
+pub mod bitlocker;
+#[cfg(windows)]
 pub mod find;
 #[cfg(windows)]
 pub mod host;
@@ -16,11 +18,14 @@ pub mod pipe;
 pub mod profile;
 #[cfg(windows)]
 pub mod renew;
+pub mod rescue;
 pub mod run;
 pub mod said;
 pub mod service;
 #[cfg(windows)]
 pub mod shares;
+#[cfg(windows)]
+pub mod stick;
 pub mod store;
 #[cfg(windows)]
 pub mod tell;
@@ -46,6 +51,7 @@ pub fn main() {
             "--install" => windows::install(),
             "--stop" => windows::stop(),
             "--remove" => windows::remove(),
+            stick::STICK => stick::run(),
             "" | window::SETTINGS => window::open(std::sync::Arc::new(pipe::Pipe::to_service())),
             #[cfg(feature = "dev")]
             _ if window::is_known(&word) => window::open(std::sync::Arc::new(pipe::Pipe::to_service())),

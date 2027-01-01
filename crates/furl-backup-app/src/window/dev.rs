@@ -33,6 +33,9 @@ pub fn run(arguments: &[String]) -> Option<i32> {
     let (verb, rest) = arguments.split_first()?;
     match &verb[..] {
         "--shot" => Some(pictures::run(rest, SCENES, stage, |_, _, _, _| None)),
+        "--shot-stick" => {
+            Some(pictures::run(rest, super::rescue_dev::SCENES, super::rescue_dev::stage, |_, _, _, _| None))
+        }
         "--selftest" => Some(selftest::run(rest)),
         "--monkey" => Some(furl_app::dev::monkey::run(rest, monkey::one)),
         _ => None,
