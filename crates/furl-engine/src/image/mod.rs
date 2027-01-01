@@ -38,6 +38,7 @@ pub use restore::{drives, restore};
 #[cfg(windows)]
 use shadow::Shadow;
 use table::Layout;
+pub use vhdx::place_of_size;
 use vhdx::{BLOCK, Vhdx};
 #[cfg(windows)]
 use volume::{Aligned, Device};

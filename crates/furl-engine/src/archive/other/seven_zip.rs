@@ -376,6 +376,33 @@ struct FileStream {
     file: Volumes,
     at: u64,
     trouble: Arc<Trouble>,
+    odd: Option<Odd>,
+}
+/// The library refuses a VHDX file whose disk has an odd number of sectors. Nothing is wrong with such a disk, so it gets to see one with a sector more, in which there is nothing.
+#[derive(Clone, Copy)]
+struct Odd {
+    /// Where the size of the disk stands in the file.
+    at: u64,
+    size: u64,
+}
+impl Odd {
+    /// None for every other file.
+    fn of(file: &Volumes, stop: &StopToken) -> Option<Self> {
+        let read = |at: u64, size: usize| {
+            let mut data = heap::filled(0, size);
+            (file.read(at, &mut data, stop).ok()? == size).then_some(data)
+        };
+        let (at, size) = crate::image::place_of_size(&read)?;
+        (size % 1024 == 512 && size.checked_add(512).is_some()).then_some(Self { at, size })
+    }
+    /// `data`: what stands at `from` in the file.
+    fn change(self, from: u64, data: &mut [u8]) {
+        for (at, byte) in (self.at..).zip((self.size + 512).to_le_bytes()) {
+            if let Some(to) = at.checked_sub(from).and_then(|i| data.get_mut(usize::try_from(i).ok()?)) {
+                *to = byte;
+            }
+        }
+    }
 }
 impl Object for FileStream {
     const IDS: &'static [(Guid, usize)] = &[(IN, 0), (SEQUENTIAL_IN, 0)];
@@ -385,8 +412,8 @@ impl Object for FileStream {
 }
 impl FileStream {
     const TABLE: &'static InTable = &InTable { unknown: unknown::<Self, 0>(), read: Self::read, seek: Self::seek };
-    fn make(file: Volumes, trouble: &Arc<Trouble>) -> Ref {
-        Ref::new(Self { table: Self::TABLE, count: AtomicU32::new(1), file, at: 0, trouble: trouble.clone() })
+    fn make(file: Volumes, trouble: &Arc<Trouble>, odd: Option<Odd>) -> Ref {
+        Ref::new(Self { table: Self::TABLE, count: AtomicU32::new(1), file, at: 0, trouble: trouble.clone(), odd })
     }
     unsafe extern "system" fn read(this: This, data: *mut u8, size: u32, done: *mut u32) -> Status {
         let o = object::<Self, 0>(this);
@@ -399,7 +426,11 @@ impl FileStream {
                 return Ok(S_OK);
             }
             let stop = lock(&o.trouble.stop).clone();
-            let mut n = o.file.read(o.at, core::slice::from_raw_parts_mut(data, size as usize), &stop)?;
+            let data = core::slice::from_raw_parts_mut(data, size as usize);
+            let mut n = o.file.read(o.at, data, &stop)?;
+            if let Some(odd) = o.odd {
+                odd.change(o.at, &mut data[..n]);
+            }
             if let Some(refused) = o.file.first_refused(o.at..o.at + n as u64) {
                 match *lock(&o.trouble.refused_is) {
                     Meaning::Damage => {}
@@ -557,7 +588,9 @@ impl Opening {
                 lock(&o.trouble.missing).get_or_insert(name.into());
                 return Ok(S_FALSE);
             }
-            let stream = FileStream::make(Volumes::single(&path, &o.trouble.known)?, &o.trouble);
+            let file = Volumes::single(&path, &o.trouble.known)?;
+            let odd = Odd::of(&file, &lock(&o.trouble.stop).clone());
+            let stream = FileStream::make(file, &o.trouble, odd);
             let mut volumes = lock(&o.trouble.volumes);
             if !volumes.contains(&path) {
                 volumes.push(path);
@@ -634,6 +667,7 @@ impl Extraction {
                     trouble: o.trouble.clone(),
                     item,
                     at: 0,
+                    end: (*o.part).most.unwrap_or(u64::MAX),
                 });
                 *out = core::mem::ManuallyDrop::new(sink).0;
             }
@@ -675,6 +709,8 @@ struct Sink {
     trouble: Arc<Trouble>,
     item: u32,
     at: u64,
+    /// What comes behind that isn't part of it.
+    end: u64,
 }
 impl Object for Sink {
     const IDS: &'static [(Guid, usize)] = &[(SEQUENTIAL_OUT, 0)];
@@ -692,7 +728,11 @@ impl Sink {
         let trouble = o.trouble.clone();
         trouble.guard(|| {
             if size != 0 {
-                (*o.receiver).data(o.item, o.at, core::slice::from_raw_parts(data, size as usize))?;
+                let data = core::slice::from_raw_parts(data, size as usize);
+                let data = &data[..o.end.saturating_sub(o.at).min(data.len() as u64) as usize];
+                if !data.is_empty() {
+                    (*o.receiver).data(o.item, o.at, data)?;
+                }
                 o.at += u64::from(size);
             }
             if !done.is_null() {
@@ -1114,6 +1154,8 @@ struct Part {
     numbers: Vec<u32>,
     /// Each lies in the one before it, and the last one has the items. None: it is a folder that is nowhere else.
     layers: Vec<Layer>,
+    /// The library gives more of the only item than there is, see `Odd`.
+    most: Option<u64>,
 }
 impl Drop for Part {
     fn drop(&mut self) {
@@ -1139,7 +1181,7 @@ impl Part {
             stop_now_and_then(i, stop)?;
             items.push(layer.item(i));
         }
-        Ok((items, vec![Self { first: 0, numbers: Vec::new(), layers: vec![layer] }]))
+        Ok((items, vec![Self { first: 0, numbers: Vec::new(), layers: vec![layer], most: None }]))
     }
     /// The files of a drive, all of them below `folder`. None if there are none.
     fn of_volume(
@@ -1180,7 +1222,7 @@ impl Part {
             items.add(item);
             numbers.push(i);
         }
-        Ok((!numbers.is_empty()).then_some(Self { first, numbers, layers }))
+        Ok((!numbers.is_empty()).then_some(Self { first, numbers, layers, most: None }))
     }
 }
 /// Why the content of a file of Windows is not what would come out.
@@ -1417,6 +1459,7 @@ impl SevenZip {
             trouble: trouble.clone(),
             item: 0,
             at: 0,
+            end: u64::MAX,
         });
         unsafe {
             let mut made = null_mut();
@@ -1477,8 +1520,9 @@ impl SevenZip {
         file.read(0, &mut head, stop)?;
         let tail = tail_of(&file, stop)?;
         let (in_program, size) = (file.has_program(), file.size());
+        let odd = Odd::of(&file, stop);
         drop(file);
-        let file = || Ok(FileStream::make(Volumes::open(path, known)?.without_program()?, &trouble));
+        let file = || Ok(FileStream::make(Volumes::open(path, known)?.without_program()?, &trouble, odd));
         let extension = Volumes::name(path).extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
         let asked = Arc::new(AtomicBool::new(false));
         let (mut found, is_cut) = (None, Cell::new(false));
@@ -1505,9 +1549,9 @@ impl SevenZip {
             let all = if kind.holds == Holds::Files {
                 self.layer(kind, file()?, &opening, &trouble)?.map(|layer| Part::whole(layer, stop)).transpose()
             } else {
-                let (file, opening, trouble) = (&file, &opening, &trouble);
-                disks::Disk { library: self, path, kind, head: &head, size, file, opening, trouble, is_cut: &is_cut }
-                    .open(stop)
+                let (head, file, opening, trouble, is_cut) = (&head[..], &file, &opening, &trouble, &is_cut);
+                let odd = odd.map(|x| x.size);
+                disks::Disk { library: self, path, kind, head, size, odd, file, opening, trouble, is_cut }.open(stop)
             };
             // it is one, and cannot be listed
             let all =

@@ -18,6 +18,8 @@ pub(super) struct Disk<'a> {
     pub head: &'a [u8],
     /// And how large it is.
     pub size: u64,
+    /// How large the disk really is, if the library sees a larger one. See `Odd`.
+    pub odd: Option<u64>,
     /// A new stream of the file each time.
     pub file: &'a dyn Fn() -> Res<Ref>,
     pub opening: &'a Ref,
@@ -111,8 +113,9 @@ impl Disk<'_> {
             let says = self.content(table, 0)?.and_then(|(_, head)| name_of_unreadable(&head));
             let name = self.path.file_stem().unwrap_or_default().to_string_lossy();
             let name = says.map_or_else(|| format!("{name}.img"), |says| format!("{name} ({says}).img"));
-            items.add(Item { name, size: table.property(0, SIZE).number(), ..Item::default() });
-            parts.add(Part { first: 0, numbers: vec![0], layers });
+            let size = self.odd.or_else(|| table.property(0, SIZE).number());
+            items.add(Item { name, size, ..Item::default() });
+            parts.add(Part { first: 0, numbers: vec![0], layers, most: self.odd });
             return Ok(Some((items, parts)));
         }
         let mut found = Vec::new();
@@ -173,7 +176,7 @@ impl Disk<'_> {
                 continue;
             };
             if !is_alone {
-                parts.add(Part { first: items.len() as u32, numbers: vec![0], layers: Vec::new() });
+                parts.add(Part { first: items.len() as u32, numbers: vec![0], layers: Vec::new(), most: None });
                 items.add(Item { name: name.clone(), folder: true, ..Item::default() });
             }
             let folder = if is_alone { String::new() } else { format!("{name}/") };
@@ -185,7 +188,7 @@ impl Disk<'_> {
                 let size = table.property(*i, SIZE).number();
                 items.add(Item { name: format!("{name}.img"), size, ..Item::default() });
             }
-            parts.add(Part { first, numbers: heap::gather(images.iter().map(|x| x.0)), layers });
+            parts.add(Part { first, numbers: heap::gather(images.iter().map(|x| x.0)), layers, most: None });
         }
         Ok(Some((items, parts)))
     }

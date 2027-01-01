@@ -533,6 +533,22 @@ fn sum_up_vhdx(part: &mut [u8]) {
     });
     put(part, 4, sum.to_le_bytes());
 }
+/// Moves the facts about the disk to the end of a VHDX file, and turns their order around. Only its lists say where anything is.
+pub fn move_facts(vhdx: &mut Bytes) {
+    const MB: usize = 1 << 20;
+    let place = vhdx.len();
+    assert!(place.is_multiple_of(MB) && vhdx[2 * MB..].starts_with(b"metadata"));
+    vhdx.extend_from_within(2 * MB..3 * MB);
+    vhdx[2 * MB..3 * MB].fill(0x77);
+    let count = usize::from(vhdx[place + 10]);
+    let entries: Vec<Bytes> = vhdx[place + 32..][..32 * count].chunks(32).rev().map(<[u8]>::to_vec).collect();
+    put(vhdx, place + 32, entries.concat());
+    for at in [192 << 10, 256 << 10] {
+        let list = &mut vhdx[at..at + (64 << 10)];
+        put(list, 32 + 32, (place as u64).to_le_bytes());
+        sum_up_vhdx(list);
+    }
+}
 /// Says in both headers of a VHDX file that the last changes only stand in its log, as they do as long as somebody uses the disk.
 pub fn leave_open(vhdx: &mut [u8]) {
     for at in [64 << 10, 128 << 10] {
@@ -571,8 +587,8 @@ fn vhdx(disk: &[u8]) -> Bytes {
         }
         sum_up_vhdx(list);
     }
-    // the library does not take one with an odd number of sectors
-    let size = disk.len().next_multiple_of(4096) as u64;
+    let size = disk.len() as u64;
+    assert!(size.is_multiple_of(SECTOR as u64));
     let items = [
         (
             id(0xcaa1_6737, b"\x36\xfa\x43\x4d\xb3\xb6\x33\xf0\xaa\x44\xe7\x6b"),

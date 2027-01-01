@@ -553,6 +553,113 @@ fn virtual_disks_of_all_kinds() {
     save(&raw, disks::gpt(&parts[1..3], 512));
     expect(&s, &raw, &files, &[], "a single partition");
 }
+/// The library refuses such a VHDX, although nothing is wrong with it.
+#[test]
+fn disks_with_an_odd_number_of_sectors() {
+    if !with_7zip() {
+        return;
+    }
+    let (s, d) = (Scratch::new("odd-disks"), drives());
+    let mut c = Content::new("odd-disks");
+    let files = on_fat(&mut c);
+    let fat = fat_of(&files);
+    let swap = |size: usize| {
+        let mut swap = Content::new("odd swap").make(Kind::Random, size);
+        swap[4086..4096].copy_from_slice(b"SWAPSPACE2");
+        swap
+    };
+    let is_odd = |size: usize| size % 1024 == 512;
+    // the last partition goes as far as it can, once with each kind of table
+    let with = |table: &dyn Fn(&[disks::Partition]) -> Vec<u8>, last: &[u8]| {
+        table(&[
+            disks::partition(disks::LINUX, "root", &d.ext4),
+            disks::partition(disks::WINDOWS, "", &fat),
+            disks::partition(disks::SWAP, "", last),
+        ])
+    };
+    let newer = |parts: &[disks::Partition]| disks::gpt(parts, 512);
+    let tables: [(&str, &dyn Fn(&[disks::Partition]) -> Vec<u8>); 2] = [("GPT", &newer), ("MBR", &disks::mbr)];
+    for (what, table) in tables {
+        let (odd, even): (Vec<_>, Vec<_>) =
+            [40 << 10, (40 << 10) + 512].map(swap).into_iter().partition(|last| is_odd(with(table, last).len()));
+        // the others are left as they are
+        let path = s.join("even.vhdx");
+        save(&path, disks::virtual_disk("a.vhdx", &with(table, &even[0])));
+        let a = good(open_with(&path, ""), "an even number");
+        assert!(a.entries().iter().any(|e| e.path == "3 swap.img") && !a.info().damaged);
+        drop(a);
+        let last = odd.into_iter().next().unwrap();
+        let disk = with(table, &last);
+        let mut want: Files = below("1 My data", on_ext4()).chain(below("2 FURL", files.clone())).collect();
+        want.insert("3 swap.img".into(), last);
+        let left_out = [("1 My data/link", LINKS), ("1 My data/pipe", LINKS)];
+        let look = |path: &Path, what: &str| {
+            let a = expect(&s, path, &want, &left_out, what);
+            assert_eq!(&a.info().format_name, "VHDX", "{what}");
+        };
+        // as others make it, and with the size of the disk somewhere else in the file
+        let path = s.join(format!("{what}.vhdx"));
+        let mut theirs = disks::virtual_disk("a.vhdx", &disk);
+        save(&path, &theirs);
+        look(&path, &format!("a {what} of others"));
+        disks::move_facts(&mut theirs);
+        save(&path, &theirs);
+        look(&path, &format!("a {what} in another order"));
+        // as Furl makes it. What is restored is the disk as it was, without a sector more.
+        let (source, archive) = (s.join("disk.img"), s.join(format!("{what}.furl")));
+        save(&source, &disk);
+        good(keep(&archive, &source), what);
+        expect_at(&s, &archive.join("disk.vhdx"), &want, &left_out, &format!("a {what} in Furl's image"));
+        let ours = restore(&s, &archive, None);
+        assert!(disks::contents_of(&ours).0 == disk, "{what}");
+        look(&ours, &format!("a {what} that Furl has restored"));
+        #[cfg(windows)]
+        if let Some(copy) = copy_of_windows(&ours, &s.join(format!("{what} by Windows.vhdx"))) {
+            assert!(is_odd(disks::contents_of(&copy).0.len()));
+            look(&copy, &format!("a {what} that Windows has copied"));
+        }
+    }
+    // nobody knows what is on it, but all of it is there, and nothing more
+    let unknown = c.make(Kind::Random, (3 << 20) + 512);
+    let path = s.join("unknown.vhdx");
+    save(&path, disks::virtual_disk("a.vhdx", &unknown));
+    expect(&s, &path, &[("unknown.img".to_string(), unknown)].into(), &[], "a disk that nobody knows");
+    // half of it is missing, and that is still said
+    let whole = disks::virtual_disk("a.vhdx", &with(&disks::mbr, &swap(40 << 10)));
+    for size in [whole.len() - (1 << 20), whole.len() - 512] {
+        save(&path, &whole[..size]);
+        let r = open_with(&path, "");
+        assert!(r.is_err() || r.is_ok_and(|a| a.info().damaged), "{size} of {} bytes", whole.len());
+    }
+}
+/// The disk in this file, written once more by Windows. None if it doesn't take one like that. To look into one and to copy it needs no special rights, and nobody sees a drive.
+#[cfg(windows)]
+fn copy_of_windows(from: &Path, to: &Path) -> Option<PathBuf> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Storage::Vhd::*;
+    let kind = VIRTUAL_STORAGE_TYPE {
+        DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,
+        VendorId: VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
+    };
+    let wide = |p: &Path| p.to_str().unwrap().encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (source, target) = (wide(from), wide(to));
+    unsafe {
+        let mut disk: HANDLE = core::ptr::null_mut();
+        let mut p: CREATE_VIRTUAL_DISK_PARAMETERS = core::mem::zeroed();
+        p.Version = CREATE_VIRTUAL_DISK_VERSION_2;
+        p.Anonymous.Version2.SourcePath = source.as_ptr();
+        p.Anonymous.Version2.SourceVirtualStorageType = kind;
+        p.Anonymous.Version2.SectorSizeInBytes = 512;
+        let none = core::ptr::null_mut();
+        let r = CreateVirtualDisk(&kind, target.as_ptr(), 0, none, 0, 0, &p, core::ptr::null(), &mut disk);
+        println!("Windows copies {}: {r}", from.display());
+        if r != 0 {
+            return None;
+        }
+        CloseHandle(disk);
+    }
+    Some(to.into())
+}
 /// The images that Furl makes, and drives that people have worked with.
 #[test]
 fn images_of_furl_and_used_drives() {

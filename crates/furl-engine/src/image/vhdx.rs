@@ -164,6 +164,39 @@ fn in_use(maker: &[u8]) -> Vec<String> {
     text.strip_prefix(IN_USE).map_or(Vec::new(), |names| names.split('|').map(String::from).collect())
 }
 
+/// What the two lists at the beginning say about where the table of blocks and the facts are, and how much room these have.
+fn places_in(regions: &[u8]) -> Option<[Option<(u64, usize)>; 2]> {
+    if !regions.starts_with(b"regi") || !is_right(regions) {
+        return None;
+    }
+    let count = u32::from_le_bytes(regions[8..12].try_into().unwrap()).min(2047) as usize;
+    let place = |what: Id| {
+        let entry = regions[16..].chunks_exact(32).take(count).rfind(|e| e[..16] == what)?;
+        let size = u32::from_le_bytes(entry[24..28].try_into().unwrap());
+        Some((u64::from_le_bytes(entry[16..24].try_into().unwrap()), size as usize))
+    };
+    Some([TABLE, FACTS].map(place))
+}
+/// Where one of the facts stands behind the beginning of their list, and its size.
+fn fact_in(list: &[u8], what: Id) -> Option<(usize, usize)> {
+    let count = usize::from(u16::from_le_bytes([list[10], list[11]])).min(2047);
+    let entry = list[32..].chunks_exact(32).take(count).find(|e| e[..16] == what)?;
+    let number = |at: usize| u32::from_le_bytes(entry[at..at + 4].try_into().unwrap()) as usize;
+    Some((number(16), number(20)))
+}
+/// Where the size of the disk stands in such a file, and that size, by the file's own tables. None if they make no sense: whoever reads the disk finds out what is wrong. `read`: so many bytes from that place, if all of them are there.
+pub fn place_of_size(read: &dyn Fn(u64, usize) -> Option<Vec<u8>>) -> Option<(u64, u64)> {
+    if read(0, NAME.len())? != NAME {
+        return None;
+    }
+    let mut lists = [192 * KB, 256 * KB].into_iter().filter_map(|at| places_in(&read(at as u64, 64 * KB)?));
+    let (facts, room) = lists.next()?[1]?;
+    let list = read(facts, 64 * KB).filter(|x| x.starts_with(b"metadata"))?;
+    let (at, size) = fact_in(&list, DISK_SIZE).filter(|&(at, size)| size == 8 && at + size <= room)?;
+    let at = facts.checked_add(at as u64)?;
+    Some((at, u64::from_le_bytes(read(at, size)?.try_into().ok()?)))
+}
+
 /// A disk in a file that somebody else has made.
 pub struct Vhdx {
     /// Drives on it that others could write to while the image was made.
@@ -190,10 +223,7 @@ impl Vhdx {
             let mut data = heap::filled(0, size);
             if file.read_at(at, &mut data)? != size { Err(damaged()) } else { Ok(data) }
         };
-        let (u32_at, u64_at) = (
-            |data: &[u8], at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()),
-            |data: &[u8], at: usize| u64::from_le_bytes(data[at..at + 8].try_into().unwrap()),
-        );
+        let u64_at = |data: &[u8], at: usize| u64::from_le_bytes(data[at..at + 8].try_into().unwrap());
         let mut newest: Option<(u64, Vec<u8>)> = None;
         for at in [64 * KB, 128 * KB] {
             let head = part(at as u64, 4 * KB)?;
@@ -207,32 +237,20 @@ impl Vhdx {
             return Err(unusable(what, file.path()));
         }
 
-        let (mut table, mut facts) = (None, None);
+        let mut places = None;
         for at in [192 * KB, 256 * KB] {
-            let part = part(at as u64, 64 * KB)?;
-            if &part[..4] != b"regi" || !is_right(&part) {
-                continue;
+            places = places_in(&part(at as u64, 64 * KB)?);
+            if places.is_some() {
+                break;
             }
-            for entry in part[16..].chunks_exact(32).take(u32_at(&part, 8).min(2047) as usize) {
-                let place = (u64_at(entry, 16), u32_at(entry, 24) as usize);
-                match entry[..16].try_into().unwrap() {
-                    TABLE => table = Some(place),
-                    FACTS => facts = Some(place),
-                    _ => {}
-                }
-            }
-            break;
         }
-        let ((table, table_size), (facts, facts_size)) = table.zip(facts).ok_or_else(damaged)?;
+        let Some([Some((table, table_size)), Some((facts, facts_size))]) = places else { return Err(damaged()) };
         let list = part(facts, 64 * KB)?;
         if &list[..8] != b"metadata" {
             return Err(damaged());
         }
-        let count = usize::from(u16::from_le_bytes([list[10], list[11]])).min(2047);
         let value = |what: Id| -> Res<u64> {
-            let mut entries = list[32..].chunks_exact(32).take(count);
-            let entry = entries.find(|e| e[..16] == what).ok_or_else(damaged)?;
-            let (at, size) = (u32_at(entry, 16) as usize, u32_at(entry, 20) as usize);
+            let (at, size) = fact_in(&list, what).ok_or_else(damaged)?;
             if !(4..=8).contains(&size) || at + size > facts_size {
                 return Err(damaged());
             }
@@ -329,6 +347,48 @@ mod tests {
         assert_eq!(with(&mut head, &["D:\\", &long])[0], "D:\\");
         assert!(head[..8] == [7; 8] && head[520..].iter().all(|b| *b == 7), "nothing else is touched");
         assert!(in_use(&[0xFF; 512]).is_empty());
+    }
+
+    /// Whatever is in the file: it says where the size is, or that it doesn't know.
+    #[test]
+    fn where_the_size_is() {
+        let file = head(9000 * MB + 512, 512, &[0], [[1; 16], [2; 16], [3; 16]]);
+        let look = |file: &[u8]| {
+            place_of_size(&|at, size| {
+                let at = usize::try_from(at).ok()?;
+                Some(file.get(at..at.checked_add(size)?)?.to_vec())
+            })
+        };
+        let (at, size) = look(&file).unwrap();
+        assert_eq!(size, 9000 * MB + 512);
+        assert_eq!(file[at as usize..][..8], size.to_le_bytes());
+        // one list is enough
+        let with = |change: &dyn Fn(&mut [u8])| {
+            let mut file = file.clone();
+            change(&mut file);
+            look(&file)
+        };
+        assert_eq!(with(&|f| f[192 * KB + 20] ^= 1), Some((at, size)));
+        assert_eq!(with(&|f| [192, 256].iter().for_each(|k| f[k * KB + 20] ^= 1)), None);
+        assert_eq!(with(&|f| f[0] = b'V'), None);
+        assert_eq!(look(&file[..2 * MB as usize + 100]), None, "the file ends in front of it");
+        // the facts themselves have no checksum: the place, and the size of the size
+        let entry = 2 * MB as usize + 32 + 32;
+        for (at, number) in [(16, u32::MAX), (16, MB as u32 - 7), (20, 4), (20, u32::MAX)] {
+            let put = |f: &mut [u8]| f[entry + at..][..4].copy_from_slice(&number.to_le_bytes());
+            assert_eq!(with(&put), None, "{number} at {at}");
+        }
+        // and lists that are right, but lead to nowhere
+        for place in [u64::MAX, u64::MAX - 65535, 1 << 40] {
+            let found = with(&|f| {
+                for list in [192 * KB, 256 * KB] {
+                    let list = &mut f[list..list + 64 * KB];
+                    list[16 + 32 + 16..][..8].copy_from_slice(&place.to_le_bytes());
+                    put_checksum(list);
+                }
+            });
+            assert_eq!(found, None);
+        }
     }
 
     #[test]

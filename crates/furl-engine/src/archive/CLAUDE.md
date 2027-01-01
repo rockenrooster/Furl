@@ -185,6 +185,7 @@ its version and that of the format (`program::MARK`), because no other one is ce
     reads, and each believes that nobody else moves it. Two partitions on the same ones would read each other's data without a word. Partitions that are only copied come out one after the other and share the first layers, because the tables of a disk can take hundreds of megabytes each time.
   - The library often only says in words that something is wrong with a disk (`ERROR`, `WARNING`): that the last changes stand in the log of a VHDX file, or that files have lost their folders. Images that end too early say how large they should be (`PHYSICAL`). No image in order has any of that, so all of it counts as damage.
   - It doesn't look at all that a QCOW2 image says it needs, so `needs_of_qcow` does.
+  - It refuses a VHDX whose disk has an odd number of sectors, which is allowed and rare. It gets to see one sector more (`Odd`); the file itself, extracting the image and restoring don't change.
   - Where an image is damaged, the library gives up at the first file that lies there. `extract_from` goes on behind that one.
   - Two files with the same name are different files on a disk (`Catalog::all_stay`).
   - An image can name other files that belong to it. Only their names count, next to the image (`Opening::stream`).
