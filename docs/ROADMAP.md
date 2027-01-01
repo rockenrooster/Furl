@@ -39,6 +39,7 @@ Still to come, these first:
   Built so far: the app with its window, the service that makes the backups, the server, the installer and the updates. All of it has been tried in a real Windows on a virtual PC, except for the newest parts of the installer. Restoring a whole PC works there as well, also onto a smaller drive. The USB stick has restored whole PCs with Windows 10 and 11 there. It's still being tested and corrected, and will be added after that. Then a restore on a real PC is the last step. [How to use it](FURL-BACKUP.md).
 
   Every backup is a normal `.furl` archive that Furl opens.
+- [ ] **Quick later backups of a whole PC** (the owner on 1 January). 1.8.0 waits for this. Each one only adds what's new, but it reads the whole drive to find that out, so the second one takes as long as the first. Furl should read only what has changed since then: what NTFS itself and its change journal say has changed, and everything whenever that isn't certain. No driver of our own. A backup that misses a change is worse than a slow one, so this needs especially thorough tests.
 - [ ] **Full support for ZPAQ archives** (the owner on 29 December), including those made with [zpaqfranz](https://github.com/fcorbelli/zpaqfranz):
   1. Done: open, list, extract and test `.zpaq` files, with every version in them, multi-part and encrypted archives. JPEG files that zpaqfranz has packed with `-jpg` take minutes.
   2. Create them and add new versions, so that zpaq and zpaqfranz can read the result.

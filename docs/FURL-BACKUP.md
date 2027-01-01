@@ -118,6 +118,7 @@ Furl Backup stays quiet as long as everything works. If a backup fails, it tries
 
 ## Good to know
 
+- Later backups of a **Whole PC** only add what's new, but they still read the whole drive to find it. So they take about as long as the first one. Backups of **Files and folders** are much quicker, because Furl skips files that haven't changed.
 - **Whole PC** only works for drives with NTFS or ReFS. For other drives and for drive pools, choose **Files and folders**.
 - Backups aren't encrypted, and neither is a PC after you've restored it. Turn BitLocker on again if you used it. To protect your backups from someone who takes the disk, encrypt the disk.
 - Removing a backup from the window only ends the schedule. The archive stays where it is, also if you uninstall Furl.
