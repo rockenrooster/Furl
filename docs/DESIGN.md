@@ -204,7 +204,7 @@ Buttons: `Open` (Enter, double-click) shows what was in it, `Changes` which file
 it then becomes the first one. If comparing two versions takes longer than 0.3 s, the line above the list says "Comparing these versions..." and `Changes` becomes `Cancel`.
 Versions of a ZPAQ archive can be opened, compared and unfurled, but there is no `Delete` and no `New version...`: Furl only reads these archives.
 
-Images of drives are for the command line only so far (`furl m`). In the app such an archive has a single file per version, "C.vhdx". Extracted, Explorer opens it like a drive.
+Images of drives come from the command line (`furl m`) and from Furl Backup. In the app, such an archive has one file for each drive, such as "C.vhdx" or "Disk with C.vhdx". To look inside, people have to unfurl it first and then open it. Only the command line tool can look into an image that's still in its archive.
 
 ### Changes (sheet)
 "Changes in version 7", "Compared with version 6 of 10/13/2025 9:41 AM.", then a choice of what to show ("All 16", "12 new", "3 changed", "1 moved"), and a list by name: a sign and a word for what has become of a file (green plus New, yellow pencil Changed, accent arrow Moved, red bin Gone), its path, on the right the size, and before that what it was: "34.1 KB before", "from docs/old.md". Colour never says it alone. A file has moved if the same contents have another name or lie elsewhere. Folders are only named if there is nothing in them. If all changes are of one kind, there is no choice and the first line says it: "Since version 6 of 10/13/2025 9:41 AM: 12 new."
@@ -377,7 +377,7 @@ in the settings and never a button.
 ### The installer
 Light or dark, as Windows is. Furl is installed for everybody who uses the PC, in Program Files. The installer offers four things, all ticked: the
 right-click menu, opening `.furl` files with Furl, offering Furl for archives of other kinds, and `furl` in the command line (PATH); a
-shortcut on the desktop is not ticked. When Furl is there already the boxes show how things stand, and what is chosen then counts. An
+shortcut on the desktop and "Install Furl Backup" are not ticked. When Furl is there already the boxes show how things stand, and what is chosen then counts. An
 update asks nothing and leaves all of that as it is: it must not bring back what somebody has switched off. The last page offers to
 start Furl, and to open the settings of Windows in which one can let it open archives of other kinds.
 

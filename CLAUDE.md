@@ -55,7 +55,7 @@ and their results, including what did not help. Look there before you try an ide
 ```
 python tools/check.py                         the round before every commit: format, all lints, all tests; says only what is wrong. Two minutes
 python tools/check.py --fuzz                  the same and the fuzzer, after changes to anything that reads archives
-python tools/suite.py --only NAME,...         some tests: unit, codecs, formats, inside, archives, versions, images, cli, app, menu, or a part of a test's name
+python tools/suite.py --only NAME,...         some tests: unit, codecs, formats, inside, archives, versions, images, cli, app, furl_backup, menu, or a part of a test's name
 cargo sizes -p furl-cli                       target\sizes\furl.exe, seconds after a change. For everything but timing
 cargo build --profile quick -p furl-cli       target\quick\furl.exe, for timing
 .\build.ps1 -ProgramsOnly                     the programs as people get them, in target\release; takes minutes

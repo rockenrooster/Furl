@@ -91,7 +91,7 @@ We build everything for x86-64 twice: once for CPUs with AVX2 and BMI2, and once
 
 ## Images of drives (`src/image`)
 
-Experimental, and only in the command line tool.
+`furl m` and `furl restore` are experimental. Furl Backup saves and restores whole PCs with the same code.
 
 An image is one large file in an archive that keeps versions: a virtual disk (VHDX), which nobody ever writes to a disk before it is extracted. `Image` makes it up while
 the `Writer` reads it (`io::MadeUp`, `Found::made`), so versions share what they have in common like those of any large file. `table.rs` finds the partitions
@@ -111,7 +111,7 @@ name the drives, or not say whether it can copy one, there is no image, and if i
   written to a drive. What Windows has copied is always complete (`Disk::is_copy`).
 - No test and no fuzzer opens a real drive or partition. Volumes for tests are files; `crates/furl-tests/tests/images/make.py` makes them on Linux, and says itself which
   clusters are in use. `tools/image-test.ps1` tries the rest with a virtual disk of its own, and `tools/boot-test.ps1` starts virtual PCs from images.
-- Only `furl restore` writes to a drive, see below. What comes out of an archive otherwise is a file.
+- Only `restore()` writes to a drive, for `furl restore` and the USB stick of Furl Backup, see below. What comes out of an archive otherwise is a file.
 
 **A whole disk comes back** (`restore.rs`, `furl restore`, hidden and experimental), also onto a smaller or a larger one. Like an image, the new disk is made up while it is read, so nobody has written a byte when something turns out not to work:
 

@@ -62,7 +62,7 @@ Without Python, these four do nearly the same as `check.py`:
 ```
 cargo fmt --all --check
 cargo test --profile sizes
-cargo clippy --workspace --all-targets --features furl-app/mock,furl-tests/fuzz -- -D warnings
+cargo clippy --workspace --all-targets --features furl-app/mock,furl-backup-app/dev,furl-tests/fuzz -- -D warnings
 cargo fuzz --quick
 ```
 
@@ -198,7 +198,7 @@ The version number is only in `Cargo.toml`. What's new is in `CHANGELOG.md`, whi
 `release.ps1` builds the commit that is checked out in a separate folder on the system drive, tests it, and signs a manifest of the installer (version, size, SHA-256) with `keys/update-signing-private.pem`. With `-Publish` it pushes and creates the release on GitHub. With `-Quick` it only runs the app's tests, for a small fix that touches nothing else.
 
 - **Try every release on the oldest Windows that Furl supports.** That is Windows 10 1809, or LTSC 2019. `tools/windows-test.ps1` does it with a trial version from Microsoft. An old Windows may not know something that Furl asks for, and its answer looks like any other. Furl 1.2.0 to 1.6.1 didn't start there on any PC, and nobody had noticed. Run it again with `-WithoutAvx`, because few of us have a CPU without it.
-- **Build programs for other people only with `build.ps1`.** It builds `-p furl-app -p furl-cli` and nothing else, and `furl-no-avx2` and `Furl.sfx` in folders of their own. cargo combines the features of everything it builds together, and the engine's `testing` feature, which can refuse memory, is only for the fuzzer. The script also removes the paths of your PC, including your user name, from the programs.
+- **Build programs for other people only with `build.ps1`.** It builds `-p furl-app -p furl-cli -p furl-backup-app` and nothing else, and `furl-no-avx2` and `Furl.sfx` in folders of their own. cargo combines the features of everything it builds together, and the engine's `testing` feature, which can refuse memory, is only for the fuzzer. The script also removes the paths of your PC, including your user name, from the programs.
 - **The installer works for everyone who uses the PC.** It leaves changes in Explorer, and what happens to an old copy, to the app, see [DESIGN.md](DESIGN.md).
-- **`Furl.msix`, `FurlMenu.dll` and `Furl.png` are only in the installer.** They add Furl to the right-click menu of Windows 11, which a copy unpacked from the ZIP file couldn't use.
+- **`Furl.msix`, `FurlMenu.dll`, `Furl.png` and `FurlBackup.exe` are only in the installer.** The first three add Furl to the right-click menu of Windows 11, and the last one needs its services. A copy unpacked from the ZIP file couldn't use either.
 - **Add examples for new formats.** A new version of the format, or a codec that writes something new, needs archives in `crates/furl-tests/tests/released`, made with the released program (`make.py` there).
