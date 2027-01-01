@@ -1463,7 +1463,8 @@ impl Work<'_> {
         })?;
         self.complain(&stats.skipped[known..])?;
         drop(moment); // everything has been read
-        if older.is_damaged() {
+        // whoever has all of the new version tested needs no older one in its stead, and hears if anything in there is damaged
+        if older.is_damaged() && !options.prove {
             // a damaged place can turn up by chance as well, when there was no time to look at the others
             let why = match older.is_unchecked() {
                 false => {
