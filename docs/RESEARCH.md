@@ -1019,6 +1019,114 @@ compared file by file on every partition, and a virtual PC starts from each. Tha
 - It took nine runs until the script itself was right. `bcdboot` refuses to make a list of systems for another disk on a PC that is running, so the script makes one with `bcdedit`; and the system has to be found by a file (`locate`), as a partition named in that list is one of this PC. Furl was right in all nine.
 - **What the test does not show:** a real disk, one of hundreds of gigabytes, Windows itself instead of Windows PE, BitLocker. Every version still reads all of the disk that is in use: 9 s for these 2.6 GB.
 
+### A disk that comes back smaller (31 December)
+
+`furl restore` brings back the disk in an image, also onto a smaller drive. The largest volume with NTFS then gets smaller. Windows can do that too (`Resize-Partition`), but only with a volume that is on a drive already. Furl has to do it while it reads the image, because the large volume has no room on the small drive.
+
+**Files slide to the front and keep their order.** From some cluster on, everything in use moves forward until nothing free is left in between. The obvious way would be another one: take what lies behind the new end and put it into free places. But on a nearly full drive, these are small and many. A large file would be cut into thousands of pieces, its
+record would have no room to list them, and Furl would have to make new records. Sliding cuts nothing, and what a record says about its places never gets longer. It moves more than necessary, but all of the drive is written anyway.
+
+**What Windows does when it resizes a volume** was the model for the rest. We let it make one smaller (4 KB clusters, 3 GB to 1.8 GB) and others larger (also with clusters of 512 bytes and 64 KB):
+
+- The map of clusters in use gets shorter, in whole pieces of 8 bytes. Bits behind the last cluster are 1. For a larger volume, the map gets one more piece of the disk.
+- The list of bad clusters is always as large as the volume. The first sector has the new size, and its copy moves to the new end.
+- Dates, sizes in folders, and the log stay as they are.
+- With 64 KB clusters, the copy of the first four records has room for 64. Windows only keeps the first four up to date. 40 of the others were old, even on a new volume.
+
+#### The log of a drive
+
+Before NTFS changes anything about its files, it writes into its log (`$LogFile`) what it will do and in which clusters. After a power failure it does the last changes once more. If the clusters have moved in the meantime, it writes over whatever is there now. In a volume on which five programs were working, 17,189 entries stood in the log, and eight seconds after
+the last program had stopped, 375 pages still had to be written.
+
+**A shadow copy has nothing waiting.** Microsoft's description of `IOCTL_VOLSNAP_FLUSH_AND_HOLD_WRITES` asks file systems for a "consistent and up-to-date state" that is "read-only mountable". NTFS then writes that the log is finished: both pages at its beginning say "clean" and version 1.1 (an open volume has 2.0), the last entry is a checkpoint with four empty
+lists, and nothing comes after it. A volume that was closed properly looks the same.
+
+| Shadow copies | Log finished | Each cluster has one owner, and the map agrees |
+|---|---:|---:|
+| LTSC 2019, with five programs at work | 8 of 8 | 8 of 8 |
+| Windows 11, with five programs at work | 108 of 108 | 108 of 108 |
+| `C:` of both, with two programs at work | 2 of 2 | 2 of 2 |
+
+So Furl only gives a volume another size if its log is finished. Otherwise it says why not (`image/journal.rs`). Whether the image comes from a shadow copy doesn't matter for that. If a drive was read while others wrote to it, either its log isn't finished, or something changed between reading the log and reading the files, and the clusters no longer fit together. If all of it
+does fit, Windows plays nothing back, at the old size or at the new one. Images also say which drives were in use while they were read, and `restore` tells people.
+
+**The log stays as it is.** Other programs empty it when they resize a volume. Windows numbers the entries and writes the number of the last one into every record. In an emptied log the numbers start again at 0x604415, while the records here had up to 0x6a1acb9. We expected that to lose changes in the next power failure. It didn't: after six simulated ones on Windows 11, `chkdsk` found
+nothing wrong with the emptied log, nor with the one that was kept. So a volume that another program has treated like that is restored like any other.
+
+#### What else knows places on a volume
+
+| | |
+|---|---|
+| `$MFTMirr`, a copy of the first records | made anew from the new records |
+| First sector, and its copy at the end | made anew: the size, and where the table of files and its copy are |
+| `$Bitmap` | made anew |
+| `$BadClus` | empty afterwards. Bad clusters are places on the old drive, and nothing was in them |
+| Lists of attributes | name records, not clusters. They stay |
+| `$Extend\$RmMetadata\$TxfLog`, the logs of transactions | name files by their numbers. Windows lets other programs move `$Tops` and `TxfLog.blf` while it runs. On volumes that Furl has made smaller, transactions work, those that are kept and those that are taken back |
+| `$Repair` (`$Corrupt`, `$Verify`) | what `chkdsk` still has to repair. A volume with errors about clusters keeps its size anyway |
+| `$Bitmap:$SRAT`, the storage reserve of Windows 11 | says how much is reserved, not where. But see "Room that Windows sets aside" |
+| Restore points | see below |
+| List of systems to start (BCD) | finds disk and partition by their numbers with GPT, and by the first byte of the partition with MBR. So nothing in front of the volume that gives the room moves. With MBR, Furl refuses if another Windows would have to, also one in an extended partition |
+| First sector of the marked partition of an MBR disk | has been told where its partition begins. It may not move either |
+| Drive letters | go by the number of the partition with GPT. With MBR they go by its first byte, so `furl restore` says that they may change for partitions that had to move. We know that from how Windows stores them, and haven't tried it |
+
+**The recovery system on MBR disks.** Its partition usually lies behind `C:`, so it moves. With GPT, it still starts afterwards. With MBR, Windows looks for it at the old place and switches it off. `furl restore` says so, with the two `reagentc` commands that switch it on again.
+
+**Restore points.** Windows keeps older shadow copies in files, and a list behind the first sector says at which bytes of the volume these are. It would go on writing there. In the smaller volume the list is gone, as on a volume that never had any.
+
+In images restored at full size, the list is still there, but the files it points to are garbage: a shadow copy doesn't preserve earlier ones. Could Windows damage files with that? LTSC 2019 and Windows 11 both notice ("The shadow copies of volume … were aborted during detection", volsnap 29) and drop them. We then let four programs write to such volumes for a minute, as much as they could.
+Of 99,752 and 191,061 files and folders, 13 and 45 were different afterwards, and only in how much room Windows keeps ready for them. All contents were the same, and a new restore point could be made. So there's no danger. But the old files stay, about 1 GB here, and nobody deletes them.
+
+#### Room that Windows sets aside
+
+Windows 11 keeps room for its updates and counts it as used for everybody else ("storage reserve"). Our first version didn't know that. It made a volume of 20 GB with 404 MB left, and Windows said "0 MB free". `chkdsk` found nothing, and all files were right. Only the event log gave it away: transactions couldn't start (Ntfs 137 with the error 0xC000007F, disk full),
+and there was no room for a new shadow copy. It was the same with 24 GB, and everything was fine at full size. A PC like that would hardly have been usable.
+
+So what is left of that room counts as needed now. It stands in `$Bitmap:$SRAT`: a list with 12 bytes for each kind (number, flags, clusters set aside), and a list of how many of them are in use. Microsoft doesn't describe it, but `fsutil storagereserve query` on a running Windows 11 gives the same numbers for all three kinds. If the lists look different some day,
+Furl doesn't make the volume smaller and says why.
+
+**How much has to stay free besides.** LTSC 2019 looked at volumes of 12 to 650 MB, with clusters of 512, 4096 and 65536 bytes:
+
+| Left free by Furl | Transactions | A new shadow copy |
+|---|---|---|
+| up to 4.5 MB | don't start | too little room |
+| 6 to 30 MB | work | too little room |
+| 46 MB and more | work | works |
+
+Furl needs shadow copies for the next backup. So 1/16 of what is used stays free, at least 48 MB and at most 1 GB. With that, Windows 11 has nothing to complain about either, at the smallest size of all these volumes.
+
+#### What came out
+
+**Whole volumes, compared byte by byte.** Both images are of a Windows that was running, with restore points and two programs at work on `C:`. These were made before Furl left more room free, so they are even tighter than what it allows today:
+
+| A disk of 68.7 GB | LTSC 2019 | Windows 11 |
+|---|---:|---:|
+| restored to | 11.6 GB | 20 GB |
+| smallest size today | 11.9 GB | 26.8 GB |
+| records, and places that had to move | 75,916 and 1,487 | 151,204 and 1,275 |
+| files and folders that another Windows sees | 101,890 | 192,929 |
+| of these, different from those at full size (contents, streams, rights, dates) | 0 | 0 |
+| `chkdsk` | no problems | no problems |
+
+Only what Windows itself writes into "System Volume Information" when it mounts a drive isn't counted.
+
+**Whole PCs.** In a virtual PC, a running Windows makes an image of its own disk (68.7 GB) while three programs work on it, and restores it to a second, smaller drive. Then a new PC starts from that drive (`tools/restore-test.ps1`).
+
+| LTSC 2019 | EFI, to 25.8 GB | EFI, to 14 GB | BIOS, to 25.8 GB |
+|---|---|---|---|
+| the new PC starts, and `chkdsk` finds nothing | yes | yes | yes |
+| files that are what they were | 81,732 | 81,729 | 81,732 |
+| files with the same date, but other contents | 3, not looked at | 1, as it is in the image | 3, as they are in the image |
+| a new restore point can be made | yes | yes | yes |
+| after a power failure during work, `chkdsk` finds nothing | yes | yes | yes |
+| the recovery system starts | yes | yes | no, see below |
+
+Files with the same date but other contents are ones like `edb.log`, which Windows writes into without giving them a new date. They came back as they are in the image, and Windows changed them afterwards.
+
+With a BIOS, Windows had switched its recovery system off, as expected. The two commands switched it on again, and Windows listed it at its new place. But after the power failure `reagentc /boottore` failed, and the PC started as usual. We don't know why yet, nor whether it works on such a PC before a restore.
+
+Windows 11 hasn't been through all of this yet. Its volume was only compared and checked as described above. Windows 11 on a PC with a BIOS hasn't been tried at all; Microsoft doesn't support that.
+
 ## Tables of numbers
 
 Measured numbers hardly ever repeat, so neither LZ nor sorting has anything to work with. A catalogue of stars (`sao` in Silesia, 259,000 records of 28 bytes) took 4.24 MB at `-3`. But it is not noise: all positions are multiples of a millisecond of time or a hundredth of an arc second, converted to radians. Coded as such multiples,

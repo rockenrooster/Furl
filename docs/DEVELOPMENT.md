@@ -76,6 +76,7 @@ Unit tests are next to the code they test. `crates/furl-tests/tests` looks at th
 | `server` | The backup server: what a hacked PC can send, connections that break, archives that aren't in order (`crates/furl-tests/src/server.rs`) |
 | `served` | All of `versions` again, with archives on a backup server: PC, protocol and server work together, without a network |
 | `images` | Drive images. Windows and Linux check the results |
+| `restore` | Disks that are restored from an image, also to another size. `furl_tests::ntfs` checks the results without the engine |
 | `codecs` | Each compression method by itself |
 | `formats` | Archives of other kinds: made here, made by hand, old, hostile and damaged |
 | `windows10` | All of `formats` again, with a system library that can do no more than the one in Windows 10 |

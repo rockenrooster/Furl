@@ -1,4 +1,6 @@
 //! Disks by hand, as the documents describe them: tables of partitions, drives with FAT, and the files in which virtual PCs keep a disk.
+use std::path::Path;
+
 use furl_engine::archive::other::crc32;
 use furl_engine::archive::other::pack::{Method, pack_part};
 use furl_engine::{Level, StopToken};
@@ -51,18 +53,30 @@ pub fn gpt(parts: &[Partition], sector: usize) -> Bytes {
     let of_table = (128 * 128) / sector;
     let last = (end + 64).div_ceil(units) + of_table;
     let mut disk = vec![0; (last + 1) * sector];
-    put(&mut disk, 446, [0, 0, 2, 0, 0xee, 0xff, 0xff, 0xff, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
-    put(&mut disk, 510, [0x55, 0xaa]);
+    let mut places = Vec::new();
+    for (p, begin) in parts.iter().zip(begins) {
+        let at = begin.div_ceil(units) * sector;
+        put(&mut disk, at, p.data);
+        places.push((p.purpose, p.name, at, p.data.len()));
+    }
+    gpt_around(&mut disk, &places, sector);
+    disk
+}
+/// Writes a GPT onto a disk for partitions that are there already: what each is for, its name, where it begins and how large it is, in bytes.
+pub fn gpt_around(disk: &mut [u8], parts: &[(Purpose, &str, usize, usize)], sector: usize) {
+    let (of_table, last) = ((128 * 128) / sector, disk.len() / sector - 1);
+    put(disk, 446, [0, 0, 2, 0, 0xee, 0xff, 0xff, 0xff, 1, 0, 0, 0]);
+    put(disk, 458, (last as u32).to_le_bytes());
+    put(disk, 510, [0x55, 0xaa]);
     let mut table = vec![0; 128 * 128];
-    for (i, (p, begin)) in parts.iter().zip(begins).enumerate() {
-        let (first, count) = (begin.div_ceil(units), p.data.len().div_ceil(sector));
-        put(&mut disk, first * sector, p.data);
+    for (i, (purpose, name, begin, size)) in parts.iter().enumerate() {
+        let (first, count) = (begin / sector, size.div_ceil(sector));
         let at = i * 128;
-        put(&mut table, at, p.purpose.0);
+        put(&mut table, at, purpose.0);
         put(&mut table, at + 16, [i as u8 + 1; 16]);
         put(&mut table, at + 32, (first as u64).to_le_bytes());
         put(&mut table, at + 40, ((first + count - 1) as u64).to_le_bytes());
-        p.name.encode_utf16().enumerate().for_each(|(k, c)| put(&mut table, at + 56 + 2 * k, c.to_le_bytes()));
+        name.encode_utf16().enumerate().for_each(|(k, c)| put(&mut table, at + 56 + 2 * k, c.to_le_bytes()));
     }
     for (itself, other, its_table) in [(1, last, 2), (last, 1, last - of_table)] {
         let mut head = [0; 92];
@@ -77,10 +91,9 @@ pub fn gpt(parts: &[Partition], sector: usize) -> Bytes {
         put(&mut head, 88, crc32(0, &table).to_le_bytes());
         let crc = crc32(0, &head);
         put(&mut head, 16, crc.to_le_bytes());
-        put(&mut disk, itself * sector, head);
-        put(&mut disk, its_table * sector, &table);
+        put(disk, itself * sector, head);
+        put(disk, its_table * sector, &table);
     }
-    disk
 }
 /// Makes the checksums of a GPT right again after a change. Sectors of 512 bytes, and only the table in front.
 pub fn sum_up(disk: &mut [u8]) {
@@ -453,4 +466,35 @@ pub fn dmg(parts: &[(&str, &[u8])]) -> Bytes {
     put(&mut end, 488, 1u32.to_be_bytes());
     put(&mut end, 492, sector.to_be_bytes());
     [&all[..], list.as_bytes(), &end].concat()
+}
+/// What is on a virtual disk, and how large its sectors are. By the documents, and not by the engine.
+pub fn contents_of(disk: &Path) -> (Bytes, usize) {
+    let f = crate::load(disk);
+    let u32_at = |at: usize| u32::from_le_bytes(f[at..at + 4].try_into().unwrap()) as usize;
+    let u64_at = |at: usize| u64::from_le_bytes(f[at..at + 8].try_into().unwrap()) as usize;
+    assert!(&f[..8] == b"vhdxfile" && &f[192 << 10..][..4] == b"regi" && f.len() % (1 << 20) == 0);
+    // both lists begin with the first bytes of the numbers that name what is in them
+    let find = |list: usize, count: usize, name: u32| {
+        (0..count)
+            .map(|i| list + 32 * i)
+            .find(|&at| u32_at(at) == name as usize)
+            .unwrap_or_else(|| panic!("no {name:x}"))
+    };
+    let regions = (192 << 10) + 16;
+    let count = u32_at((192 << 10) + 8);
+    let table = u64_at(find(regions, count, 0x2DC2_7766) + 16);
+    let facts = u64_at(find(regions, count, 0x8B7C_A206) + 16);
+    let count = usize::from(f[facts + 10]);
+    let fact = |name| facts + u32_at(find(facts + 32, count, name) + 16);
+    let (block, size, sector) = (u32_at(fact(0xCAA1_6737)), u64_at(fact(0x2FA5_4224)), u32_at(fact(0x8141_BF1D)));
+    let ratio = (sector << 23) / block;
+    let mut data = vec![0; size];
+    for (i, to) in data.chunks_mut(block).enumerate() {
+        let entry = u64_at(table + 8 * (i + i / ratio));
+        if entry & 7 == 6 {
+            let n = to.len();
+            to.copy_from_slice(&f[entry >> 20 << 20..][..n]);
+        }
+    }
+    (data, sector)
 }

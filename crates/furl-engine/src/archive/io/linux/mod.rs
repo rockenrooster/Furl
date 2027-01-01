@@ -311,6 +311,8 @@ impl File {
         crate::archive::io::FLUSHED.with(|n| n.set(n.get() + 1));
         if again(|| unsafe { fdatasync(self.raw()) }) != 0 { Err(last_error(&self.path)) } else { Ok(()) }
     }
+    /// Every file is like that here, if the disk can do it.
+    pub fn set_sparse(&self) {}
     pub fn set_size(&self, n: u64) -> Result {
         if let Some(made) = self.made() {
             return made.set_size(n);

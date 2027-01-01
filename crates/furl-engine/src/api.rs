@@ -771,6 +771,71 @@ pub struct ImageInfo {
     pub file_size: u64,
 }
 
+/// What becomes of a partition when a disk is restored from its image.
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+pub struct RestoredPartition {
+    /// Which entry it has in the table, from 1 on.
+    pub number: u32,
+    /// What people call it, or what it is for. Empty if nobody knows.
+    pub name: String,
+    /// In the image, and on the new disk.
+    pub size_before: u64,
+    pub size: u64,
+    /// The recovery system of Windows is on it, and Windows is going to switch that off: with the older kind of table it looks for it by the place of its partition, and that has moved. This is the number that Windows gives the partition, with which `reagentc` can switch the recovery system on again.
+    pub recovery_off: Option<u32>,
+    /// Windows may give it another drive letter, or the drives in it: with the older kind of table it knows them by their places, and this partition has moved.
+    pub other_letter: bool,
+}
+/// A whole drive of this PC, see `drives()`.
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+pub struct DriveInfo {
+    /// For `restore()`, such as "\\.\PhysicalDrive3".
+    pub path: PathBuf,
+    /// Who has made it, and what it is called. May be empty.
+    pub model: String,
+    pub size: u64,
+    /// Bytes in a sector.
+    pub sector: u32,
+    /// Where people see what is on it, and what they call that: ("D:\", "Photos"). Both can be empty: a partition without a drive letter is erased like any other.
+    pub volumes: Vec<(String, String)>,
+    /// Why nobody can restore anything to it, if that is so.
+    pub refused: Option<String>,
+}
+/// What `restore()` does.
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct RestoreInfo {
+    /// Of the disk in the image, and of the new one.
+    pub size_before: u64,
+    pub size: u64,
+    pub partitions: Vec<RestoredPartition>,
+    /// Drives in the image that others could write to while it was made, see `ImageInfo::in_use`. Files on them may be damaged.
+    pub in_use: Vec<String>,
+    /// The drive that is erased for it, with everything that is on it.
+    pub drive: Option<DriveInfo>,
+    pub seconds: f64,
+}
+#[derive(Clone)]
+pub struct RestoreOptions {
+    /// Of the archive with the image.
+    pub password: String,
+    /// None: the last one, if the archive keeps versions.
+    pub version: Option<u32>,
+    /// Of the new disk, in bytes. None: the same as in the image. A drive has the size that it has.
+    pub size: Option<u64>,
+    /// So many bytes stay free on a volume that has to get smaller. None: as many as Windows needs to work with it. Whoever wants less gets a volume that is right, but hardly of any use.
+    pub free: Option<u64>,
+    /// A file with the name of the new one goes. Otherwise the new one gets a number.
+    pub replace: bool,
+    /// Hears what is going to happen before anything is written. If the answer is no, nothing does.
+    pub confirm: Arc<dyn Fn(&RestoreInfo) -> bool + Send + Sync>,
+}
+impl Default for RestoreOptions {
+    fn default() -> Self {
+        let confirm = Arc::new(|_: &RestoreInfo| true);
+        Self { password: String::new(), version: None, size: None, free: None, replace: false, confirm }
+    }
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct MethodShare {
     /// For example "Text", "Executable", "Stored".

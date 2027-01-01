@@ -109,7 +109,20 @@ name the drives, or not say whether it can copy one, there is no image, and if i
   it is made once, in `Image::of`. One that is not still, like a whole disk in use, is read once.
 - No test and no fuzzer opens a real drive or partition. Volumes for tests are files; `crates/furl-tests/tests/images/make.py` makes them on Linux, and says itself which
   clusters are in use. `tools/image-test.ps1` tries the rest with a virtual disk of its own, and `tools/boot-test.ps1` starts virtual PCs from images.
-- Nothing writes to a drive or a disk. What comes out of an archive is a file.
+- Only `furl restore` writes to a drive, see below. What comes out of an archive otherwise is a file.
+
+**A whole disk comes back** (`restore.rs`, `furl restore`, hidden and experimental), also onto a smaller or a larger one. Like an image, the new disk is made up while it is read, so nobody has written a byte when something turns out not to work:
+
+- `plan.rs` says where the partitions go, and knows nothing but numbers. All of them stay, in their order. The largest volume with NTFS gives or takes the room, and only what lies behind it moves, by whole megabytes: with the older kind of table, Windows finds its partition by the place where that begins.
+- **A drive of the same size or a larger one is never refused,** unless its sectors have another size: Windows wouldn't start from it. If something may not move (a dynamic disk, or with the older kind of table a second Windows and the marked partition) or isn't understood, a larger drive gets every byte where it was, and the rest of it stays free. Nobody finds a drive with exactly the same size.
+- `table.rs` writes the table once more, with the same numbers and names. Both copies of the newer kind, and what older programs look at.
+- `smaller.rs` gives a volume another size. From some cluster on, everything in use slides to the front, in the same order, until nothing free is left in between. So no run is cut in two, no number in a record needs more bytes, and there is never a record without room. **Never move anything towards the end or out
+  of its order**, or that is no longer true. Everything about the volume has to be understood first: each cluster in use belongs to one file, and the map says the same. The new one has to pass the same test. Where something goes (`place`) and where contents come from (`origin`) are calculated in two ways, and `is_right` compares them, the last cluster of every stretch included: reading back what was written doesn't notice contents from the wrong place.
+- `journal.rs` looks whether the log is finished. If it is not, Windows writes the last changes into the old places when it starts, so such a volume keeps its size. The log is never emptied or changed.
+- **Whoever adds something here asks what else knows a place on the volume.** What was looked at, and why it does no harm, stands in docs/RESEARCH.md ("A disk that comes back smaller").
+- A drive is erased in an order that never leaves a half-finished one that looks complete: the old table goes first, the new one comes last, its first sector at the very end, and everything is read back before that. `archive/io/windows/drives.rs` says which drives must stay, locks the volumes on the one that goes, and then takes the partitions off it: as long as an old volume still has its letter, Windows asks people whether it should format what is just being written.
+  The same code writes to a file, so the tests try all of it but for that one module, and a drive in memory fails after every single write.
+- `furl_tests::ntfs` reads volumes without the engine and compares them. Use that, and not the engine, to say that a restored volume is right. `tools/restore-test.ps1` does the rest with whole PCs.
 
 ## The graphics card (`src/card`)
 

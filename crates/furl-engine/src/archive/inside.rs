@@ -222,6 +222,17 @@ pub fn as_heard(e: Error, archive: &Path) -> Error {
     let what = "This archive is in another archive, where Furl can only read it. Extract it first to change it.";
     Error::new(Errc::Unsupported, what, archive)
 }
+/// A file that lies in an archive, to be read at any place. None if there is a file with this path on the disk, or if the path does not lead into an archive. `version`: that of the archive, if it keeps several.
+pub fn file_at(path: &Path, password: &str, version: Option<u32>, stop: &StopToken) -> Res<Option<Arc<dyn MadeUp>>> {
+    if path.exists() {
+        return Ok(None);
+    }
+    let Some((around, name)) = split(path) else { return Ok(None) };
+    match Inside::open(around, &name, password, version, stop)? {
+        Some(file) => Ok(Some(Arc::new(file))),
+        None => Err(Error::new(Errc::NotFound, "", path).into()),
+    }
+}
 /// Opens an archive, also if it lies in another one. `version`: that of the archive around it, if there is one. `open`: opens a file, whatever kind of archive that is.
 pub fn open_there(
     path: &Path, password: &str, version: Option<u32>, stop: &StopToken,

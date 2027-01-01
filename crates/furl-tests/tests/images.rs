@@ -67,37 +67,6 @@ impl Volume {
     }
 }
 
-/// What is on a virtual disk, and how large its sectors are. By the documents, and not by the engine.
-fn contents_of(disk: &Path) -> (Vec<u8>, usize) {
-    let f = load(disk);
-    let u32_at = |at: usize| u32::from_le_bytes(f[at..at + 4].try_into().unwrap()) as usize;
-    let u64_at = |at: usize| u64::from_le_bytes(f[at..at + 8].try_into().unwrap()) as usize;
-    assert!(&f[..8] == b"vhdxfile" && &f[192 << 10..][..4] == b"regi" && f.len() % (1 << 20) == 0);
-    // both lists begin with the first bytes of the numbers that name what is in them
-    let find = |list: usize, count: usize, name: u32| {
-        (0..count)
-            .map(|i| list + 32 * i)
-            .find(|&at| u32_at(at) == name as usize)
-            .unwrap_or_else(|| panic!("no {name:x}"))
-    };
-    let regions = (192 << 10) + 16;
-    let count = u32_at((192 << 10) + 8);
-    let table = u64_at(find(regions, count, 0x2DC2_7766) + 16);
-    let facts = u64_at(find(regions, count, 0x8B7C_A206) + 16);
-    let count = usize::from(f[facts + 10]);
-    let fact = |name| facts + u32_at(find(facts + 32, count, name) + 16);
-    let (block, size, sector) = (u32_at(fact(0xCAA1_6737)), u64_at(fact(0x2FA5_4224)), u32_at(fact(0x8141_BF1D)));
-    let ratio = (sector << 23) / block;
-    let mut data = vec![0; size];
-    for (i, to) in data.chunks_mut(block).enumerate() {
-        let entry = u64_at(table + 8 * (i + i / ratio));
-        if entry & 7 == 6 {
-            let n = to.len();
-            to.copy_from_slice(&f[entry >> 20 << 20..][..n]);
-        }
-    }
-    (data, sector)
-}
 /// The partitions of a new disk: where they begin, and their sizes.
 fn partitions(disk: &[u8], sector: usize) -> Vec<(usize, usize)> {
     assert!(&disk[sector..sector + 8] == b"EFI PART" && disk[510..512] == [0x55, 0xAA]);
@@ -146,7 +115,7 @@ fn volumes_come_back() {
 
         let disk = restore(&s, &archive, None);
         assert_eq!(fs::metadata(&disk).unwrap().len(), about.file_size);
-        let (data, sector) = contents_of(&disk);
+        let (data, sector) = disks::contents_of(&disk);
         assert_eq!(sector, if v.name == "large sectors" { 4096 } else { 512 });
         let parts = partitions(&data, sector);
         assert_eq!(parts, [(1 << 20, v.data.len())]);
@@ -189,7 +158,7 @@ fn versions_of_a_volume() {
     let next = good(keep(&archive, &source), "changed").0.version.unwrap();
     assert!(next.read > 3 << 20 && next.added < first.added / 4, "{} added first, {} then", first.added, next.added);
     for (n, right) in [(1, v), (2, v), (3, &changed)] {
-        let (data, _) = contents_of(&restore(&s, &archive, Some(n)));
+        let (data, _) = disks::contents_of(&restore(&s, &archive, Some(n)));
         right.check(&data[1 << 20..][..v.data.len()], &format!("version {n}"));
     }
 }
@@ -224,7 +193,7 @@ fn whole_disks() {
     let about = good(keep(&archive, &source), "old kind").1;
     assert_eq!((about.unknown, about.left_out.len(), about.size), (1, 6, disk.len() as u64));
     let restored = restore(&s, &archive, None);
-    let (data, sector) = contents_of(&restored);
+    let (data, sector) = disks::contents_of(&restored);
     assert_eq!((data.len(), sector), (disk.len(), 512));
     for at in [MB, 12 * MB] {
         v.check(&data[at..at + n], "a volume on a disk");
@@ -235,7 +204,7 @@ fn whole_disks() {
     // a virtual disk can be the source as well, and another image of the same does not change anything any more
     let again = s.join("again.furl");
     good(keep(&again, &restored), "from a virtual disk");
-    assert!(contents_of(&restore(&s, &again, None)).0 == data);
+    assert!(disks::contents_of(&restore(&s, &again, None)).0 == data);
 }
 
 /// A disk that is in use, of which not everything can be copied beforehand: what is in there may change between two looks. Whatever ends up in the archive is
@@ -335,7 +304,7 @@ fn what_is_no_drive() {
     save(&source, b"Not much of a disk");
     let about = good(keep(&archive, &source), "a little text").1;
     assert_eq!((about.unknown, about.free), (1, 0));
-    let (data, _) = contents_of(&restore(&s, &archive, None));
+    let (data, _) = disks::contents_of(&restore(&s, &archive, None));
     assert!(data.starts_with(b"Not much of a disk") && data.len() == 512);
 }
 
@@ -356,7 +325,7 @@ fn windows_reads_them() {
         save(&source, &v.data);
         good(keep(&archive, &source), &v.name);
         let ours = restore(&s, &archive, None);
-        let (data, sector) = contents_of(&ours);
+        let (data, sector) = disks::contents_of(&ours);
         let theirs = s.join(format!("{}.vhdx", v.name));
         unsafe {
             let mut disk: HANDLE = core::ptr::null_mut();
@@ -384,11 +353,11 @@ fn windows_reads_them() {
             assert_eq!(r, 0, "Windows copies it");
             CloseHandle(disk);
         }
-        assert!(contents_of(&theirs) == (data.clone(), sector), "and reads the same");
+        assert!(disks::contents_of(&theirs) == (data.clone(), sector), "and reads the same");
         // and what Windows has written Furl can read
         let back = s.join("back.furl");
         good(keep(&back, &theirs), "a disk of Windows");
-        let again = contents_of(&restore(&s, &back, None)).0;
+        let again = disks::contents_of(&restore(&s, &back, None)).0;
         v.check(&again[1 << 20..][..v.data.len()], "after Windows had it");
         fs::remove_file(&back).unwrap();
     }

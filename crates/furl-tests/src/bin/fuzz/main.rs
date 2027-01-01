@@ -17,7 +17,7 @@
 //! folders   nothing is spoiled: folders with the same files in several places have to come out of the archive as they were
 //! versions  the same for archives that keep versions, and the power fails while one is added or taken out
 //! server    what somebody can send to a backup server who has taken over a PC, and what a server can say to a PC
-//! images    disks and volumes with nonsense in their tables, of which somebody wants to have an image
+//! images    disks and volumes with nonsense in their tables, of which somebody wants to have an image, or to have them on a smaller drive
 //! formats   ZIP, TAR, GZIP, LZ4, ZPAQ and 7z files and disks put together from random parts; FURL_WITHOUT_7ZIP=1 and FURL_OLD_LIBRARY=1 as for the tests
 //! ```
 //!
@@ -33,6 +33,7 @@ mod images;
 mod leftovers;
 mod model;
 mod older;
+mod restore;
 mod server;
 mod system;
 mod vandal;

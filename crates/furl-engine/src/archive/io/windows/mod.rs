@@ -1,4 +1,5 @@
 //! Files and folders through the Win32 API: positional reads and writes from many threads, long paths, times.
+pub mod drives;
 mod fresh;
 mod mapping;
 mod names;
@@ -17,7 +18,7 @@ use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::IO::{DeviceIoControl, GetOverlappedResult, OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0};
 use windows_sys::Win32::System::Ioctl::{
     DISK_GEOMETRY, FILE_ALLOCATED_RANGE_BUFFER, FSCTL_ALLOW_EXTENDED_DASD_IO, FSCTL_QUERY_ALLOCATED_RANGES,
-    GET_LENGTH_INFORMATION, IOCTL_DISK_GET_DRIVE_GEOMETRY, IOCTL_DISK_GET_LENGTH_INFO,
+    FSCTL_SET_SPARSE, GET_LENGTH_INFORMATION, IOCTL_DISK_GET_DRIVE_GEOMETRY, IOCTL_DISK_GET_LENGTH_INFO,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, ReleaseMutex, Sleep, WaitForSingleObject};
@@ -367,6 +368,11 @@ impl File {
             at = last.FileOffset + last.Length;
         }
         Some(all)
+    }
+    /// What nobody writes to takes no room on the disk. If the disk cannot do that, it takes some.
+    pub fn set_sparse(&self) {
+        let yes = 1u8;
+        let _ = self.control::<_, u8>(FSCTL_SET_SPARSE, &yes, &mut []);
     }
     /// Lets somebody read a volume to its very end. It does no harm if that does not work.
     pub fn allow_all_of_volume(&self) {

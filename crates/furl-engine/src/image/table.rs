@@ -96,10 +96,10 @@ fn find(disk: &dyn Disk) -> Res<(Layout, u64)> {
     };
     for &sector in sectors {
         for at in [1, (disk.size() / sector).saturating_sub(1)] {
-            if let Some((parts, other)) = gpt(disk, sector, at)? {
+            if let Some(table) = gpt(disk, sector, at)? {
                 // There are two of these tables, and the other one is read as well, so that it is known where it lies: a disk that has become larger can have it in the middle.
-                _ = gpt(disk, sector, other);
-                return Ok((Layout::Parts(parts), sector));
+                _ = gpt(disk, sector, table.other);
+                return Ok((Layout::Parts(without_numbers(table.parts)), sector));
             }
         }
     }
@@ -125,14 +125,28 @@ fn volumes_in_partitions() {
     }
     assert!(!Layout::Unknown.has_all(&[]) && Layout::Volume.has_all(&[part(0, 1000)]));
 }
-/// They lie on the disk, one behind the other.
-fn in_order(mut parts: Vec<Part>, disk: &dyn Disk) -> Option<Vec<Part>> {
-    parts.sort_unstable_by_key(|p| p.at);
-    let fit = parts.windows(2).all(|p| p[0].at + p[0].size <= p[1].at);
-    (fit && parts.last().is_none_or(|p| p.at + p.size <= disk.size())).then_some(parts)
+/// They lie on the disk, one behind the other. Each has the number of its entry.
+fn in_order(mut parts: Vec<(usize, Part)>, disk: &dyn Disk) -> Option<Vec<(usize, Part)>> {
+    parts.sort_unstable_by_key(|p| p.1.at);
+    let fit = parts.windows(2).all(|p| p[0].1.at + p[0].1.size <= p[1].1.at);
+    (fit && parts.last().is_none_or(|p| p.1.at + p.1.size <= disk.size())).then_some(parts)
 }
-/// The table with its head in this sector, and where the head of the other one is. None if there is none, or a damaged one.
-fn gpt(disk: &dyn Disk, sector: u64, at: u64) -> Res<Option<(Vec<Part>, u64)>> {
+fn without_numbers(parts: Vec<(usize, Part)>) -> Vec<Part> {
+    heap::gather(parts.into_iter().map(|p| p.1))
+}
+/// A table of the newer kind, as it stands on the disk.
+struct Gpt {
+    head: Vec<u8>,
+    entries: Vec<u8>,
+    /// So many bytes one of them has.
+    each: usize,
+    /// Where the head of the other table is.
+    other: u64,
+    /// The partitions in their order on the disk, and which entry each has.
+    parts: Vec<(usize, Part)>,
+}
+/// The table with its head in this sector. None if there is none, or a damaged one.
+fn gpt(disk: &dyn Disk, sector: u64, at: u64) -> Res<Option<Gpt>> {
     let mut head: Vec<u8> = heap::filled(0, sector as usize);
     if at >= disk.size() / sector {
         return Ok(None);
@@ -150,28 +164,29 @@ fn gpt(disk: &dyn Disk, sector: u64, at: u64) -> Res<Option<(Vec<Part>, u64)>> {
     if u64::from(crc32(0, &head[..size])) != check || !fits || end.is_none_or(|end| end > disk.size()) {
         return Ok(None);
     }
-    let mut table: Vec<u8> = heap::filled(0, (count * each) as usize);
-    disk.read(first * sector, &mut table)?;
-    if u64::from(crc32(0, &table)) != of_all {
+    let mut entries: Vec<u8> = heap::filled(0, (count * each) as usize);
+    disk.read(first * sector, &mut entries)?;
+    if u64::from(crc32(0, &entries)) != of_all {
         return Ok(None);
     }
     let mut parts = Vec::new();
-    for entry in table.chunks_exact(each as usize).filter(|e| e[..16] != [0; 16]) {
+    for (i, entry) in entries.chunks_exact(each as usize).enumerate().filter(|(_, e)| e[..16] != [0; 16]) {
         let (first, last) = (u64_at(entry, 32), u64_at(entry, 40));
         let size = last.checked_sub(first).and_then(|n| n.checked_add(1)?.checked_mul(sector));
         let (Some(at), Some(size)) = (first.checked_mul(sector), size) else { return Ok(None) };
         if at.checked_add(size).is_none() || parts.len() == MOST_PARTS {
             return Ok(None);
         }
-        parts.add(Part { at, size });
+        parts.add((i, Part { at, size }));
     }
-    Ok(in_order(parts, disk).map(|parts| (parts, other)))
+    Ok(in_order(parts, disk).map(|parts| Gpt { head, entries, each: each as usize, other, parts }))
 }
+/// Partitions with others in them.
+const CHAIN: [u8; 3] = [0x05, 0x0F, 0x85];
+/// Stands in front of the other kind of table, so that nobody takes the disk for an empty one.
+const PROTECTIVE: u8 = 0xEE;
 /// The older kind: four entries in the first sector, one of which can lead to a chain of others.
 fn mbr(disk: &dyn Disk, sector: u64, start: &[u8; 512]) -> Res<Option<Vec<Part>>> {
-    const CHAIN: [u8; 3] = [0x05, 0x0F, 0x85];
-    /// Stands in front of the other kind of table, so that nobody takes the disk for an empty one.
-    const PROTECTIVE: u8 = 0xEE;
     struct Entry {
         kind: u8,
         first: u64,
@@ -192,7 +207,7 @@ fn mbr(disk: &dyn Disk, sector: u64, start: &[u8; 512]) -> Res<Option<Vec<Part>>
             if e.kind == PROTECTIVE || e.first == 0 {
                 return Ok(None);
             }
-            parts.push(Part { at: e.first * sector, size: e.count * sector });
+            parts.push((0, Part { at: e.first * sector, size: e.count * sector }));
             continue;
         }
         let (mut at, mut tables) = (e.first, 0);
@@ -209,13 +224,170 @@ fn mbr(disk: &dyn Disk, sector: u64, start: &[u8; 512]) -> Res<Option<Vec<Part>>
             disk.read(at * sector, &mut data)?;
             let Some(here) = entries(&data) else { return Ok(None) };
             for x in here.iter().filter(|x| !CHAIN.contains(&x.kind)) {
-                parts.push(Part { at: (at + x.first) * sector, size: x.count * sector });
+                parts.push((0, Part { at: (at + x.first) * sector, size: x.count * sector }));
             }
             let Some(next) = here.iter().find(|x| CHAIN.contains(&x.kind)) else { break };
             at = e.first + next.first;
         }
     }
-    Ok(if parts.is_empty() { None } else { in_order(parts, disk) })
+    Ok(if parts.is_empty() { None } else { in_order(parts, disk).map(without_numbers) })
+}
+
+/// What a partition is for, as its table says it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Old(u8),
+    New([u8; 16]),
+}
+impl Kind {
+    /// If what is in such a partition says at which place of the disk something is, or something belongs to it that lies in no partition: what there is to say about an image with one.
+    pub fn holds_on(self) -> Option<&'static str> {
+        const SPACES: [u8; 16] =
+            [0x8F, 0xAF, 0x5C, 0xE7, 0x80, 0xF6, 0xEE, 0x4C, 0xAF, 0xA3, 0xB0, 0x01, 0xE5, 0x6E, 0xFC, 0x2D];
+        const DYNAMIC: [[u8; 16]; 2] = [
+            [0xAA, 0xC8, 0x08, 0x58, 0x8F, 0x7E, 0xE0, 0x42, 0x85, 0xD2, 0xE1, 0xE9, 0x04, 0x34, 0xCF, 0xB3],
+            [0xA0, 0x60, 0x9B, 0xAF, 0x31, 0x14, 0x62, 0x4F, 0xBC, 0x68, 0x33, 0x11, 0x71, 0x4A, 0x69, 0xAD],
+        ];
+        const GRUB: [u8; 16] =
+            [0x48, 0x61, 0x68, 0x21, 0x49, 0x64, 0x6F, 0x6E, 0x74, 0x4E, 0x65, 0x65, 0x64, 0x45, 0x46, 0x49];
+        match self {
+            Kind::Old(0x42) => Some("is from a dynamic disk"),
+            Kind::New(kind) if DYNAMIC.contains(&kind) => Some("is from a dynamic disk"),
+            Kind::New(SPACES) => Some("is from a drive in Storage Spaces"),
+            Kind::New(GRUB) => Some("has a boot loader of Linux"),
+            _ => None,
+        }
+    }
+}
+/// A partition, and what stands about it in the table. One that has others in it is a single one here.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Entry {
+    pub part: Part,
+    pub kind: Kind,
+    /// Which entry it has, from 0 on.
+    pub number: usize,
+}
+/// A table that can be written once more, for a disk of another size and with other places for its partitions. All the rest of it stays: names, numbers, and the program with which a PC starts.
+pub struct Book {
+    pub sector: u64,
+    /// In the order in which they lie on the disk.
+    pub entries: Vec<Entry>,
+    /// The first sector, which both kinds have.
+    start: [u8; 512],
+    new: Option<Gpt>,
+}
+impl Book {
+    /// None if there are no partitions, or if nobody here knows the table.
+    pub fn read(disk: &dyn Disk) -> Res<Option<Self>> {
+        let (Layout::Parts(_), sector) = find(disk)? else { return Ok(None) };
+        let mut start = [0; 512];
+        disk.read(0, &mut start)?;
+        for at in [1, (disk.size() / sector).saturating_sub(1)] {
+            if let Some(new) = gpt(disk, sector, at)? {
+                let kind = |i: usize| Kind::New(new.entries[i * new.each..][..16].try_into().unwrap());
+                let entry = |&(number, part): &(usize, Part)| Entry { part, kind: kind(number), number };
+                return Ok(Some(Self {
+                    sector,
+                    entries: heap::gather(new.parts.iter().map(entry)),
+                    start,
+                    new: Some(new),
+                }));
+            }
+        }
+        let mut parts = Vec::new();
+        for (i, e) in start[446..510].chunks_exact(16).enumerate() {
+            let (first, count) = (u32_at(e, 8), u32_at(e, 12));
+            if e[4] != 0 && count != 0 {
+                parts.add((i, Part { at: first * sector, size: count * sector }));
+            }
+        }
+        let Some(parts) = in_order(parts, disk) else { return Ok(None) };
+        let entry =
+            |(number, part): (usize, Part)| Entry { part, kind: Kind::Old(start[446 + 16 * number + 4]), number };
+        Ok(Some(Self { sector, entries: heap::gather(parts.into_iter().map(entry)), start, new: None }))
+    }
+    /// Of the newer kind, which can have the numbers of partitions of the older one besides. Macs did that.
+    pub fn has_both(&self) -> bool {
+        let is_other = |e: &[u8]| ![0, PROTECTIVE].contains(&e[4]);
+        self.new.is_some() && self.start[446..510].chunks_exact(16).any(is_other)
+    }
+    /// Whether the PC starts from this partition if it has a BIOS, and the table is one of the older kind.
+    pub fn is_marked(&self, e: &Entry) -> bool {
+        self.new.is_none() && self.start[446 + 16 * e.number] & 0x80 != 0
+    }
+    /// Where the last partition may end on a disk of this size: in front of the second table, and where the older kind can count. That is a whole megabyte, unless the last one (`last`) ends behind it and still fits.
+    pub fn end(&self, size: u64, last: u64) -> u64 {
+        let end = match &self.new {
+            Some(new) => (size / self.sector).saturating_sub(1 + new.sectors(self.sector)) * self.sector,
+            None => size.min((u64::from(u32::MAX) + 1) * self.sector),
+        };
+        let whole = end / MB * MB;
+        if last <= end { whole.max(last) } else { whole }
+    }
+    /// All that has to stand on a disk of this size to have its partitions there, in the order of `entries`: at which byte, and what.
+    pub fn written(&self, parts: &[Part], size: u64) -> Vec<(u64, Vec<u8>)> {
+        let (sector, mut start) = (self.sector, self.start.to_vec());
+        let last = size / sector - 1;
+        let Some(new) = &self.new else {
+            for (e, part) in self.entries.iter().zip(parts).filter(|(e, part)| e.part != **part) {
+                let (first, count) = (part.at / sector, part.size / sector);
+                let entry = &mut start[446 + 16 * e.number..][..16];
+                entry[1..4].copy_from_slice(&in_cylinders(first));
+                entry[5..8].copy_from_slice(&in_cylinders(first + count - 1));
+                entry[8..12].copy_from_slice(&(first as u32).to_le_bytes());
+                entry[12..].copy_from_slice(&(count as u32).to_le_bytes());
+            }
+            return heap::gather([(0, start)]);
+        };
+        for e in start[446..510].chunks_exact_mut(16).filter(|e| e[4] == PROTECTIVE) {
+            e[12..].copy_from_slice(&(last.min(u32::MAX.into()) as u32).to_le_bytes());
+        }
+        let mut entries = heap::copy_of(&new.entries);
+        for (e, part) in self.entries.iter().zip(parts) {
+            let entry = &mut entries[e.number * new.each..][..new.each];
+            entry[32..40].copy_from_slice(&(part.at / sector).to_le_bytes());
+            entry[40..48].copy_from_slice(&((part.at + part.size) / sector - 1).to_le_bytes());
+        }
+        let sectors = new.sectors(sector);
+        let head = |own: u64, other: u64, at: u64| {
+            let mut head = heap::copy_of(&new.head);
+            for (place, n) in [(24, own), (32, other), (48, last - 1 - sectors), (72, at)] {
+                head[place..place + 8].copy_from_slice(&n.to_le_bytes());
+            }
+            head[88..92].copy_from_slice(&crc32(0, &entries).to_le_bytes());
+            head[16..20].fill(0);
+            let size = u32_at(&head, 12) as usize;
+            let check = crc32(0, &head[..size]);
+            head[16..20].copy_from_slice(&check.to_le_bytes());
+            head
+        };
+        // Behind the first sector and the head, as everybody has it. Only the first table says so itself.
+        let at = if u64_at(&new.head, 24) == 1 { u64_at(&new.head, 72) } else { 2 };
+        let (front, back) = (head(1, last, at), head(last, 1, last - sectors));
+        heap::gather([
+            (0, start),
+            (sector, front),
+            (at * sector, heap::copy_of(&entries)),
+            ((last - sectors) * sector, entries),
+            (last * sector, back),
+        ])
+    }
+}
+impl Gpt {
+    fn sectors(&self, sector: u64) -> u64 {
+        (self.entries.len() as u64).div_ceil(sector)
+    }
+}
+/// How the older table also says where something is, for programs of the last century: head, sector and cylinder.
+fn in_cylinders(sector: u64) -> [u8; 3] {
+    const HEADS: u64 = 255;
+    const SECTORS: u64 = 63;
+    let cylinder = sector / (HEADS * SECTORS);
+    if cylinder > 1023 {
+        return [0xFE, 0xFF, 0xFF];
+    }
+    let (head, rest) = (sector / SECTORS % HEADS, sector % SECTORS + 1);
+    [head as u8, rest as u8 | (cylinder >> 8 << 6) as u8, cylinder as u8]
 }
 
 /// What stands around a single volume to make a disk of it.

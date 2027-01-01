@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_FUNCTION, ERROR_MORE_DATA, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, INVALID_HANDLE_VALUE,
+    ERROR_INVALID_FUNCTION, ERROR_MORE_DATA, ERROR_NO_MEDIA_IN_DRIVE, ERROR_NO_MORE_FILES, ERROR_NOT_READY,
+    ERROR_NOT_SUPPORTED, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
@@ -46,7 +47,7 @@ pub fn volumes() -> Result<Vec<String>> {
     };
     if end.os_code == ERROR_NO_MORE_FILES { Ok(all) } else { Err(end) }
 }
-/// Where a volume lies: one place, unless it is spread over several, and none at all if it lies on no disk, such as a CD. `volume`: "\\?\Volume{...}\" or "C:\".
+/// Where a volume lies: one place, unless it is spread over several, and none at all if it lies on no disk, such as a CD, or if there is nothing in the drive. `volume`: "\\?\Volume{...}\" or "C:\".
 pub fn places_of(volume: &str) -> Result<Vec<Place>> {
     const GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
     const MOST: usize = 32;
@@ -61,12 +62,10 @@ pub fn places_of(volume: &str) -> Result<Vec<Place>> {
     let mut answer = [0u64; 1 + 3 * MOST];
     let Some(there) = volume.control(GET_VOLUME_DISK_EXTENTS, &0u8, &mut answer) else {
         let e = last_error(&volume.path);
-        // whoever is in charge of it has never heard of such places
-        return if [ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED].contains(&e.os_code) {
-            Ok(Vec::new())
-        } else {
-            Err(e)
-        };
+        // whoever is in charge of it has never heard of such places, or it is a card reader without a card
+        let nowhere = [ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_NOT_READY, ERROR_NO_MEDIA_IN_DRIVE]
+            .contains(&e.os_code);
+        return if nowhere { Ok(Vec::new()) } else { Err(e) };
     };
     let count = answer[0] as u32 as usize;
     let Some(places) = answer.get(1..1 + 3 * count).filter(|_| there > 3 * count) else {

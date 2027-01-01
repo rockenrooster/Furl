@@ -11,6 +11,7 @@ use furl_tests::{Quietly, Rng, open_with};
 
 use crate::damage::odd_number;
 use crate::desk::Desk;
+use crate::restore::Restore;
 use crate::watch::{begin_case, check, count, end_case, fail, full, note, options, print_tally, run_cases};
 
 const MB: usize = 1 << 20;
@@ -189,7 +190,11 @@ pub fn run(seconds: f64) {
         Base { kind: Kind::NewDisk, data: new_disk, volumes: vec![MB] },
         Base { kind: Kind::Virtual, volumes: vec![head + MB], data: made },
     ];
+    let restore = Restore::new();
     run_cases("images", seconds, |rng| {
+        if rng.one_in(2) {
+            return restore.case(&desk, rng);
+        }
         let k = rng.below(bases.len());
         note(format!("disk {k}"));
         fs::write(&source, bases[k].spoiled(rng)).unwrap();

@@ -149,6 +149,10 @@ struct Options {
     terminal: bool,
     version: Option<u32>,
     keep: Option<Keep>,
+    /// Of a disk that is restored.
+    size: Option<u64>,
+    /// Whoever says so knows that nobody should rely on it yet.
+    experimental: bool,
 }
 
 /// Whoever has it writes to the last line.
@@ -534,6 +538,147 @@ fn after_snapshot(o: &Options, archive: &Path, r: &Stats, images: &[ImageInfo]) 
     };
     kept.max(Code::from(in_use || !r.skipped.is_empty()))
 }
+/// A size as people write it: 500 GB, 1.5TB, or only a number of bytes. The units are those in which drives are sold.
+fn size_of(text: &str) -> Option<u64> {
+    let text = text.trim().to_uppercase();
+    let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit = match text[digits.len()..].trim_end_matches('B') {
+        "" => 1.0,
+        "K" => 1e3,
+        "M" => 1e6,
+        "G" => 1e9,
+        "T" => 1e12,
+        _ => return None,
+    };
+    let bytes = digits.trim().parse::<f64>().ok()? * unit;
+    // whole sectors
+    (1e6..1e17).contains(&bytes).then_some(bytes as u64 / 4096 * 4096)
+}
+/// A drive, and what people know on it.
+fn drive_of(d: &DriveInfo) -> String {
+    let (mut volumes, mut nameless) = (Vec::new(), 0);
+    for (path, label) in &d.volumes {
+        match (path.trim_end_matches('\\'), &label[..]) {
+            ("", "") => nameless += 1,
+            ("", label) => volumes.push(format!("\"{}\" without a drive letter", plain(label))),
+            (path, "") => volumes.push(plain(path)),
+            (path, label) => volumes.push(format!("{} ({})", plain(path), plain(label))),
+        }
+    }
+    match nameless {
+        0 => {}
+        1 => volumes.push("1 partition without a name".into()),
+        n => volumes.push(format!("{n} partitions without a name")),
+    }
+    // Windows doesn't show anything of a drive that is switched off, for example because it is a copy of another one
+    let volumes = if volumes.is_empty() { "Windows shows nothing on it".into() } else { volumes.join(", ") };
+    let model = if d.model.is_empty() { "Unknown drive".into() } else { plain(&d.model) };
+    format!("{model}, {}: {volumes}", bytes(d.size))
+}
+/// What is going to happen, before it does.
+fn tell_of_restore(i: &RestoreInfo) {
+    say!("The disk in the image has {}, the new one {}.", bytes(i.size_before), bytes(i.size));
+    for p in &i.partitions {
+        let size = match p.size == p.size_before {
+            true => bytes(p.size),
+            false => format!("{} -> {}", bytes(p.size_before), bytes(p.size)),
+        };
+        say!("  {:2}  {:32} {size}", p.number, plain(&p.name));
+    }
+    if !i.in_use.is_empty() {
+        let names: Vec<String> = i.in_use.iter().map(|x| plain(x)).collect();
+        say!(
+            "Other programs could write to {} while this image was made. Files there may be damaged.",
+            names.join(", ")
+        );
+    }
+    if let Some(drive) = &i.drive {
+        say!("Everything on this drive will be deleted:");
+        say!("  {}", drive_of(drive));
+    }
+}
+/// Only for those who test it: it is not in the help.
+fn restore_disk(o: &Options) -> Code {
+    if !o.experimental {
+        complain!("furl: restore is experimental, and nobody should rely on it yet. To test it, add --experimental");
+        return 2;
+    }
+    let (image, to) = match &o.names[..] {
+        [image] => {
+            say!(
+                "Name the new disk after the image: a file, such as new.vhdx, or one of these drives. Everything on that drive will be deleted."
+            );
+            return match drives(Path::new(image)) {
+                Ok(all) => {
+                    for d in &all {
+                        let why = d.refused.as_ref().map_or(String::new(), |why| format!(". Not possible: {why}"));
+                        say!("  {}  {}{why}", path_of(&d.path), drive_of(d));
+                    }
+                    0
+                }
+                Err(e) => fail(e),
+            };
+        }
+        [image, to] => (Path::new(image), Path::new(to)),
+        _ => {
+            complain!(
+                "furl: name the image and the new disk, for example: furl restore backup.furl/C.vhdx new.vhdx --size 500GB"
+            );
+            return 2;
+        }
+    };
+    let (quiet, terminal, sure) = (o.quiet, o.terminal, o.replace);
+    let options = RestoreOptions {
+        password: o.create.password.clone(),
+        version: o.version,
+        size: o.size,
+        free: None,
+        replace: o.replace,
+        confirm: Arc::new(move |i| {
+            let _screen = SCREEN.lock();
+            // a drive is always named, whoever wants to hear nothing
+            if !quiet || i.drive.is_some() {
+                tell_of_restore(i);
+            }
+            if i.drive.is_none() || sure {
+                return true;
+            }
+            if !terminal {
+                complain!("furl: add -y to delete everything on this drive without being asked");
+                return false;
+            }
+            let ask = || show!("Type \"delete\" to go on: ");
+            answer(false, ask).is_some_and(|x| x.trim().eq_ignore_ascii_case("delete"))
+        }),
+    };
+    match o.watch(|progress| restore(image, to, &options, progress, stop())) {
+        Ok(i) => {
+            if !o.quiet {
+                say!("{}: restored and compared, {:.0} s", path_of(to), i.seconds);
+                for number in i.partitions.iter().filter_map(|p| p.recovery_off) {
+                    say!(
+                        "Windows will switch off its recovery system on the restored PC, because that partition has moved. To switch it on again, run these two commands there as administrator:"
+                    );
+                    say!(
+                        r"  reagentc /setreimage /path \\?\GLOBALROOT\device\harddisk0\partition{number}\Recovery\WindowsRE"
+                    );
+                    say!("  reagentc /enable");
+                }
+                for p in i.partitions.iter().filter(|p| p.other_letter) {
+                    say!("Partition {} has moved, so its drive letter may change on the restored PC.", p.number);
+                }
+            }
+            0
+        }
+        Err(e) => {
+            if e.code == Errc::Cancelled && !e.detail.is_empty() {
+                complain!("furl: {}", plain(&e.detail));
+            }
+            fail(e)
+        }
+    }
+}
+
 /// These versions, or all that nobody wants to --keep.
 fn forget_some(o: &Options, archive: &Path, numbers: &[(u32, u32)]) -> Code {
     let (there, flaw) = match o.open_at(archive) {
@@ -1021,6 +1166,15 @@ fn parse(o: &mut Options, mut arguments: impl Iterator<Item = OsString>) -> Opti
             "--shadow-copy" => o.create.shadow_copy = true,
             "--test" => o.create.prove = true,
             "--disk" => o.whole_disk = true,
+            "--experimental" => o.experimental = true,
+            "--size" => {
+                let Some(v) = value() else { return Some(2) };
+                o.size = size_of(&text(v));
+                if o.size.is_none() {
+                    complain!("furl: --size needs a size, for example 500GB");
+                    return Some(2);
+                }
+            }
             "--background" => run_in_background(true), // at once: on Linux it only counts for threads that come later
             "--links-outside" => {
                 let Some(v) = value() else { return Some(2) };
@@ -1103,7 +1257,7 @@ fn parse(o: &mut Options, mut arguments: impl Iterator<Item = OsString>) -> Opti
         show!("{help}");
         return Some(if matches!(&o.command[..], "" | "help") { 0 } else { 2 });
     }
-    let reads = ["x", "extract", "unfurl", "l", "list", "t", "test", "i", "info"];
+    let reads = ["x", "extract", "unfurl", "l", "list", "t", "test", "i", "info", "restore"];
     if o.version.is_some() && !reads.contains(&&o.command[..]) {
         // earlier versions stay as they are: whoever wants to delete from one would lose something in the latest
         complain!("furl: -v is only for x, l, t and i");
@@ -1150,6 +1304,7 @@ pub fn main() -> ! {
         "m" | "image" => snapshots(&o, true),
         "v" | "versions" => versions(&o),
         "f" | "forget" => forget_versions(&o),
+        "restore" => restore_disk(&o),
         c => {
             complain!("furl: unknown command {}", plain(c));
             2
@@ -1165,6 +1320,35 @@ mod tests {
     use furl_tests::{Scratch, save};
 
     use super::*;
+
+    /// Whoever agrees that a drive is erased has to know everything that is on it, also what Explorer doesn't show.
+    #[test]
+    fn what_is_on_a_drive() {
+        let drive = |volumes: &[(&str, &str)]| {
+            let volumes = volumes.iter().map(|(path, label)| (path.to_string(), label.to_string())).collect();
+            drive_of(&DriveInfo { model: "Make 870".into(), size: 500_107_862_016, volumes, ..Default::default() })
+        };
+        assert_eq!(drive(&[]), "Make 870, 500.1 GB: Windows shows nothing on it");
+        assert_eq!(drive(&[("D:\\", "Photos"), ("E:\\", "")]), "Make 870, 500.1 GB: D: (Photos), E:");
+        assert_eq!(
+            drive(&[("", ""), ("D:\\", "Photos"), ("", "Old photos"), ("", "")]),
+            "Make 870, 500.1 GB: D: (Photos), \"Old photos\" without a drive letter, 2 partitions without a name"
+        );
+        assert_eq!(drive(&[("", "")]), "Make 870, 500.1 GB: 1 partition without a name");
+    }
+
+    #[test]
+    fn sizes_that_people_write() {
+        let all = [
+            ("500GB", 500_000_000_000),
+            ("500 gb", 500_000_000_000),
+            ("1.5TB", 1_500_000_000_000),
+            ("64000000", 64_000_000),
+            ("20g", 20_000_000_000),
+        ];
+        assert!(all.iter().all(|(text, size)| size_of(text) == Some(size / 4096 * 4096)));
+        assert!(["", "GB", "much", "-5GB", "1EB", "5 apples", "0", "1e400"].iter().all(|text| size_of(text).is_none()));
+    }
 
     /// A drive that others could write to while it was read may be damaged in the newest version. So the earlier ones stay, and scripts that want to hear of nothing else learn of it as well.
     #[test]

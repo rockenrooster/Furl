@@ -1,6 +1,7 @@
 //! What an image has to know of an NTFS volume: which clusters are in use, and where the files lie whose contents nobody needs.
 //!
 //! Everything in here comes from a disk that somebody may have made up: no number is believed.
+use core::ops::Range;
 use std::sync::Arc;
 
 use super::Disk;
@@ -11,13 +12,19 @@ use crate::base::{Fault, Res};
 const NOT_NEEDED: [&str; 3] = ["pagefile.sys", "hiberfil.sys", "swapfile.sys"];
 
 // numbers of files
-const TABLE: u64 = 0;
+pub const TABLE: u64 = 0;
+pub const MIRROR: u64 = 1;
+pub const LOG: u64 = 2;
+const ABOUT: u64 = 3;
 const TOP: u64 = 5;
-const BITMAP: u64 = 6;
+pub const BITMAP: u64 = 6;
+pub const BAD: u64 = 8;
 // kinds of attributes
-const LIST: u32 = 0x20;
+pub const LIST: u32 = 0x20;
 const NAME: u32 = 0x30;
-const DATA: u32 = 0x80;
+const LABEL: u32 = 0x60;
+const VERSION: u32 = 0x70;
+pub const DATA: u32 = 0x80;
 const INDEX_ROOT: u32 = 0x90;
 const INDEX_BLOCKS: u32 = 0xA0;
 /// A list of attributes cannot be larger, says Microsoft.
@@ -25,45 +32,48 @@ const LARGEST_LIST: u64 = 256 << 10;
 /// Of the folder at the top. Far more than anybody has there.
 const LARGEST_INDEX: u64 = 64 << 20;
 /// References to files have a number that says how often the entry was used before in their upper bits.
-const NUMBER: u64 = (1 << 48) - 1;
+pub const NUMBER: u64 = (1 << 48) - 1;
 
-fn sure(b: bool) -> Res {
+pub fn sure(b: bool) -> Res {
     if b { Ok(()) } else { Err(Fault::Damaged) }
 }
-fn number(data: &[u8], at: usize, size: usize) -> Res<u64> {
+pub fn number(data: &[u8], at: usize, size: usize) -> Res<u64> {
     let mut x = [0; 8];
     x[..size].copy_from_slice(data.get(at..at + size).ok_or(Fault::Damaged)?);
     Ok(u64::from_le_bytes(x))
 }
-fn u16_at(data: &[u8], at: usize) -> Res<usize> {
+pub fn u16_at(data: &[u8], at: usize) -> Res<usize> {
     Ok(number(data, at, 2)? as usize)
 }
-fn u32_at(data: &[u8], at: usize) -> Res<usize> {
+pub fn u32_at(data: &[u8], at: usize) -> Res<usize> {
     Ok(number(data, at, 4)? as usize)
 }
 
 /// Clusters that follow each other in a file. `at`: where they lie on the volume, unless nothing is stored for them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Run {
-    first: u64,
-    count: u64,
-    at: Option<u64>,
+pub struct Run {
+    pub first: u64,
+    pub count: u64,
+    pub at: Option<u64>,
 }
 #[derive(Clone, Default, Debug)]
-struct Runs(Vec<Run>);
+pub struct Runs(pub Vec<Run>);
 impl Runs {
-    fn end(&self) -> u64 {
+    pub fn end(&self) -> u64 {
         self.0.last().map_or(0, |r| r.first + r.count)
     }
     /// Reads what stands in an attribute that begins with this cluster of the file.
-    fn add(&mut self, first: u64, mut code: &[u8], clusters: u64) -> Res {
+    pub fn add(&mut self, first: u64, code: &[u8], clusters: u64) -> Res {
         sure(first == self.end())?;
+        self.go_on(first, code, clusters)
+    }
+    /// The same, whatever is missing in front of it.
+    fn go_on(&mut self, mut first: u64, mut code: &[u8], clusters: u64) -> Res {
         let mut place = 0i64;
         while let Some((&head, rest)) = code.split_first().filter(|x| *x.0 != 0) {
             let (length, offset) = (usize::from(head & 15), usize::from(head >> 4));
             sure((1..=8).contains(&length) && offset <= 8 && rest.len() >= length + offset)?;
             let count = number(rest, 0, length)?;
-            let first = self.end();
             sure(count != 0 && first.checked_add(count).is_some_and(|end| end <= 1 << 56))?;
             let mut at = None;
             if offset != 0 {
@@ -75,33 +85,62 @@ impl Runs {
                 at = Some(from);
             }
             Roomy::add(&mut self.0, Run { first, count, at });
+            first += count;
             code = &rest[length + offset..];
         }
         Ok(())
     }
+    /// How an attribute says all that, in the way that Windows does it: what lies one behind the other is one run, and no number has more bytes than it needs.
+    pub fn code(&self) -> Vec<u8> {
+        /// With the bit for its sign.
+        fn bytes(n: i64) -> usize {
+            let bits = 65 - if n < 0 { !n } else { n }.leading_zeros() as usize;
+            bits.div_ceil(8)
+        }
+        let (mut out, mut place) = (Vec::new(), 0);
+        let touch = |a: &Run, b: &Run| match (a.at, b.at) {
+            (Some(x), Some(y)) => x + a.count == y,
+            (x, y) => x.is_none() && y.is_none(),
+        };
+        for together in self.0.chunk_by(touch) {
+            let count = together.iter().map(|r| r.count).sum::<u64>() as i64;
+            let step = together[0].at.map(|at| at as i64 - place);
+            let (length, offset) = (bytes(count), step.map_or(0, bytes));
+            out.add((offset << 4 | length) as u8);
+            out.add_each(count.to_le_bytes()[..length].iter().copied());
+            out.add_each(step.unwrap_or(0).to_le_bytes()[..offset].iter().copied());
+            place += step.unwrap_or(0);
+        }
+        out.add(0);
+        out
+    }
 }
 
 /// What an attribute has.
-enum Contents {
+pub enum Contents {
     Here(Vec<u8>),
     /// And how many bytes these are.
     There(Runs, u64),
 }
 
 /// An attribute as it stands in the entry of a file.
-struct Attribute<'a> {
-    kind: u32,
+pub struct Attribute<'a> {
+    pub kind: u32,
     name: &'a [u8],
-    data: &'a [u8],
+    pub data: &'a [u8],
 }
 impl Attribute<'_> {
-    fn is(&self, kind: u32, name: &str) -> bool {
+    pub fn is(&self, kind: u32, name: &str) -> bool {
         self.kind == kind && self.name.iter().copied().eq(name.encode_utf16().flat_map(u16::to_le_bytes))
     }
-    fn is_resident(&self) -> bool {
+    pub fn is_resident(&self) -> bool {
         self.data[8] == 0
     }
-    fn first_cluster(&self) -> Res<u64> {
+    /// Behind its name, counted from where it begins itself.
+    pub fn name_ends(&self) -> Res<usize> {
+        Ok(if self.name.is_empty() { 0 } else { u16_at(self.data, 10)? + self.name.len() })
+    }
+    pub fn first_cluster(&self) -> Res<u64> {
         if self.is_resident() { Ok(0) } else { number(self.data, 16, 8) }
     }
     /// What is there, if it is there itself.
@@ -111,13 +150,22 @@ impl Attribute<'_> {
         self.data.get(at..at + size).ok_or(Fault::Damaged)
     }
     /// Where otherwise it says in which clusters it lies.
-    fn runs(&self) -> Res<&[u8]> {
+    pub fn runs(&self) -> Res<&[u8]> {
         sure(!self.is_resident())?;
         self.data.get(u16_at(self.data, 32)?..).ok_or(Fault::Damaged)
     }
+    /// These clusters. Others of the same file can stand in other entries.
+    pub fn places(&self, clusters: u64) -> Res<Runs> {
+        let (first, mut runs) = (self.first_cluster()?, Runs::default());
+        runs.go_on(first, self.runs()?, clusters)?;
+        // it says itself which is the last one, one less than none if there are none
+        let end = runs.0.last().map_or(first, |r| r.first + r.count);
+        sure(number(self.data, 24, 8)?.wrapping_add(1) == end)?;
+        Ok(runs)
+    }
 }
 /// Those in one entry.
-fn attributes(entry: &[u8]) -> Res<Vec<Attribute<'_>>> {
+pub fn attributes(entry: &[u8]) -> Res<Vec<Attribute<'_>>> {
     let used = u32_at(entry, 24)?;
     let entry = entry.get(..used).ok_or(Fault::Damaged)?;
     let (mut at, mut all) = (u16_at(entry, 20)?, Vec::new());
@@ -138,7 +186,7 @@ fn attributes(entry: &[u8]) -> Res<Vec<Attribute<'_>>> {
 }
 
 /// The last two bytes of every 512 are somewhere else, so that half written entries can be found out. Puts them back.
-fn mend(data: &mut [u8]) -> Res {
+pub fn mend(data: &mut [u8]) -> Res {
     let (at, count) = (u16_at(data, 4)?, u16_at(data, 6)?);
     sure(count == data.len() / 512 + 1 && at + 2 * count <= 510)?;
     let mark = [data[at], data[at + 1]];
@@ -151,9 +199,23 @@ fn mend(data: &mut [u8]) -> Res {
     Ok(())
 }
 
+/// The other way round, after something in there has changed.
+pub fn protect(data: &mut [u8]) -> Res {
+    let (at, count) = (u16_at(data, 4)?, u16_at(data, 6)?);
+    sure(count == data.len() / 512 + 1 && at + 2 * count <= 510)?;
+    let mark = [data[at], data[at + 1]];
+    for i in 1..count {
+        let end = i * 512 - 2;
+        data.copy_within(end..end + 2, at + 2 * i);
+        data[end..end + 2].copy_from_slice(&mark);
+    }
+    Ok(())
+}
+
 /// One bit for every cluster: whether anybody needs what is in it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Used {
-    bits: Vec<u8>,
+    pub bits: Vec<u8>,
     pub clusters: u64,
 }
 impl Used {
@@ -179,31 +241,78 @@ impl Used {
         }
         c.min(end) - cluster
     }
+    /// Marks them as used. False if somebody has one of them already.
+    pub fn take(&mut self, from: u64, count: u64) -> bool {
+        let mut free = true;
+        let mut c = from;
+        while c < from + count {
+            let byte = &mut self.bits[(c / 8) as usize];
+            if c % 8 == 0 && from + count - c >= 8 {
+                free &= *byte == 0;
+                *byte = 0xFF;
+                c += 8;
+            } else {
+                free &= *byte >> (c % 8) & 1 == 0;
+                *byte |= 1 << (c % 8);
+                c += 1;
+            }
+        }
+        free
+    }
     pub fn set(&mut self, from: u64, count: u64) {
         for c in from..from + count {
             self.bits[(c / 8) as usize] |= 1 << (c % 8);
         }
     }
-    fn clear(&mut self, from: u64, count: u64) {
+    pub fn clear(&mut self, from: u64, count: u64) {
         for c in from..from + count {
             self.bits[(c / 8) as usize] &= !(1 << (c % 8));
         }
     }
     pub fn count(&self) -> u64 {
-        let whole = &self.bits[..(self.clusters / 8) as usize];
-        let rest = (self.clusters / 8 * 8..self.clusters).filter(|&c| self.has(c)).count() as u64;
-        whole.iter().map(|b| u64::from(b.count_ones())).sum::<u64>() + rest
+        self.count_in(0..self.clusters)
+    }
+    /// Of these clusters. The first one is a multiple of eight.
+    pub fn count_in(&self, clusters: Range<u64>) -> u64 {
+        let (from, whole) = (clusters.start / 8, clusters.end / 8);
+        let bytes = &self.bits[from as usize..whole as usize];
+        let (words, rest) = bytes.as_chunks::<8>();
+        let in_words = words.iter().map(|w| u64::from(u64::from_le_bytes(*w).count_ones())).sum::<u64>();
+        let in_rest = rest.iter().map(|b| u64::from(b.count_ones())).sum::<u64>();
+        in_words + in_rest + (whole * 8..clusters.end).filter(|&c| self.has(c)).count() as u64
+    }
+    /// The one that is used and has `before` other ones in front of it that are as well, counted from this multiple of eight on.
+    pub fn nth(&self, from: u64, mut before: u64) -> u64 {
+        for (i, byte) in self.bits.iter().enumerate().skip((from / 8) as usize) {
+            let here = u64::from(byte.count_ones());
+            if before < here {
+                let bit = (0..8).filter(|b| byte >> b & 1 != 0).nth(before as usize);
+                return 8 * i as u64 + bit.unwrap_or(0);
+            }
+            before -= here;
+        }
+        self.clusters
+    }
+    /// Whether the same clusters are used. What stands behind the last one means nothing.
+    pub fn is_like(&self, other: &Self) -> bool {
+        let whole = (self.clusters / 8) as usize;
+        self.clusters == other.clusters
+            && self.bits[..whole] == other.bits[..whole]
+            && (whole as u64 * 8..self.clusters).all(|c| self.has(c) == other.has(c))
     }
 }
 
 pub struct Ntfs {
-    disk: Arc<dyn Disk>,
+    pub disk: Arc<dyn Disk>,
     /// In bytes.
+    pub sector: u64,
     pub cluster: u64,
     pub clusters: u64,
     /// Size of an entry in the table of all files, and where that lies.
-    entry: usize,
-    table: Runs,
+    pub entry: usize,
+    pub table: Runs,
+    /// So many entries it has. Behind them nobody has written anything yet.
+    pub entries: u64,
 }
 impl Ntfs {
     /// Whether that is how a volume with NTFS begins.
@@ -244,7 +353,7 @@ impl Ntfs {
         // the first entry of the table is about the table itself
         let count = (entry as u64).div_ceil(cluster);
         let start = Runs(heap::gather([Run { first: 0, count, at: Some(first) }]));
-        let mut x = Self { disk, cluster, clusters, entry, table: start };
+        let mut x = Self { disk, sector, cluster, clusters, entry, table: start, entries: 1 };
         x.find_table()?;
         Ok(x)
     }
@@ -255,6 +364,7 @@ impl Ntfs {
         let mut table = Runs::default();
         let first = own.iter().find(|a| a.is(DATA, "")).ok_or(Fault::Damaged)?;
         table.add(first.first_cluster()?, first.runs()?, self.clusters)?;
+        let written = number(first.data, 56, 8)?;
         self.table = table;
         for (at, other) in self.elsewhere(&own, TABLE, DATA, "")? {
             if at != 0 {
@@ -265,10 +375,28 @@ impl Ntfs {
                 self.table.add(at, a.ok_or(Fault::Damaged)?.runs()?, clusters)?;
             }
         }
+        // what is missing at the end would be missed by whoever wants to read it
+        self.entries = written.min(self.table.end().saturating_mul(self.cluster)) / self.entry as u64;
+        Ok(())
+    }
+    /// Goes through all entries, one after the other, whether they are in use or not.
+    pub fn each_entry(&self, f: &mut dyn FnMut(u64, &mut [u8]) -> Res) -> Res {
+        const AT_ONCE: usize = 4 << 20;
+        let mut some: Vec<u8> = heap::filled(0, AT_ONCE.min(self.entries.saturating_mul(self.entry as u64) as usize));
+        let mut number_of = 0;
+        while number_of < self.entries {
+            let count = (some.len() / self.entry).min((self.entries - number_of) as usize);
+            let some = &mut some[..count * self.entry];
+            self.read_in(&self.table, number_of * self.entry as u64, some)?;
+            for entry in some.chunks_exact_mut(self.entry) {
+                f(number_of, entry)?;
+                number_of += 1;
+            }
+        }
         Ok(())
     }
 
-    fn read_in(&self, runs: &Runs, mut at: u64, mut to: &mut [u8]) -> Res {
+    pub fn read_in(&self, runs: &Runs, mut at: u64, mut to: &mut [u8]) -> Res {
         while !to.is_empty() {
             let cluster = at / self.cluster;
             let i = runs.0.partition_point(|r| r.first + r.count <= cluster);
@@ -286,7 +414,7 @@ impl Ntfs {
         Ok(())
     }
     /// The entry of a file. None if there is none with this number.
-    fn read_entry(&self, file: u64) -> Res<Option<Vec<u8>>> {
+    pub fn read_entry(&self, file: u64) -> Res<Option<Vec<u8>>> {
         let mut entry = heap::filled(0, self.entry);
         self.read_in(&self.table, file.checked_mul(self.entry as u64).ok_or(Fault::Damaged)?, &mut entry)?;
         if &entry[..4] != b"FILE" {
@@ -315,7 +443,7 @@ impl Ntfs {
             }
         };
         let mut rest = &list[..];
-        while rest.len() >= 26 {
+        while !rest.is_empty() {
             let size = u16_at(rest, 4)?;
             sure(size >= 26 && size <= rest.len())?;
             let (length, from) = (usize::from(rest[6]), usize::from(rest[7]));
@@ -338,7 +466,7 @@ impl Ntfs {
         Ok(data)
     }
     /// None if the file has no such attribute.
-    fn contents(&self, entry: &[u8], file: u64, kind: u32, name: &str) -> Res<Option<Contents>> {
+    pub fn contents(&self, entry: &[u8], file: u64, kind: u32, name: &str) -> Res<Option<Contents>> {
         let own = attributes(entry)?;
         let mut parts: Vec<(u64, Vec<u8>, u64)> = Vec::new();
         let mut take = |a: &Attribute| -> Res<()> {
@@ -370,6 +498,58 @@ impl Ntfs {
         Ok(Some(Contents::There(runs, size)))
     }
 
+    /// Where the contents of a file lie that has them in clusters, and how many bytes they have.
+    pub fn place_of(&self, file: u64) -> Res<(Runs, u64)> {
+        let entry = self.read_entry(file)?.ok_or(Fault::Damaged)?;
+        match self.contents(&entry, file, DATA, "")? {
+            Some(Contents::There(runs, size)) => Ok((runs, size)),
+            _ => Err(Fault::Damaged),
+        }
+    }
+    /// What people call the volume. Nothing if they do not.
+    pub fn label(&self) -> Res<String> {
+        let entry = self.read_entry(ABOUT)?.ok_or(Fault::Damaged)?;
+        let Some(Contents::Here(value)) = self.contents(&entry, ABOUT, LABEL, "")? else { return Ok(String::new()) };
+        let units = value.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+        Ok(char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')).collect())
+    }
+    /// That of the file system, such as 3 and 1.
+    pub fn version(&self) -> Res<[u8; 2]> {
+        let entry = self.read_entry(ABOUT)?.ok_or(Fault::Damaged)?;
+        match self.contents(&entry, ABOUT, VERSION, "")? {
+            Some(Contents::Here(value)) if value.len() >= 10 => Ok([value[8], value[9]]),
+            _ => Err(Fault::Damaged),
+        }
+    }
+    /// Newer versions of Windows set clusters aside for their updates. So many of these nobody has used yet. They are free, but not for anybody else: when there are no others left, the volume is full. None if it says so in a way that nobody here knows.
+    pub fn set_aside(&self) -> Res<Option<u64>> {
+        let entry = self.read_entry(BITMAP)?.ok_or(Fault::Damaged)?;
+        let about = match self.contents(&entry, BITMAP, DATA, "$SRAT")? {
+            None => return Ok(Some(0)),
+            Some(Contents::Here(about)) => about,
+            // a handful of numbers, which have always had room there
+            Some(Contents::There(..)) => return Ok(None),
+        };
+        // The head says where two lists begin. In the first one, every kind of these clusters has its number, something about it, and how many there are. In the second one stands how many of them are in use.
+        const EACH: usize = 12;
+        let read = || -> Res<u64> {
+            let (first, second) = (u16_at(&about, 8)?, u16_at(&about, 4)?);
+            let kinds = about.len().checked_sub(second).ok_or(Fault::Damaged)? / 4;
+            sure(u16_at(&about, 10)? == EACH && first >= 16 && first + kinds * EACH <= second && kinds != 0)?;
+            let mut sum = 0;
+            for i in 0..kinds {
+                sure(u32_at(&about, first + i * EACH)? == i + 1)?;
+                let (all, used) = (u32_at(&about, first + i * EACH + 8)?, u32_at(&about, second + i * 4)?);
+                sum += all.saturating_sub(used) as u64;
+            }
+            Ok(sum)
+        };
+        match read() {
+            Ok(sum) => Ok(Some(sum)),
+            Err(Fault::Damaged) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
     /// What the volume itself says is in use.
     pub fn used(&self) -> Res<Used> {
         let entry = self.read_entry(BITMAP)?.ok_or(Fault::Damaged)?;
@@ -390,7 +570,7 @@ impl Ntfs {
     /// many bytes that are.
     pub fn leave_out(&self, used: &mut Used) -> Res<Vec<(String, u64)>> {
         let mut gone = Vec::new();
-        for (name, reference) in self.at_the_top()? {
+        for (name, reference) in self.at_the_top(&NOT_NEEDED)? {
             let Some(runs) = self.is_file(reference, &name)? else { continue };
             let mut count = 0;
             for run in &runs.0 {
@@ -403,14 +583,18 @@ impl Ntfs {
         }
         Ok(gone)
     }
-    /// Those of the files in question that the folder at the top may have.
-    fn at_the_top(&self) -> Res<Vec<(String, u64)>> {
+    /// Whether a PC may start with something that lies on this volume: a Windows, or what looks for one.
+    pub fn starts_a_pc(&self) -> Res<bool> {
+        Ok(!self.at_the_top(&["Windows", "bootmgr"])?.is_empty())
+    }
+    /// Those of these files and folders that the folder at the top may have.
+    fn at_the_top(&self, wanted: &[&str]) -> Res<Vec<(String, u64)>> {
         let entry = self.read_entry(TOP)?.ok_or(Fault::Damaged)?;
         let Some(Contents::Here(root)) = self.contents(&entry, TOP, INDEX_ROOT, "$I30")? else {
             return Err(Fault::Damaged);
         };
         let mut found = Vec::new();
-        names_in(root.get(16..).ok_or(Fault::Damaged)?, &mut found)?;
+        names_in(root.get(16..).ok_or(Fault::Damaged)?, wanted, &mut found)?;
         let block = u32_at(&root, 8)?;
         let blocks = self.contents(&entry, TOP, INDEX_BLOCKS, "$I30")?;
         if let Some(Contents::There(runs, size)) = blocks {
@@ -419,7 +603,7 @@ impl Ntfs {
             // some of them may not be in use any more, which does no harm: somebody asks the files themselves
             for data in all.chunks_exact_mut(block).filter(|data| &data[..4] == b"INDX") {
                 mend(data)?;
-                names_in(&data[24..], &mut found)?;
+                names_in(&data[24..], wanted, &mut found)?;
             }
         }
         found.sort_unstable();
@@ -452,8 +636,8 @@ fn name_of(value: &[u8]) -> Res<String> {
     let units = text.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
     Ok(char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')).collect())
 }
-/// Goes through a part of a folder, `data` beginning with its head, and picks out the files in question.
-fn names_in(data: &[u8], found: &mut Vec<(String, u64)>) -> Res {
+/// Goes through a part of a folder, `data` beginning with its head, and picks out what is `wanted`.
+fn names_in(data: &[u8], wanted: &[&str], found: &mut Vec<(String, u64)>) -> Res {
     let (mut at, end) = (u32_at(data, 0)?, u32_at(data, 4)?);
     let data = data.get(..end).ok_or(Fault::Damaged)?;
     loop {
@@ -464,7 +648,7 @@ fn names_in(data: &[u8], found: &mut Vec<(String, u64)>) -> Res {
         sure(size >= 16)?;
         let entry = data.get(at..at + size).ok_or(Fault::Damaged)?;
         let name = name_of(entry.get(16..).ok_or(Fault::Damaged)?)?;
-        if let Some(known) = NOT_NEEDED.iter().find(|n| n.eq_ignore_ascii_case(&name)) {
+        if let Some(known) = wanted.iter().find(|n| n.eq_ignore_ascii_case(&name)) {
             found.add((known.to_string(), number(entry, 0, 8)?));
         }
         at += size;
@@ -492,6 +676,55 @@ mod tests {
         assert!(Runs::default().add(0, &code, 0x5634 + 23).is_err(), "not behind the end");
     }
 
+    /// What is written down can be read, and it is as short as Windows writes it.
+    #[test]
+    fn places_of_clusters_written_down() {
+        let run = |first, count, at| Run { first, count, at };
+        let code = |all: &[Run]| Runs(all.to_vec()).code();
+        let example = [run(0, 24, Some(0x5634)), run(24, 8, None), run(32, 3, Some(0x5624))];
+        assert_eq!(code(&example), [0x21, 0x18, 0x34, 0x56, 0x01, 0x08, 0x11, 0x03, 0xF0, 0x00]);
+        // the highest bit is that of the sign, for both numbers
+        assert_eq!(code(&[run(0, 127, Some(127))]), [0x11, 0x7F, 0x7F, 0]);
+        assert_eq!(code(&[run(0, 128, Some(128))]), [0x22, 0x80, 0, 0x80, 0, 0]);
+        assert_eq!(code(&[run(0, 1, Some(500)), run(1, 1, Some(372))]), [0x21, 1, 0xF4, 1, 0x11, 1, 0x80, 0]);
+        assert_eq!(code(&[run(0, 1, Some(500)), run(1, 1, Some(371))]), [0x21, 1, 0xF4, 1, 0x21, 1, 0x7F, 0xFF, 0]);
+        assert_eq!(code(&[]), [0]);
+        // one behind the other is one, also of what is not stored
+        assert_eq!(
+            code(&[run(0, 5, Some(9)), run(5, 6, Some(14)), run(11, 1, None), run(12, 2, None)]),
+            [0x11, 11, 9, 1, 3, 0]
+        );
+        let mut state = 3u64;
+        let mut below = |n: u64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 24) % n
+        };
+        for _ in 0..3000 {
+            let (mut runs, mut first) = (Vec::new(), below(1000));
+            let begin = first;
+            for _ in 0..below(9) {
+                let (most, far) = (1 << below(38), 1 << (1 + below(39)));
+                let (count, at) = (1 + below(most), below(far));
+                runs.push(run(first, count, (below(4) != 0).then_some(at)));
+                first += count;
+            }
+            let mut back = Runs(Vec::new());
+            if begin != 0 {
+                back.0.push(run(0, begin, None));
+            }
+            assert!(back.add(begin, &code(&runs), 1 << 41).is_ok(), "{runs:?}");
+            // cluster by cluster the same, if there are few, and otherwise at the borders
+            let at = |all: &[Run], c: u64| {
+                let r = all.iter().find(|r| (r.first..r.first + r.count).contains(&c)).unwrap();
+                r.at.map(|at| at + c - r.first)
+            };
+            for c in runs.iter().flat_map(|r| [r.first, r.first + r.count / 2, r.first + r.count - 1]) {
+                assert_eq!(at(&back.0, c), at(&runs, c), "{runs:?}");
+            }
+            assert_eq!(back.end(), first.max(begin));
+        }
+    }
+
     #[test]
     fn clusters_in_use() {
         let mut used = Used { bits: vec![0xFF, 0xFF, 0x0F, 0, 0, 0x80, 0xFF, 1], clusters: 57 };
@@ -510,6 +743,8 @@ mod tests {
         let mut torn = data.clone();
         assert!(mend(&mut data).is_ok());
         assert_eq!((&data[510..512], &data[1022..]), (&[1, 2][..], &[3, 4][..]));
+        let mut again = data.clone();
+        assert!(protect(&mut again).is_ok() && again == torn, "as it was");
         torn[1022] = 6;
         assert!(mend(&mut torn).is_err());
         assert!(mend(&mut vec![0; 1024]).is_err() && mend(&mut [0; 6]).is_err());

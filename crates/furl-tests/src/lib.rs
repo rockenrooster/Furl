@@ -12,6 +12,7 @@ pub mod gifs;
 pub mod guarded;
 pub mod handmade;
 pub mod leftover;
+pub mod ntfs;
 pub mod packers;
 pub mod pauses;
 pub mod photos;

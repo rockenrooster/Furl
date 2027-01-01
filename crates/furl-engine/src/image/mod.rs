@@ -5,11 +5,15 @@
 //! with, and behind them those blocks in which there is something. What the file system calls free reads as zeros, and so do files that
 //! were memory of Windows until it was shut down. Archives know nothing of all this: for them it is a large file that changes a little
 //! from one version to the next.
+mod journal;
 mod moment;
 mod ntfs;
 mod plain;
+mod plan;
+mod restore;
 #[cfg(windows)]
 mod shadow;
+mod smaller;
 mod table;
 pub mod vhdx;
 #[cfg(windows)]
@@ -30,6 +34,7 @@ use crate::*;
 pub use moment::{Moment, pretend_copies};
 use ntfs::{Ntfs, Used};
 use plain::Plain;
+pub use restore::{drives, restore};
 #[cfg(windows)]
 use shadow::Shadow;
 use table::Layout;
@@ -59,6 +64,18 @@ fn unusable(why: &str, path: &Path) -> Fault {
 }
 fn behind_the_end(path: &Path) -> Error {
     Error::new(Errc::Corrupt, "It ends too early.", path)
+}
+
+/// Puts bytes over what has been read from `at` on, wherever they stand: from which byte on, and what.
+fn lay_over(fixed: &[(u64, Vec<u8>)], at: u64, to: &mut [u8]) {
+    let end = at + to.len() as u64;
+    for (from, data) in fixed {
+        let (first, last) = (at.max(*from), end.min(from + data.len() as u64));
+        if first < last {
+            let there = &data[(first - from) as usize..(last - from) as usize];
+            to[(first - at) as usize..(last - at) as usize].copy_from_slice(there);
+        }
+    }
 }
 
 /// A part of a disk, like a disk of its own.
@@ -183,6 +200,17 @@ impl Space {
     }
 }
 
+/// Random numbers, as they name disks, partitions and files.
+fn new_ids<const N: usize>() -> Res<[[u8; 16]; N]> {
+    let mut ids = [[0; 16]; N];
+    for id in &mut ids {
+        random(id)?;
+        // says that it is a random one
+        (id[7], id[8]) = (id[7] & 0x0F | 0x40, id[8] & 0x3F | 0x80);
+    }
+    Ok(ids)
+}
+
 /// The file with a virtual disk, as if it was there.
 struct Image {
     disk: Arc<dyn Disk>,
@@ -285,12 +313,7 @@ impl Image {
     fn of(disk: Arc<dyn Disk>, volume: bool, every_gap: bool) -> Res<(Self, ImageInfo)> {
         let table::Table { layout, sector, places } = table::look(&*disk)?;
         let mut about = ImageInfo { size: disk.size(), ..Default::default() };
-        let mut ids = [[0; 16]; 5];
-        for id in &mut ids {
-            random(id)?;
-            // says that it is a random one
-            (id[7], id[8]) = (id[7] & 0x0F | 0x40, id[8] & 0x3F | 0x80);
-        }
+        let ids: [_; 5] = new_ids()?;
         let single = volume || layout == Layout::Volume;
         let every_gap = every_gap || layout == Layout::Unknown;
         let whole = table::Part { at: 0, size: disk.size() };
@@ -365,6 +388,12 @@ impl Image {
         } else {
             disk
         };
+        let image = Self::made(disk, spaces, sector, [ids[0], ids[1], ids[2]])?;
+        about.file_size = image.size();
+        Ok((image, about))
+    }
+    /// The file with a disk of which it is known what is free. `ids`: random numbers for the file and for the disk.
+    fn made(disk: Arc<dyn Disk>, spaces: Vec<Space>, sector: u64, ids: [[u8; 16]; 3]) -> Res<Self> {
         if disk.size() > vhdx::LARGEST {
             return Err(unusable("A virtual disk cannot be as large as that.", disk.path()));
         }
@@ -384,9 +413,8 @@ impl Image {
         }
         // whole sectors, whatever the file has
         let size = image.disk.size().next_multiple_of(sector);
-        image.head = vhdx::head(size, sector, &image.blocks, [ids[0], ids[1], ids[2]]);
-        about.file_size = image.size();
-        Ok((image, about))
+        image.head = vhdx::head(size, sector, &image.blocks, ids);
+        Ok(image)
     }
 
     /// Goes through those stretches of the disk that are not free.
@@ -661,10 +689,10 @@ mod tests {
         }
     }
 
-    /// Volumes that Linux has made.
-    fn frozen_volumes() -> Box<dyn Archive> {
-        let frozen = concat!(env!("CARGO_MANIFEST_DIR"), "/../furl-tests/tests/images/volumes.furl");
-        crate::open(Path::new(frozen), "", &StopToken::new()).unwrap()
+    /// Volumes that Linux has made, or Windows.
+    pub fn frozen(name: &str) -> Box<dyn Archive> {
+        let images = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../furl-tests/tests/images"));
+        crate::open(&images.join(name), "", &StopToken::new()).unwrap()
     }
 
     #[cfg(windows)]
@@ -672,7 +700,7 @@ mod tests {
     /// which a file does not, so that NTFS has to.
     #[test]
     fn a_volume() {
-        let a = frozen_volumes();
+        let a = frozen("volumes.furl");
         let folder = std::env::temp_dir().join(format!("furl-volume-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         for (i, e) in a.entries().iter().enumerate().filter(|(_, e)| e.path.ends_with(".img")) {
@@ -738,7 +766,7 @@ mod tests {
     #[test]
     fn a_disk_in_use() {
         const M: usize = MB as usize;
-        let a = frozen_volumes();
+        let a = frozen("volumes.furl");
         let i = a.entries().iter().position(|e| e.path == "small clusters.img").unwrap();
         let volume = a.read(i as u32, u64::MAX).unwrap();
         // something unknown from 1 to 3 MB, and a volume from 39 MB on, whose partition is a little larger
