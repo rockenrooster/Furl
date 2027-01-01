@@ -1,5 +1,5 @@
 # Tries Furl Backup with a real Windows: both services, who may do what, backups of files and of a whole drive, a server, a shared folder, crashes, a restart, and taking it all away again. In a virtual PC,
-# see virtual-pc.ps1, because it changes Windows. Needs an elevated PowerShell 7, Hyper-V and 15 GB. Takes about 15 minutes.
+# see virtual-pc.ps1, because it changes Windows, and a second one that shares a folder. Needs an elevated PowerShell 7, Hyper-V, 8 GB of memory and 15 GB on the disk. Takes about 15 minutes.
 #
 #   tools\backup-test.ps1 -Iso WINDOWS.iso -Programs target\quick
 #
@@ -48,6 +48,8 @@ $setUp = {
     New-LocalUser Anna -Password (ConvertTo-SecureString 'Anna-test-1' -AsPlainText -Force) | Out-Null; Add-LocalGroupMember Users Anna
     New-Item -ItemType Directory 'C:\Work\deep' | Out-Null
     1..50 | ForEach-Object { [IO.File]::WriteAllText("C:\Work\deep\$_.txt", "file $_ " * 500) }
+    Get-NetAdapter | New-NetIPAddress -IPAddress 10.99.0.1 -PrefixLength 24 | Out-Null
+    Add-Content C:\Windows\System32\drivers\etc\hosts "`r`n10.99.0.2 FURLNAS"
     New-Item -ItemType Directory 'C:\Program Files\Furl Backup' | Out-Null; Copy-Item C:\furl\* 'C:\Program Files\Furl Backup'
     "$script:wrong"
 }
@@ -56,6 +58,16 @@ $annaIsFirst = {
     $me = [Security.Principal.WindowsIdentity]::GetCurrent()
     Say ($me.Name -like '*\Anna' -and !([Security.Principal.WindowsPrincipal]$me).IsInRole('Administrators') -and $me.Groups.Value -contains 'S-1-5-4') "this is $($me.Name), who sits at this PC"
     New-Item -ItemType Directory 'C:\ProgramData\Furl Backup' | Out-Null
+    "$script:wrong"
+}
+# The other PC. It has the same name from the start, so it gets another one.
+$share = {
+    New-LocalUser Otto -Password (ConvertTo-SecureString 'Otto-test-1' -AsPlainText -Force) | Out-Null
+    New-Item -ItemType Directory C:\Shared | Out-Null; icacls.exe C:\Shared /grant 'Otto:(OI)(CI)M' | Out-Null
+    New-SmbShare Shared C:\Shared -ChangeAccess Otto | Out-Null
+    Get-NetFirewallRule -Group '@FirewallAPI.dll,-28502' | Set-NetFirewallRule -Enabled True -Profile Any
+    Get-NetAdapter | New-NetIPAddress -IPAddress 10.99.0.2 -PrefixLength 24 | Out-Null
+    Rename-Computer FURLNAS -WarningAction SilentlyContinue
     "$script:wrong"
 }
 $asAnna = {
@@ -157,17 +169,17 @@ $more = {
     Say (Wait-For 30 { (Look).servers[0].free }) "this PC knows how much room there is: $((Look).servers[0].free)"
 
     'a folder that another PC shares'
-    New-Item -ItemType Directory E:\Shared | Out-Null
-    icacls.exe E:\Shared /grant 'Anna:(OI)(CI)M' | Out-Null # only she gets in from outside, see the next line
-    New-SmbShare Shared E:\Shared -ChangeAccess Anna | Out-Null
-    $to, $x = '\\127.0.0.1\Shared', (New-Profile 'Share' @{ folder = '\\127.0.0.1\Shared' } 'C:\Work')
-    Say ((Act $x).signIn -eq '127.0.0.1') 'it asks for a password'
-    Say ((Act @{ do = 'sign in'; folder = $to; user = 'Anna'; password = 'wrong' }).no -like '*wrong*') 'not with a wrong one'
-    $done = Act @{ do = 'sign in'; folder = $to; user = 'Anna'; password = 'Anna-test-1' }
-    Say ($done -eq 'done') "but with the right one $($done.no)"
+    $to = '\\FURLNAS\Shared'; $x = New-Profile 'Share' @{ folder = $to } 'C:\Work'
+    $y = Act $x
+    Say ($y.signIn -eq 'FURLNAS') "it asks for a password $($y.no)"
+    $y = Act @{ do = 'sign in'; folder = $to; user = 'Otto'; password = 'wrong' }
+    Say ($y.no -like '*wrong*') "not with a wrong one: $($y.no)"
+    $y = Act @{ do = 'sign in'; folder = $to; user = 'Otto'; password = 'Otto-test-1' }
+    Say ($y -eq 'done') "but with the right one $($y.no)"
     Say ((Act $x) -eq 'done') 'then it takes the backup'
-    Say (($x = Save-Now 3) -eq 'good') "which goes well: $x"
-    Say (!(Select-String -Path 'C:\ProgramData\Furl Backup\*' -Pattern 'Anna-test-1' -Quiet)) 'and the password is in no file'
+    $id = Get-Number 'Share'
+    Say (($x = Save-Now $id) -eq 'good') "which goes well: $x"
+    Say (!(Select-String -Path 'C:\ProgramData\Furl Backup\*' -Pattern 'Otto-test-1' -Quiet)) 'and the password is in no file'
 
     'a link in the place of a folder'
     New-Item -ItemType Directory C:\Elsewhere, E:\Linked | Out-Null; New-Item -ItemType Junction "E:\Linked\$env:COMPUTERNAME" -Target C:\Elsewhere | Out-Null
@@ -206,7 +218,7 @@ $after = {
     Say (Wait-For 400 { "$((Look).pc)" -eq $env:COMPUTERNAME }) 'the service is there by itself'
     Say (Wait-For 150 { (Look).keeps.pcs.Count -eq 1 }) 'and the server as well'
     $all = (Look).backups
-    Say ($all.Count -eq 4 -and !($all | Where-Object { !$_.lastGood })) "it knows all $($all.Count) backups"
+    Say (@($all).Count -eq 4 -and !($all | Where-Object { !$_.lastGood })) "it knows all $($all.Count) backups"
     foreach ($id in 1, 2, 3) { Say (($x = Save-Now $id) -eq 'good') "another version of $($all[$id - 1].profile.name): $x" }
 
     'taken away again'
@@ -234,15 +246,26 @@ function Invoke-There([scriptblock]$What, $Session = $script:there) {
     $script:wrong += [int]$last
 }
 New-Item -ItemType Directory -Force $Work, $Log | Out-Null
-$disk, $second = "$Work\backup-$PID.vhdx", "$Work\backup-$PID-2.vhdx"
+$disk, $second, $third = '', '-2', '-nas' | ForEach-Object { "$Work\backup-$PID$_.vhdx" }
+$nas = $null
 try {
     $from = Get-Base $Iso $Index $Base $Log
+    $net = New-VMSwitch -Name "furl-backup-$PID" -SwitchType Private
+    New-Disk $third $from
+    New-Pc "furl-backup-nas-$PID" $third $Work
+    Add-VMNetworkAdapter -VM $script:pc -SwitchName $net.Name
+    Start-VM -VM $script:pc
+    Wait-There
+    Invoke-There $share
+    $asBefore, $who = $who, [pscredential]::new('FURLNAS\Furl', $who.Password)
+    Restart-There
+    $who = $asBefore
+    $nas = $script:pc; Remove-PSSession $script:there; $script:there = $script:pc = $null # the functions of virtual-pc.ps1 only know one
     New-Disk $disk $from
     New-VHD -Path $second -SizeBytes 64GB -Dynamic | Out-Null # an empty file
     New-Pc "furl-backup-$PID" $disk $Work
     Add-VMHardDiskDrive -VM $script:pc -Path $second
-    # without any network Windows doesn't even reach a folder that it shares itself. Nobody else is in this one, not even the PC out here.
-    $net = New-VMSwitch -Name "furl-backup-$PID" -SwitchType Private
+    # nobody else is in this network, not even the PC out here
     Add-VMNetworkAdapter -VM $script:pc -SwitchName $net.Name
     Start-VM -VM $script:pc
     Wait-There
@@ -264,8 +287,9 @@ try {
     Write-Host "  WRONG   $_"; $wrong++
 } finally {
     Remove-Pc
+    if ($nas) { $script:pc = $nas; Remove-Pc }
     if ($net) { Remove-VMSwitch -VMSwitch $net -Force }
-    Remove-Item -LiteralPath $disk, $second -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $disk, $second, $third -Force -ErrorAction SilentlyContinue
 }
 "$(if ($wrong) { "WRONG, $wrong" } else { 'Good' }), after $([math]::Round($clock.Elapsed.TotalMinutes, 1)) minutes."
 exit [int][bool]$wrong
