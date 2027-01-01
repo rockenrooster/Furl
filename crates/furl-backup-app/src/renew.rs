@@ -1,7 +1,7 @@
 //! Keeps the program up to date. The service looks for a new Furl once a day, with Furl's own updater: that only believes what has the signature of Furl, whoever has told it to look. Nothing is installed unless people want that, now or always.
 //!
 //! A PC and its server tell each other which Furl they have. If this one is the older one, it looks at once.
-use furl_app::update::{Stage, Updates};
+use furl_app::update::{Stage, UpdateStatus, Updates};
 use furl_engine::VERSION_NUMBER;
 
 use crate::model::Update;
@@ -30,10 +30,12 @@ pub struct Renewal {
     waits: Option<u64>,
     /// When the installer was started.
     tried: Option<u64>,
+    /// What people have seen last.
+    last: Option<Update>,
 }
 impl Renewal {
     pub fn new(updates: Box<dyn Updates>) -> Self {
-        Self { updates, looked: None, waits: None, tried: None }
+        Self { updates, looked: None, waits: None, tried: None, last: None }
     }
     /// Goes on with what there is to do, without waiting for anything. As soon as the installer runs it stops this process.
     pub fn step(&mut self, seen: Seen) {
@@ -50,7 +52,8 @@ impl Renewal {
         self.waits = self.waits.filter(|_| stage == Stage::Ready).or((stage == Stage::Ready).then_some(seen.time));
         let is_wanted = seen.now || seen.always && is_over(self.tried, DAY);
         match stage {
-            Stage::Unknown | Stage::Current | Stage::Failed if is_due => {
+            // whoever tries again after an error doesn't wait until tomorrow
+            Stage::Unknown | Stage::Current | Stage::Failed if is_due || seen.now && stage == Stage::Failed => {
                 self.looked = Some(seen.time);
                 self.updates.check();
             }
@@ -69,10 +72,20 @@ impl Renewal {
         }
     }
     /// For the window. None as long as there is nothing newer, or nobody knows.
-    pub fn update(&self) -> Option<Update> {
+    pub fn update(&mut self) -> Option<Update> {
         let status = self.updates.status();
-        let is_coming = matches!(status.stage, Stage::Downloading | Stage::Ready | Stage::Installing);
-        let is_known = is_coming || status.stage == Stage::Available || status.stage == Stage::Failed;
+        // what was known before is still so, and whoever wants that one doesn't have to say it twice
+        if status.stage == Stage::Checking {
+            return self.last.clone().map(|x| Update { why: None, ..x });
+        }
+        self.last = Self::update_of(status);
+        self.last.clone()
+    }
+    fn update_of(status: UpdateStatus) -> Option<Update> {
+        // one that is there and was not installed has failed
+        let is_on_its_way = matches!(status.stage, Stage::Downloading | Stage::Ready | Stage::Installing);
+        let is_coming = is_on_its_way && status.message.is_empty();
+        let is_known = is_on_its_way || status.stage == Stage::Available || status.stage == Stage::Failed;
         // one that could not even look has no version, and that is nothing that people have to hear of
         let version = Some(status.latest.to_string()).filter(|_| is_known && status.latest != Default::default())?;
         let why = Some(status.message).filter(|x| !x.is_empty());
@@ -85,7 +98,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use furl_app::update::{UpdateStatus, Version};
+    use furl_app::update::Version;
 
     use super::*;
 
@@ -96,16 +109,28 @@ mod tests {
         newer: Cell<bool>,
         is_portable: Cell<bool>,
         fails: Cell<bool>,
+        /// Looking takes until somebody says so.
+        takes_time: Cell<bool>,
+        why: RefCell<String>,
         asked: RefCell<String>,
     }
     struct Shared(Rc<Pretended>);
     impl Updates for Shared {
         fn status(&self) -> UpdateStatus {
             let latest = if self.0.newer.get() { Version::parse("99.1").unwrap() } else { Version::current() };
-            UpdateStatus { stage: self.0.stage.get(), latest, ..Default::default() }
+            UpdateStatus {
+                stage: self.0.stage.get(),
+                latest,
+                message: self.0.why.borrow().clone(),
+                ..Default::default()
+            }
         }
         fn check(&self) {
             self.0.asked.borrow_mut().push('?');
+            self.0.why.borrow_mut().clear();
+            if self.0.takes_time.get() {
+                return self.0.stage.set(Stage::Checking);
+            }
             self.0.stage.set(if self.0.newer.get() { Stage::Available } else { Stage::Current });
         }
         fn download(&self) {
@@ -176,6 +201,31 @@ mod tests {
         assert_eq!(run(&there, &mut renewal, DAY, 24 * 60, always), "i");
         // nobody wants it any more
         assert_eq!(run(&there, &mut renewal, 2 * DAY, 24 * 60, QUIET), "");
+    }
+    /// The download breaks off, or the installer gives up. The window says so, and "Update now" does something again.
+    #[test]
+    fn somebody_tries_again() {
+        let (there, mut renewal) = some();
+        there.newer.set(true);
+        run(&there, &mut renewal, 0, 1, QUIET);
+        for stage in [Stage::Failed, Stage::Ready] {
+            there.stage.set(stage);
+            *there.why.borrow_mut() = "It broke off.".into();
+            let update = renewal.update().unwrap();
+            assert!(!update.is_coming && update.why.is_some(), "{stage:?}");
+            assert_eq!(run(&there, &mut renewal, HOUR, 5, QUIET), "", "not by itself");
+        }
+        there.stage.set(Stage::Failed);
+        there.takes_time.set(true);
+        let now = Seen { now: true, ..QUIET };
+        assert_eq!(run(&there, &mut renewal, 2 * HOUR, 5, now), "?");
+        let update = renewal.update().unwrap();
+        assert!(
+            update.version == "99.1.0" && update.why.is_none(),
+            "or `Office::note_update` would forget that somebody wants it"
+        );
+        there.stage.set(Stage::Available);
+        assert_eq!(run(&there, &mut renewal, 3 * HOUR, 5, now), "di");
     }
     /// Somebody has taken over a PC and keeps its backup open, so that the server never gets rid of a hole.
     #[test]
