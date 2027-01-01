@@ -53,8 +53,8 @@ and their results, including what did not help. Look there before you try an ide
 ## Commands
 
 ```
-python tools/check.py                         the round before every commit: format, all lints, all tests; says only what is wrong. Two minutes
-python tools/check.py --fuzz                  the same and the fuzzer, after changes to anything that reads archives
+python tools/check.py                         everything, before a release or a pull request: format, all lints, all tests; says only what is wrong
+python tools/check.py --fuzz                  the same and the fuzzer, before a release
 python tools/suite.py --only NAME,...         some tests: unit, codecs, formats, inside, archives, versions, images, cli, app, furl_backup, menu, or a part of a test's name
 cargo sizes -p furl-cli                       target\sizes\furl.exe, seconds after a change. For everything but timing
 cargo build --profile quick -p furl-cli       target\quick\furl.exe, for timing
@@ -63,6 +63,18 @@ cargo build --profile quick -p furl-cli       target\quick\furl.exe, for timing
 
 The dev profile is too slow for the codecs. TEMP has to lie on an ordinary disk. Whatever keeps all processors busy, and every timing, goes through
 `python tools/benchlock.py [--limit S] -- command`, so that two of them never run at once. Everything else is in `docs/DEVELOPMENT.md`.
+
+## Work efficiently
+
+Time counts. Most of it goes into waiting for tests that show nothing new.
+
+- **While you build or fix something:** it compiles, and the new test for it passes, once. Before the commit, format and the lints of the crates you touched. Nothing else.
+- **Before a release:** everything, once, on the finished state. That has to catch what slipped through, so every change brings its test along. After a correction, only the parts that it touches run again.
+- **Don't test again what already works,** and don't run anything twice to confirm a good result.
+- **Don't wait.** Long jobs run in the background while you go on with the next thing. Plans and reports are short.
+- **Build the simplest version that is right, and show it early.** The rest comes in later steps.
+
+This never goes as far as risking somebody's files: where a mistake would go unnoticed until a backup is needed, write the test that finds it.
 
 ## Rules for every change
 

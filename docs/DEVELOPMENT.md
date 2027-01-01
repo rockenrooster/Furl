@@ -25,7 +25,7 @@ Keep builds, test data and temporary files on an ordinary NTFS disk, not on a St
 
 ## Testing
 
-**Before every commit**, run `python tools/check.py`. It checks formatting, all lints and all tests at the same time, takes a few minutes and only prints what's wrong. With `--fuzz [SECONDS]` it runs the fuzzer as well, with `--sizes OLD.exe` it compares archive sizes.
+**While you work**, run the new test for your change, and the lints of the crates you touched before a commit. **Before a pull request or a release**, run `python tools/check.py`. It checks formatting, all lints and all tests at the same time, takes a few minutes and only prints what's wrong. With `--fuzz [SECONDS]` it runs the fuzzer as well, with `--sizes OLD.exe` it compares archive sizes.
 
 For parts of that:
 
