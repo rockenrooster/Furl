@@ -427,6 +427,14 @@ const SCENES: &[(&str, fn(&Stage))] = &[
         s.click("fine");
         s.advance(0.5);
     }),
+    ("others-new-pc", |s| {
+        others(s, pretended::keeps_others());
+        s.click("pc-more");
+        s.advance(0.2);
+        s.app.ui().top().inspect(|menu| menu.invoke_item(1));
+        settle(s);
+        s.advance(0.5);
+    }),
     ("others-remove", |s| {
         others(s, pretended::keeps_others());
         s.click("pc-more");

@@ -839,6 +839,16 @@ fn others(r: &Report) {
     );
     t.do_it("stop-inviting");
     r.check(t.told() == [Command::StopInviting] && t.says("Add a PC"), "and that can be taken back as well");
+    t.choose("pc-more", "Connect a new PC to these backups");
+    let told = t.told();
+    r.check(
+        matches!(&told[..], [Command::ConnectNewPc { .. }])
+            && t.says("New PC for the backups of")
+            && t.says("the old one can't"),
+        "a code for a new PC says what becomes of the old one",
+    );
+    t.do_it("stop-inviting");
+    _ = t.told();
     own_rule_of_the_server(r, &t);
     let limit = t.choose("limit", "1.0 TB") && t.choose("keep", "30 days");
     let (keep, old) = (

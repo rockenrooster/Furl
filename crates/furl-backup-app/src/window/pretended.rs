@@ -170,8 +170,10 @@ impl Backend for Pretended {
                 change(view, id, &|b| b.state = if b.last_good.is_some() { State::Good } else { State::New });
             }
             Command::FindExisting { at } => {
-                let is_it = matches!(&at, Target::Folder(x) if x.ends_with("Old backups"));
-                return Answer::Existing(if is_it { existing() } else { Vec::new() });
+                return Answer::Existing(match &at {
+                    Target::Folder(x) if x.ends_with("Old backups") => existing(),
+                    _ => Vec::new(),
+                });
             }
             Command::Continue { profile, pc, file } => {
                 let id = view.backups.iter().map(|b| b.profile.id).max().unwrap_or(0) + 1;
@@ -219,6 +221,11 @@ impl Backend for Pretended {
             Command::StopInviting => view.keeps.iter_mut().for_each(|k| (k.code, k.code_for) = (None, None)),
             Command::Restore { fingerprint } => view.keeps.iter_mut().for_each(|k| {
                 (k.code, k.code_for) = (Some(("R4WN-8TCH".into(), 600)), Some(fingerprint.clone()));
+                k.code_hands_over = false;
+            }),
+            Command::ConnectNewPc { fingerprint } => view.keeps.iter_mut().for_each(|k| {
+                (k.code, k.code_for) = (Some(("R4WN-8TCH".into(), 600)), Some(fingerprint.clone()));
+                k.code_hands_over = true;
             }),
             Command::EndReading { fingerprint } => {
                 let pcs = view.keeps.iter_mut().flat_map(|k| &mut k.pcs);
@@ -535,6 +542,7 @@ fn attic() -> Keeps {
         ],
         code: Some(("K7QF-2MXR".into(), 581)),
         code_for: None,
+        code_hands_over: false,
         is_busy: false,
         newest: 0,
         tested: Some((at(17, 3, 0), 0)),

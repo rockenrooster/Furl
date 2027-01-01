@@ -190,7 +190,12 @@ impl PcLine {
                 send(|fingerprint| Command::Restore { fingerprint }, t!("There is no code")),
             ),
         };
-        let entries = vec![restore, MenuItem::new(t!("Remove this PC"), Icon::Delete, forget).danger()];
+        let new = MenuItem::new(
+            t!("Connect a new PC to these backups"),
+            Icon::None,
+            send(|fingerprint| Command::ConnectNewPc { fingerprint }, t!("There is no code")),
+        );
+        let entries = vec![restore, new, MenuItem::new(t!("Remove this PC"), Icon::Delete, forget).danger()];
         open_menu_under(&self.ui(), self.more.rect(), entries, 0);
     }
     fn plan(&self, r: Rect) -> f32 {
@@ -506,10 +511,21 @@ impl Content {
         self.problem.set(keeps.problem.as_deref());
         let has_code = keeps.code.is_some();
         let restored = keeps.code_for.as_ref().and_then(|x| keeps.pcs.iter().find(|pc| pc.fingerprint == *x));
-        self.invite_title
-            .set(restored.map_or_else(|| t!("Add a PC").to_string(), |pc| t!("Restore {}", pc.name)), Tok::Text1);
+        self.invite_title.set(
+            match restored {
+                None => t!("Add a PC").to_string(),
+                Some(pc) if keeps.code_hands_over => t!("New PC for the backups of {}", pc.name),
+                Some(pc) => t!("Restore {}", pc.name),
+            },
+            Tok::Text1,
+        );
         self.invite_about.set(
             match (has_code, may_change) {
+                (true, _) if let Some(old) = restored.filter(|_| keeps.code_hands_over) => t!(
+                    "Open Furl Backup on the new PC, choose \"{}\" and type this code. The new PC gets all backups of {} then, and the old one can't add or restore anything here any more.",
+                    pc,
+                    old.name
+                ),
                 (true, _) if let Some(pc) = restored => t!(
                     "Start the PC from the USB stick, choose \"On a backup server\" and type this code. With it, somebody can read all files in the backups of {}, and nothing else.",
                     pc.name

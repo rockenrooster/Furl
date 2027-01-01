@@ -453,6 +453,60 @@ fn a_backup_goes_on_elsewhere() {
     assert_eq!(act(&there, Command::BackUpNow { id: 1 }), Answer::Done);
     assert_eq!(finish(&there).backups.remove(0).versions, Some(3));
 }
+/// The same with a server: its owner shows a code for the backups of the old PC, and the new one goes on with them. The old one is refused.
+#[test]
+fn a_new_pc_goes_on_with_a_server() {
+    let (old, new) = (Room::new("server-old"), Room::new("server-new"));
+    let name = format!("furl-test-successor-{}", std::process::id());
+    let me = Identity::make(&name).unwrap();
+    struct Key(String);
+    impl Drop for Key {
+        fn drop(&mut self) {
+            let _ = Identity::delete(&self.0);
+        }
+    }
+    let _key = Key(name);
+    let (server, door) = (Server::new(&old.0.join("backups")), TcpListener::bind("127.0.0.1:0").unwrap());
+    let address = door.local_addr().unwrap().to_string();
+    let its = server.clone();
+    std::thread::spawn(move || listen(&door, &Arc::new(me), &its));
+    let connect = |office: &Office, code: furl_backup::Code| {
+        let code = code.to_string();
+        assert_eq!(act(office, Command::Connect { address: address.clone(), code }), Answer::Done);
+        Target::Server { fingerprint: office.look(true).servers.remove(0).fingerprint, name: "Attic".into() }
+    };
+    let office = old.office();
+    let to = connect(&office, server.invite().unwrap());
+    let profile = Profile { keep: None, ..old.profile("Daily", to.clone()) };
+    assert_eq!(act(&office, Command::Set(Box::new(profile))), Answer::Done);
+    assert_eq!(finish(&office).backups[0].state, State::Good);
+    assert_eq!(act(&office, Command::FindExisting { at: to }), Answer::Existing(vec![]), "that one has a job here");
+
+    let program = Path::new(env!("CARGO_BIN_EXE_FurlBackup"));
+    let service = Service::new(Store::new(&new.0.join("settings")), program, "NEW", false, time());
+    let there = Office::new(service, AROUND);
+    let pc = server.pcs().unwrap().remove(0);
+    let to = connect(&there, server.invite_successor(&pc).unwrap());
+    let Answer::Existing(found) = act(&there, Command::FindExisting { at: to.clone() }) else { panic!() };
+    assert!(found.len() == 1 && found[0].file == "Daily" && found[0].pc.is_empty(), "{found:?}");
+    assert!(found[0].versions == 1 && found[0].names == ["Work"] && found[0].refused.is_empty());
+    let go_on = |file: &str| Command::Continue {
+        profile: Box::new(Profile { keep: None, ..new.profile("My files", to.clone()) }),
+        pc: String::new(),
+        file: file.into(),
+    };
+    assert!(no(act(&there, go_on("Other"))).contains("isn't there any more"));
+    assert_eq!(act(&there, go_on("Daily")), Answer::Done);
+    fs::write(new.0.join("Work/b.txt"), "from the new one").unwrap();
+    let one = finish(&there).backups.remove(0);
+    assert_eq!((&one.state, one.versions, &one.profile.pc[..]), (&State::Good, Some(2), "NEW"));
+    assert_eq!(server.pcs().unwrap().len(), 1);
+
+    assert_eq!(act(&office, Command::BackUpNow { id: 1 }), Answer::Done);
+    let state = finish(&office).backups.remove(0).state;
+    assert!(matches!(&state, State::Failed { .. }), "{state:?}");
+    assert_eq!(open(&pc.folder.join("Daily.furl"), "", &StopToken::new()).unwrap().info().versions.len(), 2);
+}
 /// A backup on a server that stops after the first bytes as soon as somebody wants that, and goes on when he says so.
 struct Held {
     far: Lasting,

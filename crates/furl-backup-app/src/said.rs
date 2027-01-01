@@ -200,7 +200,7 @@ fn pc(v: &Value) -> Option<Pc> {
 fn keeps_to_json(x: &Keeps) -> Value {
     json!({
         "folder": x.folder, "problem": x.problem, "used": x.used, "free": x.free, "keep": keep_to_json(&x.keep), "limit": x.limit, "pcs": x.pcs.iter().map(pc_to_json).collect::<Vec<_>>(),
-        "code": x.code, "codeFor": x.code_for, "tested": x.tested, "isBusy": x.is_busy, "newest": x.newest,
+        "code": x.code, "codeFor": x.code_for, "codeHandsOver": x.code_hands_over, "tested": x.tested, "isBusy": x.is_busy, "newest": x.newest,
     })
 }
 fn keeps(v: &Value) -> Option<Keeps> {
@@ -214,6 +214,7 @@ fn keeps(v: &Value) -> Option<Keeps> {
         pcs: list(&v["pcs"], pc)?,
         code: maybe(v, "code", |v| Some((text(v.get(0)?)?, small(v.get(1)?)?)))?,
         code_for: maybe(v, "codeFor", text)?,
+        code_hands_over: v["codeHandsOver"].as_bool()?,
         is_busy: v["isBusy"].as_bool()?,
         newest: small(&v["newest"])?,
         tested: maybe(v, "tested", |v| Some((v.get(0)?.as_u64()?, small(v.get(1)?)?)))?,
@@ -318,6 +319,7 @@ pub fn command_to_json(x: &Command) -> Value {
         Command::StopInviting => json!({ "do": "stop inviting" }),
         Command::Forget { fingerprint } => json!({ "do": "forget", "fingerprint": fingerprint }),
         Command::Restore { fingerprint } => json!({ "do": "restore", "fingerprint": fingerprint }),
+        Command::ConnectNewPc { fingerprint } => json!({ "do": "connect new pc", "fingerprint": fingerprint }),
         Command::EndReading { fingerprint } => json!({ "do": "endReading", "fingerprint": fingerprint }),
         Command::Confirm { fingerprint, backup, version } => {
             json!({ "do": "confirm", "fingerprint": fingerprint, "backup": backup, "version": version })
@@ -360,6 +362,7 @@ pub fn command(v: &Value) -> Option<Command> {
         "stop inviting" => Command::StopInviting,
         "forget" => Command::Forget { fingerprint: fingerprint()? },
         "restore" => Command::Restore { fingerprint: fingerprint()? },
+        "connect new pc" => Command::ConnectNewPc { fingerprint: fingerprint()? },
         "endReading" => Command::EndReading { fingerprint: fingerprint()? },
         "confirm" => Command::Confirm {
             fingerprint: fingerprint()?,
@@ -515,6 +518,7 @@ pub(crate) mod tests {
                 pcs: warnings.into_iter().map(Some).chain([None]).map(pc).collect(),
                 code: Some(("K7QF-2MXR".into(), 581)),
                 code_for: Some("cd".into()),
+                code_hands_over: true,
                 is_busy: true,
                 newest: 7,
                 tested: Some((8, 0)),
@@ -573,6 +577,7 @@ pub(crate) mod tests {
             Command::StopInviting,
             Command::Forget { fingerprint: fingerprint.clone() },
             Command::Restore { fingerprint: fingerprint.clone() },
+            Command::ConnectNewPc { fingerprint: fingerprint.clone() },
             Command::EndReading { fingerprint: fingerprint.clone() },
             Command::Confirm { fingerprint, backup: "a".into(), version: 4 },
         ]

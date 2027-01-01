@@ -218,6 +218,8 @@ pub struct Keeps {
     pub code: Option<(String, u32)>,
     /// The code is for restoring this PC, as in `Pc::fingerprint`, and not for connecting a new one.
     pub code_for: Option<String>,
+    /// And if it is for a PC: whether a new PC gets its backups with it. Otherwise somebody can read them.
+    pub code_hands_over: bool,
     /// A PC is connected and has a backup open.
     pub is_busy: bool,
     /// The newest Furl that one of the PCs has, like `furl_engine::VERSION_NUMBER`, or 0.
@@ -325,6 +327,10 @@ pub enum Command {
     StopInviting,
     /// A code with which somebody can read the backups of this PC and nothing else: its drive is broken, or the PC is gone.
     Restore {
+        fingerprint: String,
+    },
+    /// A code with which a new PC gets the backups of this one and goes on with them. The server doesn't know the old one any more then.
+    ConnectNewPc {
         fingerprint: String,
     },
     /// Nobody reads them any more but the PC itself.

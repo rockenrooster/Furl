@@ -58,35 +58,49 @@ pub(crate) fn is_same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |all, (x, y)| all | (x ^ y)) == 0
 }
 
+/// What a code is for. Only the owner of the server says that, by asking for one. Whoever types it can't choose, and only hears about it if he knows the code.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum What {
+    /// A PC that the server doesn't know yet. It gets an empty folder.
+    NewPc,
+    /// Somebody may read the backups in this folder.
+    Reading(PathBuf),
+    /// A new PC gets this folder, and the one that had it is nobody here any more.
+    NewPcFor(PathBuf),
+}
 /// A code that the server shows.
 pub(crate) struct Invitation {
     code: Code,
-    /// The PC whose backups somebody may read with it, by its folder. None: it is for a new PC.
-    reads: Option<PathBuf>,
+    what: What,
     until: Instant,
     tries: u32,
 }
 impl Server {
     /// A new code for one PC. The one before doesn't work any more.
     pub fn invite(&self) -> Result<Code> {
-        self.show_code(None)
+        self.show_code(What::NewPc)
     }
     /// A code with which somebody can read the backups of this PC, and nothing else, see `readers`. For whoever has lost the PC, and its key with it: nobody can prove any more that it is the same one, so the owner of the server decides.
     pub fn invite_reader(&self, pc: &Pc) -> Result<Code> {
-        self.show_code(Some(pc.folder.clone()))
+        self.show_code(What::Reading(pc.folder.clone()))
     }
-    fn show_code(&self, reads: Option<PathBuf>) -> Result<Code> {
+    /// A code with which a new PC gets the backups of this one, and can go on with them. The old PC is nobody here any more then, whoever has it or its key.
+    pub fn invite_successor(&self, pc: &Pc) -> Result<Code> {
+        self.show_code(What::NewPcFor(pc.folder.clone()))
+    }
+    fn show_code(&self, what: What) -> Result<Code> {
         let code = Code::new().map_err(|e| e.into_error(&self.folder))?;
         let until = Instant::now() + LASTS;
-        *lock(&self.invitation) = Some(Invitation { code: code.clone(), reads, until, tries: 0 });
+        *lock(&self.invitation) = Some(Invitation { code: code.clone(), what, until, tries: 0 });
         Ok(code)
     }
     pub fn stop_inviting(&self) {
         *lock(&self.invitation) = None;
     }
-    /// The same if the code is for reading the backups in this folder.
+    /// The same if the code is for the backups in this folder.
     pub(crate) fn take_back_code_for(&self, folder: &Path) {
-        lock(&self.invitation).take_if(|x| x.reads.as_deref() == Some(folder));
+        let is_it = |x: &What| matches!(x, What::Reading(x) | What::NewPcFor(x) if x == folder);
+        lock(&self.invitation).take_if(|x| is_it(&x.what));
     }
     /// Whether the last code that it has shown still works. If not, a PC has used it, its time is over, or there were too many wrong ones, see `News::WrongCode`.
     pub fn is_inviting(&self) -> bool {
@@ -97,15 +111,19 @@ impl Server {
         if !is_a_name(name) {
             return Err(no("The backup server can't use the name of this PC."));
         }
-        let (proof, reads) = self.use_code(pc, own, said, false)?;
-        debug_assert!(reads.is_none());
-        self.add(pc, name)?;
+        let (proof, what) = self.use_code(pc, own, said, false)?;
+        match what {
+            What::NewPc => self.add(pc, name)?,
+            What::NewPcFor(folder) => self.hand_over(pc, &folder)?,
+            What::Reading(_) => unreachable!("that was refused"),
+        }
         Ok(proof)
     }
     /// Somebody wants to read the backups of the PC that the code is for.
     pub(crate) fn let_read(&self, who: &Fingerprint, own: &Fingerprint, said: &[u8]) -> Res<[u8; PROOF]> {
-        let (proof, reads) = self.use_code(who, own, said, true)?;
-        let folder = reads.expect("it is for that");
+        let (proof, What::Reading(folder)) = self.use_code(who, own, said, true)? else {
+            unreachable!("anything else was refused")
+        };
         self.add_reader(who, folder.clone());
         // The owner may have removed the PC while the proof was made. `forget` looks for readers after that, and this looks for the PC after there is a reader, so one of them notices.
         if !self.pcs()?.iter().any(|pc| pc.folder == folder) {
@@ -114,10 +132,8 @@ impl Server {
         }
         Ok(proof)
     }
-    /// The proof of the server, and whose backups the code is for, if it is right and for what somebody wants.
-    fn use_code(
-        &self, pc: &Fingerprint, own: &Fingerprint, said: &[u8], to_read: bool,
-    ) -> Res<([u8; PROOF], Option<PathBuf>)> {
+    /// The proof of the server, and what the code is for, if it is right and for what somebody wants.
+    fn use_code(&self, pc: &Fingerprint, own: &Fingerprint, said: &[u8], to_read: bool) -> Res<([u8; PROOF], What)> {
         let (code, left) = {
             let mut invitation = lock(&self.invitation);
             let open = invitation.as_mut().filter(|x| x.is_open()).ok_or_else(expired)?;
@@ -133,7 +149,7 @@ impl Server {
         // it works once, also if two have typed it at the same time
         let mut invitation = lock(&self.invitation);
         let mine = invitation.as_ref().filter(|x| x.code == code).ok_or_else(expired)?;
-        if mine.reads.is_some() != to_read {
+        if matches!(mine.what, What::Reading(_)) != to_read {
             // whoever hears that knows the code anyway
             return Err(no(if to_read {
                 "This code connects a new PC. To restore a PC, choose \"Restore this PC\" on the backup server."
@@ -141,10 +157,10 @@ impl Server {
                 "This code is for restoring a PC. To connect a new PC, use the code under \"Add a PC\" on the backup server."
             }));
         }
-        Ok((of_server, invitation.take().and_then(|x| x.reads)))
+        Ok((of_server, invitation.take().ok_or_else(expired)?.what))
     }
 }
-fn expired() -> Fault {
+pub(crate) fn expired() -> Fault {
     no("This code doesn't work any more. Let the backup server show a new one.")
 }
 impl Invitation {

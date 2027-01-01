@@ -1670,6 +1670,74 @@ fn somebody_reads_what_a_lost_pc_has_saved() {
     assert!(server.who_is(&[6; 32]).unwrap().is_none() && server.readers().is_empty());
 }
 
+/// A PC is gone, and a new one goes on with its backups: the owner of the server shows a code for that. No other code leads there, and the old key is worth nothing afterwards.
+#[test]
+fn a_new_pc_for_the_backups_of_an_old_one() {
+    let s = Scratch::new("new-pc");
+    let root = s.join("root");
+    fs::create_dir_all(&root).unwrap();
+    let server = Server::new(&root);
+    for (n, name) in [(1, "Laptop"), (2, "Desktop")] {
+        pair_with(&server, [n; 32], OWN, &server.invite().unwrap(), name).unwrap();
+        some_files(&s.join(name), &mut Content::new(name), 3, 50_000);
+        good(keep_there(&root.join(name), "Documents", &s.join(name)), name);
+    }
+    let folder_of = |n: u8| server.who_is(&[n; 32]).unwrap().map(|x| x.folder);
+    let (laptop, desktop) = (root.join("Laptop"), root.join("Desktop"));
+    let old = server.who_is(&[1; 32]).unwrap().unwrap();
+    let archive = load(laptop.join("Documents.furl"));
+    // an ordinary code never leads to another PC, whatever a PC calls itself
+    for (n, name) in [(3, "Laptop"), (4, "laptop"), (5, "Desktop")] {
+        pair_with(&server, [n; 32], OWN, &server.invite().unwrap(), name).unwrap();
+        let own = folder_of(n).unwrap();
+        assert!(
+            own != laptop
+                && own != desktop
+                && server.backups_of(&server.who_is(&[n; 32]).unwrap().unwrap()).unwrap().is_empty()
+        );
+    }
+    for name in ["..", "../Laptop", "Laptop/../Desktop"] {
+        assert!(pair_with(&server, [6; 32], OWN, &server.invite().unwrap(), name).is_err());
+    }
+    // nor does one for reading, and with this one nobody can read
+    let code = server.invite_reader(&old).unwrap();
+    assert!(pair_with(&server, [6; 32], OWN, &code, "New").is_err() && folder_of(6).is_none());
+    let code = server.invite_successor(&old).unwrap();
+    let (here, met) = meet_with(&server, [6; 32], OWN);
+    assert!(Link::new(here).unwrap().visit(&code, &[6; 32], &OWN).is_err());
+    _ = met.join().unwrap();
+    assert!(server.readers().is_empty() && folder_of(1) == Some(laptop.clone()), "nothing has happened so far");
+    _ = server.news();
+
+    // somebody is connected with the old key, and somebody reads with a code
+    let mut before = Rogue::who_is(&server, old.clone());
+    assert!(before.try_to(Ask::List, b"").is_ok());
+    pair_with(&server, [6; 32], OWN, &code, "New").unwrap();
+    assert!(before.try_to(Ask::List, b"").is_err(), "his connection has ended");
+    drop(before);
+    assert_eq!((folder_of(6), folder_of(1), folder_of(2)), (Some(laptop.clone()), None, Some(desktop.clone())));
+    assert_eq!(server.news(), [News::HandedOver { folder: laptop.clone() }]);
+    assert!(load(laptop.join("Documents.furl")) == archive && !root.join("New").exists());
+    assert!(pair_with(&server, [7; 32], OWN, &code, "Another").unwrap_err().detail.contains(NO_CODE), "it works once");
+    // also after the server has started anew
+    let again = Server::new(&root);
+    assert!(again.who_is(&[1; 32]).unwrap().is_none() && again.who_is(&[6; 32]).unwrap().unwrap().folder == laptop);
+
+    // One that has come with an ordinary code and has nothing here so far loses only its empty folder. But nobody's backups are left without a PC by mistake.
+    let empty = folder_of(3).unwrap();
+    let newer = server.who_is(&[6; 32]).unwrap().unwrap();
+    pair_with(&server, [3; 32], OWN, &server.invite_successor(&newer).unwrap(), "Laptop").unwrap();
+    assert!(folder_of(3) == Some(laptop.clone()) && !empty.exists() && folder_of(6).is_none());
+    let now = server.who_is(&[3; 32]).unwrap().unwrap();
+    let e = pair_with(&server, [2; 32], OWN, &server.invite_successor(&now).unwrap(), "Desktop").unwrap_err().detail;
+    assert!(e.contains("backups of its own") && e.contains("Desktop"), "{e}");
+    assert!(folder_of(2) == Some(desktop) && folder_of(3) == Some(laptop.clone()));
+    // the owner changes his mind, or has removed the PC
+    let code = server.invite_successor(&now).unwrap();
+    server.forget(&now.fingerprint).unwrap();
+    assert!(pair_with(&server, [8; 32], OWN, &code, "Late").is_err() && folder_of(8).is_none());
+}
+
 /// The owner of the server has shown a code for the backups of a PC, and then changes his mind: he ends the reading, or removes the PC. Nobody can use that code any more.
 #[test]
 fn a_code_goes_with_its_pc() {

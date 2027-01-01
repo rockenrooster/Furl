@@ -18,10 +18,10 @@ use crate::keeper::Now;
 use crate::log;
 use crate::make::{Report, Stays};
 use crate::model::{
-    Answer, Backend, Backup, Command, Drive, HowFar, Keeps, Seen as SeenDrive, Server, State, Stick, StickStep,
-    StickTo, Sticks, Test, Testing, Update, View, Warning,
+    Answer, Backend, Backup, Command, Drive, Existing, HowFar, Keeps, Seen as SeenDrive, Server, State, Stick,
+    StickStep, StickTo, Sticks, Test, Testing, Update, View, Warning,
 };
-use crate::network::{PORT, Way};
+use crate::network::{self, PORT, Way};
 use crate::pipe::Desk;
 use crate::profile::{Profile, Target, Unreadable, is_name, is_whole};
 use crate::readers::Reading;
@@ -397,6 +397,28 @@ impl Office {
             service.end();
         }
     }
+    fn way(&self, fingerprint: &str) -> Result<Way, String> {
+        let service = self.service();
+        let way = service.as_ref().map_err(|why| why.clone())?.ways().get(fingerprint).cloned();
+        way.ok_or_else(|| "This PC isn't connected to the backup server any more.".into())
+    }
+    /// Of the backup that somebody wants to continue, see `Profile::owner`. Or why that can't be, in words for people.
+    fn whose(&self, profile: &Profile, pc: &str, file: &str) -> Result<u128, String> {
+        const GONE: &str = "This backup isn't there any more.";
+        let found = match &profile.target {
+            Target::Folder(_) if !is_name(pc) || !is_name(file) => None,
+            Target::Folder(folder) => existing::look_at(folder, pc, file, &StopToken::new()),
+            Target::Server { fingerprint, .. } => {
+                let found = network::existing(&self.way(fingerprint)?, &[], Some(file), &StopToken::new());
+                found.map_err(|e| e.to_string())?.pop()
+            }
+        };
+        match found {
+            Some((x, _)) if !x.refused.is_empty() => Err(x.refused),
+            Some((_, Some(mark))) => Ok(mark.owner),
+            _ => Err(GONE.into()),
+        }
+    }
     /// As in `Profile::owner`, of all jobs on this PC.
     fn owners(&self) -> Vec<u128> {
         self.service().as_ref().map_or(Vec::new(), |x| x.states().iter().map(|x| x.profile.owner).collect())
@@ -592,7 +614,17 @@ impl Desk for Office {
                 return done.map_or_else(Answer::No, |()| Answer::Done);
             }
             Command::FindExisting { at } => {
-                let Target::Folder(folder) = at else { return Answer::Existing(Vec::new()) };
+                let folder = match &at {
+                    Target::Folder(folder) => folder.clone(),
+                    Target::Server { fingerprint, .. } => {
+                        let own = self.owners();
+                        let found = self.way(fingerprint).and_then(|way| {
+                            network::existing(&way, &own, None, &StopToken::new()).map_err(|e| e.to_string())
+                        });
+                        let all = |x: Vec<(Existing, _)>| x.into_iter().map(|x| x.0).collect();
+                        return found.map_or_else(Answer::No, |x| Answer::Existing(all(x)));
+                    }
+                };
                 if let Some(pc) = (self.around.is_closed)(&folder) {
                     return Answer::SignIn { pc };
                 }
@@ -604,6 +636,7 @@ impl Desk for Office {
             | Command::StopInviting
             | Command::Forget { .. }
             | Command::Restore { .. }
+            | Command::ConnectNewPc { .. }
             | Command::EndReading { .. }
             | Command::Confirm { .. } => {
                 let kept = self.kept.as_ref().map(lock).filter(|x| x.folder.is_some());
@@ -619,7 +652,7 @@ impl Desk for Office {
         }
         // that can take a while as well
         let found = match &command {
-            Command::Continue { profile, pc, file } => match whose(profile, pc, file) {
+            Command::Continue { profile, pc, file } => match self.whose(profile, pc, file) {
                 Ok(owner) => owner,
                 Err(why) => return Answer::No(why),
             },
@@ -659,19 +692,6 @@ impl Desk for Office {
             Command::Remove { id } => answer(service.remove(id)),
             _ => Answer::No("Furl Backup can't do that yet.".into()),
         }
-    }
-}
-/// Of the backup that somebody wants to continue, see `Profile::owner`. Or why that can't be, in words for people.
-fn whose(profile: &Profile, pc: &str, file: &str) -> Result<u128, String> {
-    const GONE: &str = "This backup isn't there any more.";
-    let Target::Folder(folder) = &profile.target else { return Err(GONE.into()) };
-    if !is_name(pc) || !is_name(file) {
-        return Err(GONE.into());
-    }
-    match existing::look_at(folder, pc, file, &StopToken::new()) {
-        Some((x, _)) if !x.refused.is_empty() => Err(x.refused),
-        Some((_, Some(mark))) => Ok(mark.owner),
-        _ => Err(GONE.into()),
     }
 }
 /// Whether there is something in this folder, and it isn't that of a server.

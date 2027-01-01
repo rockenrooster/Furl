@@ -8,6 +8,9 @@ use furl_backup::{About, Far, Fingerprint, Identity, Link, PC_TOO_OLD, connect, 
 use furl_engine::{Errc, Error, Result, StopToken, mount, unmount};
 use serde_json::{Value, json};
 
+use crate::existing::look_into;
+use crate::model::Existing;
+use crate::run::Mark;
 use crate::store::{bytes, digits};
 
 /// Where a Furl Backup Server listens, unless somebody says otherwise.
@@ -89,6 +92,29 @@ pub fn to_read(way: &Way, name: &str, patience: Duration, stop: &StopToken) -> R
         Errc::NotFound => Error { code: Errc::Unsupported, ..e },
         _ => e,
     })
+}
+/// The backups of this PC on the server that belong to none of these jobs (`Profile::owner`), or only the one of this name. After somebody has typed the code for the backups of an old PC, these are its own.
+pub fn existing(
+    way: &Way, own: &[u128], only: Option<&str>, stop: &StopToken,
+) -> Result<Vec<(Existing, Option<Mark>)>> {
+    /// A server may have to wake up first.
+    const PATIENCE: Duration = Duration::from_secs(20);
+    let connect = |to, me: &Identity, server: &Fingerprint| connect_soon(to, me, server, PATIENCE, stop);
+    let names = enter(way, &connect, true)?.list()?;
+    let mut all = Vec::new();
+    for name in names.into_iter().map(|x| x.name).filter(|x| only.is_none_or(|only| only == x)) {
+        let far = enter(way, &connect, false)?.open(&name)?;
+        // no folder has this name
+        let path =
+            std::env::temp_dir().join(format!("{:032x}", crate::office::some_number())).join(format!("{name}.furl"));
+        mount(&path, Arc::new(far));
+        let there = Mounted(&path);
+        let found = look_into(&path, Existing { file: name, ..Existing::default() }, stop);
+        drop(there);
+        all.extend(found.filter(|(_, mark)| mark.is_none_or(|x| !own.contains(&x.owner))));
+    }
+    all.sort_by_key(|x| std::cmp::Reverse(x.0.last));
+    Ok(all)
 }
 /// An archive on the server under this path, for as long as this is there. Nobody else can add to it meanwhile.
 pub struct Mounted<'a>(&'a Path);

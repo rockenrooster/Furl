@@ -462,7 +462,10 @@ impl Service {
         self.job.iter_mut().filter(|x| x.0 == id).for_each(|x| x.1.stop());
     }
     /// A new job that adds to a backup that is there, with its owner number and its place.
-    pub fn continue_one(&mut self, profile: Profile) -> Result<(), Refusal> {
+    pub fn continue_one(&mut self, mut profile: Profile) -> Result<(), Refusal> {
+        if matches!(profile.target, Target::Server { .. }) {
+            profile.pc.clone_from(&self.pc); // there it has a folder of its own
+        }
         #[cfg(windows)]
         if self.shadow_copies
             && let Target::Folder(folder) = &profile.target

@@ -35,6 +35,16 @@ If a PC is broken or stolen, its key is gone too. So that you can still restore 
 - "Stop restoring" and "Remove this PC" also cancel a code for that PC that nobody has typed yet.
 - If the network fails during a restore, the other side connects again with the same key, for up to 10 minutes, and asks for the missing piece once more. It only goes on if the archive is still the same: the same size, and the same first 12 KB, where the header and both pages are. Nobody has to type another code.
 
+### A new PC for the backups of an old one
+
+If you have a new PC, or have installed Windows again, the old key is gone, but the backups can go on. In the menu of the old PC, the server's owner chooses "Connect a new PC to these backups". The server then shows a code of the same kind, and the PC that uses it gets the folder of the old one.
+
+- For the PC, it's an ordinary code, and it sends the same messages as always. Only the server knows what a code is for, and only its owner decides that. No request asks for another PC's folder, and an ordinary code always leads to a new one, whatever name the PC sends.
+- It works once, for 10 minutes and 5 tries. "Remove this PC" also cancels it.
+- The server replaces the fingerprint in the folder as a whole. From then on, it refuses the old key, ends its connections, and ends any restore from this folder that somebody has started with a code.
+- If the new PC has a folder of its own there already, that one goes if it's empty. If there are backups in it, the server refuses, and nothing changes: otherwise these would belong to no PC.
+- The PC lists the backups in its folder and continues the one that somebody chooses. Old versions, limits and warnings stay as they were.
+
 ### Finding the server
 
 So that nobody has to type an address, a PC can ask its whole network by UDP, also on port 47820. The question has 256 bytes: `Furl Backup? (1)`, then zeros. A server answers with `Furl Backup: (1)`, the number of its port (2 bytes), and its name.
@@ -147,6 +157,7 @@ Every PC has a folder of its own, and no request leads out of it.
 - **They may have copied the PC's key.** Windows doesn't hand it out, but with administrator rights there are ways around that. Then they can go on reading and adding from another PC on your network. So once the PC is clean again, delete its `fingerprint.txt` on the server, and connect it with a new key and a new code. Its old backups stay on the server, and nobody can reach them over the network any more.
 - **They can use up the space that this PC has on the server.** The owner can set a limit for each PC. At the limit, the server takes nothing more from that PC, deletes nothing, and tells its owner. Without a limit, a hacked PC can fill the whole disk, and then there's no room for the backups of other PCs.
 - **Whoever gets a code for restoring a PC can read all its backups**, and could keep a copy. So only give it to somebody who may see everything on that PC.
+- **Whoever gets a code for a new PC gets all backups of the old one.** They can read them and add versions, and the old PC is locked out. They still can't delete or change anything that's there. If that has happened, remove the PC on the server, or connect the right PC with a new code: the wrong one is refused from then on. So type this code yourself, on the new PC.
 - **Someone who has taken over the server can do anything.** The backups on it aren't encrypted by Furl, and the server refuses archives with a password, because it couldn't check them.
 - **Someone who uses the PC with the backups, even without administrator rights, may be able to move the folder away.** They can't read, change or delete what's in the folder that you've chosen, as Furl Backup locks it. But if it lies in a folder that everyone can change, they can rename that one while no PC is connected, and put another one in its place. The server notices that after its next start at the latest. It doesn't keep the folder open all the time, because you couldn't safely remove the drive then. So choose a folder at the top of the drive, as Furl Backup does if you choose a whole drive.
 - **Someone on your network can use up the tries for a code.** The server shows that it happened, and you ask it for a new code.

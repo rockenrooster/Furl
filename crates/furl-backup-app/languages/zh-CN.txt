@@ -1841,9 +1841,6 @@ Backups that are there already. Choose one to continue it, or none to start a ne
 Sign in to {} to look for backups
 登录到 {} 以查找备份
 
-Another PC
-另一台电脑
-
 Only one PC can add to a backup. If you continue it here, {} can't add to it any more. The old versions stay.
 只有一台电脑可以向备份中添加内容。如果您在此处继续，{} 将无法再向其中添加内容。旧版本会保留。
 
@@ -1885,3 +1882,15 @@ This backup belongs to another backup on this PC.
 
 This backup is continued on another PC now, so nothing was added. To back up this PC as well, make a new backup.
 此备份现在由另一台电脑继续，因此没有添加任何内容。如果也要备份这台电脑，请新建备份。
+
+Connect a new PC to these backups
+将新电脑连接到这些备份
+
+New PC for the backups of {}
+接管 {} 的备份的新电脑
+
+Open Furl Backup on the new PC, choose "{}" and type this code. The new PC gets all backups of {} then, and the old one can't add or restore anything here any more.
+在新电脑上打开 Furl Backup，选择“{}”并输入此代码。之后新电脑将获得 {} 的所有备份，旧电脑将无法再在此处添加或恢复任何内容。
+
+This PC has backups of its own on this server already. Remove {} there first, in Furl Backup under "Backups of other PCs". Its backups stay. Then use a new code.
+这台电脑在此服务器上已有自己的备份。请先在服务器的 Furl Backup 中，在“其他电脑的备份”下移除 {}。其备份会保留。然后使用新的代码。

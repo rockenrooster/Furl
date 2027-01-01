@@ -2,9 +2,9 @@
 //!
 //! Only the service looks, as the folders are locked, and it only looks where `run::archive_in` would put something. What an archive says about itself can be a lie, so a window never says whose it is: it names a folder and a file, and the service reads the rest itself.
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use furl_engine::{Archive, Errc, StopToken, open};
+use furl_engine::{Archive, Errc, NO_VERSION_YET, StopToken, open};
 
 use crate::model::Existing;
 use crate::profile::is_name;
@@ -40,12 +40,16 @@ pub fn look_in(folder: &Path, own: &[u128], stop: &StopToken) -> Vec<Existing> {
 }
 /// One of them, and whose it is, if it says so. None if there is no backup of Furl Backup.
 pub fn look_at(folder: &Path, pc: &str, file: &str, stop: &StopToken) -> Option<(Existing, Option<Mark>)> {
-    let archive: PathBuf = archive_of(folder, pc, file);
-    let nothing = Existing { pc: pc.into(), file: file.into(), ..Existing::default() };
+    look_into(&archive_of(folder, pc, file), Existing { pc: pc.into(), file: file.into(), ..Existing::default() }, stop)
+}
+/// The same for one that lies anywhere.
+pub fn look_into(archive: &Path, nothing: Existing, stop: &StopToken) -> Option<(Existing, Option<Mark>)> {
     let refused = |why: String| Some((Existing { refused: why, ..nothing.clone() }, None));
-    let there = match open(&archive, "", stop) {
+    let there = match open(archive, "", stop) {
         Ok(there) => there,
         Err(e) if matches!(e.code, Errc::NotAnArchive | Errc::NotFound | Errc::Cancelled) => return None,
+        // the first backup broke off, so there is nothing to go on with
+        Err(e) if e.detail == NO_VERSION_YET => return None,
         Err(e) if matches!(e.code, Errc::PasswordRequired | Errc::WrongPassword) => {
             return refused("This archive has a password, and Furl Backup can't add to those.".into());
         }
@@ -56,8 +60,7 @@ pub fn look_at(folder: &Path, pc: &str, file: &str, stop: &StopToken) -> Option<
     };
     describe(&*there, nothing)
 }
-/// The same for one that is open already.
-pub fn describe(there: &dyn Archive, mut x: Existing) -> Option<(Existing, Option<Mark>)> {
+fn describe(there: &dyn Archive, mut x: Existing) -> Option<(Existing, Option<Mark>)> {
     let info = there.info();
     let mark = info.versions.iter().rev().find_map(|v| Mark::read(&v.comment))?;
     x.versions = info.versions.len() as u32;

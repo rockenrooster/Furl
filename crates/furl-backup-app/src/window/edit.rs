@@ -180,8 +180,8 @@ pub struct EditPage {
     existing_panel: Rc<Panel>,
     existing_note: Rc<Words>,
     sign_in: Rc<Button>,
-    /// The folder for which they are shown, or that somebody looks into just now.
-    looked_into: RefCell<String>,
+    /// The place for which they are shown, or that somebody looks into just now.
+    looked_into: RefCell<Option<Target>>,
     found: RefCell<Vec<Existing>>,
     ticks: RefCell<Vec<Rc<Tick>>>,
     /// The one that somebody wants to continue.
@@ -645,31 +645,34 @@ impl EditPage {
 
     // ---- a backup that is there already
 
-    /// Looks into the folder for it, a moment after somebody has typed the last letter. `may_ask`: for a password, if the folder is on a PC that wants one.
-    fn look_soon(&self, folder: Option<String>) {
-        let folder = folder.unwrap_or_default();
-        if self.looked_into.replace(folder.clone()) == folder {
+    /// Looks for it in the folder or on the server, a moment after somebody has typed the last letter. `may_ask`: for a password, if the folder is on a PC that wants one.
+    fn look_soon(&self, place: Option<Target>) {
+        if self.looked_into.replace(place.clone()) == place {
             return;
         }
         self.show_existing(Vec::new());
         self.sign_in.show(false);
-        let Some(ui) = self.try_ui().filter(|_| !folder.is_empty()) else { return };
+        let Some((ui, place)) = self.try_ui().zip(place) else { return };
         ui.after(
             0.6,
             self.id(),
             when(&self.me, move |page: &Self| {
-                if *page.looked_into.borrow() == folder {
+                if page.looked_into.borrow().as_ref() == Some(&place) {
                     page.look_for_existing(false);
                 }
             }),
         );
     }
     fn look_for_existing(&self, may_ask: bool) {
-        let (folder, me) = (self.looked_into.borrow().clone(), self.me.clone());
-        let command = Command::FindExisting { at: Target::Folder(real_path(Path::new(&folder))) };
+        let (Some(place), me) = (self.looked_into.borrow().clone(), self.me.clone()) else { return };
+        let at = match &place {
+            Target::Folder(folder) => Target::Folder(real_path(folder)),
+            server => server.clone(),
+        };
+        let command = Command::FindExisting { at };
         let hear = move |answer: Answer| {
             // somebody may have typed something else meanwhile
-            let Some(page) = me.upgrade().filter(|x| *x.looked_into.borrow() == folder) else { return };
+            let Some(page) = me.upgrade().filter(|x| x.looked_into.borrow().as_ref() == Some(&place)) else { return };
             page.sign_in.show(false);
             match answer {
                 Answer::Existing(all) => page.show_existing(all),
@@ -730,14 +733,17 @@ impl EditPage {
         }
         self.changed(None);
     }
-    /// Whether another PC may still add to it: it's from one with another name, or there has been a version just now.
+    /// Whether another PC may still add to it: it's from one with another name, or there has been a version just now. On a server no other PC gets at it any more.
     fn may_be_used(&self, x: &Existing) -> bool {
+        if x.pc.is_empty() {
+            return false;
+        }
         let own = self.app().view().map(|v| v.pc.clone()).unwrap_or_default();
         let is_other = furl_engine::key_of(&own) != furl_engine::key_of(&x.pc);
         is_other || x.last.is_some_and(|last| format::now().saturating_sub(last) < STILL_USED)
     }
     fn ask_who_uses(&self, x: &Existing) {
-        let pc = if x.pc.is_empty() { t!("Another PC").to_string() } else { x.pc.clone() };
+        let pc = &x.pc;
         let text = t!(
             "Only one PC can add to a backup. If you continue it here, {} can't add to it any more. The old versions stay.",
             pc
@@ -795,8 +801,10 @@ impl EditPage {
         );
         let may_change = view.as_ref().is_some_and(|v| v.may_change);
         let folder = d.folder.trim();
-        let can_look = self.original.is_none() && !d.to_server && may_change && is_whole(Path::new(folder));
-        let look_into = can_look.then(|| folder.to_string());
+        let can_look = self.original.is_none() && may_change && (d.to_server || is_whole(Path::new(folder)));
+        // what has no server yet has nothing to look for
+        let has_place = |x: &Target| !matches!(x, Target::Server { fingerprint, .. } if fingerprint.is_empty());
+        let look_into = can_look.then(|| p.target.clone()).filter(has_place);
         let continued = self.continued.get().and_then(|i| self.found.borrow().get(i).cloned());
         let has_any = !self.found.borrow().is_empty();
         self.existing_head.show(has_any);

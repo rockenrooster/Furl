@@ -2,6 +2,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -12,9 +13,9 @@ use furl_engine::base::Res;
 use furl_engine::base::pool::{attempt, lock};
 use furl_engine::{Error, Keep, Result};
 
-use crate::pairing::Invitation;
+use crate::pairing::{Invitation, expired};
 use crate::serve::archives_in;
-use crate::{Fingerprint, from_text, in_use, kept, newest, to_text};
+use crate::{Fingerprint, from_text, in_use, kept, newest, no, to_text};
 
 /// So many connections of somebody whom nobody knows can there be at a time, and so many of each PC that the server knows. Otherwise a single one could take all there are, and no other PC could save anything.
 const MOST_STRANGERS: usize = 32;
@@ -58,6 +59,8 @@ pub enum News {
     Full { folder: PathBuf },
     /// Somebody has typed the code with which he can read the backups in this folder.
     Reader { folder: PathBuf },
+    /// A new PC has typed the code with which it gets this folder, in place of the one before.
+    HandedOver { folder: PathBuf },
 }
 
 /// So long can somebody come back who reads the backups of a PC that is gone. Nobody writes that down, so it is also over when the server starts anew.
@@ -97,6 +100,8 @@ pub struct Server {
     /// How many bytes each PC may have here, see `set_limits`.
     limits: Mutex<Limits>,
     readers: Mutex<HashMap<Fingerprint, Reader>>,
+    /// Whoever changes which PC a folder belongs to does it alone.
+    changes: Mutex<()>,
     about: Mutex<Option<About>>,
     /// See `newest`.
     newest: AtomicU32,
@@ -124,6 +129,7 @@ impl Server {
             news: Mutex::default(),
             limits: Mutex::default(),
             readers: Mutex::default(),
+            changes: Mutex::default(),
             about: Mutex::default(),
             newest: AtomicU32::new(0),
         })
@@ -139,6 +145,7 @@ impl Server {
     }
     /// Doesn't know this PC any more, and ends its connections. Its backups stay. If it comes back with a new code it gets another folder.
     pub fn forget(&self, fingerprint: &Fingerprint) -> Result {
+        let _alone = lock(&self.changes);
         for pc in self.pcs()?.iter().filter(|x| x.fingerprint == *fingerprint) {
             let path = pc.folder.join(FINGERPRINT);
             let done = fs::remove_file(&path).map_err(|e| error_of(e.raw_os_error().unwrap_or(0) as u32, &path));
@@ -147,6 +154,48 @@ impl Server {
             done?;
         }
         self.end_connections_of(fingerprint);
+        Ok(())
+    }
+    /// A PC has typed the code for these backups: from now on they are its own. Whoever had them before is nobody here any more, and hears that when he comes the next time.
+    pub(crate) fn hand_over(&self, pc: &Fingerprint, folder: &Path) -> Res {
+        let _alone = lock(&self.changes);
+        let all = self.pcs()?;
+        // its owner may have removed it meanwhile
+        let old = all.iter().find(|x| x.folder == folder).ok_or_else(expired)?;
+        if old.fingerprint == *pc {
+            return Ok(());
+        }
+        // A PC has one folder here. If it came with an ordinary code before and has saved nothing so far, that one goes.
+        let own: Vec<&Pc> = all.iter().filter(|x| x.fingerprint == *pc).collect();
+        for x in &own {
+            if !archives_in(&x.folder)?.is_empty() {
+                let name = x.folder.file_name().unwrap_or_default().to_string_lossy();
+                return Err(no(format!(
+                    "This PC has backups of its own on this server already. Remove {name} there first, in Furl Backup under \"Backups of other PCs\". Its backups stay. Then use a new code."
+                )));
+            }
+        }
+        let failed = |path: &Path| {
+            let path = path.to_path_buf();
+            move |e: std::io::Error| error_of(e.raw_os_error().unwrap_or(0) as u32, &path)
+        };
+        // the old one or the new one, whatever happens in between, and never none
+        let (path, new) = (folder.join(FINGERPRINT), folder.join("fingerprint.new"));
+        let write = || {
+            let mut file = fs::File::create(&new)?;
+            file.write_all(to_text(pc).as_bytes())?;
+            file.sync_all()
+        };
+        for x in own {
+            fs::remove_file(x.folder.join(FINGERPRINT)).map_err(failed(&x.folder))?;
+            _ = fs::remove_dir(&x.folder);
+        }
+        write().map_err(failed(&new))?;
+        fs::rename(&new, &path).map_err(failed(&path))?;
+        // whoever was connected with the old key, or has read with a code, doesn't go on either
+        self.end_reading(folder);
+        self.end_connections_of(&old.fingerprint);
+        self.tell(News::HandedOver { folder: folder.into() });
         Ok(())
     }
     fn end_connections_of(&self, fingerprint: &Fingerprint) {

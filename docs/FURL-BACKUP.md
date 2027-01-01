@@ -74,6 +74,14 @@ Only one PC can add to a backup. If the old PC is still around and tries it agai
 
 An archive with a password, a damaged one, or one from a newer Furl Backup can't be continued. The list says why.
 
+**If your backups are on a backup server,** it has to know your PC first, because the old key is gone:
+
+1. On the PC that keeps the backups, open **Backups of other PCs**. In the menu of your old PC, click **Connect a new PC to these backups**. You see a code that works once, for 10 minutes.
+2. On your new PC, click **New backup**, choose **Backup server**, connect to the server and type the code. Type it only there: whoever uses this code gets all backups of the old PC.
+3. Your old backups appear below. Choose the one you want to continue, and go on as above.
+
+From then on the server refuses the old PC. Its versions stay, and so do the rule for old versions and the limit.
+
 ## Old versions
 
 **7 days, 4 weeks, 12 months** means: one version for each of the last 7 days, one for each of the last 4 weeks, and one for each of the last 12 months. Days without a backup don't count. However many backups run in one day, Furl Backup keeps the last one, so they can't push out your older versions. Furl Backup deletes the others after the next successful backup. If a file couldn't be read this time, it deletes nothing, because an older version may have the last good copy.

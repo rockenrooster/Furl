@@ -78,8 +78,8 @@ impl Settings {
 
 #[derive(Default)]
 struct Seen {
-    /// Until when it works, and for whose backups if it is not for a new PC.
-    code: Option<(String, Instant, Option<String>)>,
+    /// Until when it works, and for whose backups if it is not for any new PC. `true`: a new PC gets them.
+    code: Option<(String, Instant, Option<(String, bool)>)>,
     /// Backups of which nothing is deleted until the owner says that this version is fine.
     held: BTreeMap<String, (u32, Strange)>,
     /// Backups that somebody has to look at, and why.
@@ -254,6 +254,13 @@ impl Host {
                     log::note(&format!("somebody with a code can read the backups of {}", self.name_of(&folder)));
                     continue;
                 }
+                News::HandedOver { folder } => {
+                    log::note(&format!(
+                        "a new PC has the backups of {} now, and the old one is refused",
+                        self.name_of(&folder)
+                    ));
+                    continue;
+                }
                 News::Full { folder } => {
                     log::note_change(&self.name_of(&folder), &format!("{} has no room left", self.name_of(&folder)));
                     seen.full.insert(folder, time);
@@ -406,7 +413,8 @@ impl Host {
             keep: settings.keep,
             limit: settings.limit,
             pcs,
-            code_for: code.as_ref().and_then(|x| x.2.clone()),
+            code_for: code.as_ref().and_then(|x| Some(x.2.as_ref()?.0.clone())),
+            code_hands_over: code.as_ref().and_then(|x| x.2.as_ref()).is_some_and(|x| x.1),
             code: code.map(|(code, until, _)| (code, until.saturating_duration_since(Instant::now()).as_secs() as u32)),
             tested,
             is_busy: self.server.is_busy(),
@@ -447,7 +455,12 @@ impl Host {
     }
     fn restore(&self, fingerprint: String) -> Result<(), String> {
         let code = self.server.invite_reader(&self.pc(&fingerprint)?).map_err(|e| e.to_string())?;
-        lock(&self.seen).code = Some((code.to_string(), Instant::now() + CODE_LASTS, Some(fingerprint)));
+        lock(&self.seen).code = Some((code.to_string(), Instant::now() + CODE_LASTS, Some((fingerprint, false))));
+        Ok(())
+    }
+    fn connect_new_pc(&self, fingerprint: String) -> Result<(), String> {
+        let code = self.server.invite_successor(&self.pc(&fingerprint)?).map_err(|e| e.to_string())?;
+        lock(&self.seen).code = Some((code.to_string(), Instant::now() + CODE_LASTS, Some((fingerprint, true))));
         Ok(())
     }
     fn set_rule(&self, keep: Keep, limit: u64) -> Result<(), String> {
@@ -478,6 +491,7 @@ impl Desk for Host {
                 None => Err("This PC isn't there any more.".into()),
             },
             Command::Restore { fingerprint } => self.restore(fingerprint),
+            Command::ConnectNewPc { fingerprint } => self.connect_new_pc(fingerprint),
             Command::EndReading { fingerprint } => self.pc(&fingerprint).map(|pc| self.server.end_reading(&pc.folder)),
             Command::Confirm { fingerprint, backup, version } => self.confirm(&fingerprint, &backup, version),
             _ => Err("The backup server can't do that.".into()),
