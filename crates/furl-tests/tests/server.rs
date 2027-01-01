@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use furl_backup::*;
 use furl_engine::archive::container::{Container, HEADER_SIZE, Header};
+use furl_engine::archive::decode::unpack_parts;
 use furl_engine::archive::group::{IN_PARTS, most_in_parts, pack_small};
 use furl_engine::archive::index::{Block, Codec, Group, Lane, Piece, Vintage};
 use furl_engine::archive::io::{self, IN_USE};
@@ -357,14 +358,24 @@ fn what_a_hacked_pc_sends() {
         p.data.extend(sheet);
         p.ledger.end += packed as u64;
     });
-    refuses("one that says something else than its page", UNREADABLE, &|p| {
-        let sheet = [&[IN_PARTS, 0x80, 0x80, 0x80, 0x04][..], &[0; 100_000]].concat(); // 8 MB
-        let at = p.from + p.data.len() as u64;
-        let size = sheet.len() as u64;
-        p.ledger.versions[0] = Sheet { at, size, check: hash_leaf(&sheet, 0), plain: 5000, ..p.ledger.versions[0] };
-        p.data.extend(sheet);
-        p.ledger.end += size;
-    });
+    // everything on it is right, but that is more than the page says, and nobody has looked whether there is room for it
+    let with_more_than_it_says = |more: u64| {
+        move |p: &mut Parcel| {
+            let old = p.ledger.versions[0];
+            let packed = &p.data[(old.at - p.from) as usize..][..old.size as usize];
+            let plain = unpack_parts(packed).unwrap_or_else(|_| panic!("a sheet"));
+            let mut w = ByteWriter::new();
+            w.byte(IN_PARTS.into());
+            w.number(plain.len() as u64);
+            w.sized(&pack_small(&plain));
+            let (sheet, at) = (w.into_data(), p.from + p.data.len() as u64);
+            let (size, check, plain) = (sheet.len() as u64, hash_leaf(&sheet, 0), plain.len() as u64 - more);
+            p.ledger.versions[0] = Sheet { at, size, check, plain, ..old };
+            p.data.extend(sheet);
+            p.ledger.end += size;
+        }
+    };
+    refuses("one with a byte more than its page says", UNREADABLE, &with_more_than_it_says(1));
     refuses("versions with a wrong checksum", UNREADABLE, &|p| p.ledger.versions[0].check ^= 1);
     refuses("groups with a wrong checksum", UNREADABLE, &|p| p.ledger.groups[0].check ^= 1);
     refuses("fingerprints with a wrong checksum", UNREADABLE, &|p| p.ledger.prints[0].check ^= 1);
@@ -420,6 +431,11 @@ fn what_a_hacked_pc_sends() {
     v.refuses_page("the page that is there", NOT_THE_NEXT, &parcel, &v.was[2 * PAGE..3 * PAGE]);
     let nothing = Ledger::new().page(&parcel.header, None).unwrap_or_else(|_| panic!("a page"));
     v.refuses_page("a page that says that there is nothing", NOT_THE_NEXT, &parcel, &nothing);
+
+    let mut parcel = v.honest.put_together();
+    with_more_than_it_says(0)(&mut parcel);
+    save(&v.archive, &v.was);
+    assert_eq!(send(&v.server, "Documents", &parcel, &parcel.page()), Ok(()), "as much as it says");
 
     // All of it is only refused for what is named, as the same without that is taken. So is a page of another Furl, and fingerprints are nobody's business but the PC's.
     let versions = versions_of(&s, &b.before);
@@ -1125,6 +1141,16 @@ fn archives_that_are_not_in_order() {
         assert_eq!(rogue.try_to(Ask::Open, b"A").unwrap(), (bytes.len() as u64).to_le_bytes());
         _ = rogue.hang_up();
         assert!(load(&archive) == bytes, "{what}");
+    }
+    // The server could put back a page that stands beside the archive. But a page in the wrong place is no accident, and nobody can say what was there.
+    let swapped = with(&|x| x[PAGE..3 * PAGE].rotate_left(PAGE));
+    let twice = with(&|x| x.copy_within(PAGE..2 * PAGE, 2 * PAGE));
+    for (what, bytes) in [("both pages have changed places", swapped), ("one page stands in both places", twice)] {
+        save(&archive, &bytes);
+        save(pages_of(&archive), [&[0; 8], &was[newest..][..PAGE]].concat());
+        let said = Rogue::new(&server).try_to(Ask::Begin, b"A");
+        assert!(said.is_err_and(|e| e.contains("damaged")) && load(&archive) == bytes, "{what}");
+        fs::remove_file(pages_of(&archive)).unwrap();
     }
     // only the older page is damaged, which nobody needs any more
     save(&archive, with(&|x| x[3 * PAGE - newest + 100] ^= 1));
