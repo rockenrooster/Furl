@@ -2168,6 +2168,41 @@ fn one_reads_and_another_one_adds() {
     assert_eq!(tidy().gone, [1, 2]);
 }
 
+/// In a folder no server keeps the beginning of an archive as it was, so whoever reads it there for hours does that himself: if somebody adds a version, he goes on with the one before, and hears nothing of damage.
+#[test]
+fn a_version_is_added_in_a_folder_while_somebody_reads() {
+    struct Here(io::File, u64);
+    impl MadeUp for Here {
+        fn size(&self) -> u64 {
+            self.1
+        }
+        fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
+            self.0.read_at(offset, to)
+        }
+        fn is_still(&self) -> bool {
+            true
+        }
+    }
+    let s = Scratch::new("adds in a folder");
+    let b = base(&s, "folder", 2, &[]);
+    let (archive, there) = (s.join("a.furl"), s.join("there.furl"));
+    fs::copy(&b.before, &archive).unwrap();
+    let path = archive.clone();
+    let dial = move |_| {
+        let file = io::File::open(&path)?;
+        let size = file.size()?;
+        Ok(Ok(Arc::new(Here(file, size)) as Arc<dyn MadeUp>))
+    };
+    mount(&there, Arc::new(good(Lasting::of(Box::new(dial), None, Persistence::new(&never())), "open")));
+    let was = versions_of(&s, &there);
+    keep(&archive, &b.folder);
+    assert_eq!((numbers_in(&archive).len(), numbers_in(&there).len()), (3, 2));
+    let a = good(open_with(&there, ""), "open once more");
+    assert_eq!((a.info().damaged, &a.info().flaw[..]), (false, ""));
+    assert!(versions_of(&s, &there) == was);
+    unmount(&there);
+}
+
 /// Each PC has a limit. Whoever is at it can't add anything, and everything that is there stays and can be read.
 #[test]
 fn a_pc_that_is_full() {

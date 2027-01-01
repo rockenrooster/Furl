@@ -130,6 +130,8 @@ An archive that keeps versions grows in place.
   whatever lies in a damaged one counts as new. What is left of the limit goes to reading back the new files, which `finish` in `versions.rs` does. Whoever finds damage calls `note_damage`, so that people hear of it and `--keep` deletes nothing this time.
 - `forget.rs` takes versions out: `what_is_needed` goes through the groups from the last one on, `renew` packs one once more in place, `close_gaps` moves payloads.
 
+**Somebody can open an archive while a version is added to it.** So whoever only reads asks for the size of the file after he has read the pages, and not before, and looks at a page that makes no sense a second time (`open_book`, `settled_pages`). Otherwise the newest version would look damaged to him, and with a password nearly always, as the key takes a while. Whoever changes an archive locks it before he looks at anything, and `forget` needs it alone.
+
 Whatever such an archive is changed by, `turn_page` is the only thing that makes it count, and before that it reads back the page itself (a number beyond its limit would make the whole page unreadable) and what is `Fresh`: new sheets, and the files of a new
 version as far as `READ_AT_MOST` goes. It also has the header say that the archive takes this version of the format (`renew_header`), before the page counts: an older Furl
 would take what it cannot read for damage and write over it. A header that is only half written would cost all versions, so its copy goes to the disk before it. Whoever wants the header of a file asks `Header::read`, which knows the copies. `renew` compares checksums before and after, because the only other copy is about to go. Whoever opens an archive says how versions

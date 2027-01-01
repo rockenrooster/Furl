@@ -714,7 +714,8 @@ mod tests {
             let lasting = furl_backup::Lasting::open(Box::new(dial), None, "", how).unwrap();
             is_gone();
             let mut some = [0; 9];
-            assert!(lasting.read_at(70, &mut some).unwrap() == 9 && some == room.1[70..79]);
+            // the beginning is known already
+            assert!(lasting.read_at(50_000, &mut some).unwrap() == 9 && some == room.1[50_000..50_009]);
             assert!(tries.load(Ordering::Relaxed) > 1);
             drop(lasting);
             is_gone();

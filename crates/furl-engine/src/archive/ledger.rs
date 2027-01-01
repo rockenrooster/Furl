@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::container::{
     Container, FOR_MORE, FOR_PAGES, FOR_SHEETS, HEADER_SIZE, Header, Versions, corrupt, stored_size,
@@ -193,10 +194,12 @@ impl Ledger {
     }
     /// Whether the newest state goes on behind the end of the file. Nobody can tell without the password if there is one.
     pub fn ends_early(file: &File, header: &Header) -> Res<bool> {
-        let (mut pages, size) = ([0; 2 * PAGE], file.size()?);
+        let mut pages = [0; 2 * PAGE];
         if file.read_at(PAGE as u64, &mut pages)? != pages.len() {
             return Ok(true);
         }
+        // not before: somebody may be adding a version
+        let size = file.size()?;
         if header.encrypted {
             return Ok(false);
         }
@@ -266,9 +269,8 @@ impl Ledger {
     }
     /// What stands on the pages, the newer one first, and whether there was, or may have been, a still newer one that nobody can read.
     fn read(
-        file: &File, start: u64, file_size: u64, header: &Header, cipher: Option<&Cipher>, refused: &Refused,
+        pages: &[u8; 2 * PAGE], file: &File, start: u64, file_size: u64, header: &Header, cipher: Option<&Cipher>,
     ) -> Res<(Vec<Self>, bool)> {
-        let pages = read_pages(file, start, refused)?;
         let (mut all, mut fault) = (Vec::new(), None);
         // A page whose checksum is wrong cannot be read. If one is complete, but cannot be opened, or stands where one with its count does not belong, that is no accident: somebody has changed the file, and nobody can
         // say what the newest state was.
@@ -406,7 +408,8 @@ fn is_damaged(file: &Arc<File>, cipher: &Option<Arc<Cipher>>, fresh: &Fresh) -> 
     // a new archive has nothing that could have been damaged before
     let Ok(header) = Header::read(file, 0, &Refused::together()) else { return false };
     let Ok(file_size) = file.size() else { return false };
-    if Ledger::read(file, 0, file_size, &header, cipher.as_deref(), &Refused::together()).is_err() {
+    let pages = read_pages(file, 0, &Refused::together());
+    if pages.and_then(|pages| Ledger::read(&pages, file, 0, file_size, &header, cipher.as_deref())).is_err() {
         return false;
     }
     let look = || {
@@ -552,6 +555,23 @@ fn read_pages(file: &File, start: u64, refused: &Refused) -> Res<[u8; 2 * PAGE]>
         }
     }
     if good { Ok(pages) } else { Err(e.into()) }
+}
+/// The same for whoever wants to know what counts while somebody may be writing a page: half an old one and half a new one would look like damage. So if one makes no sense, there is a second look after a moment. That is not for what the disk refuses, which can
+/// take seconds.
+fn settled_pages(file: &File, start: u64, refused: &Refused) -> Res<[u8; 2 * PAGE]> {
+    /// To write a page takes much less.
+    const MOMENT: Duration = Duration::from_millis(10);
+    let makes_sense = |page: &[u8]| {
+        let check = u64::from_le_bytes(page[..8].try_into().unwrap());
+        // zeros: nobody has written there so far
+        check == hash_leaf(&page[8..], 0) || page.iter().all(|x| *x == 0)
+    };
+    let pages = read_pages(file, start, refused)?;
+    if refused.any() || pages.chunks(PAGE).all(makes_sense) {
+        return Ok(pages);
+    }
+    std::thread::sleep(MOMENT);
+    read_pages(file, start, refused)
 }
 /// Reads a sheet and unpacks what is on it. If the disk does not, that is damage like any other.
 fn read_sheet(file: &File, start: u64, s: &Sheet, cipher: Option<&Cipher>, refused: &Refused) -> Res<Vec<u8>> {
@@ -772,7 +792,8 @@ impl Container {
             // somebody was writing the first version
             [Some(0), None] | [None, Some(0)] => (Ledger::new(), true),
             _ => {
-                let (mut all, is_lost) = Ledger::read(file, 0, size, &header, None, &Refused::strict())?;
+                let pages = settled_pages(file, 0, &Refused::strict())?;
+                let (mut all, is_lost) = Ledger::read(&pages, file, 0, size, &header, None)?;
                 (all.swap_remove(0), is_lost)
             }
         };
@@ -805,7 +826,10 @@ impl Container {
         let damaged = |e: Fault| if matches!(e, Fault::Damaged) { corrupt(path) } else { e };
         let mut open = Err(corrupt(path));
         let refused = &self.refused;
-        let (ledgers, broken) = Ledger::read(&self.file, self.start, self.file_size, &self.header, cipher, refused)?;
+        // Others may add a version just now. All that a page tells of was there before it, so the size is large enough if it is asked for after that.
+        let pages = settled_pages(&self.file, self.start, refused)?;
+        self.file_size = self.file.size()?;
+        let (ledgers, broken) = Ledger::read(&pages, &self.file, self.start, self.file_size, &self.header, cipher)?;
         let claimed = ledgers[0].next_version;
         for (i, ledger) in ledgers.into_iter().enumerate() {
             let mut index = Index::default();

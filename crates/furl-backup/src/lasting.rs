@@ -96,7 +96,7 @@ pub struct Lasting {
     at: Option<SocketAddr>,
     how: Persistence,
     size: u64,
-    /// The header and both pages. What stands on these is there as long as they stay, and whoever adds a version writes another page.
+    /// The header and both pages, which nobody asks for again. What stands on these is there as long as they stay, and whoever adds a version writes another page.
     start: Vec<u8>,
     line: Mutex<Line>,
 }
@@ -206,6 +206,11 @@ impl MadeUp for Lasting {
         self.size
     }
     fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
+        // As it was at first, like the size. Somebody may have added a version since then, and a page that tells of something behind the end would look like damage.
+        if let Some(start) = self.start.get(offset as usize..).and_then(|x| x.get(..to.len())) {
+            to.copy_from_slice(start);
+            return Ok(to.len());
+        }
         let mut done = 0;
         // Each request by itself: what has come doesn't have to come again. On a line that breaks every few seconds, a large piece would never be there as a whole.
         for part in to.chunks_mut(MOST_DATA) {

@@ -451,7 +451,8 @@ mod tests {
         let t = Pretended::new("away", 1 << 20);
         let there = t.open(Duration::from_millis(500)).unwrap();
         t.goes(1167);
-        let e = there.read_at(0, &mut [0; 100]).unwrap_err();
+        // the beginning is known already
+        let e = there.read_at(50_000, &mut [0; 100]).unwrap_err();
         assert!(is_lost(&e) && e.detail.contains("isn't connected any more"), "{e:?}");
         t.comes_back();
         // whoever tries it again needs nothing else for that
@@ -460,7 +461,7 @@ mod tests {
         assert!(there.read_at(70_000, &mut to).unwrap() == 5000 && to == t.data[70_000..][..5000]);
         t.goes(64);
         std::thread::scope(|scope| {
-            let reads = scope.spawn(|| there.read_at(0, &mut [0; 100]).unwrap_err().code);
+            let reads = scope.spawn(|| there.read_at(50_000, &mut [0; 100]).unwrap_err().code);
             assert!(t.waits());
             let began = Instant::now();
             t.stop.stop();

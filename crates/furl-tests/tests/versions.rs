@@ -2320,6 +2320,149 @@ fn an_older_archive_whose_newest_page_is_not_right() {
     }
 }
 
+/// An archive to which somebody finishes adding a version while it is being opened: the pages are new already, and whoever has asked for the size before that has the old one.
+struct Growing {
+    before: Vec<u8>,
+    after: Vec<u8>,
+    /// Whoever comes first gets pages of which only so many bytes are new.
+    torn: Option<usize>,
+    pages_read: AtomicUsize,
+}
+impl Growing {
+    fn new(before: &[u8], after: &[u8], torn: Option<usize>) -> Arc<Self> {
+        Arc::new(Self { before: before.into(), after: after.into(), torn, pages_read: 0.into() })
+    }
+}
+impl MadeUp for Growing {
+    fn size(&self) -> u64 {
+        if self.pages_read.load(Relaxed) == 0 { self.before.len() as u64 } else { self.after.len() as u64 }
+    }
+    fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
+        let n = self.after.len().saturating_sub(offset as usize).min(to.len());
+        to[..n].copy_from_slice(&self.after[offset as usize..][..n]);
+        if offset == PAGE as u64
+            && n == 2 * PAGE
+            && self.pages_read.fetch_add(1, Relaxed) == 0
+            && let Some(new) = self.torn
+        {
+            for page in [0, PAGE] {
+                to[page + new..page + PAGE].copy_from_slice(&self.before[PAGE + page + new..][..PAGE - new]);
+            }
+        }
+        Ok(n)
+    }
+    fn is_still(&self) -> bool {
+        false
+    }
+}
+/// The count on a page.
+fn number_on(archive: &[u8], page: usize) -> u64 {
+    u64::from_le_bytes(archive[page + 8..page + 16].try_into().unwrap())
+}
+/// Whoever opens an archive just when a version is finished sees the new one, and hears nothing of damage. Up to Furl 1.7.2 he heard of some, and with a password nearly every time.
+#[test]
+fn a_version_is_finished_while_somebody_opens_the_archive() {
+    let _one = alone();
+    let s = Scratch::new("grows");
+    let folder = s.join("in");
+    some_files(&folder, &mut Content::new("grows"), 5, 20_000);
+    for password in ["", "secret"] {
+        let options = CreateOptions { password: password.into(), ..at_level(Level::Fast) };
+        let [archive, there] = ["a", "there"].map(|x| s.join(format!("{x}{password}.furl")));
+        good(keep(&archive, &folder, &options), "the first version");
+        for number in 2..=3 {
+            let before = load(&archive);
+            save(folder.join("new.txt"), format!("version {number}"));
+            good(keep(&archive, &folder, &options), "a version");
+            let after = load(&archive);
+            for torn in [None, Some(8), Some(16), Some(40), Some(PAGE - HEADER_SIZE)] {
+                let what = format!("version {number}, password {password:?}, torn {torn:?}");
+                let grows = || mount(&there, Growing::new(&before, &after, torn));
+                let see = |a: Result<Box<dyn Archive>>| {
+                    let a = good(a, &what);
+                    let i = a.info();
+                    let there = (i.version, i.versions.len(), i.damaged, &i.flaw[..]);
+                    assert_eq!(there, (number, number as usize, false, ""), "{what}");
+                    good(a.check(), &what);
+                };
+                grows();
+                see(open_with(&there, password));
+                grows();
+                see(look_into(&there, password, &never()));
+                grows();
+                see(open_at(&there, number, password));
+                grows();
+                assert!(!ends_early(&there, &never()), "{what}: nothing is missing");
+                unmount(&there);
+            }
+        }
+        // A page that is damaged stays that. There is one more look, and nobody waits for more.
+        let mut bytes = load(&archive);
+        let newest = if number_on(&bytes, PAGE) > number_on(&bytes, 2 * PAGE) { PAGE } else { 2 * PAGE };
+        bytes[newest + 30] ^= 1;
+        let damaged = Growing::new(&bytes, &bytes, None);
+        mount(&there, damaged.clone());
+        let a = good(open_with(&there, password), "the version before");
+        assert_eq!((a.info().version, a.info().damaged), (2, true));
+        assert_eq!(damaged.pages_read.load(Relaxed), 2);
+        unmount(&there);
+    }
+}
+/// Several of them add versions to one archive, and others open it all the time. Nobody takes a good version for damaged. Whoever adds one would write over it then.
+#[test]
+fn many_add_versions_at_the_same_time() {
+    let _one = alone();
+    let s = Scratch::new("many add");
+    for password in ["", "secret"] {
+        let options = CreateOptions { password: password.into(), ..at_level(Level::Fast) };
+        let archive = s.join(format!("a{password}.furl"));
+        let in_use = |e: &Error| e.code == Errc::AccessDenied && IN_USE.contains(&e.os_code);
+        let first = s.join("first");
+        save(first.join("who.txt"), "the first");
+        good(keep(&archive, &first, &options), "the first version");
+        let (made, is_over) = (Mutex::new(BTreeMap::new()), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            let add = |who: usize| {
+                let folder = s.join(format!("{who}{password}/first"));
+                for n in 0..12 {
+                    let text = format!("{n} by {who}\n").repeat(1 + 500 * who);
+                    save(folder.join("who.txt"), &text);
+                    let stats = loop {
+                        match keep(&archive, &folder, &options) {
+                            Err(e) if in_use(&e) => std::thread::yield_now(),
+                            stats => break good(stats, "a version"),
+                        }
+                    };
+                    assert!(stats.skipped.is_empty() && stats.stale.is_none(), "{:?}", stats.skipped);
+                    let number = stats.version.unwrap().number;
+                    assert!(made.lock().unwrap().insert(number, text).is_none(), "{number} twice");
+                }
+            };
+            let adds: Vec<_> = (0..4).map(|who| scope.spawn(move || add(who))).collect();
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    while !is_over.load(Relaxed) {
+                        let there = made.lock().unwrap().last_key_value().map_or(1, |x| *x.0);
+                        let a = good(open_with(&archive, password), "open");
+                        assert!(!a.info().damaged && a.info().version >= there, "{}", a.info().flaw);
+                    }
+                });
+            }
+            let done: Vec<_> = adds.into_iter().map(|x| x.join()).collect();
+            is_over.store(true, Relaxed);
+            done.into_iter().for_each(|x| x.unwrap());
+        });
+        let made = made.into_inner().unwrap();
+        assert!(made.keys().copied().eq(2..=49), "{:?}", made.keys());
+        for (number, text) in made {
+            let to = s.fresh();
+            let a = good(open_at(&archive, number, password), "a version");
+            assert!(good(a.extract_all(&to), "extract").skipped.is_empty());
+            assert!(files_in(&to).values().eq([text.as_bytes()]), "version {number}");
+        }
+    }
+}
+
 /// Where the page of its second version is going to be, a new archive has one that says that there is none so far. So nobody takes a second version whose page is lost for one that never came to its end, or gives its number to
 /// another one. Archives of version 4 have zeros there: they only tell that something is wrong if there is something behind the first version.
 #[test]
