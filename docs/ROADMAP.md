@@ -43,7 +43,6 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 **Also open:**
 
 - [ ] [#18](https://github.com/rockenrooster/Furl/issues/18), CPUs without AVX2: it's built and tested in virtual PCs. Somebody still has to try it on a real one, and the author of #16 has offered to
-- [ ] Checking an archive with many versions of a whole PC: 16 minutes for 6.5 GB is too slow
 - [ ] **Full support for ZPAQ archives** (the owner on 29 December), including those made with [zpaqfranz](https://github.com/fcorbelli/zpaqfranz):
   1. Done: open, list, extract and test `.zpaq` files, with every version in them, multi-part and encrypted archives. JPEG files that zpaqfranz has packed with `-jpg` take minutes.
   2. Create them and add new versions, so that zpaq and zpaqfranz can read the result.
