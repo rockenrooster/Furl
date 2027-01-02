@@ -150,11 +150,14 @@ pub fn listen(name: &str, desk: &Arc<impl Desk>, stop: &AtomicBool) -> io::Resul
         }
     }
 }
-/// Ends `listen`.
+/// Ends `listen`. Whoever is connected gets a while to take his answer, but not longer: somebody can read a backup for hours, and the service has to end all the same.
 pub fn stop_listening(name: &str, stop: &AtomicBool) {
     stop.store(true, Ordering::Release);
+    let until = Instant::now() + PATIENCE;
     // It may wait for somebody. If all ends are in use it may have looked at `stop` just before, and begins to wait a moment later. So this knocks until it gets in, or nobody is there any more.
-    while enter(name).is_err_and(|e| e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)) {}
+    while open(name).is_err_and(|e| e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 fn welcome(there: OwnedHandle, desk: &impl Desk) -> io::Result<()> {
     let mut there = File::from(there);
@@ -448,13 +451,14 @@ fn receive(from: &mut impl Read, most: usize) -> io::Result<Value> {
 
 // ---- in the window
 
+fn open(name: &str) -> io::Result<File> {
+    OpenOptions::new().access_mode(RIGHTS).security_qos_flags(SECURITY_IDENTIFICATION).open(name)
+}
 /// Waits a while for its turn if many others are there.
 fn enter(name: &str) -> io::Result<File> {
     let until = Instant::now() + FOR_A_TURN;
-    let mut how = OpenOptions::new();
-    how.access_mode(RIGHTS).security_qos_flags(SECURITY_IDENTIFICATION);
     loop {
-        match how.open(name) {
+        match open(name) {
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -784,6 +788,43 @@ mod tests {
                 assert!(!desk.2.is_there(1), "he is still there");
                 reads.join().unwrap();
             });
+        });
+    }
+    /// A program without any rights takes all ends, and reads a backup through one of them for as long as it likes. The service ends all the same when it has to, or nobody could install an update.
+    #[test]
+    fn nobody_keeps_the_service_from_ending() {
+        let room = Room::new("ends");
+        let name = format!(r"\\.\pipe\furl-test-ends-{}", std::process::id());
+        let (desk, stop, is_over) = (Arc::new(Pretended::default()), AtomicBool::new(false), AtomicBool::new(false));
+        *lock(&desk.1) = Some(room.0.clone());
+        std::thread::scope(|scope| {
+            let service = scope.spawn(|| listen(&name, &desk, &stop));
+            while open(&name).is_err() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let far = through(&name).unwrap();
+            let ends = &is_over;
+            let reads = scope.spawn(move || {
+                // so that this ends as well if it fails
+                let until = Instant::now() + 20 * PATIENCE;
+                while !ends.load(Ordering::Relaxed) && Instant::now() < until && far.read_at(0, &mut [0; 9]).is_ok() {}
+            });
+            let mut others = Vec::new();
+            let is_full = |e: io::Error| e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32);
+            while others.len() < MOST as usize - 1 {
+                match open(&name) {
+                    Ok(other) => others.push(other),
+                    // there is a new end in a moment
+                    Err(e) => assert!(is_full(e)),
+                }
+            }
+            let began = Instant::now();
+            stop_listening(&name, &stop);
+            let took = began.elapsed();
+            assert!(!reads.is_finished(), "he still reads");
+            is_over.store(true, Ordering::Relaxed);
+            service.join().unwrap().unwrap();
+            assert!(took < 5 * PATIENCE, "{took:?}");
         });
     }
     /// The service doesn't say anything, and somebody doesn't want to wait any longer.
