@@ -8,13 +8,13 @@ We welcome contributions from people and from AI agents; Furl itself is develope
 2. **Data where Furl misses its aim** (see the table in [CLAUDE.md](CLAUDE.md#what-decides)): larger than 7-Zip or slower than zstd. Say what kind of data it is, and give the numbers.
 3. **Trying it where nobody has:** Linux on a real PC and in several distributions, unusual disks, screen readers, other languages of Windows.
 4. **A small correction with a test.**
-5. **A better translation.** The Chinese texts lie in [one plain file](crates/furl-app/languages/zh-CN.txt), two lines for each. Ask first about a new language: somebody has to keep it up to date.
+5. **A better translation.** The Chinese texts lie in two plain files, one for [Furl](crates/furl-app/languages/zh-CN.txt) and one for [Furl Backup](crates/furl-backup-app/languages/zh-CN.txt), two lines for each text. Ask first about a new language: somebody has to keep it up to date.
 
 **Ask first, in an issue,** before you write more than a small correction, and always for: a change to the archive format, a new dependency, a new setting or command, another look, anything about the installer or the updater. Look into
 the [roadmap](docs/ROADMAP.md) and [research notes](docs/RESEARCH.md) first. The work may be under way or have been tried and measured.
 The [compression dream sheet](docs/DREAM-SHEET.md) lists proposed experiments and ways to test them.
 
-**Not wanted:** collected "hardening" without a case that shows the need; limits that valid files can reach; reformatting, renaming and moving things about; more work on images of drives, which are an experiment until somebody uses them; code or
+**Not wanted:** collected "hardening" without a case that shows the need; limits that valid files can reach; reformatting, renaming and moving things about; code or
 tables from projects whose licence does not allow it.
 
 ## Reporting a problem
