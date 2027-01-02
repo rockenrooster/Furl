@@ -21,8 +21,9 @@ Before that came 1.7 on 30 December, with smaller archives for many kinds of fil
 
 - [ ] **Try Furl Backup on real PCs:** restore a real PC, and delete versions on a real backup server. Backing up a real PC works, and quick backups there missed nothing in four full comparisons
 - [x] Codes for restoring end with the PC that they belong to. Uninstalling leaves nothing behind. Furl Backup says so if part of a backup is damaged, never locks a folder with other files in it, and stays quick if the server hangs
-- [ ] **Get Furl Backup from Furl's settings** (the owner on 2 January): a line "Furl Backup: back up this PC on a schedule" with an `Install` button that does the rest. No pop-up, and nothing is installed without a click
-- [ ] **Codes that are easy to use** (the owner on 2 January): copy a code with one click, and where it's typed in, letters turn into capitals and the dash comes by itself
+- [x] **Get Furl Backup from Furl's settings** (the owner on 2 January): a line "Furl Backup: back up this PC on a schedule" with an `Install` button that does the rest. No pop-up, and nothing is installed without a click
+- [x] **Faster backups to another PC** (the owner on 2 January): the server takes in the next data while its disk is still writing. Before, the PC and the network mostly waited for it
+- [x] **Codes that are easy to use** (the owner on 2 January): copy a code with one click, and where it's typed in, letters turn into capitals and the dash comes by itself
 - [ ] Delete versions of a backup in a folder right from Furl Backup, which takes administrator rights today
 - [ ] Quick backups of a whole PC without a restart first. Right after Furl Backup is installed, it can't tell which files other programs have had open since Windows started. Making a shadow copy may settle that by itself, and a trial in a virtual PC has to show whether it always does
 - [ ] Quick backups that read even less. On a real PC with 215 GB, 17 of the 20 GB that a quick backup reads are files that Windows can change without noting it down. Find out which, and which of them can be skipped safely
