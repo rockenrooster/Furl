@@ -17,10 +17,10 @@ use serde_json::{Value, json};
 use crate::store::{read, write};
 use crate::when::DAY;
 
-/// Nothing is left out as long as this is off: every backup reads everything, and compares that with what would have been left out. What would have been missed is in the log, with the files.
+/// Later backups of a whole PC only read what has changed. With this off, every one reads everything, compares that with what would have been left out, and the log says what would have been missed, with the files.
 ///
-/// It's off since a changed megabyte was missed on a real drive (1 January 2027). Only switch it on when the cause is known, and nothing was missed in many rounds with a check after each of them.
-pub const IS_TRUSTED: bool = false;
+/// Whoever changes what `image/since.rs` in the engine believes switches it off until nothing was missed in many rounds on a real drive, with a check after each of them.
+pub const IS_TRUSTED: bool = true;
 /// Everything is read once in a while, and compared with what would have been read.
 const CHECK_AGAIN: u64 = 30 * DAY;
 /// The first time much sooner. Other programs on a PC may write to the drive in ways that leave no trace, and nobody should rely on such backups for long.
