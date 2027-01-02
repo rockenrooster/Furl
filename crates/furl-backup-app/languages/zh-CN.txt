@@ -372,6 +372,9 @@ The server decides: {}
 The server decides
 由服务器决定
 
+Your backup "{}" uses the same archive. Remove it from your list of backups first, then continue this one. The archive stays.
+您的备份“{}”正在使用同一个压缩包。请先将其从备份列表中移除，然后再继续此备份。压缩包会保留。
+
 "{}" already has this name at the same place. Choose another name.
 “{}”已在同一位置使用此名称。请选择其他名称。
 
@@ -1393,14 +1396,17 @@ Furl Backup 服务没有响应。请重新启动电脑。
 The backup isn't there any more. If it's on another drive, connect that drive.
 备份已不存在。如果它在另一个驱动器上，请连接该驱动器。
 
-This archive belongs to another backup, so nothing was changed. Choose another name or folder.
-此压缩包属于另一个备份，因此没有进行任何更改。请选择其他名称或文件夹。
+This archive belongs to another backup, so nothing was changed. To continue that one, remove this backup from your list, click "New backup" and choose that one there. To keep both, edit this backup and choose another folder.
+此压缩包属于另一个备份，因此没有进行任何更改。要继续那个备份，请从列表中移除此备份，点击“新建备份”，然后在那里选择它。要同时保留两者，请编辑此备份并选择其他文件夹。
 
 This PC isn't connected to the backup server {}. Connect to it again.
 这台电脑未连接到备份服务器 {}。请重新连接。
 
 The backup ended unexpectedly.
 备份意外结束。
+
+Another backup on this PC uses the same archive. Remove that one from your list of backups first, then continue this one. The archive stays.
+这台电脑上的另一个备份正在使用同一个压缩包。请先从备份列表中移除那个备份，然后再继续此备份。压缩包会保留。
 
 Another backup with this name is in the same place. Choose another name.
 同一位置已有使用此名称的备份。请选择其他名称。

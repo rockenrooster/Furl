@@ -456,6 +456,45 @@ fn a_backup_goes_on_elsewhere() {
     assert_eq!(act(&there, Command::BackUpNow { id: 1 }), Answer::Done);
     assert_eq!(finish(&there).backups.remove(0).versions, Some(3));
 }
+/// Two PCs have a backup of the same name in the same folder, and one of them continues that of the other one. Each has its own archive there, so that works. If a backup here really uses the same archive, people hear what to do, and it helps.
+#[test]
+fn the_same_name_on_two_pcs() {
+    let (old, new) = (Room::new("name-old"), Room::new("name-new"));
+    let to = old.0.join("backups");
+    let daily = |room: &Room| Profile { keep: None, ..room.profile("Daily", Target::Folder(to.clone())) };
+    let office = old.office();
+    assert_eq!(act(&office, Command::Set(Box::new(daily(&old)))), Answer::Done);
+    assert_eq!(finish(&office).backups[0].state, State::Good);
+    let program = Path::new(env!("CARGO_BIN_EXE_FurlBackup"));
+    let pc = |name: &str| {
+        let service = Service::new(Store::new(&new.0.join("settings")), program, name, false, time());
+        Office::new(service, AROUND)
+    };
+    let go_on = || Command::Continue { profile: Box::new(daily(&new)), pc: "PC".into(), file: "Daily".into() };
+
+    let there = pc("NEW");
+    assert_eq!(act(&there, Command::Set(Box::new(daily(&new)))), Answer::Done);
+    assert_eq!(finish(&there).backups[0].state, State::Good);
+    assert_eq!(act(&there, go_on()), Answer::Done);
+    let all = finish(&there).backups;
+    assert!(all.iter().all(|x| x.state == State::Good), "{all:?}");
+    assert_eq!(all.iter().map(|x| x.versions).collect::<Vec<_>>(), [Some(1), Some(2)]);
+    assert!(to.join("NEW/Daily.furl").exists());
+    all.iter().for_each(|x| assert_eq!(act(&there, Command::Remove { id: x.profile.id }), Answer::Done));
+    drop(there);
+
+    // Windows was installed again, with the same name, and somebody begins anew before he knows better
+    let again = pc("PC");
+    assert_eq!(act(&again, Command::Set(Box::new(daily(&new)))), Answer::Done);
+    let one = finish(&again).backups.remove(0);
+    let why = if let State::Failed { why, .. } = &one.state { why } else { panic!("{:?}", one.state) };
+    assert!(why.contains("remove this backup from your list"), "{why}");
+    assert!(no(act(&again, go_on())).contains("Remove that one from your list"));
+    assert_eq!(act(&again, Command::Remove { id: one.profile.id }), Answer::Done);
+    assert_eq!(act(&again, go_on()), Answer::Done);
+    let one = finish(&again).backups.remove(0);
+    assert_eq!((&one.state, one.versions), (&State::Good, Some(3)));
+}
 /// The same with a server: its owner shows a code for the backups of the old PC, and the new one goes on with them. The old one is refused.
 #[test]
 fn a_new_pc_goes_on_with_a_server() {

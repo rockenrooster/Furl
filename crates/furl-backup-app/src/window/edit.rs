@@ -733,13 +733,16 @@ impl EditPage {
                 let is_it = |d: &&Drive| d.as_image && say::same(Path::new(&d.root), Path::new(root));
                 view.iter().flat_map(|v| &v.drives).find(is_it).map(|d| PathBuf::from(&d.root))
             };
+            // two PCs can have backups of the same name, and people have to tell them apart here
+            let is_taken = view.iter().flat_map(|v| &v.backups).any(|b| b.profile.name.eq_ignore_ascii_case(&x.file));
+            let name = if is_taken && !x.pc.is_empty() { format!("{} - {}", x.pc, x.file) } else { x.file.clone() };
             let mut d = self.draft.borrow_mut();
-            (d.has_files, d.profile.name) = (x.has_files, x.file.clone());
+            (d.has_files, d.profile.name) = (x.has_files, name.clone());
             if !x.has_files {
                 d.drives = x.drives.iter().filter_map(|x| there(x)).collect();
             }
             drop(d);
-            self.name.set_text(&x.file);
+            self.name.set_text(&name);
             self.kind.select(usize::from(x.has_files));
             self.drives_shown.borrow_mut().clear();
             view.iter().for_each(|view| self.show_drives(view));
@@ -870,6 +873,20 @@ impl EditPage {
 
         // what is wrong, at its place if somebody has been there, and at the button
         let clash = || {
+            let mut p = p.clone();
+            if let Some(x) = &continued {
+                // whatever people call it here, the archive is called what it's called
+                (p.pc, p.file) = (x.pc.clone(), x.file.clone());
+                let other = at_the_same_place(&others, &p)?;
+                let why = t!(
+                    "Your backup \"{}\" uses the same archive. Remove it from your list of backups first, then continue this one. The archive stays.",
+                    other.name
+                );
+                return Some((Part::Target, why));
+            }
+            if p.id == 0 {
+                p.pc = view.as_ref().map(|v| v.pc.clone()).unwrap_or_default();
+            }
             let other = at_the_same_place(&others, &p)?;
             Some((Part::Name, t!("\"{}\" already has this name at the same place. Choose another name.", other.name)))
         };

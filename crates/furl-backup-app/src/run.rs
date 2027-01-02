@@ -185,7 +185,7 @@ fn prepare(
         }
         None => {}
     }
-    let detail = "This archive belongs to another backup, so nothing was changed. Choose another name or folder.";
+    let detail = "This archive belongs to another backup, so nothing was changed. To continue that one, remove this backup from your list, click \"New backup\" and choose that one there. To keep both, edit this backup and choose another folder.";
     Err(Error::new(Errc::InvalidArgument, detail, archive))
 }
 /// An error if a new backup would lock a folder in which people have other files: one that is called like this PC.

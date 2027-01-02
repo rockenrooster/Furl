@@ -521,7 +521,7 @@ pub fn many(n: u32) -> View {
         State::Waiting,
         State::Failed { why: "The connection to the backup server was lost.".into(), trouble: None },
         State::Failed {
-            why: "This archive belongs to another backup, so nothing was changed. Choose another name or folder."
+            why: "This archive belongs to another backup, so nothing was changed. To continue that one, remove this backup from your list, click \"New backup\" and choose that one there. To keep both, edit this backup and choose another folder."
                 .into(),
             trouble: Some(Trouble::Failed),
         },

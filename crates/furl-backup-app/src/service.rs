@@ -28,6 +28,8 @@ pub const MISSED: &str =
     "Changes on this PC were missed in earlier backups. This backup has read everything, so it's complete.";
 /// What people see at a backup of a whole PC if Windows' journal didn't go back far enough, see `Report::wants_restart`.
 pub const RESTART: &str = "Restart this PC once, and later backups will be much quicker. Choose Restart, not Shut down. The first backup after that still reads everything.";
+/// For somebody who wants to continue a backup. Another name doesn't help then, as the archive is called what it's called.
+const USES_IT: &str = "Another backup on this PC uses the same archive. Remove that one from your list of backups first, then continue this one. The archive stays.";
 /// Behind what a backup has found, if its archive is tested here.
 const TESTED_SOON: &str = "Furl Backup tests it by itself soon, and then shows which files are damaged.";
 /// How the last backup of a profile ended, in words for people.
@@ -609,6 +611,10 @@ impl Service {
         if matches!(profile.target, Target::Server { .. }) {
             profile.pc.clone_from(&self.pc); // there it has a folder of its own
         }
+        // before anything happens to the folder
+        if at_the_same_place(&self.profiles, &profile).is_some() {
+            return Err(Refusal::No(USES_IT));
+        }
         #[cfg(windows)]
         if self.shadow_copies
             && let Target::Folder(folder) = &profile.target
@@ -632,10 +638,16 @@ impl Service {
         if let Some(why) = profile.problem() {
             return Err(Refusal::No(why));
         }
+        let (mut all, id) = (self.profiles.clone(), profile.id);
+        // which PC it belongs to nobody else decides, and where it lies depends on that
+        match all.iter().find(|x| x.id == id) {
+            Some(old) => profile.pc.clone_from(&old.pc),
+            None if !profile.takes_over => profile.pc.clone_from(&self.pc),
+            None => {}
+        }
         if at_the_same_place(&self.profiles, &profile).is_some() {
             return Err(Refusal::No("Another backup with this name is in the same place. Choose another name."));
         }
-        let (mut all, id) = (self.profiles.clone(), profile.id);
         match all.iter_mut().find(|x| x.id == id) {
             // whose archive that is never changes, or it would belong to nobody
             Some(old) if (old.owner, &old.file) != (profile.owner, &profile.file) => {
@@ -643,16 +655,10 @@ impl Service {
             }
             Some(old) => {
                 profile.reader.clone_from(&old.reader);
-                profile.pc.clone_from(&old.pc);
                 (profile.job, profile.takes_over) = (old.job, old.takes_over);
                 *old = profile;
             }
-            None => {
-                if !profile.takes_over {
-                    profile.pc.clone_from(&self.pc);
-                }
-                all.push(profile);
-            }
+            None => all.push(profile),
         }
         // First that there has been none of it so far. If nothing at all was written about a backup, nobody would know whether there was.
         self.store.load_profiles()?;

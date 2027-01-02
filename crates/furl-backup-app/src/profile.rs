@@ -268,11 +268,15 @@ pub(crate) fn target_from_json(to: &Value) -> Option<Target> {
     })
 }
 
-/// The one that has its archive at the same place already. People have to choose another name or another folder then.
+/// The one that has its archive at the same place already. People have to choose another name or another folder then. In a folder, each PC has one of its own (`run::archive_of`), so two PCs can have backups of the same name there.
 pub fn at_the_same_place<'a>(all: &'a [Profile], new: &Profile) -> Option<&'a Profile> {
     let is_same = |x: &&Profile| {
         let is_there = match (&x.target, &new.target) {
-            (Target::Folder(a), Target::Folder(b)) => is_below(a, b) && is_below(b, a),
+            (Target::Folder(a), Target::Folder(b)) => {
+                // nobody has said so far which PC that is
+                let is_same_pc = x.pc.is_empty() || new.pc.is_empty() || key_of(&x.pc) == key_of(&new.pc);
+                is_same_pc && is_below(a, b) && is_below(b, a)
+            }
             (Target::Server { fingerprint: a, .. }, Target::Server { fingerprint: b, .. }) => a == b,
             _ => false,
         };
@@ -530,6 +534,12 @@ mod tests {
         let clashes = |x: &Profile| at_the_same_place(&all, x).is_some();
         assert!(clashes(&one(2, "daily", r"e:\backups\")) && !clashes(&one(1, "Daily", r"E:\Backups")));
         assert!(!clashes(&one(2, "Daily 2", r"E:\Backups")) && !clashes(&one(2, "Daily", r"E:\Backups\x")));
+        // each PC has a folder of its own
+        let from = |id, pc: &str| Profile { pc: pc.into(), ..one(id, "Daily", r"E:\Backups") };
+        assert!(at_the_same_place(&[from(1, "Laptop")], &from(2, "Desktop")).is_none());
+        for (a, b) in [("Laptop", "LAPTOP"), ("", "Laptop"), ("Laptop", "")] {
+            assert!(at_the_same_place(&[from(1, a)], &from(2, b)).is_some(), "{a} {b}");
+        }
         // the archive keeps its name, so the old one is still taken
         let mut renamed = all[0].clone();
         renamed.name = "Nightly".into();
