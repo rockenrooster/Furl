@@ -533,7 +533,15 @@ impl<'a> Older<'a> {
     }
     /// What is still pending is left to whoever needs it.
     fn nobody_checks(&self) {
-        lock(&self.checks).pending.clear();
+        {
+            let (groups, checks) = (self.groups(), &mut *lock(&self.checks));
+            // Nobody has read them, so there is still time for that. Once all is over it only matters that the count is the same every time.
+            if !checks.pending.is_empty() && !self.is_over.load(Ordering::Relaxed) {
+                checks.read -= checks.pending.iter().map(|&(g, b)| u64::from(groups[g].blocks[b].size)).sum::<u64>();
+                checks.is_full = false;
+            }
+            checks.pending.clear();
+        }
         self.news.notify_all();
     }
     /// `Ahead::check` can end.

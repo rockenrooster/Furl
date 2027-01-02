@@ -210,7 +210,7 @@ fn knowledge_of_another_version() {
     has(&archive, 3, &o, &data, "third");
 }
 
-/// Blocks that somebody has announced to look at, and then never does: because there was no memory for his thread, or for its first step. Nobody waits for them for ever.
+/// Blocks that somebody has announced to look at, and then never does: because there was no memory for his thread, or for its first step. Nobody waits for them for ever, and nobody takes them for looked at.
 #[test]
 fn announced_and_never_looked_at() {
     let _alone = alone();
@@ -248,7 +248,8 @@ fn announced_and_never_looked_at() {
         let hands = Hands { pool: &pool, stop: &stop, priority: Priority::Normal };
         let all = FilePart { offset: 0, size: x.size, file_offset: 0 };
         let taken = older.unread(&all, x.size, (x.start, x.size), Some, hands).ok().unwrap();
-        send.send(taken.len()).unwrap();
+        send.send((taken.iter().map(|c| c.size).sum::<u64>(), older.is_damaged())).unwrap();
     });
-    hear.recv_timeout(Duration::from_secs(60)).expect("somebody waits for ever");
+    let (taken, is_damaged) = hear.recv_timeout(Duration::from_secs(60)).expect("somebody waits for ever");
+    assert!(is_damaged && taken < data.len() as u64, "{taken} bytes are taken from a damaged archive");
 }
