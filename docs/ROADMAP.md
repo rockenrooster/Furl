@@ -26,7 +26,7 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 **Before 1.8.0 can come out:**
 
-- [ ] **Quick later backups of a whole PC** (the owner on 1 January). They only read what has changed, going by NTFS and its change journal, and read everything whenever that isn't certain. Built, and four test rounds in a virtual PC missed nothing. Still to come: 30 longer rounds on Windows 11, ten on Windows 10, and reading less of Windows' own files. A backup that misses a change is worse than a slow one.
+- [ ] **Quick later backups of a whole PC** (the owner on 1 January). They only read what has changed, going by NTFS and its change journal, and read everything whenever that isn't certain. Built, and nothing was missed so far in the test rounds in virtual PCs. On a real PC that had been on for hours, they weren't quick yet, and that's been corrected. Still to come: 39 longer rounds on Windows 11, ten on Windows 10, and the real PC again. A backup that misses a change is worse than a slow one.
 - [ ] **Try it on real PCs:** back up and restore a real PC, and delete versions on a real backup server
 - [ ] **All tests, once, on the finished state,** then new benchmarks
 
@@ -77,6 +77,8 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 **Backups**
 
+- [ ] Quick backups of a whole PC without a restart first. Right after Furl Backup is installed, it can't tell which files other programs have had open since Windows started, so it reads them again until you've restarted once. If the service follows the change journal all the time, it knows
+- [ ] Quick backups that read even less: on a PC at rest, most of what's read again are files that Windows can change without noting it down. Find out which, and which of them can be skipped safely
 - [ ] Two PCs with the same backup job: if you restore a PC's backup onto a second PC and keep using both, both add to the same archive in a folder or on a USB drive. Furl Backup should notice that and ask
 - [x] New versions of large files, such as drive images: Furl now recognizes every unchanged piece, also if part of it is elsewhere in the archive. If nothing has changed in a 2.4 GB file, another version takes 1.5 s instead of 13, and one of a complete Windows 11 disk 27 s instead of two minutes
 - [ ] Notes about which file it was with more than 9 or 12 bits, in the next version of the format. A swapped file that lies all alone is missed once in 511 or 4,096 times
