@@ -24,27 +24,26 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 - **Backups:** keep fewer old versions the longer ago they are, such as one a day for a week and one a month for a year. There's a filter for the changes between two versions, and files with several names keep their right dates. Large files that hardly change are saved up to 9x faster. On Windows, `--shadow-copy` also saves files that are open in other programs.
 - **The app** says when there's an update, without slowing down.
 
-Still to come, these first:
+**Before 1.8.0 can come out:**
+
+- [ ] **Quick later backups of a whole PC** (the owner on 1 January). They only read what has changed, going by NTFS and its change journal, and read everything whenever that isn't certain. Built, and four test rounds in a virtual PC missed nothing. Still to come: 30 longer rounds on Windows 11, ten on Windows 10, and reading less of Windows' own files. A backup that misses a change is worse than a slow one.
+- [ ] **Try it on real PCs:** back up and restore a real PC, and delete versions on a real backup server
+- [ ] **All tests, once, on the finished state,** then new benchmarks
+
+**Furl Backup** (the owner on 31 December and 1 January) is a simple app of its own that backs up files or whole PCs on a schedule, for everyone. [How to use it](FURL-BACKUP.md). Every backup is a normal `.furl` archive that Furl opens. All of this is built, and has been tried in virtual PCs or automatic tests:
+
+- **Backing up:** choose what, where to and how often. Each later backup only adds what's new. Four ready-made rules say how many old versions stay, or you make your own. Backups that you start yourself are kept, and so are those of the last 24 hours.
+- **Furl Backup Server** keeps the backups of your other PCs. They find it on the network and connect with a passcode. They can add and restore backups, but not delete any, so old backups survive if one of these PCs is hacked. Only the owner of the server can delete versions, on that PC and with administrator rights. USB drives and shared folders work too, but without that protection.
+- **Restoring:** single files, or the whole PC from a USB stick that Furl Backup makes, also to a smaller drive. If the stick gets too old for your backups, you're told in time.
+- **Staying out of the way:** lowest priority, limits for CPU threads and the network, and quiet unless something needs you. A tray icon shows how things are.
+- **Seeing what happened:** speed, memory and time left during a backup, a history for each one, and which files changed between two backups, also on the drive of a whole PC.
+- **After a fresh installation of Windows,** continue the backup you already have.
+- **Setup and updates:** a checkbox in Furl's installer, off by default. It says when there's an update, or installs it by itself if you want that.
+
+**Also open:**
 
 - [ ] [#18](https://github.com/rockenrooster/Furl/issues/18), CPUs without AVX2: it's built and tested in virtual PCs. Somebody still has to try it on a real one, and the author of #16 has offered to
-- [ ] **Furl Backup** (the owner on 31 December): a simple app of its own that backs up drives and folders on a schedule, for everyone.
-  1. Choose what to back up, where to and how often. Only the first backup has everything, each later one just adds what's new. You decide how many old versions stay. There are four ready-made rules, and you can make your own (the owner on 1 January).
-  2. **Furl Backup Server** runs on the PC that keeps the backups. Your other PCs find it on the network and connect with a passcode. They can add and restore backups, but not delete any, so old backups survive if one of these PCs is hacked. Backups to a USB drive or a shared folder work too, but without that protection.
-  3. Get back single files, also from the backup of a whole drive, or the whole PC: start from a USB stick that Furl Backup has made and choose a version. If that stick is too old for your backups, Furl Backup tells you in time. The new drive may be smaller, as long as everything fits.
-  4. Furl Backup stays quiet unless a backup fails or hasn't run for days.
-  5. Backups stay out of your way. Each backup profile has its own CPU and disk priority, both at the lowest setting by default, and a speed limit for the network if you want one. You can also limit its CPU threads, and while it runs you see its speed, files, memory and time left (the owner on 1 January). Restoring runs at normal priority.
-
-  6. It comes with Furl's installer, as a checkbox that's off by default, and Furl's updates bring it up to date as well (the owner on 1 January). It looks for updates once a day and shows a banner. If you turn on automatic updates, it installs them by itself when nothing is running, and a PC and its backup server keep each other up to date.
-
-  Built so far: the app with its window, the service that makes the backups, the server, the installer and the updates. All of it has been tried in a real Windows on a virtual PC, except for the newest parts of the installer. Restoring a whole PC works there as well, also onto a smaller drive. The USB stick has restored whole PCs with Windows 10 and 11 there. It's still being tested and corrected, and will be added after that. Then a restore on a real PC is the last step. [How to use it](FURL-BACKUP.md).
-
-  Every backup is a normal `.furl` archive that Furl opens.
-- [ ] **A tray icon for Furl Backup** (built, being tried; the owner on 1 January), on by default: see whether everything is fine, a backup is running, or something needs you. Right-click to back up now, pause or open Furl Backup. The backups don't depend on it, and you can turn it off.
-- [ ] **A history for each backup** (built, being tried; the owner on 1 January): when it ran, how long it took, how much was read and added, and why one failed, with the most important numbers on top.
-- [ ] **Delete versions on the backup server** (built, being tried; the owner on 1 January): its owner sees all versions of every PC's backups and can delete any of them, or a whole backup. Only there, with administrator rights, and never over the network.
-- [ ] **Changes between two backups of a whole PC** (built, being tried; the owner on 1 January): which files on the drive are new, changed, moved or deleted, and not just that the disk image has changed.
-- [ ] **Continue an existing backup** (built, being tried) (the owner on 1 January), for a PC that has lost its settings: after a fresh installation of Windows, or on a new PC. `New backup` lists backups at the chosen place that no job on this PC belongs to, and offers to continue one, with all its old versions. On a backup server, its owner gives the new PC a code for the backups of the old one. Nobody else can take over the backups of another PC.
-- [ ] **Quick later backups of a whole PC** (built, being tried) (the owner on 1 January). 1.8.0 waits for this. Each one only adds what's new, but it reads the whole drive to find that out, so the second one takes as long as the first. Furl should read only what has changed since then: what NTFS itself and its change journal say has changed, and everything whenever that isn't certain. No driver of our own. A backup that misses a change is worse than a slow one, so this needs especially thorough tests.
+- [ ] Checking an archive with many versions of a whole PC: 16 minutes for 6.5 GB is too slow
 - [ ] **Full support for ZPAQ archives** (the owner on 29 December), including those made with [zpaqfranz](https://github.com/fcorbelli/zpaqfranz):
   1. Done: open, list, extract and test `.zpaq` files, with every version in them, multi-part and encrypted archives. JPEG files that zpaqfranz has packed with `-jpg` take minutes.
   2. Create them and add new versions, so that zpaq and zpaqfranz can read the result.
