@@ -107,6 +107,48 @@ fn backups_come_by_themselves() {
     assert_eq!((room.versions("Daily"), room.versions("Other")), (2, 3));
 }
 
+/// The battery on the mainboard is empty, or somebody has set the clock to another month: the last backup lies far in the future then. Backups go on all the same, by themselves and if somebody asks for one, and people see the right time again.
+#[test]
+fn a_clock_that_was_wrong() {
+    const MONTH: u64 = 31 * DAY;
+    let room = Room::new("clock");
+    let good = |service: &Service, i: usize| {
+        let states = service.states();
+        assert!(matches!(states[i].last, Some(Last::Good(_))) && states[i].trouble.is_none());
+        states[i].past.unwrap().good
+    };
+    let mut service = room.service(MONTH);
+    let asked = Profile { often: Often::Hours(1000), ..room.profile(1, "Asked") };
+    service.set(asked).unwrap();
+    service.set(room.profile(2, "By itself")).unwrap();
+    finish(&mut service, MONTH);
+    assert_eq!((good(&service, 0), good(&service, 1)), (Some(START + MONTH), Some(START + MONTH)));
+    // the test of an archive is going on when the PC restarts
+    all_news(&mut service, MONTH + HOUR);
+    assert!(service.states().iter().any(|x| x.testing.is_some()));
+    service.end();
+    drop(service);
+
+    let mut service = room.service(0);
+    assert!(service.back_up_now(1));
+    assert!(finish(&mut service, 0).is_empty(), "nobody has to hear anything");
+    assert_eq!((good(&service, 0), good(&service, 1)), (Some(START), Some(START)));
+    assert_eq!((room.versions("Asked"), room.versions("By itself")), (2, 2));
+    // and then as always
+    finish(&mut service, 23 * HOUR);
+    assert_eq!(room.versions("By itself"), 2);
+    finish(&mut service, DAY);
+    assert_eq!((good(&service, 1), room.versions("By itself")), (Some(START + DAY), 3));
+    // Also if it goes back while the service runs, and the other way round.
+    service.back_up_now(1);
+    finish(&mut service, 2 * MONTH);
+    service.back_up_now(1);
+    finish(&mut service, 2 * DAY);
+    assert_eq!(good(&service, 0), Some(START + 2 * DAY));
+    let states = service.states();
+    assert!(states.iter().all(|x| x.tested.is_some() && x.testing.is_none() && x.progress.is_none()));
+}
+
 /// Whoever wants to know later what happened at night finds it in the log: when a backup began, how it ended, and why it didn't work.
 #[test]
 fn what_is_in_the_log() {
