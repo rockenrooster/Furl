@@ -2,11 +2,12 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use furl_engine::archive::keep::Keep;
 use furl_engine::{
     CreateOptions, Errc, Error, ImageInfo, Input, Level, LinkOutside, LinksOutside, NO_VERSION_YET, Phase, Progress,
-    ProgressFn, Result, Since, Skipped, Stats, StopToken, Version, disk_of, forget, image_since, open, snapshot,
+    ProgressFn, Result, Since, Skipped, Stats, StopToken, Times, Version, disk_of, forget, image_since, open, snapshot,
 };
 
 use crate::changes::{self, Header};
@@ -43,8 +44,8 @@ pub struct Done {
     pub missed_at: Vec<String>,
     /// So much was read and compared with what would have been taken over.
     pub checked: u64,
-    /// How long it took to look at what the new version takes from older ones in the archive, in milliseconds.
-    pub check_time: u64,
+    /// How long the steps took, in milliseconds: some of `STEPS`.
+    pub steps: Vec<(String, u64)>,
     /// Why everything was read, for the log.
     pub read_all: Option<String>,
 }
@@ -254,6 +255,7 @@ pub fn back_up(
         let nothing = || "as the engine couldn't tell for certain what has changed".to_string();
         done.read_all = (unread == 0).then(|| why.unwrap_or_else(nothing));
     }
+    let begin = Instant::now();
     // on a server that is up to the server
     if let Some(keep) = profile.keep.filter(|_| there.is_none()) {
         // the new version is there, and nobody should believe that all of it begins anew
@@ -264,12 +266,33 @@ pub fn back_up(
         }
         done.size = fs::metadata(archive).map_or(done.size, |x| x.len());
     }
+    let since = |begin: Instant| begin.elapsed().as_millis() as u64;
+    done.steps.push(("forget".into(), since(begin)));
+    let begin = Instant::now();
     done.versions = open(archive, "", stop).ok().map(|x| x.info().versions.len() as u32);
+    done.steps.push(("open".into(), since(begin)));
     Ok(done)
 }
 /// A file with the contents of a disk stands for one.
 fn disk_with(drive: &Path) -> Result<PathBuf> {
     if drive.is_file() { Ok(drive.into()) } else { disk_of(drive) }
+}
+/// What `Done::steps` can have, and what the log says for it.
+pub const STEPS: [(&str, &str); 10] = [
+    ("shadowCopy", "shadow copy"),
+    ("look", "looking for changes"),
+    ("read", "reading"),
+    ("compare", "comparing"),
+    ("unpack", "unpacking older contents"),
+    ("check", "checking older contents"),
+    ("write", "writing"),
+    ("finish", "finishing"),
+    ("forget", "deleting old versions"),
+    ("open", "opening the archive again"),
+];
+fn steps_of(x: &Times) -> Vec<(String, u64)> {
+    let all = [x.shadow_copy, x.look, x.read, x.compare, x.unpack, x.check, x.write, x.finish];
+    STEPS.iter().zip(all).map(|((name, _), s)| (name.to_string(), (s * 1000.0) as u64)).collect()
 }
 fn tell(stats: Stats, images: &[ImageInfo]) -> Done {
     let in_use = images.iter().flat_map(|x| &x.in_use).map(PathBuf::from);
@@ -282,7 +305,7 @@ fn tell(stats: Stats, images: &[ImageInfo]) -> Done {
         links: stats.links_outside,
         forgotten: 0,
         kept_all: stats.stale.map(KeptAll::Unread),
-        check_time: (stats.check_seconds * 1000.0) as u64,
+        steps: steps_of(&stats.times),
         ..Done::default()
     }
 }

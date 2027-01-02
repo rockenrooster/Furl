@@ -139,7 +139,7 @@ impl Store {
         let one = |v: &Value| {
             let last = match v["failed"].as_str() {
                 Some(why) => Last::Failed(why.into()),
-                None => Last::Good(Report::from_json(&v["good"])?),
+                None => Last::Good(Box::new(Report::from_json(&v["good"])?)),
             };
             Some((v["id"].as_u64()?.try_into().ok()?, last))
         };
@@ -203,7 +203,7 @@ mod tests {
         store.save_past(&keeper).unwrap();
         let report =
             Report { version: 3, skipped: vec![("a".into(), "b".into())], skipped_count: 1, ..Default::default() };
-        let last = BTreeMap::from([(1, Last::Good(report)), (4, Last::Failed("\"why\"".into()))]);
+        let last = BTreeMap::from([(1, Last::Good(Box::new(report))), (4, Last::Failed("\"why\"".into()))]);
         store.save_last(&last).unwrap();
         assert_eq!(store.load_last(), last);
         // it was running, so it has failed

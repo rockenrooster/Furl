@@ -687,8 +687,28 @@ pub struct Stats {
     pub kept: Vec<PathBuf>,
     /// Drives whose files were read as they are, although somebody wanted them from a shadow copy, see `CreateOptions::shadow_copy`.
     pub without_copy: Vec<PathBuf>,
-    /// For a new version: so much of `seconds` went into reading what it takes from older ones, to see whether that is still good.
-    pub check_seconds: f64,
+    /// For a new version: where the time went.
+    pub times: Times,
+}
+/// How long the steps of a new version took, in seconds. Some go on at the same time, so together they can take longer than all of it.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Times {
+    /// Windows makes shadow copies of whole drives. For folders that counts as `look`.
+    pub shadow_copy: f64,
+    /// Finding all files, or what may have changed on a drive.
+    pub look: f64,
+    /// Reading, with the checksums.
+    pub read: f64,
+    /// Finding out what the archive has already, without `unpack`.
+    pub compare: f64,
+    /// Older contents that the new ones are compared with.
+    pub unpack: f64,
+    /// Reading what the version takes from older ones, to see whether that is still good.
+    pub check: f64,
+    /// Of all threads together.
+    pub write: f64,
+    /// From the last file on, until all of it is on the disk.
+    pub finish: f64,
 }
 
 /// Adds, replaces and removes entries. What is not touched is not compressed again, except in 7z and TAR archives.

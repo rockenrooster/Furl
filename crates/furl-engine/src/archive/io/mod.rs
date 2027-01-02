@@ -122,6 +122,10 @@ pub trait MadeUp: Send + Sync {
     fn as_before(&self, _leaf: u64) -> Option<(u64, u64)> {
         None
     }
+    /// Which megabyte of the version before, whether it has changed or not, was in the place of this one: Some(None) if there was none. None if nobody can tell.
+    fn in_place_of(&self, _leaf: u64) -> Option<Option<u64>> {
+        None
+    }
     /// Hears the checksums of all megabytes as soon as all of them are known. Whether the version with them will count, nobody knows yet.
     fn has_leaves(&self, _leaves: &[u64]) {}
     /// Writes all of it, also behind the end.

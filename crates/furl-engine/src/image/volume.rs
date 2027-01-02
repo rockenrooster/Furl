@@ -1,5 +1,7 @@
 //! Volumes themselves, or shadow copies of them, and whole disks.
+use core::sync::atomic::{AtomicUsize, Ordering};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use super::ntfs::Ntfs;
 use super::{Disk, behind_the_end};
@@ -13,6 +15,11 @@ use crate::{Error, Result};
 /// Opening one takes administrator rights; `tools/image-test.ps1` and `tools/boot-test.ps1` do it.
 pub struct Device {
     file: File,
+    /// The same once more, as soon as somebody reads. Windows answers only one question at a time for each of them, and disks are much quicker if they hear several.
+    others: [OnceLock<Option<File>>; 3],
+    turn: AtomicUsize,
+    /// How they are opened.
+    name: PathBuf,
     size: u64,
     sector: u32,
     /// The first sector stands at the end once more.
@@ -33,13 +40,30 @@ impl Device {
             let known = there.then(|| Ntfs::sector_and_size(&boot).ok()).flatten();
             known.map(|(sector, size)| (size, sector as u32)).ok_or(Error { path: path.to_path_buf(), ..e })
         })?;
-        Ok(Self { file, size, sector, is_volume: true, path: path.to_path_buf() })
+        Ok(Self::with(file, size, sector, true, device, path))
     }
     /// `disk`: as in "\\.\PhysicalDrive3".
     pub fn whole_disk(disk: &Path) -> Res<Self> {
         let file = File::open(disk)?;
         let (size, sector) = file.size_of_volume()?;
-        Ok(Self { file, size, sector, is_volume: false, path: disk.to_path_buf() })
+        Ok(Self::with(file, size, sector, false, disk, disk))
+    }
+    fn with(file: File, size: u64, sector: u32, is_volume: bool, name: &Path, path: &Path) -> Self {
+        let (name, path) = (name.to_path_buf(), path.to_path_buf());
+        Self { file, others: Default::default(), turn: AtomicUsize::new(0), name, size, sector, is_volume, path }
+    }
+    /// Whose turn it is. What can't be opened a second time is asked through the first one.
+    fn next(&self) -> &File {
+        let i = self.turn.fetch_add(1, Ordering::Relaxed) % (1 + self.others.len());
+        let open = || {
+            let file = File::open(&self.name).ok()?;
+            if self.is_volume {
+                file.allow_all_of_volume();
+            }
+            Some(file)
+        };
+        let other = i.checked_sub(1).and_then(|i| self.others[i].get_or_init(open).as_ref());
+        other.unwrap_or(&self.file)
     }
 }
 impl Disk for Device {
@@ -50,7 +74,7 @@ impl Disk for Device {
         self.sector
     }
     fn read(&self, at: u64, to: &mut [u8]) -> Result {
-        let there = self.file.read_at(at, to).map_err(|e| Error { path: self.path.clone(), ..e })?;
+        let there = self.next().read_at(at, to).map_err(|e| Error { path: self.path.clone(), ..e })?;
         if there == to.len() {
             return Ok(());
         }
@@ -147,7 +171,7 @@ mod tests {
         std::fs::write(&path, &data).unwrap();
         for is_volume in [true, false] {
             let file = File::open(&path).unwrap();
-            let device = Device { file, size: 512 * 10, sector: 512, is_volume, path: "X:".into() };
+            let device = Device::with(file, 512 * 10, 512, is_volume, &path, Path::new("X:"));
             let mut to = [1; 1024];
             device.read(512 * 7, &mut to).unwrap();
             assert_eq!(to, data[512 * 7..]);

@@ -602,6 +602,7 @@ impl<'a> Writer<'a> {
         }
 
         let sources = &sources[..];
+        let again = works.older.is_some() && sources.iter().any(|s| s.found.made.is_some() && s.found.older.is_some());
         let cutter = Mutex::new((
             Cutter { sources, order: &order, at: 0, keeps_versions: works.older.is_some() },
             first,
@@ -667,6 +668,7 @@ impl<'a> Writer<'a> {
                 few,
                 several,
                 check_sizes,
+                again,
                 priority,
             };
             let loaded = group.load(cutter)?;
@@ -708,6 +710,29 @@ impl<'a> Writer<'a> {
                     None => Ok(()),
                 }
             };
+            /// Whoever is done here, for whatever reason, needs no more blocks checked.
+            struct End<'a>(Option<&'a Older<'a>>);
+            impl Drop for End<'_> {
+                fn drop(&mut self) {
+                    self.0.iter().for_each(|older| older.is_over());
+                }
+            }
+            let _end = End(works.older);
+            if let Some(older) = works.older.filter(|_| again) {
+                let mut first = Vec::new();
+                for s in order.iter().map(|&i| &sources[i].found) {
+                    if let (Some(made), Some(before)) = (&s.made, s.older) {
+                        first.add_each(
+                            older.plan_ahead(before, s.size / LEAF, |leaf| made.as_before(leaf).map(|x| x.0)),
+                        );
+                    }
+                }
+                // nobody waits for what comes of it, only for the blocks themselves
+                let all = move || older.check_ahead(&first, works.pool.size(), works.stop);
+                if Aside::new(scope, all).is_err() {
+                    older.nobody_checks();
+                }
+            }
             let mut late = false;
             let mut outcome = None;
             let mut items = None;
@@ -859,6 +884,8 @@ struct Draft {
     /// As they should be, and what is there indeed.
     files: Vec<FilePart>,
     there: Vec<FilePart>,
+    /// What nobody has read. There are zeros.
+    blank: Vec<Repeat>,
     far: Vec<Repeat>,
     near: Vec<Pair>,
     prints: Vec<NewPrint>,
@@ -934,6 +961,8 @@ struct Reading<'a> {
     several: bool,
     /// Files that turn out larger than expected are left out and marked as such.
     check_sizes: bool,
+    /// There is another version of some of it that says what has not changed. So there is little to pack, and hardly anything else to do than reading and comparing.
+    again: bool,
     priority: Priority,
 }
 impl Reading<'_> {
@@ -943,8 +972,8 @@ impl Reading<'_> {
     /// Who reads files. For the first group all threads have to wait anyway.
     fn readers(&self) -> &Pool {
         let (pool, readers) = (self.works.pool, &self.works.readers);
-        let count = (pool.size() / 4).min(8) as u32;
-        if self.is_first || count == 0 {
+        let count = if self.again { pool.size() } else { pool.size() / 4 }.min(8) as u32;
+        if (self.is_first && !self.again) || count == 0 {
             return pool;
         }
         if readers.get().is_none()
@@ -1152,7 +1181,7 @@ impl Reading<'_> {
             repeats: repeats.as_ref(),
         };
         let knife = earlier.as_ref().map(|x| &x.knife);
-        let (there, mut pieces) = self.read_parts(parts, &mut raw, Some(&filling), knife, &[])?;
+        let (there, mut pieces) = self.read_parts(parts, &mut raw, Some(&filling), knife, &[], u64::MAX)?;
         let mut words = Vec::new();
         if samples {
             self.see_samples(RawBytes::new(raw.ptr(), size), &survey, repeats.as_ref(), &mut words)?;
@@ -1185,11 +1214,11 @@ impl Reading<'_> {
             (far, near) = (again.far, again.near);
         }
         if opened.is_empty() && later {
-            survey = self.look(RawBytes::new(raw.ptr(), size), &planned, repeats.as_ref())?;
+            survey = self.look(RawBytes::new(raw.ptr(), size), &planned, &[], repeats.as_ref())?;
         }
         if !opened.is_empty() {
             let (memory, prints) = (Memory::Own(raw), Vec::new());
-            let draft = Draft { memory, size, files: planned, there, far, near, prints, opened };
+            let draft = Draft { memory, size, files: planned, there, blank: Vec::new(), far, near, prints, opened };
             return self.finish(draft, last, earlier);
         }
         if earlier.is_some() {
@@ -1235,11 +1264,17 @@ impl Reading<'_> {
         let placed = opened.place(size as u64, &mut all[size..], works.pool, self.priority)?;
         Ok((all, placed))
     }
-    fn look(&self, raw: RawBytes, files: &[FilePart], repeats: Option<&RepeatFinder>) -> Res<Survey> {
+    /// `blank`: where there is nothing to see but zeros.
+    fn look(&self, raw: RawBytes, files: &[FilePart], blank: &[Repeat], repeats: Option<&RepeatFinder>) -> Res<Survey> {
         // samples will do if there is much of it
         let survey = Survey::new(files, raw.len(), (self.much || !self.thorough) && raw.len() > 128 << 20);
         self.works.pool.each(raw.len().div_ceil(Survey::STRETCH), self.priority, |i| {
             self.works.check()?;
+            let (from, to) = (i * Survey::STRETCH, raw.len().min((i + 1) * Survey::STRETCH));
+            if repeats.is_none() && beside(blank, from as u64, to as u64).is_empty() {
+                survey.is_blank(i);
+                return Ok(());
+            }
             let _span = trace::span("look");
             unsafe {
                 survey.look(raw.ptr(), i);
@@ -1311,7 +1346,7 @@ impl Reading<'_> {
         let mut raw = Buffer::<u8>::with_size(size + behind);
         raw.resize(size);
         raw.clear_slack();
-        let (there, _) = self.read_parts(parts, &mut raw, None, None, &[])?;
+        let (there, _) = self.read_parts(parts, &mut raw, None, None, &[], u64::MAX)?;
         drop(still);
         let bytes = RawBytes::new(raw.ptr(), size);
         let found = match found {
@@ -1327,7 +1362,7 @@ impl Reading<'_> {
     /// Puts what has been opened behind the files of a group, and looks at all of it.
     fn finish(&self, draft: Draft, last: bool, earlier: Option<&mut Earlier>) -> Res<Loaded> {
         let works = self.works;
-        let Draft { mut memory, size, mut files, mut there, mut far, mut near, mut prints, opened } = draft;
+        let Draft { mut memory, size, mut files, mut there, blank, mut far, mut near, mut prints, opened } = draft;
         let (mut remakes, mut holes, more) = (Vec::new(), Vec::new(), opened.size());
         let several = earlier.is_some();
         if !opened.is_empty() {
@@ -1368,7 +1403,7 @@ impl Reading<'_> {
         prints.retain(|p| within(&far, p) == 0);
         let whole = size + more as usize;
         let repeats = if several { RepeatFinder::with(whole, near) } else { RepeatFinder::new(whole) };
-        let survey = self.look(RawBytes::new(memory.ptr(), whole), &files, (!several).then_some(&repeats))?;
+        let survey = self.look(RawBytes::new(memory.ptr(), whole), &files, &blank, (!several).then_some(&repeats))?;
         Ok(Loaded {
             size: size as u64,
             opened: more,
@@ -1435,7 +1470,9 @@ impl Reading<'_> {
         let hands = self.hands(&check);
         // a group may go on to the end of a leaf
         let room = (largest + LEAF).min(self.left);
-        let own = || Memory::Own(Buffer::with_size(room as usize));
+        let own = || Memory::Own(if self.again { Buffer::with_zeros } else { Buffer::with_size }(room as usize));
+        // behind that nobody has written anything, and there are still zeros if it began with them
+        let (mut blank, mut touched) = (Vec::new(), if self.again { 0 } else { u64::MAX });
         let mut memory = match self.big_file(cutter, room) {
             Some((file, view)) => Memory::There(view, Some(file)),
             None => own(),
@@ -1460,7 +1497,12 @@ impl Reading<'_> {
             }
             let mut unread = self.unread(&parts)?;
             let seen = match &mut memory {
-                Memory::Own(raw) => self.read_parts(&parts, raw, None, Some(&earlier.knife), &unread),
+                Memory::Own(raw) => {
+                    let read = || self.read_parts(&parts, raw, None, Some(&earlier.knife), &unread, touched);
+                    let seen = works.status.read_time.of(read);
+                    touched = touched.max(size_of_parts(&parts) as u64);
+                    seen
+                }
                 Memory::There(view, _) => match self.see_part(view.data(), &parts, &earlier.knife) {
                     // Whoever reads it finds out what is wrong. If there is something already, that is for the next group.
                     Err(Fault::DiskFailed) => {
@@ -1469,6 +1511,7 @@ impl Reading<'_> {
                             break;
                         }
                         memory = own();
+                        touched = if self.again { 0 } else { u64::MAX };
                         continue;
                     }
                     other => other,
@@ -1549,6 +1592,7 @@ impl Reading<'_> {
                 again.far.retain(|c| c.size >= SHORTEST);
             }
             lay_over(&mut again.far, &unread);
+            blank.add_each(unread);
             copied += again.far.iter().map(|c| c.size).sum::<u64>() + gone;
             files.add_each(expected);
             there.add_each(good);
@@ -1568,7 +1612,7 @@ impl Reading<'_> {
             raw.resize(size);
             raw.clear_slack();
         }
-        let draft = Draft { memory, size, files, there, far, near, prints, opened };
+        let draft = Draft { memory, size, files, there, blank, far, near, prints, opened };
         self.finish(draft, cutter.is_done(), Some(earlier))
     }
     /// Files that an earlier version has as they are do not go into the group: they become holes in it that nobody asks for. Returns how
@@ -1630,6 +1674,12 @@ impl Reading<'_> {
                 unread: heap::gather(mine.copied()),
                 step: if s.found.made.is_some() { LEAF } else { STEP },
                 older: s.found.older,
+                places: s
+                    .found
+                    .made
+                    .as_ref()
+                    .filter(|_| s.found.older.is_some())
+                    .and_then(|made| places_in(&**made, f)),
                 whole,
                 ends,
             }
@@ -1682,9 +1732,10 @@ impl Reading<'_> {
     }
 
     /// Reads the files of some parts to where they belong in the group. Returns what is really there, and in pieces if
-    /// there is a knife. Of what is `unread` only the checksums are asked for, and there are zeros in its place.
+    /// there is a knife. Of what is `unread` only the checksums are asked for, and there are zeros in its place. `touched`: behind that there are zeros already.
     fn read_parts(
         &self, parts: &[PartRef], raw: &mut [u8], filling: Option<&Filling>, knife: Option<&Knife>, unread: &[Repeat],
+        touched: u64,
     ) -> Res<(Vec<FilePart>, Vec<Vec<Piece>>)> {
         const { assert!(Knife::STEP == SLICE) };
         let works = self.works;
@@ -1800,7 +1851,9 @@ impl Reading<'_> {
                 Task::Slice { part, at, size } => read(big[*part].as_ref(), *part, *at, *size, true, pieces),
                 Task::Unread { part, at, size } => {
                     let (p, s) = (&parts[*part], self.source(&parts[*part]));
-                    unsafe { bytes.part((p.offset + at) as usize, *size) }.fill(0);
+                    if p.offset + at < touched {
+                        unsafe { bytes.part((p.offset + at) as usize, *size) }.fill(0);
+                    }
                     let first = ((p.file_offset + at) / LEAF) as usize;
                     for (i, to) in s.leaves[first..first + size / HASH_LEAF].iter().enumerate() {
                         let known = s.found.made.as_ref().and_then(|made| made.as_before((first + i) as u64));
@@ -1843,6 +1896,18 @@ impl Reading<'_> {
         }
         Ok((there, pieces))
     }
+}
+/// Where the version before has what was in the place of this part of a file, if that is known of all of it.
+fn places_in(made: &dyn MadeUp, f: &FilePart) -> Option<Vec<(u64, u64)>> {
+    let mut all: Vec<(u64, u64)> = Vec::new();
+    for leaf in f.file_offset / LEAF..(f.file_offset + f.size).div_ceil(LEAF) {
+        let Some(then) = made.in_place_of(leaf)? else { continue };
+        match all.last_mut() {
+            Some(x) if x.1 == then * LEAF => x.1 += LEAF,
+            _ => all.add((then * LEAF, (then + 1) * LEAF)),
+        }
+    }
+    Some(all)
 }
 /// Puts these copies over the others, which make way. Nothing may take a single byte from them: there is nothing in memory that could be stored instead. Both are sorted.
 fn lay_over(far: &mut Vec<Repeat>, unread: &[Repeat]) {
@@ -1924,7 +1989,7 @@ impl Works<'_> {
     }
     /// If that fails there will be no archive, and other tasks need not go on to their ends.
     fn put(&self, at: u64, data: &[u8]) -> Res {
-        self.out.put_early(at, data).inspect_err(|why| self.pool.give_up(why))
+        self.status.write_time.of(|| self.out.put_early(at, data)).inspect_err(|why| self.pool.give_up(why))
     }
     /// About how much content there is in files that are packed, judging by their names and by what they say about themselves.
     fn packed_contents(&self, sources: &[Source]) -> Res<u64> {

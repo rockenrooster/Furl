@@ -161,6 +161,10 @@ impl<T: Plain> Buffer<T> {
         b.resize(n);
         b
     }
+    /// Nothing but zeros. Nobody pays for those that nobody touches.
+    pub fn with_zeros(n: usize) -> Self {
+        Self { data: memory::take_zeros(Self::bytes_for(n)).cast(), size: n, capacity: n }
+    }
     pub fn copy_of(what: &[T]) -> Self {
         let mut b = Self::with_size(what.len());
         b.copy_from_slice(what);

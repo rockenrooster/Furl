@@ -4,10 +4,10 @@
 //! gathered in years that would be far too many, so it only keeps fingerprints of larger pieces, and only of files that have such. They
 //! find what is unchanged in large files, and what has moved. What has changed in between, and all small files, are compared with their
 //! older selves: these are read from the archive and cut into small pieces, and then everything goes on as if they had just gone by.
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
 
 use super::container::Container;
 use super::contents::{Request, Target};
@@ -18,15 +18,16 @@ use super::group::{FilePart, Job, RawBytes};
 use super::index::{Group, Item, MOST_RAW, Repeat, any_between, group_at};
 use super::io::is_about_refused;
 use super::ledger::Sheet;
-use super::progress::Status;
+use super::progress::{Status, TimeTaken};
 use super::read::{Kept, decode_items, restore};
 use crate::base::bytes::{ByteReader, ByteWriter};
 use crate::base::hash::{HASH_LEAF, fold_multiply};
 use crate::base::heap::{self, Roomy, RoomyTable};
-use crate::base::pool::{Pool, Priority, lock};
+use crate::base::memory;
+use crate::base::pool::{Pool, Priority, attempt, lock, wait};
 use crate::base::sha256::sha256;
-use crate::base::{Fault, Res, trace};
-use crate::{Phase, StopToken};
+use crate::base::{Apart, Fault, Res, trace};
+use crate::{Phase, StopToken, Times};
 
 /// Of the pieces that an archive remembers, on average.
 const AVERAGE: usize = 64 << 10;
@@ -225,6 +226,8 @@ pub struct NewPart {
     pub step: u64,
     /// Its older self in the stream, if there was one: beginning and size.
     pub older: Option<(u64, u64)>,
+    /// Where its counterpart is in there, if somebody knows exactly: beginnings and ends, sorted. Otherwise it is looked for around the same place.
+    pub places: Option<Vec<(u64, u64)>>,
     /// If this is the whole file: its size and checksum.
     pub whole: Option<(u64, u64)>,
     /// Whether the file ends with it.
@@ -289,10 +292,30 @@ struct Checks {
     known: HashMap<(usize, usize), bool>,
     /// Groups of which some are not.
     bad: HashSet<usize>,
-    /// Bytes that were read only for that, and how long it took.
+    /// Bytes that were read only for that.
     read: u64,
-    time: Duration,
     is_full: bool,
+    /// What `check_ahead` is going to look at. Whoever needs to know waits for it.
+    pending: HashSet<(usize, usize)>,
+}
+impl Checks {
+    /// Whether one more may be read for that. It counts as read then. After the first one that is too much nothing more is.
+    fn has_time_for(&mut self, group: &Group, block: usize) -> bool {
+        let read = self.read + u64::from(group.blocks[block].size);
+        self.is_full |= read > READ_AT_MOST.load(Ordering::Relaxed);
+        if !self.is_full {
+            self.read = read;
+        }
+        !self.is_full
+    }
+    fn learn(&mut self, g: usize, b: usize, is_good: bool) {
+        self.known.make_room();
+        self.known.insert((g, b), is_good);
+        if !is_good {
+            self.bad.make_room();
+            self.bad.insert(g);
+        }
+    }
 }
 
 pub struct Older<'a> {
@@ -306,6 +329,14 @@ pub struct Older<'a> {
     /// A file that still has to be read may need its own previous copy if reading fails.
     reserved: HashSet<u64>,
     checks: Mutex<Checks>,
+    /// There is less in `Checks::pending`.
+    news: Condvar,
+    /// Nobody needs to know any more.
+    is_over: AtomicBool,
+    /// How long it took to look at blocks, to unpack some, and all that `compare` does.
+    check_time: TimeTaken,
+    unpack_time: TimeTaken,
+    compare_time: TimeTaken,
     /// Somebody has come upon a damaged place.
     is_damaged: AtomicBool,
 }
@@ -318,6 +349,11 @@ impl<'a> Older<'a> {
             taken: Mutex::default(),
             reserved: HashSet::new(),
             checks: Mutex::default(),
+            news: Condvar::new(),
+            is_over: AtomicBool::new(false),
+            check_time: TimeTaken::default(),
+            unpack_time: TimeTaken::default(),
+            compare_time: TimeTaken::default(),
             is_damaged: AtomicBool::new(false),
         }
     }
@@ -336,9 +372,10 @@ impl<'a> Older<'a> {
     pub fn checked(&self) -> u64 {
         lock(&self.checks).read
     }
-    /// How long that took.
-    pub fn check_time(&self) -> Duration {
-        lock(&self.checks).time
+    /// What is known here of the times.
+    pub fn times(&self) -> Times {
+        let (check, unpack) = (self.check_time.seconds(), self.unpack_time.seconds());
+        Times { check, unpack, compare: (self.compare_time.seconds() - unpack).max(0.0), ..Default::default() }
     }
     /// Whether the new version takes more from older ones than somebody has looked at.
     pub fn is_unchecked(&self) -> bool {
@@ -386,32 +423,16 @@ impl<'a> Older<'a> {
         &self, at: &FilePart, held: u64, older: (u64, u64), ask: impl Fn(u64) -> Option<u64>, hands: Hands,
     ) -> Res<Vec<Repeat>> {
         let _span = trace::span("(unread)");
-        /// Of so many copies a megabyte may consist. With more of them it is read, because each takes its place in the index.
-        const MOST: usize = 64;
         let (groups, leaf) = (self.groups(), HASH_LEAF as u64);
         let mut all: Vec<(u64, Vec<Segment>)> = Vec::new();
         for n in at.file_offset.div_ceil(leaf)..(at.file_offset + at.size) / leaf {
-            let Some(from) = ask(n).and_then(|old| old.checked_mul(leaf)) else { continue };
-            if from.checked_add(leaf).is_none_or(|to| to > older.1) {
-                continue;
-            }
-            let (mut own, mut next, mut is_whole) = (Vec::new(), from, true);
-            self.each_segment(older.0, from, from + leaf, &mut |s, is_content| {
-                // holes leave gaps, and what is made again has no place of its own
-                is_whole &= !is_content && s.at == next && own.len() < MOST;
-                next = s.at + s.size;
-                own.add(s);
-            });
-            if is_whole && next == from + leaf {
+            if let Some(own) = ask(n).and_then(|old| self.segments_of(older, old)) {
                 all.add((at.offset + n * leaf - at.file_offset, own));
             }
         }
         let mut wanted: Vec<(usize, Ranges)> = Vec::new();
         all.iter().flat_map(|x| &x.1).for_each(|s| note(&mut wanted, s.group, s.from, s.size));
-        let checks = &mut *lock(&self.checks);
-        for (g, which) in wanted {
-            self.check(g, which, checks, hands)?;
-        }
+        let checks = &*self.check(wanted, hands)?;
         let mut out: Vec<Repeat> = Vec::new();
         for (to, own) in all.iter().filter(|x| x.1.iter().all(|s| self.is_good(s, checks))) {
             let mut to = *to;
@@ -426,6 +447,88 @@ impl<'a> Older<'a> {
             }
         }
         Ok(out)
+    }
+    /// Where older groups have a whole megabyte of a file in the stream. None if something of it is not there, or if it is torn to shreds.
+    fn segments_of(&self, file: (u64, u64), number: u64) -> Option<Vec<Segment>> {
+        /// Of so many copies a megabyte may consist. With more of them it is read, because each takes its place in the index.
+        const MOST: usize = 64;
+        let leaf = HASH_LEAF as u64;
+        let from = number.checked_mul(leaf)?;
+        let end = from.checked_add(leaf).filter(|end| *end <= file.1)?;
+        let (mut own, mut next, mut is_whole) = (Vec::new(), from, true);
+        self.each_segment(file.0, from, end, &mut |s, is_content| {
+            // holes leave gaps, and what is made again has no place of its own
+            is_whole &= !is_content && s.at == next && own.len() < MOST;
+            next = s.at + s.size;
+            own.add(s);
+        });
+        (is_whole && next == end).then_some(own)
+    }
+    /// Says which blocks `unread` is going to ask for first, as many as there is time for. `check_ahead` has to look at them then, or `is_over` has to be called. `leaves`: how many megabytes the file has; the rest as in `unread`.
+    pub fn plan_ahead(&self, older: (u64, u64), leaves: u64, ask: impl Fn(u64) -> Option<u64>) -> Vec<(usize, usize)> {
+        /// Megabytes: blocks have no more than a few.
+        const STEP: usize = 64;
+        let (groups, checks) = (self.groups(), &mut *lock(&self.checks));
+        let mut all = Vec::new();
+        for first in (0..leaves).step_by(STEP) {
+            let mut wanted: Vec<(usize, Ranges)> = Vec::new();
+            for n in first..(first + STEP as u64).min(leaves) {
+                let own = ask(n).and_then(|old| self.segments_of(older, old));
+                own.iter().flatten().for_each(|s| note(&mut wanted, s.group, s.from, s.size));
+            }
+            for (g, which) in wanted {
+                for x in blocks_for(&groups[g], which).into_iter().map(|b| (g, b)) {
+                    if checks.pending.contains(&x) || checks.known.contains_key(&x) {
+                        continue;
+                    }
+                    if !checks.has_time_for(&groups[g], x.1) {
+                        return all;
+                    }
+                    checks.pending.make_room();
+                    checks.pending.insert(x);
+                    all.add(x);
+                }
+            }
+        }
+        all
+    }
+    /// Looks at these while others work on the groups that need them.
+    pub fn check_ahead(&self, blocks: &[(usize, usize)], threads: usize, stop: &StopToken) -> Res {
+        /// They hardly do anything but wait for the disk.
+        const MOST: usize = 4;
+        /// Nobody waits for ever for what nobody does.
+        struct End<'a>(&'a Older<'a>);
+        impl Drop for End<'_> {
+            fn drop(&mut self) {
+                self.0.nobody_checks();
+            }
+        }
+        let _end = End(self);
+        let begin = Instant::now();
+        let pool = Pool::new(threads.clamp(1, MOST) as u32)?;
+        pool.each(blocks.len(), Priority::Normal, |i| {
+            if self.is_over.load(Ordering::Relaxed) {
+                return Err(Fault::Cancelled);
+            }
+            let (g, b) = blocks[i];
+            let is_good = self.look_at(g, b, stop)?;
+            let mut checks = lock(&self.checks);
+            checks.learn(g, b, is_good);
+            checks.pending.remove(&(g, b));
+            self.news.notify_all();
+            Ok(())
+        })?;
+        self.check_time.add(begin);
+        Ok(())
+    }
+    /// What is still pending is left to whoever needs it.
+    pub fn nobody_checks(&self) {
+        lock(&self.checks).pending.clear();
+        self.news.notify_all();
+    }
+    /// `check_ahead` can end.
+    pub fn is_over(&self) {
+        self.is_over.store(true, Ordering::Relaxed);
     }
     /// Whether nobody has found damage in the blocks with it.
     fn is_good(&self, s: &Segment, checks: &Checks) -> bool {
@@ -515,6 +618,11 @@ impl<'a> Older<'a> {
     pub fn compare(
         &self, raw: RawBytes, held: u64, parts: &[NewPart], pieces: &[Vec<Piece>], knife: &Knife, hands: Hands,
     ) -> Res<Compared> {
+        self.compare_time.of(|| self.compare_all(raw, held, parts, pieces, knife, hands))
+    }
+    fn compare_all(
+        &self, raw: RawBytes, held: u64, parts: &[NewPart], pieces: &[Vec<Piece>], knife: &Knife, hands: Hands,
+    ) -> Res<Compared> {
         let (mut found, new) = self.find_large_pieces(raw, parts, hands)?;
         // These are known as well. Otherwise somebody would look for their old selves.
         let unread = parts.iter().flat_map(|p| &p.unread);
@@ -534,9 +642,12 @@ impl<'a> Older<'a> {
             if let Some((start, size)) = same(p).or(p.older) {
                 // something may have come in or gone in front of it
                 const MARGIN: u64 = 1 << 20;
-                let from = p.at.file_offset.saturating_sub(MARGIN).min(size);
-                let to = (p.at.file_offset + p.at.size + MARGIN).min(size);
-                self.each_segment(start, from, to, &mut |s, is_content| all.add((s, is_content)));
+                let around = (p.at.file_offset.saturating_sub(MARGIN), p.at.file_offset + p.at.size + MARGIN);
+                for &(from, to) in p.places.as_deref().unwrap_or(&[around]) {
+                    self.each_segment(start, from.min(size), to.min(size), &mut |s, is_content| {
+                        all.add((s, is_content))
+                    });
+                }
             }
             segments.push(all);
         }
@@ -559,7 +670,9 @@ impl<'a> Older<'a> {
             for (s, is_content) in all {
                 within(&unknown, place(&s).0, s, &mut |s| add(s, is_content));
             }
-            each_neighbour(groups, &p.at, mine, &mut |s| add(s, false));
+            if p.places.is_none() {
+                each_neighbour(groups, &p.at, mine, &mut |s| add(s, false));
+            }
             segments.sort_unstable_by_key(|s| s.at);
             let size = same(p).or(p.older).map_or(0, |x| x.1);
             if !segments.is_empty() {
@@ -604,6 +717,7 @@ impl<'a> Older<'a> {
             unread: Vec::new(),
             step: STEP,
             older: None,
+            places: None,
             whole: None,
             ends: true,
         }));
@@ -676,11 +790,7 @@ impl<'a> Older<'a> {
                 look(p, &mut |s| note(&mut wanted, s.group, s.from, s.size));
             }
         }
-        // groups are read one after the other, so it is the same blocks every time
-        let checks = &mut *lock(&self.checks);
-        for (g, which) in wanted {
-            self.check(g, which, checks, hands)?;
-        }
+        let checks = &*self.check(wanted, hands)?;
         if checks.bad.is_empty() {
             return Ok(());
         }
@@ -696,54 +806,57 @@ impl<'a> Older<'a> {
         }
         Ok(())
     }
-    fn check(&self, g: usize, which: Ranges, checks: &mut Checks, hands: Hands) -> Res {
-        if checks.is_full {
-            return Ok(());
+    /// Looks at the blocks with these parts of groups, if nobody has done that yet and as long as there is time for more. Groups are read one after the other, so it is the same blocks every time.
+    fn check(&self, wanted: Vec<(usize, Ranges)>, hands: Hands) -> Res<MutexGuard<'_, Checks>> {
+        let (groups, mut checks) = (self.groups(), lock(&self.checks));
+        if checks.is_full && checks.pending.is_empty() {
+            return Ok(checks);
         }
+        let mut blocks: Vec<(usize, usize)> = Vec::new();
+        for (g, which) in wanted {
+            blocks.add_each(blocks_for(&groups[g], which).into_iter().map(|b| (g, b)));
+        }
+        while blocks.iter().any(|x| checks.pending.contains(x)) {
+            checks = wait(&self.news, checks);
+        }
+        blocks.retain(|x| !checks.known.contains_key(x));
+        let many = blocks.iter().take_while(|(g, b)| checks.has_time_for(&groups[*g], *b)).count();
+        if many == 0 {
+            return Ok(checks);
+        }
+        drop(checks);
         let begin = Instant::now();
-        let (c, group) = (self.c.unwrap(), &self.groups()[g]);
-        let mut open: Vec<(usize, bool)> = Vec::new();
-        for b in blocks_for(group, which).into_iter().filter(|&b| !checks.known.contains_key(&(g, b))) {
-            let read = checks.read + u64::from(group.blocks[b].size);
-            if read > READ_AT_MOST.load(Ordering::Relaxed) {
-                checks.is_full = true;
-                break;
-            }
-            checks.read = read;
-            open.add((b, false));
-        }
-        hands.pool.each_of(&mut open, hands.priority, |_, (b, is_good)| {
-            let _span = trace::span("check older blocks");
-            if hands.stop.stopped() {
-                return Err(Fault::Cancelled);
-            }
-            *is_good = match c.is_good(group, *b, None) {
-                Ok(true) => true,
-                Ok(false) => {
-                    self.note_damage(&Fault::Damaged);
-                    false
-                }
-                Err(e @ (Fault::Cancelled | Fault::NoMemory)) => return Err(e),
-                Err(e) => {
-                    self.note_damage(&e);
-                    false
-                }
-            };
+        let mut open: Vec<bool> = heap::filled(false, many);
+        hands.pool.each_of(&mut open, hands.priority, |i, is_good| {
+            *is_good = self.look_at(blocks[i].0, blocks[i].1, hands.stop)?;
             Ok(())
         })?;
-        checks.time += begin.elapsed();
-        for (b, is_good) in open {
-            checks.known.make_room();
-            checks.known.insert((g, b), is_good);
-            if !is_good {
-                checks.bad.make_room();
-                checks.bad.insert(g);
+        let mut checks = lock(&self.checks);
+        self.check_time.add(begin);
+        blocks.iter().zip(open).for_each(|((g, b), is_good)| checks.learn(*g, *b, is_good));
+        Ok(checks)
+    }
+    /// Whether a block is as it was written.
+    fn look_at(&self, g: usize, b: usize, stop: &StopToken) -> Res<bool> {
+        let _span = trace::span("check older blocks");
+        if stop.stopped() {
+            return Err(Fault::Cancelled);
+        }
+        match self.c.unwrap().is_good(&self.groups()[g], b, None) {
+            Ok(true) => Ok(true),
+            Ok(false) => {
+                self.note_damage(&Fault::Damaged);
+                Ok(false)
+            }
+            Err(e @ (Fault::Cancelled | Fault::NoMemory)) => Err(e),
+            Err(e) => {
+                self.note_damage(&e);
+                Ok(false)
             }
         }
-        Ok(())
     }
     fn restore(&self, wanted: Vec<(usize, Ranges)>, hands: Hands) -> Res<Restored<'a>> {
-        Restored::new(self.c.unwrap(), wanted, hands, &|e| self.note_damage(e))
+        self.unpack_time.of(|| Restored::new(self.c.unwrap(), wanted, hands, &|e| self.note_damage(e)))
     }
     /// Up to Furl 1.7.1 a fingerprint could stay although the place that it tells of had got other contents, see `Group::unsure`. Nothing about it says so. So where that is possible for some part of a piece, what the archive has there is compared before anybody relies on it.
     fn leave_out_wrong(&self, found: &mut [Vec<Found>], raw: RawBytes, hands: Hands) -> Res {
@@ -1003,22 +1116,46 @@ struct Restored<'a> {
     kept: Vec<Option<Kept>>,
 }
 impl<'a> Restored<'a> {
-    /// `fails`: hears why something is not there.
-    fn new(c: &'a Container, wanted: Vec<(usize, Ranges)>, hands: Hands, fails: &dyn Fn(&Fault)) -> Res<Self> {
+    /// `fails`: hears why something is not there. Parts of a group often have to wait for each other, so several groups come at once, as far as there is memory for that.
+    fn new(c: &'a Container, wanted: Vec<(usize, Ranges)>, hands: Hands, fails: &(dyn Fn(&Fault) + Sync)) -> Res<Self> {
+        const MOST: u64 = 8;
         let groups = &c.index.groups[..];
-        let mut kept = heap::list(wanted.len());
-        for (g, which) in &wanted {
+        let mut kept: Vec<Option<Kept>> = heap::gather(wanted.iter().map(|_| None));
+        // the group itself, and what it was made of
+        let largest = 2 * wanted.iter().map(|(g, _)| groups[*g].whole()).max().unwrap_or(0);
+        let room = (memory::available() / 4).checked_div(largest).unwrap_or(1).clamp(1, MOST) as usize;
+        let each = Apart::new(&mut kept);
+        let (next, late) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let one = |i: usize| -> Res {
+            let (g, which) = &wanted[i];
             let not_counted = AtomicU64::new(0);
             let job = Job { pool: hands.pool, stop: hands.stop, bytes_done: &not_counted };
-            kept.push(match restore(c, &groups[*g], which, job, false) {
+            let r = attempt(|| restore(c, &groups[*g], which, job, false));
+            // every one of them comes once at a time
+            *unsafe { each.at(i) } = match r {
                 Ok(x) => Some(x),
                 Err(e @ (Fault::Cancelled | Fault::NoMemory)) => return Err(e),
                 Err(e) => {
                     fails(&e);
                     None
                 }
-            });
-        }
+            };
+            Ok(())
+        };
+        hands.pool.each(room.min(hands.pool.size()).min(wanted.len()), hands.priority, |_| {
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= wanted.len() {
+                    return Ok(());
+                }
+                match one(i) {
+                    Err(Fault::NoMemory) => lock(&late).add(i),
+                    r => r?,
+                }
+            }
+        })?;
+        // perhaps there is enough for one at a time
+        late.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().try_for_each(one)?;
         Ok(Self { groups, wanted, kept })
     }
     fn bytes(&self, s: &Segment) -> Option<&[u8]> {

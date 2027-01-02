@@ -108,7 +108,7 @@ pub struct Report {
     /// Names of files are in there, and only the log gets it, which nobody but administrators can read.
     pub missed_at: Vec<String>,
     pub checked: u64,
-    pub check_time: u64,
+    pub steps: Vec<(String, u64)>,
     pub read_all: Option<String>,
     /// People have heard that changes were missed.
     pub is_told: bool,
@@ -140,7 +140,7 @@ impl Report {
             missed: done.missed,
             missed_at: done.missed_at.into_iter().take(MOST_NAMED).collect(),
             checked: done.checked,
-            check_time: done.check_time,
+            steps: done.steps,
             read_all: done.read_all,
             is_told: false,
         }
@@ -148,7 +148,7 @@ impl Report {
     pub(crate) fn to_json(&self) -> Value {
         json!({
             "version": self.version, "size": self.size, "versions": self.versions, "skipped": self.skipped, "skippedCount": self.skipped_count, "withoutCopy": self.without_copy, "links": self.links, "linksCount": self.links_count,
-            "forgotten": self.forgotten, "keptAll": self.kept_all, "onDrives": self.on_drives, "unread": self.unread, "missed": self.missed, "missedAt": self.missed_at, "checked": self.checked, "checkTime": self.check_time, "readAll": self.read_all, "told": self.is_told,
+            "forgotten": self.forgotten, "keptAll": self.kept_all, "onDrives": self.on_drives, "unread": self.unread, "missed": self.missed, "missedAt": self.missed_at, "checked": self.checked, "steps": self.steps, "readAll": self.read_all, "told": self.is_told,
         })
     }
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
@@ -156,6 +156,7 @@ impl Report {
         let text = |v: &Value| v.as_str().map(String::from);
         let texts = |name: &str| v[name].as_array()?.iter().map(text).collect::<Option<Vec<_>>>();
         let pair = |v: &Value| Some((text(v.get(0)?)?, text(v.get(1)?)?));
+        let step = |v: &Value| Some((text(v.get(0)?)?, v.get(1)?.as_u64()?));
         let pairs = |name: &str| v[name].as_array()?.iter().map(pair).collect::<Option<Vec<_>>>();
         Some(Self {
             version: number("version")?,
@@ -174,7 +175,7 @@ impl Report {
             missed: v["missed"].as_u64().unwrap_or(0),
             missed_at: texts("missedAt").unwrap_or_default(),
             checked: v["checked"].as_u64().unwrap_or(0),
-            check_time: v["checkTime"].as_u64().unwrap_or(0),
+            steps: v["steps"].as_array().map_or_else(Vec::new, |all| all.iter().filter_map(step).collect()),
             read_all: text(&v["readAll"]),
             is_told: v["told"] == true,
         })
@@ -194,7 +195,7 @@ fn is_of_windows(_: &Path) -> bool {
 /// What has become of it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum End {
-    Good(Report),
+    Good(Box<Report>),
     /// The archive is as it was before. In words for people.
     Failed(String),
     /// Somebody wanted that.
@@ -447,7 +448,7 @@ fn hear(heard: &Mutex<Heard>, line: &str) {
     if let Some(far) = how_far(&v) {
         heard.progress = far;
     } else if let Some(report) = Report::from_json(&v["good"]) {
-        heard.end = Some(End::Good(report));
+        heard.end = Some(End::Good(Box::new(report)));
     } else if let Some(why) = v["failed"].as_str() {
         heard.end = Some(End::Failed(why.into()));
     } else if v["stopped"] == true {
@@ -520,7 +521,7 @@ mod tests {
             missed: 7,
             missed_at: vec!["x".into()],
             checked: 6,
-            check_time: 5,
+            steps: vec![("read".into(), 5), ("open".into(), 0)],
             read_all: Some("x".into()),
             is_told: true,
         };

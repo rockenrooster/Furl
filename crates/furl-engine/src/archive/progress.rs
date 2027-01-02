@@ -7,6 +7,24 @@ use super::io::Found;
 use crate::base::pool::lock;
 use crate::{Phase, Progress, ProgressFn, StopToken};
 
+/// How long something took that is done again and again, by whatever threads.
+#[derive(Default)]
+pub struct TimeTaken(AtomicU64);
+impl TimeTaken {
+    pub fn of<T>(&self, f: impl FnOnce() -> T) -> T {
+        let begin = Instant::now();
+        let r = f();
+        self.add(begin);
+        r
+    }
+    pub fn add(&self, begin: Instant) {
+        self.0.fetch_add(begin.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
+    pub fn seconds(&self) -> f64 {
+        self.0.load(Ordering::Relaxed) as f64 / 1e6
+    }
+}
+
 /// What there is to tell. The threads that do the work write to it.
 pub struct Status {
     pub bytes_total: AtomicU64,
@@ -19,6 +37,9 @@ pub struct Status {
     pub bytes_read: AtomicU64,
     pub files_total: AtomicU32,
     pub files_done: AtomicU32,
+    /// See `Times`.
+    pub read_time: TimeTaken,
+    pub write_time: TimeTaken,
     /// See `Stats::memory_fails`.
     pub memory_fails: AtomicBool,
     /// The most that has been reported: it never becomes less.
@@ -37,6 +58,8 @@ impl Status {
             bytes_total: AtomicU64::new(0),
             bytes_done: AtomicU64::new(0),
             bytes_opened: AtomicU64::new(0),
+            read_time: TimeTaken::default(),
+            write_time: TimeTaken::default(),
             memory_fails: AtomicBool::new(false),
             seen: AtomicU64::new(0),
             bytes_packed: AtomicU64::new(0),

@@ -1404,6 +1404,7 @@ impl Work<'_> {
         }
         status.phase(Phase::Compressing);
         self.check()?;
+        let look = status.seconds();
 
         // an ordinary archive becomes the first version of one that keeps them
         let book = there.as_ref().and_then(|c| c.book.as_ref());
@@ -1492,7 +1493,9 @@ impl Work<'_> {
             stats.stale.get_or_insert_with(|| target.into());
         }
         let checked = older.checked();
-        stats.check_seconds = older.check_time().as_secs_f64();
+        let (read, write) = (status.read_time.seconds(), status.write_time.seconds());
+        stats.times = Times { look, read, write, ..older.times() };
+        let packed = status.seconds();
         let written = w.stop_here();
         if known != stats.skipped.len()
             && !matches!(self.what, What::Changes(_))
@@ -1571,6 +1574,7 @@ impl Work<'_> {
         (stats.archive, stats.bytes_packed) = (finished.archive, finished.size);
         status.bytes_packed.store(finished.size, Ordering::Relaxed);
         (stats.version, stats.seconds) = (Some(v), status.seconds());
+        stats.times.finish = stats.seconds - packed;
         pool.trim_memory();
         Ok(stats)
     }

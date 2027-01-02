@@ -1190,6 +1190,33 @@ The archive got 0.2 MB larger. What is still read is mostly the storage of shado
 | a clock that was set back long ago does no harm any more, and folders and the like inside of a megabyte are read and compared if they are no more than a quarter of it | 13.2 GB | 10.4 s |
 | large pieces of images end at every megabyte, so what is read is found without unpacking its neighbours | 13.2 GB | 3.7 s |
 
+**What it takes if something has changed** (1 January). In a virtual PC with Windows 11, the second image of C: took 54 s, although only 5.5 of 19 GB were read. Half of that went into unpacking older contents, one group after the other, and another 13 s into checking older blocks before anything else began. The same disk in a file as above shows it as well: here some megabytes count as changed, each in three places of 4 KB (four threads, lowest priority, the disk read past the cache of Windows, middle of two or three runs; in another one the disk was busy with something else, and it took 60 s):
+
+| | 1,232 MB with changes, 3.7 GB read | 69 MB with changes, 2.6 GB read |
+|---|---:|---:|
+| before | 38.2 s | 18.5 s |
+| now | 24.5 s | 9.0 s |
+| of that: looking for changes | 3.9 s | 1.9 s |
+| reading | 4.0 s | 2.8 s |
+| comparing | 1.9 s | 2.2 s |
+| unpacking older contents | 13.6 s | 1.4 s |
+| added to the archive | 15.7 MB | 2.0 MB |
+
+The first image of this disk takes 73 s. If nothing at all has changed, skipping 15.5 GB takes less than a second beside the check of older blocks.
+
+- **Several old groups at once.** 786 steps of unpacking took only two or three of four threads, as the blocks of a group often wait for each other.
+- **Older blocks are checked beside the work**, by threads of their own that know in front which ones the first groups need.
+- **Every megabyte is compared with the one that was in its place on the disk**, and with nothing else. Before, it was what was around the same place in the file, and that is another place as soon as a few megabytes more of the disk are in use. That leaves out 160 of 786 steps with many changes, 175 of 302 with few, and the archive doesn't get larger.
+- **What nobody reads costs nothing.** Looking at the zeros that stand in its place took 1.4 s of processor time for every 4 GB, and filling them in came on top.
+- **Reading with as many threads as there are for the rest.** It was a quarter of them, so a single one with four processors, and 60% of its time went into checksums.
+
+**What didn't pay:**
+- Not comparing at all: 20 s instead of 31 at that point, but 201 MB more in the archive instead of 15.7.
+- Leaving out groups of which less than 64 KB are wanted: that is every second step, but only a fifth of the work, and the archive grows by 8% more. They are no guesses at far places: what was in the same place is often stored as a copy of something else.
+- Keeping unpacked blocks for the next group: 3.3 GB are unpacked, and it would be 2.4 GB if none came twice.
+
+**What is read although nothing has changed**, 1.9 GB on this disk: 759 MB are the image of the recovery environment, 348 MB fonts, 347 MB lie below `ProgramData\Microsoft`, and 210 MB are the table of files and the log of NTFS. The first three have the attribute "system", and such files are never taken over.
+
 **What NTFS writes into its change journal** (Windows 11, small files of our own, on two drives):
 - The first write after a file was opened makes an entry. Further ones of the same kind make none until it is closed, whatever the handle.
 - The same goes for a file that is mapped into memory. Its date never changes, and the entry only comes when Windows writes the memory to the disk. Closing the handle isn't enough for an entry with `CLOSE`: that comes when the mapping has gone as well, even if somebody else writes to the file and closes it in between.

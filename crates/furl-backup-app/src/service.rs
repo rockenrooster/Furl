@@ -13,7 +13,7 @@ use crate::model::HowFar;
 use crate::network::Way;
 use crate::profile::{Profile, Target, What, at_the_same_place};
 use crate::readers::{Readers, Reading};
-use crate::run::{Changes, archive_in};
+use crate::run::{Changes, STEPS, archive_in};
 use crate::store::{Store, Trouble as StoreTrouble};
 use crate::tested::{self, Test};
 use crate::tester::{How, Next, Outcome, Tested, Tester};
@@ -25,7 +25,7 @@ pub const MISSED: &str =
 /// How the last backup of a profile ended, in words for people.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Last {
-    Good(Report),
+    Good(Box<Report>),
     Failed(String),
 }
 /// What people see of a backup.
@@ -391,8 +391,13 @@ impl Service {
                 if x.checked != 0 {
                     how += &format!(", compared {} MB with the last version", mb(x.checked));
                 }
-                if x.check_time >= 1000 {
-                    how += &format!(", {} s of it to look at older blocks in the archive", x.check_time / 1000);
+                let steps = STEPS.iter().filter_map(|(key, words)| {
+                    let time = x.steps.iter().find(|s| s.0 == *key)?.1;
+                    (time >= 100).then(|| format!("{words} {}.{} s", time / 1000, time % 1000 / 100))
+                });
+                let steps: Vec<String> = steps.collect();
+                if !steps.is_empty() {
+                    how += &format!(", steps that can overlap: {}", steps.join(", "));
                 }
                 if x.missed != 0 && !changes::IS_TRUSTED {
                     how += &format!(

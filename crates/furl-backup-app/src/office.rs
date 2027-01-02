@@ -823,7 +823,7 @@ fn backup(x: &service::State, is_behind: bool, now: u64) -> Backup {
     // what is said about the last one goes for its own place
     let is_there = past.good.is_some() && past.had_one_at(&target.place());
     let report = match x.last {
-        Some(Last::Good(report)) if is_there => Some(report),
+        Some(Last::Good(report)) if is_there => Some(&**report),
         _ => None,
     };
     let state = match (x.progress, x.last) {

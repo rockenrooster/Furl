@@ -23,6 +23,8 @@ mod volume;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
+use std::time::{Duration, Instant};
 
 use crate::archive::crypto::random;
 use crate::archive::io::{File, Found, MadeUp, facts_of, is_about_refused, now};
@@ -248,6 +250,9 @@ struct Image {
     /// It goes when nobody reads from it any more.
     #[cfg(windows)]
     _shadow: Option<Shadow>,
+    /// How long it took Windows to make that.
+    #[cfg(windows)]
+    copying: Duration,
 }
 /// What is known of the image before.
 #[derive(Default)]
@@ -273,10 +278,12 @@ impl Image {
     fn open(source: &Path, looks: bool) -> Res<(Self, ImageInfo)> {
         #[cfg(windows)]
         if let Some(volume) = volume_of(source) {
+            let begin = Instant::now();
             let shadow = Shadow::of(&[volume], source)?;
+            let copying = begin.elapsed();
             let device = shadow.devices()[0].as_deref().ok_or(Errc::Unsupported)?;
             let (mut image, about) = Self::of_device(device, source, looks)?;
-            image._shadow = Some(shadow);
+            (image._shadow, image.copying) = (Some(shadow), copying);
             return Ok((image, about));
         }
         #[cfg(windows)]
@@ -326,6 +333,7 @@ impl Image {
             [] => Ok(None),
             _ => Shadow::of(&found.iter().map(|(v, _)| v.name.clone()).collect::<Vec<_>>(), source).map(Some),
         };
+        let begin = Instant::now();
         let shadow = match copy_all(&found) {
             // A small partition for repairs may have no room for what changes in the meantime, and other systems have their own kinds. But nobody writes to what
             // people do not see, so that is read as it is.
@@ -335,6 +343,7 @@ impl Image {
             }
             shadow => shadow?,
         };
+        let copying = begin.elapsed();
         let mut copies: Vec<(u64, Arc<dyn Disk>)> = Vec::new();
         for ((v, place), device) in found.iter().zip(shadow.iter().flat_map(Shadow::devices)) {
             let Some(device) = device else {
@@ -349,7 +358,7 @@ impl Image {
             Self::of_all(Arc::new(InUse { disk: whole, copies }), false, every_gap, looks.then(closed))?;
         vhdx::sign(&mut image.head, &in_use);
         // what is not a copy may change at any time
-        Ok((Self { still: false, _shadow: shadow, ..image }, ImageInfo { name, in_use, ..about }))
+        Ok((Self { still: false, _shadow: shadow, copying, ..image }, ImageInfo { name, in_use, ..about }))
     }
     /// `volume`: it is the copy of one that Windows has made, even if nobody here knows its kind. `every_gap`: with all that belongs to no partition, or else only with its edges and with what says where the partitions
     /// are. If nobody knows what is on the disk, all of it is in the image in any case.
@@ -485,6 +494,8 @@ impl Image {
             is_moving: Vec::new(),
             #[cfg(windows)]
             _shadow: None,
+            #[cfg(windows)]
+            copying: Duration::ZERO,
         };
         for block in 0..image.disk.size().div_ceil(BLOCK) {
             if image.has_something(block * BLOCK) {
@@ -639,6 +650,16 @@ impl MadeUp for Image {
     fn as_before(&self, leaf: u64) -> Option<(u64, u64)> {
         let block = leaf.checked_sub(self.head.len() as u64 / MB).filter(|_| !self.before.reads_all)?;
         self.before.leaf(block as usize)
+    }
+    fn in_place_of(&self, leaf: u64) -> Option<Option<u64>> {
+        let (old, front) = (&self.before.old, self.head.len() as u64 / MB);
+        if !self.before.belongs.load(Ordering::Relaxed) {
+            return None;
+        }
+        let front_then = (old.leaves.len() - old.blocks.len()) as u64;
+        let Some(block) = leaf.checked_sub(front) else { return Some((leaf < front_then).then_some(leaf)) };
+        let then = self.blocks.get(block as usize).and_then(|b| old.blocks.binary_search(b).ok());
+        Some(then.map(|i| front_then + i as u64))
     }
     fn has_leaves(&self, leaves: &[u64]) {
         *lock(&self.leaves) = heap::copy_of(leaves);
@@ -883,6 +904,11 @@ fn images_since(
     let about = about.into_inner().unwrap_or_else(|e| e.into_inner());
     if stats.stale.is_none() {
         stats.stale = in_use(&about);
+    }
+    #[cfg(windows)]
+    {
+        stats.times.shadow_copy = lock(&images).iter().map(|x| x.1.copying.as_secs_f64()).sum();
+        stats.times.look = (stats.times.look - stats.times.shadow_copy).max(0.0);
     }
     let mut known = Known::default();
     let mut all = Vec::new();

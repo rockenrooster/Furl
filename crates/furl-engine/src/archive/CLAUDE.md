@@ -125,9 +125,11 @@ An archive that keeps versions grows in place.
   by way of `fill_up`.
 - `older.rs`: `Older` says what earlier versions have of these files: whole files under any name (`find_whole` unpacks the old one and compares), large pieces by
   fingerprints, and what lies in between by comparing it with the older self of the file byte by byte (`OldFile`). What is packed in files is looked up by its
-  large pieces (`see_contents`).
+  large pieces (`see_contents`). Old groups are unpacked several at a time (`Restored::new`): within one, blocks often have to wait for each other. How many depends on the memory that is free, and nothing that comes of it does.
+  A file that is made up can say where its older self lies, megabyte by megabyte (`MadeUp::in_place_of`). Then nobody has to guess, neither around the same place in the file nor beside what is known (`each_neighbour`).
   **No new version relies on a place that is damaged, as far as somebody has time to look** (`READ_AT_MOST`): a fingerprint only says what was stored there. So `leave_out_damaged` looks at the checksums of the blocks before anything is copied from them, and
-  whatever lies in a damaged one counts as new. What is left of the limit goes to reading back the new files, which `finish` in `versions.rs` does. Whoever finds damage calls `note_damage`, so that people hear of it and `--keep` deletes nothing this time.
+  whatever lies in a damaged one counts as new. For images that say what nobody has to read, `check_ahead` does it beside the work on the groups, with threads of its own: `plan_ahead` says before the first group which blocks these are, so it is always the same ones, and
+  whoever needs one that is `pending` waits for it. What is left of the limit goes to reading back the new files, which `finish` in `versions.rs` does. Whoever finds damage calls `note_damage`, so that people hear of it and `--keep` deletes nothing this time.
 - `forget.rs` takes versions out: `what_is_needed` goes through the groups from the last one on, `renew` packs one once more in place, `close_gaps` moves payloads.
 
 - `recheck.rs` says whether an archive is still what was written, without unpacking it, and can go on where it was interrupted. Each group has a number made of where it lies and what it should have there, so one that `forget` has moved is read again. Whether a block is good, everybody asks `Container::is_good` or `Block::is`. The same damage has to lead to the same answer

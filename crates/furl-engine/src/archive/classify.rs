@@ -347,6 +347,13 @@ impl Survey {
         }
         let _ = self.marks[stretch].set(marks);
     }
+    /// The same for a stretch with nothing but zeros.
+    pub fn is_blank(&self, stretch: usize) {
+        static ZEROS: OnceLock<Impression> = OnceLock::new();
+        let x = *ZEROS.get_or_init(|| look_at(&[&[0; Self::SAMPLE]]));
+        self.cells_of(stretch).for_each(|i| self.cells[i as usize].see(x));
+        let _ = self.marks[stretch].set(Vec::new());
+    }
     /// Bytes of text.
     pub fn text(&self) -> u64 {
         self.cells.iter().filter(|c| c.look().is_text()).map(|c| u64::from(c.size)).sum()

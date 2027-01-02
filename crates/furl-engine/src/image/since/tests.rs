@@ -8,6 +8,8 @@ use super::super::ntfs::{BITMAP, LIST, LOG, Run, Runs, TABLE, protect};
 use super::super::tests::Bytes;
 use super::super::{Disk, Image, Known, Since, image_since, images_since};
 use super::*;
+use crate::archive::io::MadeUp;
+use crate::base::hash::hash_combine;
 use crate::{CreateOptions, Errc, Error, ImageInfo, StopToken, forget, open_version};
 
 const CLUSTER: usize = 4096;
@@ -894,5 +896,76 @@ fn quick_and_in_full() {
         assert_eq!(make(&quick, Since::Check(&now.bytes)).checked, 0);
         known = now.bytes;
     }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// What has changed in some megabytes is compared with what was there before. They have another place in the image now, and each of them knows where that was. And what was damaged in the archive since then is read from the drive, although nothing has changed there.
+#[test]
+fn a_few_bytes_further_behind() {
+    let folder = std::env::temp_dir().join(format!("furl-since-few-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (stop, source) = (StopToken::new(), [folder.join("drive.img")]);
+    let make = |archive: &Path, since: Since<'_>, threads| {
+        let options = CreateOptions { read_all: true, threads, ..Default::default() };
+        let (stats, _, known) = image_since(archive, &source, since, &options, None, &stop).unwrap();
+        (stats.version.unwrap().added, stats.skipped.len(), known)
+    };
+    // where the files lie, behind a megabyte of the virtual disk and one in front of the volume
+    let contents = |archive: &Path, w: &World| {
+        let all = open_version(archive, "", 2, &stop).unwrap().read(0, u64::MAX).unwrap();
+        let is_there = |at: usize| all.windows(1 << 20).step_by(4096).any(|x| x == &w.data[at << 20..(at + 1) << 20]);
+        ALL.iter().all(|at| is_there(*at as usize))
+    };
+    let mut w = usual();
+    std::fs::write(&source[0], w.bytes()).unwrap();
+    let first = folder.join("first.furl");
+    let known = make(&first, Since::Nothing, 2).2.bytes;
+
+    // three megabytes more in front of it, with nothing in them
+    for (number, at, count) in [(43, 2, 2), (44, 7, 1)] {
+        w.add(number, at, count);
+        w.data[(at as usize) << 20..((at + count) as usize) << 20].fill(0);
+    }
+    // so often that no large piece stays as it was
+    (4 << 20..7 << 20).step_by(16 << 10).for_each(|at| w.data[at] ^= 1);
+    w.note(40, START + 2 * HOUR, OVERWRITE | CLOSE);
+    std::fs::write(&source[0], w.bytes()).unwrap();
+    // every megabyte knows where it was, and the new ones know that they weren't there
+    let (mut image, _) = Image::open(&source[0], true).ok().unwrap();
+    let old = read(&known).remove(0);
+    image.goes_on_from(old.clone(), false);
+    assert_eq!(image.in_place_of(1), None, "nobody has said yet what the version before has");
+    let size = old.leaves.len() as u64 * MB;
+    image.comes_after(size, hash_combine(&old.leaves, size));
+    let (now, then) = (image.head.len() as u64 / MB, (old.leaves.len() - old.blocks.len()) as u64);
+    for (i, b) in image.blocks.iter().enumerate() {
+        let place = old.blocks.iter().position(|x| x == b).map(|k| then + k as u64);
+        assert_eq!(image.in_place_of(now + i as u64), Some(place));
+        // the volume begins at the second megabyte of the disk
+        assert_eq!(place.is_none(), [3, 4, 8].contains(b), "megabyte {b}");
+    }
+    assert_eq!(image.in_place_of(0), Some(Some(0)));
+    drop(image);
+
+    let again = |threads| {
+        let archive = folder.join(format!("{threads}.furl"));
+        std::fs::copy(&first, &archive).unwrap();
+        let (added, skipped, now) = make(&archive, Since::Before(&known), threads);
+        assert!(contents(&archive, &w), "{threads} threads");
+        assert_eq!((now.unread, skipped), (3 << 20, 0));
+        added
+    };
+    let added = again(1);
+    assert!(added < 50_000, "{added} bytes for 192");
+    // random numbers name the virtual disk, and they take a few bytes more or less
+    assert!([3, 8].iter().all(|n| again(*n).abs_diff(added) < 100));
+
+    let mut bytes = std::fs::read(&first).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    let damaged = folder.join("damaged.furl");
+    std::fs::write(&damaged, bytes).unwrap();
+    let (_, skipped, now) = make(&damaged, Since::Before(&known), 4);
+    assert!(skipped == 1 && now.unread < 3 << 20 && contents(&damaged, &w), "{skipped}, {} not read", now.unread);
     std::fs::remove_dir_all(&folder).unwrap();
 }

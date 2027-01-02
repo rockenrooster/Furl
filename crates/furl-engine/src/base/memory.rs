@@ -186,8 +186,40 @@ pub fn take(bytes: usize) -> *mut u8 {
     unsafe { p.add(HEAD) }
 }
 
+/// The same with nothing but zeros in it. If it is much, the system only puts memory there where somebody comes.
+pub fn take_zeros(bytes: usize) -> *mut u8 {
+    #[cfg(feature = "testing")]
+    let is_usual = bytes < BIG || guard::is_on();
+    #[cfg(not(feature = "testing"))]
+    let is_usual = bytes < BIG;
+    if is_usual || bytes > isize::MAX as usize / 2 {
+        let p = take(bytes);
+        unsafe { core::ptr::write_bytes(p, 0, bytes) };
+        return p;
+    }
+    let size = (bytes + HEAD).next_multiple_of(64 << 10);
+    let p = ask_for(size);
+    {
+        let mut s = store();
+        s.usage.in_use += size;
+        s.usage.peak = s.usage.peak.max(s.usage.in_use + s.usage.kept);
+    }
+    trace::allocated(p, size, true);
+    unsafe { p.add(HEAD) }
+}
+/// From the system. Never null.
+fn ask_for(size: usize) -> *mut u8 {
+    give_way(size);
+    let mut p = fresh(size);
+    if p.is_null() {
+        make_way();
+        p = fresh(size);
+    }
+    if p.is_null() { no_memory() } else { p }
+}
+
 /// # Safety
-/// `p` comes from `take(bytes)` and nobody uses it any more.
+/// `p` comes from `take(bytes)` or `take_zeros(bytes)` and nobody uses it any more.
 pub unsafe fn give(p: *mut u8, bytes: usize) {
     if p.is_null() {
         return;
