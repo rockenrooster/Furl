@@ -28,6 +28,8 @@ pub struct Keeper {
     asked: Vec<u32>,
     /// What people have heard already, so that nobody hears the same twice.
     told: BTreeMap<u32, Trouble>,
+    /// Somebody has stopped the one that is running.
+    is_called_off: bool,
 }
 impl Keeper {
     /// The one to begin, if none is running. It counts as running from then on, until `end`.
@@ -36,7 +38,7 @@ impl Keeper {
         self.asked.retain(|x| *x != id);
         let often = &profiles.iter().find(|x| x.id == id)?.often;
         self.pasts.get_mut(&id)?.begin(often, asked, now.time, calendar);
-        self.running = Some(id);
+        (self.running, self.is_called_off) = (Some(id), false);
         Some(id)
     }
     /// The one that would begin now, and whether somebody has asked for it. Nobody has to have begun it after that.
@@ -79,7 +81,9 @@ impl Keeper {
         if let Some(id) = self.running.take()
             && let Some(past) = self.pasts.get_mut(&id)
         {
-            if is_good {
+            if !is_good && self.is_called_off {
+                past.call_off();
+            } else if is_good {
                 past.succeed();
                 // whatever goes wrong from now on is news again, also if nobody has asked in between
                 self.told.remove(&id);
@@ -109,6 +113,7 @@ impl Keeper {
     pub fn take_back(&mut self, id: u32) {
         self.asked.retain(|x| *x != id);
         self.pasts.entry(id).and_modify(|x| x.is_manual = false);
+        self.is_called_off |= self.running == Some(id);
     }
     /// Somebody has asked for it, and another one comes first.
     pub fn is_waiting(&self, id: u32) -> bool {
@@ -247,6 +252,28 @@ mod tests {
         // whoever has waited longest comes first, although the other one stands before him
         k.end(false, START + DAY + 3 * HOUR);
         assert_eq!(k.at(&all, DAY + 4 * HOUR), Some(2));
+    }
+    /// Whoever stops a backup doesn't want it now. It isn't tried again, and however often somebody does that, nothing has failed.
+    #[test]
+    fn what_somebody_has_stopped() {
+        let (all, mut k) = (two(), Keeper::default());
+        for day in 0..4 {
+            let start = day * DAY;
+            assert_eq!(k.at(&all, start), Some(1), "the next one comes when it's due");
+            k.take_back(1);
+            k.end(false, START + start + MINUTE);
+            assert_eq!(k.at(&all, start + 2 * MINUTE), Some(2));
+            k.end(true, START + start + 3 * MINUTE);
+            assert_eq!([12, 90].map(|x| k.at(&all, start + x * MINUTE)), [None; 2]);
+            assert!(k.hears(&all, start + 90 * MINUTE).iter().all(|x| x.1 != Trouble::Failed));
+        }
+        // one that fails by itself is tried again as before, also if somebody has stopped another one
+        assert_eq!(k.at(&all, 4 * DAY), Some(1));
+        k.take_back(2);
+        k.end(false, START + 4 * DAY + MINUTE);
+        assert_eq!((k.at(&all, 4 * DAY + 2 * MINUTE), k.running()), (Some(2), Some(2)));
+        k.end(true, START + 4 * DAY + 3 * MINUTE);
+        assert_eq!(k.at(&all, 4 * DAY + 12 * MINUTE), Some(1));
     }
     #[test]
     fn when_nothing_begins_by_itself() {

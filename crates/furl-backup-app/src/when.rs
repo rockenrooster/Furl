@@ -131,6 +131,10 @@ impl Past {
         (self.tries, self.failed) = (self.tries.saturating_add(1), self.failed.saturating_add(1));
         self.failed_at = now;
     }
+    /// Somebody has stopped it. That is no failure, and nobody tries again before the next one is due.
+    pub fn call_off(&mut self) {
+        (self.tries, self.is_manual) = (0, false);
+    }
     /// What people should hear. The same as long as nothing changes, so whoever tells them remembers what he has said. `is_running`: this one is going on right now. `can_begin`: if one is due it begins by itself,
     /// and not only when the PC is plugged in again.
     pub fn trouble(
