@@ -1003,6 +1003,7 @@ An image of `C:` alone does not start: the programs that begin, and the list of 
 - **What belongs to no partition** can be most of a disk, and nobody knows what is in it without reading it. 16 MB are taken at either end of a gap: programs that start a PC lie in front of the first partition, tables at the very end.
 - **Nothing is changed.** The numbers of the disk and its partitions are what the list of systems names, so they stay. That also means that Windows must not see the original and the copy at the same time, or it gives one of them new numbers.
 - **The name** is "Disk with C.vhdx". Windows counts its disks anew when one is added, and under another name the next version would be another file.
+- **The registry is written down first.** No program is asked to write what it has in memory, and Windows keeps what is new in the registry there for up to a minute. In images of a Windows 11, a value was missing that was 40 s old, another one that was 20 s old, and the restored PC had new files with an older registry. `RegFlushKey` takes 4 to 17 ms for one of its parts, and then a value that was written right before is in the image.
 - **To put it back** is to extract it: a virtual PC starts from the file. Nothing here writes to a drive.
 
 **It works** (28 December). `tools/boot-test.ps1` puts Windows PE on a virtual disk of 9 GB with four partitions, starts a virtual PC from it, and has `furl m ... --disk` make two versions while the disk is in use, somebody writes to it and a file is locked. Then the original goes, both versions are extracted,

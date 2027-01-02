@@ -180,6 +180,8 @@ switch -Regex ($Part) {
         [Files]::List(@('C:\Windows', 'C:\Program Files', 'C:\Program Files (x86)', 'C:\ProgramData', $test), 'E:\before.txt')
         "  $([IO.File]::ReadAllLines('E:\before.txt').Count) files listed"
         Start-Work; Start-Sleep 15
+        # Windows has what is new in the registry only in memory for up to a minute
+        foreach ($k in 'HKLM:\SOFTWARE\FurlTest', 'HKCU:\Software\FurlTest') { New-Item $k -Force | Out-Null; Set-ItemProperty $k Last 'right before the image' }
         $said = Ask $furl m $archive C: --disk
         Check 'an image of the whole disk' ($LASTEXITCODE -eq 0) $said
         "  $([math]::Round((Get-Item $archive).Length / 1GB, 1)) GB"
@@ -322,6 +324,8 @@ switch -Regex ($Part) {
         Compare-Lists E:\before.txt E:\after.txt
         Check 'streams, holes, packed files, links' ((Get-Content "$test\holes.txt" -Stream 'stream 17') -eq 'content 17' -and (Ask fsutil.exe sparse queryflag "$test\holes.txt") -match 'is set as sparse' -and
             (Get-Item "$test\packed\lines.txt").Attributes -match 'Compressed' -and @(Ask fsutil.exe hardlink list "$test\many\7.txt").Split("`n").Count -eq 41 -and (Test-Path "$test\junction\9.txt") -and (Get-Item "$test\link.txt").Target -eq "$test\holes.txt")
+        $last = 'HKLM:\SOFTWARE\FurlTest', 'HKCU:\Software\FurlTest' | ForEach-Object { (Get-ItemProperty $_ -ErrorAction SilentlyContinue).Last }
+        Check 'the registry has what was written right before the image' (@($last | Where-Object { $_ -eq 'right before the image' }).Count -eq 2) "$last"
         Check-Volume
         # With the older kind of table, Windows looks for its recovery system by the place of that partition, and switches it off if it has moved. Furl has said so, and what to do about it.
         $orders = @([IO.File]::ReadAllLines('E:\restored.txt') | Where-Object { $_ -match '^ +reagentc ' })

@@ -4,14 +4,18 @@
 //! `tools/image-test.ps1` and `tools/boot-test.ps1` try it on virtual disks that are in use, with administrator rights; the other tests have the whole conversation with a
 //! stand-in, and see how Windows refuses it without these rights. It follows vsbackup.h of the Windows SDK 10.0.26100, from which the numbers of the functions come
 //! (Microsoft's compiler, asked where calls through this interface go, says the same), and Microsoft's own sample (vshadow) with "-nw": no program is asked to write
-//! down first what it has in memory, so files are as they would be after a power failure, but with all that was written.
+//! down first what it has in memory, so files are as they would be after a power failure, but with all that was written. Only the registry is, see `write_registry`.
 use core::ffi::c_void;
 use core::ptr::null_mut;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
+use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, RegCloseKey, RegEnumKeyExW, RegFlushKey, RegOpenKeyExW,
+};
 use windows_sys::core::{GUID, HRESULT, w};
 
 use crate::base::{Fault, Res};
@@ -238,6 +242,36 @@ impl Functions {
 pub fn is_not_supported(e: &Error) -> bool {
     NOT_SUPPORTED.contains(&(e.os_code as HRESULT))
 }
+/// Windows keeps what is new in the registry in memory, for up to a minute. Without this, somebody who sets something up and then saves his PC would get a PC back with the new files and the old registry. It takes a few milliseconds.
+/// How many parts of it have been written, each of which is a file. Nothing is lost if one can't be: then it is as old as it would have been.
+fn write_registry() -> usize {
+    // `name` ends with a zero
+    let write = |root: HKEY, name: *const u16| unsafe {
+        let mut key = null_mut();
+        let is_open = RegOpenKeyExW(root, name, 0, KEY_READ, &mut key) == ERROR_SUCCESS;
+        let is_written = is_open && RegFlushKey(key) == ERROR_SUCCESS;
+        if is_open {
+            RegCloseKey(key);
+        }
+        usize::from(is_written)
+    };
+    let of_windows = [w!("SYSTEM"), w!("SOFTWARE"), w!("SAM"), w!("SECURITY")];
+    let mut all: usize = of_windows.into_iter().map(|name| write(HKEY_LOCAL_MACHINE, name)).sum();
+    // everybody who is signed in has two
+    for i in 0.. {
+        let (mut name, mut length) = ([0u16; 256], 256);
+        let none = (null_mut(), null_mut());
+        if unsafe {
+            RegEnumKeyExW(HKEY_USERS, i, name.as_mut_ptr(), &mut length, null_mut(), none.0, none.1, null_mut())
+        } != ERROR_SUCCESS
+        {
+            break;
+        }
+        all += write(HKEY_USERS, name.as_ptr());
+    }
+    all
+}
+
 /// The copies go with this.
 pub struct Shadow {
     devices: Vec<Option<PathBuf>>,
@@ -267,6 +301,7 @@ impl Shadow {
         let functions = Functions::load().ok_or_else(|| failed(NOT_SUPPORTED[0]))?;
         let ((tell, hear), (done, needs)) = (channel(), channel::<()>());
         let volumes = volumes.to_vec();
+        write_registry();
         let run = move || {
             let tell = |r| _ = tell.send(r);
             functions.run(&volumes, &tell, &|| _ = needs.recv());
@@ -308,6 +343,13 @@ fn is_allowed() -> crate::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// This only asks Windows to do now what it does within a minute anyway. What it is good for is in tools/restore-test.ps1.
+    #[test]
+    fn the_registry_is_written_down() {
+        // without administrator rights these are the two that everybody may read, and those of whoever runs this
+        assert!(write_registry() >= 3, "{}", write_registry());
+    }
 
     /// Something that has the same table of functions as Windows' own object, and writes down who calls it. One of its functions fails.
     mod stand_in {
