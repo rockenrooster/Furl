@@ -186,6 +186,14 @@ pub fn newest() -> Option<Event> {
 }
 /// Whether anything went wrong since then.
 pub fn since(event: &Event) -> Since {
+    starts_and_troubles(event).map_or(Since::Unknown, |all| judge(&all))
+}
+/// Whether nobody has a file open any more that he had open then: Windows was shut down properly since then, and has started from the beginning.
+pub fn is_over(event: &Event) -> bool {
+    starts_and_troubles(event).is_some_and(|all| has_begun_anew(&all))
+}
+/// None if the log can't be read, or doesn't have that entry any more.
+fn starts_and_troubles(event: &Event) -> Option<Vec<String>> {
     // All of them are from Windows itself: that it started without a proper shutdown, that the last one was unexpected, and in which way it has started.
     let troubles = format!(
         "*[System[(EventRecordID > {}) and ((Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or (Provider[@Name='EventLog'] and EventID=6008) or (Provider[@Name='Microsoft-Windows-Kernel-Boot'] and EventID=27))]]",
@@ -193,22 +201,26 @@ pub fn since(event: &Event) -> Since {
     );
     let same = entries(&format!("*[System[EventRecordID = {}]]", event.number), false, 1);
     if same.and_then(|x| event_of(x.first()?)).as_ref() != Some(event) {
-        return Since::Unknown;
+        return None;
     }
-    entries(&troubles, false, 1000).map_or(Since::Unknown, |all| judge(&all))
+    entries(&troubles, false, 1000)
+}
+fn is_start(xml: &str) -> bool {
+    between(xml, "<EventID", '/').is_some_and(|x| x.trim_end_matches('<').ends_with(">27"))
+}
+/// 0: from the beginning. 1: Fast Startup. 2: out of hibernation
+fn is_whole(xml: &str) -> bool {
+    between(xml, "<Data Name='BootType'>", '<').is_some_and(|x| x.trim_start_matches("0x").parse() == Ok(0))
+}
+fn has_begun_anew(all: &[String]) -> bool {
+    judge(all) != Since::Bad && all.iter().any(|x| is_start(x) && is_whole(x))
 }
 fn judge(all: &[String]) -> Since {
-    let is_start = |x: &&String| between(x, "<EventID", '/').is_some_and(|x| x.trim_end_matches('<').ends_with(">27"));
-    let (starts, bad): (Vec<&String>, Vec<&String>) = all.iter().partition(is_start);
+    let (starts, bad): (Vec<&String>, Vec<&String>) = all.iter().partition(|x| is_start(x));
     if !bad.is_empty() {
         return Since::Bad;
     }
-    // 0: from the beginning. 1: Fast Startup. 2: out of hibernation
-    let is_whole = |x: &&String| {
-        let kind = between(x, "<Data Name='BootType'>", '<');
-        kind.is_some_and(|x| x.trim_start_matches("0x").parse() == Ok(0))
-    };
-    if starts.iter().all(is_whole) { Since::Good } else { Since::FastStartup }
+    if starts.iter().all(|x| is_whole(x)) { Since::Good } else { Since::FastStartup }
 }
 
 #[cfg(test)]
@@ -234,6 +246,20 @@ mod tests {
         assert_eq!(judge(&[start("")]), Since::FastStartup, "nobody knows");
         for (provider, id) in [("Microsoft-Windows-Kernel-Power", 41), ("EventLog", 6008)] {
             assert_eq!(judge(&[start("0"), entry(provider, id, "")]), Since::Bad);
+            assert!(!has_begun_anew(&[start("0"), entry(provider, id, "")]));
+        }
+        // what was open stays open until Windows has really begun anew
+        for (all, is_over) in [
+            (vec![], false),
+            (vec!["0x1"], false),
+            (vec!["0x2", "0x1"], false),
+            (vec![""], false),
+            (vec!["0x0"], true),
+            (vec!["0x1", "0x0"], true),
+            (vec!["0x0", "0x1"], true),
+        ] {
+            let starts: Vec<String> = all.iter().map(|kind| start(kind)).collect();
+            assert_eq!(has_begun_anew(&starts), is_over, "{all:?}");
         }
     }
     /// Only reads. What comes out depends on the PC: `cargo test -p furl-backup-app -- --ignored --nocapture the_log_of_this_pc`

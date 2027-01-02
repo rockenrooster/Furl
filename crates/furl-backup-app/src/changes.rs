@@ -217,10 +217,9 @@ impl Starts {
             noted.positions.retain(|p| now.iter().find(|x| is_it(x, p)).is_none_or(|x| p.next <= x.next));
         }
     }
-    /// What the engine may rely on, see `furl_engine::image_since`. `since`: see `events::since`.
-    pub fn earlier(&self, since: impl Fn(&Event) -> Since) -> Vec<Position> {
-        let is_good = |x: &&Noted| matches!(since(&x.event), Since::Good | Since::FastStartup);
-        self.earlier.as_ref().filter(is_good).map_or(Vec::new(), |x| x.positions.clone())
+    /// What the engine may rely on, see `furl_engine::image_since`. `is_over`: see `events::is_over`. The session says the same in another way, and both have to agree: if files from then were still open, a backup would miss what is written to them.
+    pub fn earlier(&self, is_over: impl Fn(&Event) -> bool) -> Vec<Position> {
+        self.earlier.as_ref().filter(|x| is_over(&x.event)).map_or(Vec::new(), |x| x.positions.clone())
     }
     pub fn epoch(&self) -> Option<&str> {
         self.epoch.as_deref()
@@ -347,7 +346,7 @@ mod tests {
         let begin = |number, session| Starts::begin(&folder, Some(number), Some(session), "a".into());
         let at = |next| Position { serial: u64::MAX, journal: 5, next };
         let noted = |n: u64| Some(Noted { event: Event { number: n, time: "t".into() }, positions: vec![at(n)] });
-        let now = |x: &Starts| x.earlier(|_| Since::Good);
+        let now = |x: &Starts| x.earlier(|_| true);
 
         let first = begin(1, 100);
         assert!(now(&first).is_empty());
@@ -359,10 +358,8 @@ mod tests {
         assert_eq!(now(&second), [at(20)]);
         // an update, or the service was started again
         assert_eq!(now(&begin(2, 200)), [at(20)]);
-        // the log says whether that shutdown came to its end
-        for (since, counts) in [(Since::FastStartup, 1), (Since::Bad, 0), (Since::Unknown, 0)] {
-            assert_eq!(second.earlier(|event| if event.number == 20 { since } else { Since::Good }).len(), counts);
-        }
+        // the log says whether that shutdown came to its end, and whether Windows has begun anew
+        assert!(second.earlier(|event| event.number != 20).is_empty());
         // the power goes off, and nobody has written down anything about that time
         assert_eq!(now(&begin(3, 300)), [at(20)], "from before that, and the log has to agree");
         begin(3, 300).end(Some(3), None);

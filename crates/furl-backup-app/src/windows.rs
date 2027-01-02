@@ -509,7 +509,13 @@ pub fn back_up_this_pc(words: &[OsString], stop: &Stop) {
         let new = format!("{:032x}", crate::office::some_number());
         let mut starts = Starts::begin(folder, number_of_this_start(), events::session(), new);
         starts.compare(&events::positions());
-        let traces = Traces { starts, newest: events::newest, since: events::since, noted: events::noted };
+        let traces = Traces {
+            starts,
+            newest: events::newest,
+            since: events::since,
+            is_over: events::is_over,
+            noted: events::noted,
+        };
         crate::service::Service::new(Store::new(folder), &program, &pc, true, time())
             .map(|x| x.with(traces))
             .inspect_err(|why| log::note(&format!("can't make any backups, {why:?}")))

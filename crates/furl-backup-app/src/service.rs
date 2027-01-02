@@ -61,6 +61,8 @@ pub struct Traces {
     /// The newest entry in the system log.
     pub newest: fn() -> Option<changes::Event>,
     pub since: fn(&changes::Event) -> Since,
+    /// See `events::is_over`.
+    pub is_over: fn(&changes::Event) -> bool,
     /// For the next start of Windows.
     pub noted: fn() -> Option<changes::Noted>,
 }
@@ -173,7 +175,7 @@ impl Service {
         };
         let (is_check, is_fast_startup) =
             (matches!(decided, Err(Why::Check | Why::FastStartup | Why::NotTrusted)), decided == Err(Why::FastStartup));
-        let earlier = traces.map_or(Vec::new(), |x| x.starts.earlier(x.since));
+        let earlier = traces.map_or(Vec::new(), |x| x.starts.earlier(x.is_over));
         Changes { file, is_check, is_fast_startup, read_all: decided.err().map(|x| x.text().into()), next, earlier }
     }
     /// Returns what people should hear now. An error if the history can't be written. Then no backup begins, as nobody would know of it after the next start of the PC.
