@@ -101,9 +101,14 @@ impl Keeper {
             self.asked.push(id);
         }
     }
+    /// See `Past::is_manual`.
+    pub fn is_by_hand(&mut self, id: u32) {
+        self.pasts.entry(id).and_modify(|x| x.is_manual = true);
+    }
     /// The same person doesn't want it any more.
     pub fn take_back(&mut self, id: u32) {
         self.asked.retain(|x| *x != id);
+        self.pasts.entry(id).and_modify(|x| x.is_manual = false);
     }
     /// Somebody has asked for it, and another one comes first.
     pub fn is_waiting(&self, id: u32) -> bool {
@@ -154,7 +159,7 @@ impl Keeper {
                 Trouble::Missing { since } => json!({ "since": since }),
             });
             json!({
-                "id": id, "made": x.made, "began": x.began, "tries": x.tries, "failed": x.failed, "failedAt": x.failed_at, "good": x.good, "forgotten": x.is_forgotten, "elsewhere": x.elsewhere, "told": told,
+                "id": id, "made": x.made, "began": x.began, "tries": x.tries, "failed": x.failed, "failedAt": x.failed_at, "good": x.good, "forgotten": x.is_forgotten, "elsewhere": x.elsewhere, "manual": x.is_manual, "told": told,
                 "running": self.running == Some(*id),
             })
         };
@@ -182,6 +187,8 @@ impl Keeper {
                     Value::Null => None,
                     place => Some(place.as_str()?.into()),
                 },
+                // the first ones didn't have that
+                is_manual: x["manual"] == true,
             };
             match x.get("told")? {
                 Value::Null => {}

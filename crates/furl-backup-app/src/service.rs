@@ -1,5 +1,5 @@
 //! What the service does all the time: starts backups when they are due, waits for them, and remembers how they went. Whoever calls `tick` every few seconds says what time it is.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -104,7 +104,6 @@ pub struct Service {
     /// At the last `tick`.
     time: u64,
     /// Those that somebody waits for who may decide about them, and whether the one that is going on is one of these.
-    manual: BTreeSet<u32>,
     is_manual: bool,
 }
 impl Service {
@@ -131,7 +130,6 @@ impl Service {
             begun: 0,
             last,
             time,
-            manual: BTreeSet::new(),
             is_manual: false,
         };
         service.tester.follow(&service.to_test());
@@ -300,7 +298,7 @@ impl Service {
         self.profiles.iter().find(|x| x.id == id)?.keep.filter(|_| !is_damaged)
     }
     fn begin(&mut self, id: u32) -> io::Result<()> {
-        self.is_manual = self.manual.remove(&id);
+        self.is_manual = self.keeper.past(id).is_some_and(|x| x.is_manual);
         let mut profile = self.profiles.iter().find(|x| x.id == id).ok_or(io::ErrorKind::NotFound)?.clone();
         let rule = self.rule_now(id);
         if rule != profile.keep {
@@ -510,7 +508,7 @@ impl Service {
     pub fn back_up_and_keep(&mut self, id: u32) -> bool {
         let is_there = self.back_up_now(id);
         if is_there && self.job.as_ref().is_none_or(|x| x.0 != id) {
-            self.manual.insert(id);
+            self.keeper.is_by_hand(id);
         }
         is_there
     }
@@ -544,7 +542,6 @@ impl Service {
     }
     /// It ends within a moment, and the archive has all that was in it before. One that waits for another one doesn't begin.
     pub fn stop(&mut self, id: u32) {
-        self.manual.remove(&id);
         self.keeper.take_back(id);
         self.job.iter_mut().filter(|x| x.0 == id).for_each(|x| x.1.stop());
     }

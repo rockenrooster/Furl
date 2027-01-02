@@ -265,6 +265,34 @@ fn backups_that_fail() {
 
 /// The disk with the settings is full, or something else is wrong with it: people still hear that their backups fail.
 #[test]
+fn started_by_hand_and_tried_again() {
+    let room = Room::new("by-hand");
+    let profile = room.profile(1, "By hand");
+    let set_up = |service: &mut Service| service.set(profile.clone()).unwrap();
+    let mut service = room.service(0);
+    set_up(&mut service);
+    finish(&mut service, 0);
+    // the drive with the backup is missing for a while
+    let (to, away) = (room.0.join("to"), room.0.join("away"));
+    fs::rename(&to, &away).unwrap();
+    assert!(service.back_up_and_keep(1));
+    finish(&mut service, HOUR);
+    assert!(matches!(service.states()[0].last, Some(Last::Failed(_))));
+    // also after the PC was off
+    drop(service);
+    let mut service = room.service(HOUR);
+    fs::rename(&away, &to).unwrap();
+    let time = (1..48).map(|n| HOUR + n * HOUR).find(|time| {
+        finish(&mut service, *time);
+        room.versions("By hand") == 2
+    });
+    assert!(time.is_some_and(|time| time < DAY), "it's tried again long before the next one is due: {time:?}");
+    finish(&mut service, 2 * DAY);
+    let there = open(&room.0.join("to/PC/By hand.furl"), "", &StopToken::new()).unwrap();
+    let all: Vec<bool> = there.info().versions.iter().map(furl_backup::is_manual).collect();
+    assert_eq!(all, [false, true, false]);
+}
+#[test]
 fn a_history_that_nobody_can_write() {
     let room = Room::new("history");
     let mut service = room.service(0);

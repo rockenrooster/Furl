@@ -66,6 +66,8 @@ pub struct Past {
     pub is_forgotten: bool,
     /// Where the newest good one is, as `Target::place` has it, if the profile has another place by now.
     pub elsewhere: Option<String>,
+    /// Somebody who may decide about it has started the newest one by hand, and it isn't there yet. That also goes for further tries.
+    pub is_manual: bool,
 }
 impl Past {
     pub fn is_due(&self, often: &Often, now: u64, calendar: Calendar) -> bool {
@@ -102,12 +104,14 @@ impl Past {
         let is_another_try =
             !asked && self.tries != 0 && self.began.is_some_and(|began| !often.is_due_since(began, now, calendar));
         if !is_another_try {
+            self.is_manual &= asked;
             (self.began, self.tries) = (Some(now), 0);
         }
     }
     pub fn succeed(&mut self) {
         (self.good, self.tries, self.failed, self.is_forgotten) = (self.began, 0, 0, false);
         self.elsewhere = None;
+        self.is_manual = false;
     }
     /// Whether there is a good one at this place. Or may be, if nobody knows.
     pub fn had_one_at(&self, place: &str) -> bool {
