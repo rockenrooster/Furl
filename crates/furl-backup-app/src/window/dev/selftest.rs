@@ -533,7 +533,9 @@ fn existing(r: &Report) {
     r.check(all().len() == 3 && !all()[2].enabled(), "the backups are listed, and some can't be continued");
     all()[1].click();
     t.pause(0.2);
-    r.check(t.value("name") == "Documents and photos" && t.says("It has Documents, Photos."), "one fills in the page");
+    // this PC has one called "Documents and photos" as well
+    let is_filled = t.value("name") == "Desktop - Documents and photos" && t.says("It has Documents, Photos.");
+    r.check(is_filled, "one fills in the page, with a name that no backup here has");
     all()[0].click();
     t.pause(0.2);
     r.check(
