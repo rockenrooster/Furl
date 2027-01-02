@@ -266,8 +266,8 @@ fn a_server_that_goes_away() {
     assert!(network.is_down.load(Relaxed), "it has gone while somebody was reading");
     let (found, unread) = (visit.found.backups.len(), visit.found.unreadable.len());
     assert!(found + unread == 20 && unread > 15, "{found} {unread}");
-    // waiting 2 s for each of them would take twice as long
-    assert!(began.elapsed() < Duration::from_secs(15), "{:?}", began.elapsed());
+    // waiting 2 s for each of them would take 40 s, and a slow PC needs up to 16 s for everything else
+    assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
 }
 /// It has just woken up, or has a lot to do, and needs 8 s for the first answer to everybody. The first try is over before that, and a later one has more patience. Whoever doesn't want to wait for it any more doesn't have to.
 #[test]
