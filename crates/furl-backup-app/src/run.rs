@@ -163,7 +163,8 @@ fn prepare(
     let newest = marks.find(|x| x.owner == profile.owner);
     drop(there);
     match newest {
-        Some(x) if x.job == profile.job || profile.takes_over => return Ok(held),
+        // The server lets nobody else into this folder, not even the PC that had it before. And its owner may have deleted all versions that this PC has made.
+        Some(x) if x.job == profile.job || profile.takes_over || is_elsewhere => return Ok(held),
         // two PCs that add to the same archive would mix up their files, and each would delete versions of the other one
         Some(_) => {
             let detail = "This backup is continued on another PC now, so nothing was added. To back up this PC as well, make a new backup.";

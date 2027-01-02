@@ -505,7 +505,23 @@ fn a_new_pc_goes_on_with_a_server() {
     assert_eq!(act(&office, Command::BackUpNow { id: 1 }), Answer::Done);
     let state = finish(&office).backups.remove(0).state;
     assert!(matches!(&state, State::Failed { .. }), "{state:?}");
-    assert_eq!(open(&pc.folder.join("Daily.furl"), "", &StopToken::new()).unwrap().info().versions.len(), 2);
+    let archive = pc.folder.join("Daily.furl");
+    let versions = || {
+        let there = open(&archive, "", &StopToken::new()).unwrap();
+        there.info().versions.iter().map(|v| v.number).collect::<Vec<_>>()
+    };
+    assert_eq!(versions(), [1, 2]);
+
+    // The owner of the server deletes the only version that the new PC has made. What is left is all from the old one.
+    let began = Instant::now();
+    while let Err(e) = server.delete_versions(&archive, &[2], || Ok(()), None, &StopToken::new()) {
+        assert!(began.elapsed() < SOON, "{e}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let id = there.look(true).backups[0].profile.id;
+    assert_eq!(act(&there, Command::BackUpNow { id }), Answer::Done);
+    assert_eq!(finish(&there).backups[0].state, State::Good);
+    assert_eq!(versions(), [1, 3]);
 }
 /// A backup on a server that stops after the first bytes as soon as somebody wants that, and goes on when he says so.
 struct Held {
