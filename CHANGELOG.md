@@ -2,6 +2,45 @@
 
 What's new in each version. The app shows these lines when it offers an update.
 
+## 1.8.0
+
+### Important
+
+- Fixed: replacing a file called "unnamed" in a ZIP, 7z or TAR archive could delete a second file that had no name of its own.
+- Fixed some CAB files and virtual disks being able to make Furl open a device of your PC, such as a serial port.
+
+### New
+
+- **Furl Backup**, a new app that backs up your files or your whole PC on a schedule. To get it, download `Furl-Setup.exe`, run it and tick "Install Furl Backup".
+- Back up to a drive, a shared folder, or another PC with Furl Backup. That PC keeps old versions safe, even if ransomware gets onto yours.
+- Later backups of your whole PC only read what has changed, so they're much quicker. You may have to restart your PC once first.
+- If your PC doesn't start any more, restore all of it from a USB stick, even to a smaller drive. Make the stick in Furl Backup while your PC still works.
+- Get single files back from any backup, see what changed between two backups, and choose how many old versions to keep.
+- If you've reinstalled Windows, Furl Backup can continue the backup you already have.
+- Open virtual disks and drive images (VHDX, VMDK, VDI, QCOW2, NTFS, ext4 and more) and get single files out of them.
+- Open ZPAQ archives, including those made with zpaqfranz, with every saved version.
+- Furl now runs on PCs whose CPU doesn't have AVX2: Intel since 2009 and AMD since 2011.
+- See what's in a ZIP, 7z or RAR archive before you type its password.
+- A banner tells you when there's an update. After the update, your archive opens again.
+- On the command line, `furl s --keep 7d4w12m` keeps fewer versions the older they are, and `--shadow-copy` saves files that other programs have open.
+
+### Improved
+
+- Backups of large files that have hardly changed, such as virtual disks, are up to 9x faster.
+- Smaller archives for small folders, tables of numbers, and more kinds of sound files. WAV files are compressed about 30% faster at Maximum and Ultra.
+- You get more files back from damaged CAB and XAR archives, interrupted downloads and failing disks.
+- Testing an archive with many versions of a large file, such as a disk image, is up to 16x faster.
+
+### Fixed
+
+- If part of an archive with versions is damaged, new versions no longer rely on it. Furl saves those files again and tells you.
+- Furl could call an archive with a password damaged if you opened it just as a new version was being finished.
+- Files such as `aux.c` keep their name when you unfurl them on Windows 11.
+- A damaged version of a backup can now be deleted.
+- Images of a virtual PC that was switched off without shutting down could miss its newest files. Make a new image of such disks.
+- On Linux, a password typed right when Furl asked for it could appear on the screen.
+- Several smaller fixes, including wrong dates on some files and archives that got larger than their contents.
+
 ## 1.7.2
 
 ### Important
