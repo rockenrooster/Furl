@@ -105,18 +105,19 @@ function Order([string]$Text) { $Text | Out-File "$env:TEMP\orders.txt" -Encodin
 # What is there of everything that nobody has changed since
 function Compare-Lists([string]$Was, [string]$Is) {
     $now = @{}; foreach ($line in [IO.File]::ReadAllLines($Is)) { $p = $line.Split('|'); $now[$p[0]] = $line }
-    $same = $changed = 0; $wrong = $odd = @()
+    $same = $changed = 0; $gone = $odd = @()
     foreach ($line in [IO.File]::ReadAllLines($Was)) {
         $p = $line.Split('|'); $there = $now[$p[0]]
         if ($there -eq $line) { $same++ }
-        elseif (!$there) { if ($p[0] -match '^C:\\(furl-test|Program Files|Windows\\(System32|SysWOW64|WinSxS|Fonts|Boot)\\.*\.(dll|exe|sys|ttf|mui)$)') { $wrong += "gone: $($p[0])" } else { $changed++ } }
+        elseif (!$there) { if ($p[0] -match '^C:\\(furl-test|Program Files|Windows\\(System32|SysWOW64|WinSxS|Fonts|Boot)\\.*\.(dll|exe|sys|ttf|mui)$)') { $gone += $p[0] } else { $changed++ } }
         elseif ($there.Split('|')[1] -eq $p[1]) { $odd += $p[0] } # the same date, and something else in it
         else { $changed++ }
     }
-    Check "$same files are what they were, $changed have been changed or deleted since" (!$wrong -and $same -gt 5000) "$($wrong.Count) are not: $($wrong | Select-Object -First 3)"
-    # Windows writes into some of its databases without giving them a new date. Whether it was that, Test-Untouched finds out.
+    Check "$same files are what they were, $changed have been changed or deleted since" ($same -gt 5000)
+    # Windows deletes some files itself when it starts, such as what it has made of the texts of an app for somebody, and writes into some of its databases without giving them a new date. Whether it was that, Test-Untouched finds out.
+    Check "$($gone.Count) files of programs are gone" ($gone.Count -le 60) "$($gone | Select-Object -First 5)"
     Check "$($odd.Count) files have the same date and other contents" ($odd.Count -le 30) "$($odd | Select-Object -First 5)"
-    $odd | ForEach-Object { "  look at $_" }
+    $gone + $odd | ForEach-Object { "  look at $_" }
 }
 function Check-Volume { $said = "$(Repair-Volume -DriveLetter C -Scan)"; Check 'Windows finds no errors in the file system' ($said -eq 'NoErrorsFound') $said }
 # Asks for the recovery system at the next start, and with -TakeBack not after all. If that does not work, Windows has written down why.
@@ -353,6 +354,7 @@ switch -Regex ($Part) {
     }
     default { "  WRONG   nobody knows what '$Part' is" }
 }
+'  and that was all of it'
 '@
 
 # ---- the virtual PCs
@@ -366,7 +368,8 @@ function Do-There([string]$Part) {
     $said = [Collections.Generic.List[string]]::new()
     Invoke-Command -Session $there -ArgumentList $Part { param($part) powershell.exe -NoProfile -ExecutionPolicy Bypass -File E:\there.ps1 $part 2>&1 | ForEach-Object { "$_" } } |
         Where-Object { $_.Trim() } | ForEach-Object { $said.Add($_); Write-Host $_ }
-    if (!($said -match '^  (ok|WRONG) ')) { $said.Add('  WRONG   it says nothing'); Write-Host $said[-1] }
+    # If that Windows goes off in the middle of it, there is no error, and everything up to then was good.
+    if (!($said -match '^  (ok|WRONG) ') -or $said[-1] -ne '  and that was all of it') { $said.Add('  WRONG   it has not come to its end'); Write-Host $said[-1] }
     $script:bad += @($said -match '^  WRONG ').Count
     $script:odd += $said -match '^  look at ' -replace '^  look at '
 }
@@ -388,13 +391,17 @@ function Test-Untouched([string[]]$Files) {
     $archive = (Get-ChildItem "$Work\seen" -Recurse -Filter pc.furl).FullName
     $image = & $Furl l $archive | Where-Object { $_ -match '^\S+ \S+ +\d+ +\d+ +(.+\.vhdx)$' } | ForEach-Object { "$archive/$($Matches[1])" } | Select-Object -First 1
     $c = & $Furl l $image | Where-Object { $_ -match ' (\d+ [^/]*)/Windows/$' } | ForEach-Object { $Matches[1] } | Select-Object -First 1
-    foreach ($file in $Files) {
+    $works = $false
+    # the first one is certainly there: if even that doesn't come out, nothing can be said about the others
+    foreach ($file in @('C:\Windows\explorer.exe') + $Files) {
         $path = "$c/$($file.Substring(3).Replace('\', '/'))"
         & $Furl x $image $path -y -q -o "$Work\seen\image"
         & $Furl x "$Work\small.vhdx" $path -y -q -o "$Work\seen\drive"
         $one, $two = 'image', 'drive' | ForEach-Object { (Get-FileHash -LiteralPath "$Work\seen\$_\$path" -ErrorAction SilentlyContinue).Hash }
-        $good = $one -and $one -eq $two
-        Write-Host "  $(if ($good) { 'ok      Windows has changed it later, it came back as it is in the image' } else { $script:bad++; 'WRONG   it is not as in the image' }): $file"
+        if ($file -eq 'C:\Windows\explorer.exe') { $works = $one -and $one -eq $two; if ($works) { continue } }
+        # one that the image doesn't have either was deleted after it had been listed. Nobody deletes those that this test has made.
+        $good = $one -eq $two -and ($one -or ($works -and $file -notmatch '^C:\\(furl-test|Work)\\'))
+        Write-Host "  $(if ($good) { if ($one) { 'ok      Windows has changed or deleted it later, it came back as it is in the image' } else { 'ok      it was gone before the image was made' } } else { $script:bad++; 'WRONG   it is not as in the image' }): $file"
     }
 }
 
@@ -419,7 +426,10 @@ try {
     }
     Copy-Item $Furl E:\furl.exe -ToSession $there
     Invoke-Command -Session $there -ArgumentList $other { param($text) [IO.File]::WriteAllText('E:\there.ps1', $text, [Text.UTF8Encoding]::new($true)) }
-    foreach ($part in 'a PC that people use', 'an image while it is in use', 'drives that nobody may erase', 'where the image really lies', 'onto the smaller drive') { Do-There $part }
+    foreach ($part in 'a PC that people use', 'an image while it is in use', 'drives that nobody may erase', 'where the image really lies') { Do-There $part }
+    # A trial version of Windows whose time is over goes off an hour after it has started, and restoring twice takes half of that.
+    Write-Host (Restart-There)
+    Do-There 'onto the smaller drive'
     Save-Screen "$Log\the old PC after that.png"
     if ($script:bad) { throw 'There is nothing to start from.' }
     # Only the backup and the new drive are left. What the new PC writes goes somewhere else, so that the drive stays as Furl has left it.
