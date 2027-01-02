@@ -6,7 +6,7 @@ use furl_app::gfx::theme::Tok;
 use furl_app::t;
 
 use super::say;
-use crate::model::{Backup, Command, State, View};
+use crate::model::{Answer, Backend, Backup, Command, State, View};
 use crate::profile::Profile;
 
 /// Windows shows no more of a tooltip, in UTF-16.
@@ -117,6 +117,11 @@ pub enum Does {
     Open,
     /// And what people read if that fails.
     Send(Command, &'static str),
+    /// Pauses this backup, or lets it go on, after Windows has asked for an administrator.
+    Pause {
+        id: u32,
+        on: bool,
+    },
     Hide,
 }
 #[derive(Clone, PartialEq, Debug)]
@@ -141,7 +146,7 @@ impl Entry {
         Self::One { text: text.into(), note: note.into(), does: None }
     }
 }
-/// Starting is for everybody. To pause one takes administrator rights, as everything that changes a backup does (`pipe::needs_rights`).
+/// Starting is for everybody. To pause one takes administrator rights, as everything that changes a backup does (`pipe::needs_rights`): a program that has got onto the PC could otherwise switch the backups off, and nobody would notice.
 pub fn menu(view: Option<&View>) -> Vec<Entry> {
     let mut all = vec![Entry::on(t!("Open Furl Backup"), Does::Open)];
     match view {
@@ -150,14 +155,10 @@ pub fn menu(view: Option<&View>) -> Vec<Entry> {
             let backups: Vec<&Backup> = view.backups.iter().collect();
             let is_one = backups.len() == 1;
             all.extend(group(t!("Back up now"), is_one, &backups, back_up));
-            if !view.may_change && !is_one && !backups.is_empty() {
-                all.push(Entry::off(t!("Pause"), t!("Needs administrator rights")));
-            } else {
-                let (paused, others): (Vec<_>, Vec<_>) = backups.iter().partition(|b| b.state == State::Paused);
-                let pause = |on| move |text: &str, b: &Backup| pause(text, b, on, view.may_change);
-                all.extend(group(t!("Pause"), is_one, &others, pause(true)));
-                all.extend(group(t!("Resume"), is_one, &paused, pause(false)));
-            }
+            let (paused, others): (Vec<_>, Vec<_>) = backups.iter().partition(|b| b.state == State::Paused);
+            let pause = |on| move |text: &str, b: &Backup| pause(text, b, on, view.may_change);
+            all.extend(group(t!("Pause"), is_one, &others, pause(true)));
+            all.extend(group(t!("Resume"), is_one, &paused, pause(false)));
         }
     }
     all.extend([Entry::Line, Entry::on(t!("Hide this icon"), Does::Hide)]);
@@ -179,11 +180,46 @@ fn back_up(text: &str, b: &Backup) -> Entry {
 }
 fn pause(text: &str, b: &Backup, on: bool, may_change: bool) -> Entry {
     if !may_change {
-        return Entry::off(text, t!("Needs administrator rights"));
+        return Entry::on(text, Does::Pause { id: b.profile.id, on });
     }
-    let profile = Profile { paused: on, ..b.profile.clone() };
-    let failed = if on { t!("The backup wasn't paused") } else { t!("The backup wasn't resumed") };
-    Entry::on(text, Does::Send(Command::Set(Box::new(profile)), failed))
+    Entry::on(text, Does::Send(paused(b, on), not_paused(on)))
+}
+fn paused(b: &Backup, on: bool) -> Command {
+    Command::Set(Box::new(Profile { paused: on, ..b.profile.clone() }))
+}
+pub fn not_paused(on: bool) -> &'static str {
+    if on { t!("The backup wasn't paused") } else { t!("The backup wasn't resumed") }
+}
+/// What to do if nobody knows why.
+pub fn try_there() -> &'static str {
+    t!("Open Furl Backup and try it there.")
+}
+
+// ---- pausing, with administrator rights
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Failed {
+    Silent,
+    Refused,
+}
+/// The number of a backup, and "on" or "off". Anybody can start this with any words, so nothing else counts.
+pub fn what_to_pause(words: &[String]) -> Option<(u32, bool)> {
+    let [id, on] = words else { return None };
+    let is_number = !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit());
+    let on = ["off", "on"].iter().position(|x| x == on)? == 1;
+    Some((id.parse().ok().filter(|id| is_number && *id != 0)?, on))
+}
+/// Changes this one thing. What the backup is, only the service says.
+pub fn set_paused(service: &dyn Backend, id: u32, on: bool) -> Result<(), Failed> {
+    let view = service.look().ok_or(Failed::Silent)?;
+    let b = view.backups.iter().find(|b| b.profile.id == id).ok_or(Failed::Refused)?;
+    if b.profile.paused == on {
+        return Ok(());
+    }
+    match service.act(paused(b, on)) {
+        Answer::Done => Ok(()),
+        _ => Err(Failed::Refused),
+    }
 }
 /// What people read when they have hidden it.
 pub fn is_hidden() -> &'static str {
@@ -264,7 +300,7 @@ fn colour_at(sign: Sign, wide: f32, x: f32, y: f32) -> Option<[u8; 3]> {
 mod tests {
     use super::*;
     use crate::model::{HowFar, Keeps, Pc, Warning};
-    use crate::window::pretended::{at, many};
+    use crate::window::pretended::{Pretended, at, many};
 
     /// So many good ones, and the next one comes tomorrow.
     fn good(n: u32) -> View {
@@ -346,27 +382,48 @@ mod tests {
     #[test]
     fn what_it_offers() {
         let start = |text: &str, id| Entry::on(text, Does::Send(Command::BackUpNow { id }, "The backup didn't start"));
-        let rights = "Needs administrator rights";
         let mut view = good(1);
         let open = Entry::on("Open Furl Backup", Does::Open);
         let rest = [Entry::Line, Entry::on("Hide this icon", Does::Hide)];
-        let all = [&[open, start("Back up now", 1), Entry::off("Pause", rights)], &rest[..]].concat();
+        let all =
+            [&[open, start("Back up now", 1), Entry::on("Pause", Does::Pause { id: 1, on: true })], &rest[..]].concat();
         assert_eq!(menu(Some(&view)), all);
         view.backups[0].state = running();
         assert_eq!(menu(Some(&view))[1], Entry::off("Back up now", "Backing up, 41%"));
         assert_eq!(menu(Some(&good(0))).len(), 3);
 
-        // several, by name. Without rights there is one line about pausing, and not one for each.
+        // several, by name
         view = good(3);
         view.backups[2].state = State::Paused;
         let names = vec![start("Number 1", 1), start("Number 2", 2), Entry::off("Number 3", "Paused")];
         assert_eq!(menu(Some(&view))[1], Entry::More { text: "Back up now".into(), all: names });
-        assert_eq!(menu(Some(&view))[2], Entry::off("Pause", rights));
+        let resume = Entry::on("Number 3", Does::Pause { id: 3, on: false });
+        assert_eq!(menu(Some(&view))[3], Entry::More { text: "Resume".into(), all: vec![resume] });
         view.may_change = true;
         let Entry::More { text, all } = &menu(Some(&view))[3] else { panic!() };
         let profile = Profile { paused: false, ..view.backups[2].profile.clone() };
         let resume = Does::Send(Command::Set(Box::new(profile)), "The backup wasn't resumed");
         assert_eq!((&text[..], &all[..]), ("Resume", &[Entry::on("Number 3", resume)][..]));
+    }
+    /// Anybody can start that, with any words.
+    #[test]
+    fn one_thing_and_nothing_else() {
+        let of = |text: &str| what_to_pause(&text.split(' ').map(String::from).collect::<Vec<_>>());
+        assert_eq!((of("3 on"), of("12 off")), (Some((3, true)), Some((12, false))));
+        for wrong in ["", "3", "on", "0 on", "+3 on", "-3 on", "3 ON", "3 on x", "99999999999 on", " on", "x off"] {
+            assert_eq!(of(wrong), None, "{wrong}");
+        }
+        let service = Pretended::new(View { may_change: true, ..good(2) });
+        let before = service.view.lock().unwrap().backups[1].profile.clone();
+        assert_eq!(set_paused(&service, 2, true), Ok(()));
+        assert_eq!(set_paused(&service, 2, true), Ok(()), "it is already");
+        let only = Command::Set(Box::new(Profile { paused: true, ..before }));
+        assert_eq!(*service.told.lock().unwrap(), [only]);
+        assert_eq!(set_paused(&service, 7, true), Err(Failed::Refused));
+        service.change(|x| x.may_change = false);
+        assert_eq!(set_paused(&service, 1, true), Err(Failed::Refused));
+        service.is_silent.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(set_paused(&service, 1, true), Err(Failed::Silent));
     }
     /// They are told apart by their shape, and the edge is there on a light and on a dark taskbar.
     #[test]

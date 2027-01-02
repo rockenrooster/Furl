@@ -71,6 +71,7 @@ pub fn main() {
             windows::AS_SERVER => windows::run(windows::SERVER, windows::keep_backups),
             tell::TELL => tell::show(&window::in_their_language(&tell::text_of(std::env::args_os().skip(2)))),
             tray::TRAY => tray::run(std::env::args_os().skip(2)),
+            tray::PAUSE => tray::pause(std::env::args_os().skip(2)),
             "--ask" => pipe::ask_for_others(std::io::stdin(), std::io::stdout()),
             "--install" => windows::install(),
             "--stop" => windows::stop(),

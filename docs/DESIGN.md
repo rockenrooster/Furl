@@ -491,7 +491,9 @@ The tooltip has one or two short lines with the words of the window. What's wron
 
 A backup that is paused or has never run is named, because "All backups are fine" would say too much.
 
-A click opens the window or brings it to the front. The menu has `Open Furl Backup`, `Back up now`, `Pause` or `Resume`, and `Hide this icon`. With several backups, the ones in the middle open a list of names. What can't be done now is off and says why at its right end: "Backing up, 41%", or "Needs administrator rights" for `Pause` and `Resume`. The icon never has these rights, unless Windows gives them to every program.
+A click opens the window or brings it to the front. The menu has `Open Furl Backup`, `Back up now`, `Pause` or `Resume`, and `Hide this icon`. With several backups, the ones in the middle open a list of names. A backup that can't be started now is off and says why at its right end: "Backing up, 41%".
+
+`Pause` and `Resume` have the shield of Windows, as it asks for an administrator first. After "No" nothing happens and nothing is said. If it fails, a message says so and what to do. Only administrators can pause a backup, because a harmful program could otherwise turn the backups off without anybody noticing.
 
 `Hide this icon` turns off "Show an icon in the taskbar" in the menu of the window, and one message says where to turn it on again. The icon brings no messages of its own: those come from the service, whether there is an icon or not.
 

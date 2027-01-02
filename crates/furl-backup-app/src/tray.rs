@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use furl_app::base::words;
 use furl_app::core::settings::Settings;
+use furl_app::shell::platform::ask_administrator;
 use furl_app::shell::processes::running;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -32,10 +33,15 @@ use windows_sys::core::{PCWSTR, w};
 use crate::model::{Answer, Backend, Command, View};
 use crate::pipe::Pipe;
 use crate::tell;
-use crate::window::tray::{self as said, Does, Entry, Sign};
+use crate::window::tray::{self as said, Does, Entry, Failed, Sign};
 use crate::window::{self, SETTINGS};
 
 pub const TRAY: &str = "--tray";
+/// One thing that takes administrator rights, with nothing to see: the number of a backup, and "on" or "off".
+pub const PAUSE: &str = "--pause";
+/// What that ends with.
+const SILENT: u32 = 2;
+const REFUSED: u32 = 3;
 /// Behind it if Setup has just put the program there, and nobody has signed in or turned it on.
 const AFTER_SETUP: &str = "--after-setup";
 const CLASS: PCWSTR = w!("FurlBackupIcon");
@@ -180,6 +186,7 @@ fn in_a_hurry<T>(act: impl FnOnce() -> T) -> T {
 enum Ask {
     Look,
     Send(Command, &'static str),
+    Pause { id: u32, on: bool },
 }
 /// What the service has said last, if it has answered.
 type Heard = Arc<Mutex<Option<Option<View>>>>;
@@ -300,9 +307,16 @@ fn make_window() -> io::Result<HWND> {
 /// Everything that can take a while, in a thread of its own.
 fn talk(backend: &dyn Backend, asks: &Receiver<Ask>, news: &Heard, window: isize, file: Option<PathBuf>) {
     for ask in asks {
-        if let Ask::Send(command, failed) = ask
-            && let Answer::No(why) = backend.act(command)
-        {
+        let wrong = match ask {
+            Ask::Look => None,
+            Ask::Send(command, failed) => match backend.act(command) {
+                Answer::No(why) => Some((failed, why)),
+                Answer::SignIn { .. } => Some((failed, said::try_there().into())),
+                _ => None,
+            },
+            Ask::Pause { id, on } => pause_with_rights(window, id, on).map(|why| (said::not_paused(on), why)),
+        };
+        if let Some((failed, why)) = wrong {
             complain(format!("{failed}\n{}", words::of_any(&why)));
         }
         let view = backend.look();
@@ -312,6 +326,26 @@ fn talk(backend: &dyn Backend, asks: &Receiver<Ask>, news: &Heard, window: isize
         window::speak_as(&settings);
         unsafe { PostMessageW(window as HWND, if settings.backup_icon { NEWS } else { WM_CLOSE }, 0, 0) };
     }
+}
+/// Windows asks first. Returns why it didn't work, and nothing if somebody has said no.
+fn pause_with_rights(window: isize, id: u32, on: bool) -> Option<String> {
+    let owner = ::windows::Win32::Foundation::HWND(window as _);
+    let words = format!("{PAUSE} {id} {}", if on { "on" } else { "off" });
+    // longer than the service can take for both of its answers
+    match in_a_hurry(|| ask_administrator(owner, &words, 150))? {
+        Some(0) => None,
+        Some(SILENT) => Some("The Furl Backup service doesn't answer. Please restart your PC.".into()),
+        _ => Some(said::try_there().into()),
+    }
+}
+/// What `pause_with_rights` starts. Whether that is allowed the service says, as for everybody else.
+pub fn pause(words: impl Iterator<Item = OsString>) -> io::Result<()> {
+    let words: Vec<String> = words.map(|x| x.to_string_lossy().into_owned()).collect();
+    let (id, on) = said::what_to_pause(&words).ok_or(io::ErrorKind::InvalidInput)?;
+    said::set_paused(&Pipe::for_icon(), id, on).map_err(|why| {
+        let code = if why == Failed::Silent { SILENT } else { REFUSED };
+        io::Error::from_raw_os_error(code as i32)
+    })
 }
 /// Somebody has just clicked on something, so this may come up in front.
 fn complain(text: String) {
@@ -388,11 +422,9 @@ impl Tray {
         unsafe {
             let there = FindWindowW(window::class(), null());
             if !there.is_null() && IsWindowVisible(there) != 0 {
-                // one with administrator rights doesn't let this program do that
-                if IsIconic(there) == 0 || ShowWindowAsync(there, SW_RESTORE) != 0 {
-                    SetForegroundWindow(there);
-                    return;
-                }
+                // `ShowWindow` can't do that to one with administrator rights
+                SwitchToThisWindow(there, 1);
+                return;
             }
         }
         if self.opened.is_some_and(|x| x.elapsed() < Duration::from_secs(5)) {
@@ -455,7 +487,8 @@ unsafe extern "system" fn hear(window: HWND, message: u32, a: WPARAM, b: LPARAM)
 fn offer(window: HWND, x: i32, y: i32) {
     let Some(entries) = with(|x| said::menu(x.view.as_ref())) else { return };
     let (menu, mut all) = (unsafe { CreatePopupMenu() }, Vec::new());
-    add(menu, &entries, &mut all);
+    let shield = shield();
+    add(menu, &entries, shield, &mut all);
     let chosen = in_a_hurry(|| unsafe {
         SetMenuDefaultItem(menu, 1, 0);
         // or it would stay there when somebody clicks elsewhere
@@ -464,18 +497,20 @@ fn offer(window: HWND, x: i32, y: i32) {
         let chosen = TrackPopupMenuEx(menu, how, x, y, window, null());
         PostMessageW(window, WM_NULL, 0, 0);
         DestroyMenu(menu);
+        DeleteObject(shield);
         chosen as usize
     });
     let does = chosen.checked_sub(1).and_then(|i| all.into_iter().nth(i));
     with(|x| match does {
         Some(Does::Open) => x.open(),
         Some(Does::Send(command, failed)) => x.ask(Ask::Send(command, failed)),
+        Some(Does::Pause { id, on }) => x.ask(Ask::Pause { id, on }),
         Some(Does::Hide) => x.hide(),
         None => {}
     });
 }
-/// `all`: what the entries do, each with its number, which begins with 1.
-fn add(menu: HMENU, entries: &[Entry], all: &mut Vec<Does>) {
+/// `all`: what the entries do, each with its number, which begins with 1. `shield`: for those before which Windows asks.
+fn add(menu: HMENU, entries: &[Entry], shield: HBITMAP, all: &mut Vec<Does>) {
     // one alone would be a line under a letter
     let plain = |text: &str| text.replace('&', "&&");
     for entry in entries {
@@ -484,7 +519,7 @@ fn add(menu: HMENU, entries: &[Entry], all: &mut Vec<Does>) {
                 Entry::Line => _ = AppendMenuW(menu, MF_SEPARATOR, 0, null()),
                 Entry::More { text, all: more } => {
                     let inner = CreatePopupMenu();
-                    add(inner, more, all);
+                    add(inner, more, shield, all);
                     AppendMenuW(menu, MF_POPUP, inner as usize, wide(plain(text)).as_ptr());
                 }
                 Entry::One { text, note, does } => {
@@ -492,6 +527,15 @@ fn add(menu: HMENU, entries: &[Entry], all: &mut Vec<Does>) {
                     all.extend(does.clone());
                     let (how, number) = if does.is_some() { (MF_STRING, all.len()) } else { (MF_GRAYED, 0) };
                     AppendMenuW(menu, how, number, wide(text).as_ptr());
+                    if let Some(Does::Pause { .. }) = does {
+                        let picture = MENUITEMINFOW {
+                            cbSize: size_of::<MENUITEMINFOW>() as u32,
+                            fMask: MIIM_BITMAP,
+                            hbmpItem: shield,
+                            ..Default::default()
+                        };
+                        SetMenuItemInfoW(menu, number as u32, 0, &picture);
+                    }
                 }
             }
         }
@@ -520,6 +564,37 @@ fn picture(sign: Sign, n: i32) -> HICON {
             return plain;
         }
         DestroyIcon(plain);
+        made
+    }
+}
+/// The one that Windows shows wherever it asks for an administrator. Nothing if there is none, and then the entry has no picture.
+fn shield() -> HBITMAP {
+    let n = size();
+    unsafe {
+        let mut place = SHSTOCKICONINFO { cbSize: size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
+        let mut icon = null_mut();
+        if SHGetStockIconInfo(SIID_SHIELD, SHGSI_ICONLOCATION, &mut place) < 0
+            || PrivateExtractIconsW(place.szPath.as_ptr(), place.iIcon, n, n, &mut icon, null_mut(), 1, 0) != 1
+        {
+            return null_mut();
+        }
+        let pixels = pixels_of(icon, n as usize);
+        DestroyIcon(icon);
+        pixels.map_or(null_mut(), |x| picture_of(&x, n as usize))
+    }
+}
+/// For a menu, which wants the colours multiplied by alpha.
+fn picture_of(pixels: &[[u8; 4]], n: usize) -> HBITMAP {
+    let (how, mut to) = (BITMAPINFO { bmiHeader: header(n), ..Default::default() }, null_mut());
+    unsafe {
+        let made = CreateDIBSection(null_mut(), &how, DIB_RGB_COLORS, &mut to, null_mut(), 0);
+        if !made.is_null() {
+            let to = std::slice::from_raw_parts_mut(to.cast::<[u8; 4]>(), n * n);
+            for (to, from) in to.iter_mut().zip(pixels) {
+                let share = |c: u8| (u32::from(c) * u32::from(from[3]) / 255) as u8;
+                *to = [share(from[0]), share(from[1]), share(from[2]), from[3]];
+            }
+        }
         made
     }
 }
@@ -576,6 +651,27 @@ mod tests {
             assert!(!icon.is_null());
             assert!(pixels_of(icon, n).unwrap() == pixels, "{n}");
             unsafe { DestroyIcon(icon) };
+        }
+    }
+    /// It's there before what Windows asks about, and nowhere else.
+    #[test]
+    fn a_shield_in_the_menu() {
+        let of = |text: &str, does| Entry::One { text: text.into(), note: String::new(), does: Some(does) };
+        let entries = [of("Open", Does::Open), of("Pause", Does::Pause { id: 1, on: true })];
+        let shield = shield();
+        assert!(!shield.is_null());
+        unsafe {
+            let (menu, mut all) = (CreatePopupMenu(), Vec::new());
+            add(menu, &entries, shield, &mut all);
+            let has = |number| {
+                let size = size_of::<MENUITEMINFOW>() as u32;
+                let mut facts = MENUITEMINFOW { cbSize: size, fMask: MIIM_BITMAP, ..Default::default() };
+                assert!(GetMenuItemInfoW(menu, number, 0, &mut facts) != 0);
+                facts.hbmpItem
+            };
+            assert!(has(1).is_null() && has(2) == shield && all.len() == 2);
+            DestroyMenu(menu);
+            DeleteObject(shield);
         }
     }
     /// In a file of its own, and everything else in there stays.

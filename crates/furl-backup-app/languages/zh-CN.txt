@@ -1923,3 +1923,6 @@ The icon is hidden, and your backups go on. To show it again, open Furl Backup, 
 
 Furl's settings can't be saved right now. Please try again.
 现在无法保存 Furl 的设置。请重试。
+
+Open Furl Backup and try it there.
+请打开 Furl Backup，然后在其中重试。

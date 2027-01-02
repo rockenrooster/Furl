@@ -304,13 +304,17 @@ pub fn uses_animations() -> bool {
 /// Runs this program with other rights, which Windows asks for, until it is done. False when it was not allowed to, or has not
 /// been able to do its work.
 pub fn run_as_administrator(owner: HWND, arguments: &str) -> bool {
-    let Some(process) = start_with_rights(owner, arguments, SW_HIDE) else { return false };
+    ask_administrator(owner, arguments, 60) == Some(Some(0))
+}
+/// The same, with what it has ended with: nothing if nobody knows after so many seconds. None if somebody has said no. If anything else was in the way, Windows has told that already.
+pub fn ask_administrator(owner: HWND, arguments: &str, seconds: u32) -> Option<Option<u32>> {
+    let process = start_with_rights(owner, arguments, SW_HIDE)?;
     unsafe {
-        let mut code = u32::MAX;
-        let ended = WaitForSingleObject(process, 60_000) == WAIT_OBJECT_0;
+        let mut code = 0;
+        let ended = WaitForSingleObject(process, seconds * 1000) == WAIT_OBJECT_0;
         let known = ended && GetExitCodeProcess(process, &mut code).is_ok();
         _ = CloseHandle(process);
-        known && code == 0
+        Some(known.then_some(code))
     }
 }
 /// The same with a window, and nobody waits for it. False if somebody has said no.

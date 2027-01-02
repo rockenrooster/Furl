@@ -50,6 +50,8 @@ $asAnna = {
     Say ("$((Act @{ do = 'stop'; id = 1 }).no)" -like '*set up this backup*') 'she cannot stop it'
     Say ("$((Act (New-Profile 'Hers' @{ folder = 'E:\Backups' } 'C:\Users')).no)" -like '*administrators*') 'she cannot make one of whatever she wants'
     foreach ($x in @{ do = 'invite' }, @{ do = 'remove'; id = 1 }, @{ do = 'keep for others'; folder = 'E:\x' }, @{ do = 'find servers' }, @{ do = 'sign in'; folder = '\\x\y'; user = 'a'; password = 'b' }) { Say ("$((Act $x).no)" -like '*administrators*') "nor: $($x.do)" }
+    $p = Start-Process $app '--pause', '1', 'on' -Wait -PassThru
+    Say ($p.ExitCode -eq 3 -and !(Get-Backup 1).profile.paused) "nor pause one without the rights for that: $($p.ExitCode)"
     Say ((Act @{ do = 'back up'; id = 1 }) -eq 'done') 'but she can start one that is there'
     Say ($view.keeps -and !$view.keeps.code) "there is a code for another PC, and she doesn't see it"
     Say ("$((Ask @{ read = 1 }).no)" -like '*can open it*') 'nor does the service read a backup for her that somebody else has set up'
@@ -96,11 +98,17 @@ $services = {
 
     'who may do what'
     $view = Look
+    Say ((Start-Process $app '--pause', '7', 'on' -Wait -PassThru).ExitCode -eq 3 -and (Start-Process $app '--pause', '1', 'maybe' -Wait -PassThru).ExitCode -eq 1) 'nothing is paused that is not there, or with other words'
     Say ($view.mayChange -and $view.pc -eq $env:COMPUTERNAME -and !$view.problem) "an administrator may change something $($view.problem)"
     $c, $e = $view.drives | Where-Object root -in 'C:\', 'E:\'
     Say ($c.isSystem -and $c.asImage -and $e.label -eq 'Backups' -and !$e.isSystem) 'the drives are right'
     $files = New-Profile 'Work' @{ folder = 'E:\Backups' } 'C:\Work'
     $x = Act $files; Say ($x -eq 'done') "an administrator can make a backup $($x.no)$(if ($x -is [string]) { $x })"
+
+    foreach ($on in 'on', 'off') {
+        $p = Start-Process $app '--pause', '1', $on -Wait -PassThru
+        Say ($p.ExitCode -eq 0 -and (Get-Backup 1).profile.paused -eq ($on -eq 'on')) "as the icon does it, paused is $on"
+    }
 
     'files, one of them in use'
     $open = [IO.File]::Open('C:\Work\open.txt', 'Create', 'ReadWrite', 'None'); $open.Write([byte[]](1..200), 0, 200); $open.Flush($true)
