@@ -1,6 +1,6 @@
 //! An archive that this PC keeps for another one, while that adds a version. **Nothing else writes to such an archive**, and here it only happens in three places:
 //!
-//! - `add` writes behind everything that counts;
+//! - `add` writes behind everything that counts, in a thread of its own (`Behind`);
 //! - `commit` lets a new page count if `check` has nothing against it. As always with Furl, that page takes the place of the older one of the two;
 //! - what lies behind everything that counts is cut off, after a connection has broken in the middle (`Undo`), or the server itself has gone down (`begin`). If it has gone down while it wrote a page, that is written once more (`newest`).
 //!
@@ -16,11 +16,14 @@ use furl_engine::archive::ledger::{FIRST_DATA, Ledger, PAGE, Undo, begin, mistak
 use furl_engine::base::{Fault, Res};
 use furl_engine::{Errc, Error};
 
+use crate::behind::Behind;
 use crate::check::book_of;
 use crate::{check, in_use, no};
 
 /// As long as this is there, nobody else can change the archive: the system sees to that.
 pub struct Kept {
+    /// The first one to go: after that nobody writes any more, and `undo` can cut off the rest.
+    behind: Behind,
     file: Arc<File>,
     /// Where everything ends that counts ...
     end: u64,
@@ -82,7 +85,8 @@ impl Kept {
             file.set_size(end)?;
         }
         let has_versions = !book.versions.is_empty();
-        Ok((Self { undo: Undo::new(&file, book), file, end, written: end }, has_versions))
+        let behind = Behind::new(file.clone());
+        Ok((Self { behind, undo: Undo::new(&file, book), file, end, written: end }, has_versions))
     }
     pub fn file(&self) -> &File {
         &self.file
@@ -96,12 +100,24 @@ impl Kept {
         if place != self.written {
             return Err(no("The backup server only takes new data right behind the last. Nothing else was changed."));
         }
-        self.file.write_at(self.written, data)?;
+        self.behind.add(self.written, data)?;
         self.written += data.len() as u64;
         Ok(())
     }
+    pub fn read_at(&self, place: u64, to: &mut [u8]) -> Res<usize> {
+        // what counts was there before, and the rest may still be on its way
+        if place.saturating_add(to.len() as u64) > self.end {
+            self.behind.settle()?;
+        }
+        Ok(self.file.read_at(place, to)?)
+    }
+    /// With all that was added. The file may not have all of it yet.
+    pub fn size(&self) -> u64 {
+        self.written
+    }
     /// Lets what was added count, or nothing of it. Whatever happens in between, the state before is still there until the new page is on the disk as a whole.
     pub fn commit(&mut self, page: &[u8; PAGE]) -> Res<u64> {
+        self.behind.settle()?;
         let (old, None) = newest(&self.file, self.end)? else { return Err(corrupt(self.file.path())) };
         let new = check(&old, page, self.written)?;
         // Everything that the page tells of has to be on the disk before the page is.

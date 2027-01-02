@@ -14,6 +14,7 @@
 //!
 //! On the PC, `far` makes a file of an archive on the server, and Furl's engine does with it what it does with any other (`furl_engine::mount`). `lasting` is the same for somebody who only reads, and gets a new connection if one breaks.
 //! `pass` lets another program on the PC read one backup that way, without the key.
+mod behind;
 mod check;
 mod far;
 #[cfg(windows)]

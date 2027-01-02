@@ -97,7 +97,10 @@ impl Session<'_> {
         if limit == u64::MAX {
             return Ok(limit);
         }
-        let used = archives_in(&self.pc.folder)?.iter().fold(0u64, |sum, (_, size)| sum.saturating_add(*size));
+        // what this connection adds is still on its way to the disk, so its own file says too little, and at which moment nobody knows
+        let own = if let Open::Adding(kept, _) = &self.open { Some(kept) } else { None };
+        let size = |path: &Path, size: u64| own.filter(|x| x.file().path() == path).map_or(size, Kept::size);
+        let used = archives_in(&self.pc.folder)?.iter().fold(0u64, |sum, (path, n)| sum.saturating_add(size(path, *n)));
         Ok(limit.saturating_sub(used))
     }
     /// Does what it is asked to, and adds to the answer what there is to say.
@@ -144,7 +147,7 @@ impl Session<'_> {
                 let n = match &self.open {
                     Open::Nothing => return Err(no("No backup is open on the backup server.")),
                     Open::Reading(file, _) => file.read_at(place, answer.stretch(size))?,
-                    Open::Adding(kept, _) => kept.file().read_at(place, answer.stretch(size))?,
+                    Open::Adding(kept, _) => kept.read_at(place, answer.stretch(size))?,
                 };
                 answer.cut(n);
             }

@@ -879,7 +879,8 @@ fn one_at_a_time() {
     assert_eq!(two.try_to(Ask::Begin, b"B").unwrap(), size.to_le_bytes(), "another archive is free");
     assert_eq!(reader.try_to(Ask::Open, b"A").unwrap(), size.to_le_bytes(), "everybody can read");
     one.add(size, &[7; 3_000_000]).unwrap();
-    assert_eq!(load(server.join("A.furl")).len() as u64, size + 3_000_000);
+    // the answer comes before it is on the disk
+    assert!(soon(|| load(server.join("A.furl")).len() as u64 == size + 3_000_000));
     // the first one begins once more, or something else
     assert_eq!(one.try_to(Ask::Begin, b"A").unwrap(), size.to_le_bytes());
     assert!(load(server.join("A.furl")) == was, "what did not count is gone");
@@ -1117,6 +1118,99 @@ fn a_disk_that_fails_at_a_page() {
     let mut rogue = Rogue::new(&v.server);
     assert_eq!(rogue.try_to(Ask::Begin, b"Documents"), Ok(parcel.ledger.end.to_le_bytes().to_vec()));
     _ = rogue.hang_up();
+    assert_eq!(numbers_in(&v.archive), [1, 2, 3]);
+    assert!(versions_of(&s, &v.archive)[&3] == files_in(&b.folder));
+}
+
+/// A disk that takes its time for everything that is written, whether it is little or much.
+struct Slow {
+    file: io::File,
+    writes: AtomicUsize,
+    /// It breaks with that one.
+    fails_at: usize,
+}
+impl MadeUp for Slow {
+    fn size(&self) -> u64 {
+        self.file.size().unwrap()
+    }
+    fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
+        self.file.read_at(offset, to)
+    }
+    fn is_still(&self) -> bool {
+        true
+    }
+    fn write_at(&self, offset: u64, from: &[u8]) -> Result {
+        if offset >= FIRST_DATA {
+            std::thread::sleep(Duration::from_millis(30));
+            if self.writes.fetch_add(1, Relaxed) + 1 == self.fails_at {
+                return Err(Error { os_code: io::DAMAGED, ..Errc::Io.into() });
+            }
+        }
+        self.file.write_at(offset, from)
+    }
+    fn flush(&self) -> Result {
+        self.file.flush()
+    }
+    fn set_size(&self, size: u64) -> Result {
+        self.file.set_size(size)
+    }
+}
+/// The PC goes on sending while the disk of the server is still writing, and that gets larger pieces. Nothing counts before all of it is there, whoever hangs up or breaks leaves nothing behind, and the PC hears of a disk that fails.
+#[test]
+fn a_disk_that_is_slower_than_the_network() {
+    let s = Scratch::new("slow-disk");
+    let b = base(&s, "slow-disk", 2, &[]);
+    let v = Victim::new(&s, &b);
+    let parcel = v.honest.put_together();
+    let on_a_slow_disk = |fails_at: usize, act: &dyn Fn()| {
+        save(&v.archive, &v.was);
+        let file = io::File::open_to_change(&v.archive, false).unwrap();
+        let disk = Arc::new(Slow { file, writes: AtomicUsize::new(0), fails_at });
+        mount(&v.archive, disk.clone());
+        act();
+        unmount(&v.archive);
+        disk.writes.load(Relaxed)
+    };
+    const MANY: u64 = 60;
+    let some = vec![7; 1 << 20];
+    let send_many = |rogue: &mut Rogue| (0..MANY).try_for_each(|i| rogue.add(parcel.from + (i << 20), &some));
+    let writes = on_a_slow_disk(0, &|| {
+        let mut rogue = Rogue::new(&v.server);
+        rogue.try_to(Ask::Begin, b"Documents").unwrap();
+        send_many(&mut rogue).unwrap();
+        // what is read has to be there, also if it was only sent a moment ago
+        let last = parcel.from + (MANY << 20) - 10;
+        let said = rogue.try_to(Ask::Read, &[&last.to_le_bytes()[..], &10u32.to_le_bytes()].concat());
+        assert_eq!(said.unwrap(), [7; 10]);
+        let why = rogue.try_to(Ask::Commit, &parcel.page()).unwrap_err();
+        assert!(why.contains(ENDS_ELSEWHERE), "{why}");
+        _ = rogue.hang_up();
+    });
+    assert!(writes >= 8 && writes <= MANY as usize / 3, "{writes} writes for {MANY} MB");
+    assert!(load(&v.archive) == v.was, "nothing of it stays");
+
+    // whoever hangs up in the middle
+    on_a_slow_disk(0, &|| {
+        let mut rogue = Rogue::new(&v.server);
+        rogue.try_to(Ask::Begin, b"Documents").unwrap();
+        send_many(&mut rogue).unwrap();
+        _ = rogue.hang_up();
+    });
+    assert!(load(&v.archive) == v.was, "it was still writing");
+
+    // the disk breaks, and everything that is sent before the PC hears of it is lost with that
+    on_a_slow_disk(2, &|| {
+        let mut rogue = Rogue::new(&v.server);
+        rogue.try_to(Ask::Begin, b"Documents").unwrap();
+        let why = send_many(&mut rogue).and_then(|()| rogue.try_to(Ask::Commit, &parcel.page()).map(|_| ()));
+        assert!(why.is_err());
+        assert!(rogue.try_to(Ask::Commit, &parcel.page()).is_err_and(|e| e.contains("Nobody has asked")));
+        _ = rogue.hang_up();
+    });
+    assert!(load(&v.archive) == v.was, "the disk has failed");
+
+    // and an honest one is good, also on such a disk
+    on_a_slow_disk(0, &|| send(&v.server, "Documents", &parcel, &parcel.page()).unwrap());
     assert_eq!(numbers_in(&v.archive), [1, 2, 3]);
     assert!(versions_of(&s, &v.archive)[&3] == files_in(&b.folder));
 }
@@ -2407,7 +2501,7 @@ fn one_reads_and_another_one_adds() {
     };
 
     let adds = begins(&parcel.data[..half]);
-    assert_eq!(load(&archive).len(), was.len() + half);
+    assert!(soon(|| load(&archive).len() == was.len() + half));
     let mut second = comes();
     assert_eq!(size(&mut second), was.len() as u64, "what is being added doesn't count yet");
     same(&mut first, "while somebody adds");

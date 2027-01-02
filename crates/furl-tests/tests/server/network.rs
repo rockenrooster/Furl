@@ -126,7 +126,7 @@ fn a_connection_that_is_ended_from_here() {
     let (reader, writer) = (good(link().open("A"), "read"), good(link().begin("A"), "add"));
     let size = writer.size();
     writer.write_at(size, &[7; 3_000_000]).unwrap();
-    assert_eq!(fs::metadata(&archive).unwrap().len(), size + 3_000_000);
+    assert!(soon(|| fs::metadata(&archive).unwrap().len() == size + 3_000_000));
     let began = Instant::now();
     let alone = good(server.alone_with(&archive, Duration::from_millis(200)), "alone");
     assert!(began.elapsed() < Duration::from_secs(20));
