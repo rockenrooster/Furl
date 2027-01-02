@@ -652,7 +652,8 @@ impl Service {
     pub fn end(&mut self) {
         // both at once, as Windows doesn't wait for long
         self.test.iter_mut().for_each(Test::stop);
-        if self.job.take().is_some() {
+        if let Some((_, mut job)) = self.job.take() {
+            job.break_off();
             log::note("the backup that was going on has been broken off");
         }
         if let Some(test) = &mut self.test {

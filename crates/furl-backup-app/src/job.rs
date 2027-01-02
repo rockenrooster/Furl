@@ -5,7 +5,6 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -27,6 +26,10 @@ const STOP: &str = "stop";
 const MOST_NAMED: usize = 1000;
 /// So many lines go into the log if it says what is wrong with itself.
 const MOST_WRONG: usize = 50;
+/// So long does a backup get to end that somebody has stopped. Much longer than it needs, as a slow drive may still have to write what Windows has in its memory.
+const TO_STOP: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(10 * 60) };
+/// The same if the service ends. Whoever waits for that, such as an installer, gives up after twice as long.
+const TO_BREAK_OFF: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(20) };
 /// Between two lines about how far it is.
 const PACE: Duration = Duration::from_millis(200);
 
@@ -431,7 +434,8 @@ impl Drop for Process {
 pub struct Job {
     process: Process,
     heard: Arc<Mutex<Heard>>,
-    was_stopped: AtomicBool,
+    /// Since when somebody has wanted it to end.
+    stopped: Option<Instant>,
 }
 impl Job {
     /// `program`: this one.
@@ -439,21 +443,39 @@ impl Job {
         let heard: Arc<Mutex<Heard>> = Arc::default();
         let its = heard.clone();
         let process = Process::start(program, BACK_UP, &order.write(), move |line| hear(&its, line))?;
-        Ok(Self { process, heard, was_stopped: AtomicBool::new(false) })
+        Ok(Self { process, heard, stopped: None })
     }
     pub fn progress(&self) -> HowFar {
         lock(&self.heard).progress
     }
     /// It ends soon after that, and the archive is as it was. Unless it was done already.
     pub fn stop(&mut self) {
-        self.was_stopped.store(true, Ordering::Relaxed);
+        self.stopped.get_or_insert_with(Instant::now);
         self.process.stop();
+    }
+    /// Stops it and waits until it has ended, but not for long: the service ends. One that hangs is broken off, and the archive survives that as it survives a power failure.
+    pub fn break_off(&mut self) {
+        self.stop();
+        let until = Instant::now() + TO_BREAK_OFF;
+        while self.process.end().is_none() {
+            if Instant::now() >= until {
+                self.process.kill();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
     /// None as long as it is going on.
     pub fn end(&mut self) -> Option<End> {
-        let status = self.process.end()?;
-        let was_stopped = self.was_stopped.load(Ordering::Relaxed);
-        let without_a_word = if was_stopped { End::Stopped } else { End::Crashed };
+        let status = match self.process.end() {
+            // It hangs, such as on a drive that doesn't answer, and never looks whether somebody has stopped it. As long as it's there, no other backup begins.
+            None if self.stopped.is_some_and(|since| since.elapsed() > TO_STOP) => {
+                log::note("the backup that somebody has stopped didn't end, so it's broken off");
+                self.process.kill();
+                self.process.end()?
+            }
+            status => status?,
+        };
+        let without_a_word = if self.stopped.is_some() { End::Stopped } else { End::Crashed };
         let end = lock(&self.heard).end.clone().unwrap_or(without_a_word);
         if end == End::Crashed {
             log::note(&format!("the backup has ended without a word, {status}"));
@@ -480,6 +502,34 @@ mod tests {
     use super::*;
     use crate::profile::{Target, What};
 
+    /// Whoever stops it doesn't wait for ever, and neither does an update. Otherwise no backup would begin until the PC restarts.
+    #[cfg(windows)]
+    #[test]
+    fn one_that_hangs() {
+        let hangs = || {
+            let ping = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/ping.exe");
+            let mut command = Command::new(ping);
+            command.args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null());
+            std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // no window
+            let process = Process { child: command.spawn().unwrap(), input: None, reader: None, is_given_up: false };
+            Job { process, heard: Arc::default(), stopped: None }
+        };
+        let (mut job, mut other, began) = (hangs(), hangs(), Instant::now());
+        std::thread::sleep(2 * TO_STOP);
+        assert_eq!(job.end(), None, "nobody has stopped it");
+        job.stop();
+        assert_eq!(job.end(), None, "it gets a while");
+        while job.end().is_none() {
+            assert!(began.elapsed() < Duration::from_secs(30), "it never ends");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(job.end(), Some(End::Stopped));
+        other.break_off();
+        for mut x in [job, other] {
+            assert!(!x.process.child.wait().unwrap().success());
+        }
+        assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
+    }
     /// Those that Windows has made itself are on every PC, and nobody misses anything there.
     #[cfg(windows)]
     #[test]
