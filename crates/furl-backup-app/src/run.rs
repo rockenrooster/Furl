@@ -6,9 +6,9 @@ use std::time::Instant;
 
 use furl_engine::archive::keep::Keep;
 use furl_engine::{
-    CreateOptions, Errc, Error, ImageInfo, Input, Level, LinkOutside, LinksOutside, NO_VERSION_YET, Phase, Progress,
-    ProgressFn, Reasons, Result, Since, Skipped, Stats, StopToken, Times, Version, disk_of, forget, image_since, open,
-    snapshot,
+    CreateOptions, Errc, Error, ImageInfo, Input, Level, LinkOutside, LinksOutside, NO_VERSION_YET, Phase, Position,
+    Progress, ProgressFn, Reasons, Result, Since, Skipped, Stats, StopToken, Times, Version, disk_of, forget,
+    image_since, open, snapshot,
 };
 
 use crate::changes::{self, Header};
@@ -47,6 +47,8 @@ pub struct Done {
     pub checked: u64,
     /// Why the rest was read, or would have been: some of `REASONS`, in bytes.
     pub reasons: Vec<(String, u64)>,
+    /// So much the next backup reads again because the change journal is too short, see `Known::unproven`.
+    pub unproven: u64,
     /// How long the steps took, in milliseconds: some of `STEPS`.
     pub steps: Vec<(String, u64)>,
     /// Why everything was read, for the log.
@@ -65,6 +67,8 @@ pub struct Changes {
     pub is_fast_startup: bool,
     /// For the next time. None if nobody can vouch for anything then.
     pub next: Option<Header>,
+    /// See `Starts::earlier`.
+    pub earlier: Vec<Position>,
 }
 #[derive(Debug)]
 pub enum KeptAll {
@@ -208,7 +212,7 @@ pub fn back_up(
         links_outside: LinksOutside::LeaveOut,
         ..Default::default()
     };
-    let mut known = None;
+    let (mut known, mut unproven) = (None, 0);
     let (stats, images) = match &profile.what {
         What::Files(all) => {
             let inputs: Vec<Input> = all.iter().cloned().map(Into::into).collect();
@@ -226,7 +230,8 @@ pub fn back_up(
                 _ => Since::Nothing,
             };
             let options = CreateOptions { exclude: Vec::new(), shadow_copy: false, ..options };
-            let (stats, images, now) = image_since(archive, &disks, since, &options, progress, stop)?;
+            let earlier = changes.map_or(&[][..], |x| &x.earlier);
+            let (stats, images, now) = image_since(archive, &disks, since, earlier, &options, progress, stop)?;
             // the new version is there, so what was known before is about another one
             if let Some(x) = changes {
                 let header = x.next.clone().unwrap_or_default();
@@ -246,6 +251,7 @@ pub fn back_up(
             } else {
                 changes.and_then(|x| x.read_all.clone())
             };
+            unproven = now.unproven;
             known = Some((now.unread, now.missed, now.missed_at, now.checked, now.reasons, why));
             (stats, images)
         }
@@ -255,8 +261,14 @@ pub fn back_up(
     if let Some((unread, missed, missed_at, checked, reasons, why)) = known {
         (done.missed_at, done.reasons) = (missed_at, reasons_of(&reasons));
         (done.on_drives, done.unread, done.missed, done.checked) = (on_drives, unread, missed, checked);
+        done.unproven = unproven;
         // the engine has reasons of its own, such as a drive that was formatted
-        let nothing = || "as the engine couldn't tell for certain what has changed".to_string();
+        let nothing = || {
+            match reasons.unsure > on_drives / 2 {
+            true => "as nobody could say at the last backup which files were open. Mostly the change journal doesn't go back to the last start of Windows".to_string(),
+            false => "as the engine couldn't tell for certain what has changed".to_string(),
+        }
+        };
         done.read_all = (unread == 0).then(|| why.unwrap_or_else(nothing));
     }
     let begin = Instant::now();
@@ -539,6 +551,7 @@ mod tests {
                 is_check: false,
                 is_fast_startup: false,
                 next: Some(next),
+                earlier: Vec::new(),
             }
         };
         let back_up = |changes: &Changes, had_one| {

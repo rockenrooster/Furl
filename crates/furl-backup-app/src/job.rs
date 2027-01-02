@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use furl_engine::{Errc, Error, Phase, Progress, Rank, StopToken, set_priority, stay_awake};
 use serde_json::{Value, json};
 
-use crate::changes::Header;
+use crate::changes::{Header, position};
 use crate::log;
 use crate::model::HowFar;
 use crate::network::Way;
@@ -50,7 +50,7 @@ pub struct Order {
 impl Order {
     fn write(&self) -> String {
         let archive = self.archive.to_string_lossy();
-        let changes = self.changes.as_ref().map(|x| json!({ "file": x.file.to_string_lossy(), "readAll": x.read_all, "isCheck": x.is_check, "isFastStartup": x.is_fast_startup, "next": x.next.as_ref().map(Header::to_json) }));
+        let changes = self.changes.as_ref().map(|x| json!({ "file": x.file.to_string_lossy(), "readAll": x.read_all, "isCheck": x.is_check, "isFastStartup": x.is_fast_startup, "next": x.next.as_ref().map(Header::to_json), "earlier": x.earlier.iter().map(|x| [x.serial, x.journal, x.next]).collect::<Vec<_>>() }));
         json!({ "profile": self.profile.to_json(), "archive": archive, "way": self.way.as_ref().map(Way::to_json), "hadOne": self.had_one, "shadowCopy": self.shadow_copy, "isManual": self.is_manual, "readers": self.readers, "changes": changes })
             .to_string()
     }
@@ -75,6 +75,7 @@ impl Order {
                     is_check: v["isCheck"].as_bool()?,
                     is_fast_startup: v["isFastStartup"].as_bool()?,
                     next: if v.get("next")?.is_null() { None } else { Some(Header::from_json(&v["next"])?) },
+                    earlier: v["earlier"].as_array()?.iter().map(position).collect::<Option<_>>()?,
                 }),
             },
         })
@@ -109,6 +110,7 @@ pub struct Report {
     pub missed_at: Vec<String>,
     pub checked: u64,
     pub reasons: Vec<(String, u64)>,
+    pub unproven: u64,
     pub steps: Vec<(String, u64)>,
     pub read_all: Option<String>,
     /// People have heard that changes were missed.
@@ -142,6 +144,7 @@ impl Report {
             missed_at: done.missed_at.into_iter().take(MOST_NAMED).collect(),
             checked: done.checked,
             reasons: done.reasons,
+            unproven: done.unproven,
             steps: done.steps,
             read_all: done.read_all,
             is_told: false,
@@ -150,7 +153,7 @@ impl Report {
     pub(crate) fn to_json(&self) -> Value {
         json!({
             "version": self.version, "size": self.size, "versions": self.versions, "skipped": self.skipped, "skippedCount": self.skipped_count, "withoutCopy": self.without_copy, "links": self.links, "linksCount": self.links_count,
-            "forgotten": self.forgotten, "keptAll": self.kept_all, "onDrives": self.on_drives, "unread": self.unread, "missed": self.missed, "missedAt": self.missed_at, "reasons": self.reasons, "checked": self.checked, "steps": self.steps, "readAll": self.read_all, "told": self.is_told,
+            "forgotten": self.forgotten, "keptAll": self.kept_all, "onDrives": self.on_drives, "unread": self.unread, "missed": self.missed, "missedAt": self.missed_at, "reasons": self.reasons, "unproven": self.unproven, "checked": self.checked, "steps": self.steps, "readAll": self.read_all, "told": self.is_told,
         })
     }
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
@@ -177,6 +180,7 @@ impl Report {
             missed: v["missed"].as_u64().unwrap_or(0),
             missed_at: texts("missedAt").unwrap_or_default(),
             checked: v["checked"].as_u64().unwrap_or(0),
+            unproven: v["unproven"].as_u64().unwrap_or(0),
             reasons: v["reasons"].as_array().map_or_else(Vec::new, |all| all.iter().filter_map(step).collect()),
             steps: v["steps"].as_array().map_or_else(Vec::new, |all| all.iter().filter_map(step).collect()),
             read_all: text(&v["readAll"]),
@@ -502,6 +506,7 @@ mod tests {
                 is_fast_startup: read_all.is_some(),
                 read_all,
                 next: Some(header),
+                earlier: vec![furl_engine::Position { serial: u64::MAX, journal: 1, next: 2 }],
             });
             let order =
                 Order { profile, archive, way, had_one: true, shadow_copy: false, is_manual: true, readers, changes };
@@ -525,6 +530,7 @@ mod tests {
             missed_at: vec!["x".into()],
             checked: 6,
             reasons: vec![("changed".into(), 1 << 20)],
+            unproven: 4,
             steps: vec![("read".into(), 5), ("open".into(), 0)],
             read_all: Some("x".into()),
             is_told: true,

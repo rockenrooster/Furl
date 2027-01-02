@@ -31,4 +31,4 @@ pub use archive::versions::snapshot;
 pub use archive::{look_into, open, open_version};
 pub use base::system::{load_nothing_from_current_folder, local_date, run_in_background, set_priority, stay_awake};
 pub use card::{Program as ProgramWithCard, allow as allow_card};
-pub use image::{Known, Reasons, Since, disk_of, drives, image, image_since, restore};
+pub use image::{Known, Position, Reasons, Since, disk_of, drives, image, image_since, restore};

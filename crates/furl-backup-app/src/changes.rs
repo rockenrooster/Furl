@@ -5,11 +5,13 @@
 //!
 //! - When the service starts it writes down that it runs, and only a shutdown of Windows takes that back (`Starts`). After a crash or a power cut it's still there at the next start of Windows. An update or an ordinary stop of the service changes nothing, as Windows goes on.
 //! - Windows counts its starts. Only the one right after that shutdown counts.
+//! - When Windows is shut down, the service also writes down where the journals of the drives are (`Noted`). After the next start, the engine knows by that which files nobody has open any more, also if the journal itself doesn't go back that far.
 //! - The system log has nothing about a shutdown that went wrong, and nothing of it is missing (`events`).
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use furl_engine::Position;
 use serde_json::{Value, json};
 
 use crate::store::{read, write};
@@ -142,6 +144,30 @@ pub fn decide(x: &Evidence) -> Result<(), Why> {
     // also if the clock was wrong then
     if known.full > x.time || x.time - known.full >= CHECK_AGAIN { Err(Why::Check) } else { Ok(()) }
 }
+/// What is written down when Windows is shut down. After the next start, nobody has a file open any more that he had open then.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Noted {
+    /// The newest entry in the system log. If anything went wrong after that, not all of the journals may have come to the disk.
+    pub event: Event,
+    pub positions: Vec<Position>,
+}
+impl Noted {
+    fn to_json(&self) -> Value {
+        let positions: Vec<_> = self.positions.iter().map(|x| [x.serial, x.journal, x.next]).collect();
+        json!({ "event": [json!(self.event.number), json!(self.event.time)], "positions": positions })
+    }
+    fn from_json(v: &Value) -> Option<Self> {
+        let event = v.get("event")?;
+        Some(Self {
+            event: Event { number: event.get(0)?.as_u64()?, time: event.get(1)?.as_str()?.into() },
+            positions: v.get("positions")?.as_array()?.iter().map(position).collect::<Option<_>>()?,
+        })
+    }
+}
+pub(crate) fn position(v: &Value) -> Option<Position> {
+    let number = |i: usize| v.get(i)?.as_u64();
+    Some(Position { serial: number(0)?, journal: number(1)?, next: number(2)? })
+}
 /// Whether this start of Windows comes right after a shutdown that was noted, by their numbers.
 fn is_next(ended: Option<u32>, now: Option<u32>) -> bool {
     ended.zip(now).is_some_and(|(ended, now)| ended.checked_add(1) == Some(now))
@@ -152,12 +178,21 @@ pub struct Starts {
     path: PathBuf,
     /// None if it couldn't be written down that the service runs. Then nobody would notice a power cut.
     epoch: Option<String>,
+    /// See `events::session`.
+    session: Option<u64>,
+    /// From an earlier session. Whatever lies in front of these positions is from before this start of Windows.
+    earlier: Option<Noted>,
 }
 impl Starts {
-    /// The service begins. `number`: that of this start of Windows. `new`: a name that nothing has had so far.
-    pub fn begin(folder: &Path, number: Option<u32>, new: String) -> Self {
+    /// The service begins. `number`: that of this start of Windows. `session`: see `events::session`. `new`: a name that nothing has had so far.
+    pub fn begin(folder: &Path, number: Option<u32>, session: Option<u64>, new: String) -> Self {
         let path = folder.join("starts.json");
         let before = read(&path).ok().flatten().and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let earlier = before.as_ref().and_then(|v| {
+            let (then, before) = (v["session"].as_u64()?, || Noted::from_json(&v["earlier"]));
+            // what was written down in this session says nothing about it
+            if then == session? { before() } else { Noted::from_json(&v["noted"]).or_else(before) }
+        });
         let epoch = before.and_then(|v| {
             let ended = v["ended"].as_u64().and_then(|n| u32::try_from(n).ok());
             // the service was only updated or started again, and Windows has run all the time
@@ -168,18 +203,37 @@ impl Starts {
         });
         let epoch = epoch.unwrap_or(new);
         // on the disk before anything else happens
-        let is_noted =
-            write(&path, &format!("{}\n", json!({ "epoch": epoch, "running": number, "ended": null }))).is_ok();
-        Self { path, epoch: is_noted.then_some(epoch) }
+        let now = json!({
+            "epoch": epoch, "running": number, "ended": null, "session": session, "earlier": earlier.as_ref().map(Noted::to_json),
+        });
+        let is_noted = write(&path, &format!("{now}\n")).is_ok();
+        Self { path, epoch: is_noted.then_some(epoch), session, earlier }
+    }
+    /// `now`: where the journals are as the service begins. A drive that has less than what was written down was put back as it was once, and will have other entries in that place.
+    pub fn compare(&mut self, now: &[Position]) {
+        let is_it = |x: &Position, p: &Position| (x.serial, x.journal) == (p.serial, p.journal);
+        if let Some(noted) = &mut self.earlier {
+            // one that isn't there just now the engine looks at when it's there
+            noted.positions.retain(|p| now.iter().find(|x| is_it(x, p)).is_none_or(|x| p.next <= x.next));
+        }
+    }
+    /// What the engine may rely on, see `furl_engine::image_since`. `since`: see `events::since`.
+    pub fn earlier(&self, since: impl Fn(&Event) -> Since) -> Vec<Position> {
+        let is_good = |x: &&Noted| matches!(since(&x.event), Since::Good | Since::FastStartup);
+        self.earlier.as_ref().filter(is_good).map_or(Vec::new(), |x| x.positions.clone())
     }
     pub fn epoch(&self) -> Option<&str> {
         self.epoch.as_deref()
     }
     /// Windows is shutting down, and no backup is going on any more.
-    pub fn end(&self, number: Option<u32>) {
+    pub fn end(&self, number: Option<u32>, noted: Option<Noted>) {
         if let (Some(epoch), Some(number)) = (&self.epoch, number) {
+            let json = |x: Option<&Noted>| x.map(Noted::to_json);
+            let now = json!({
+                "epoch": epoch, "ended": number, "session": self.session, "noted": json(noted.as_ref()), "earlier": json(self.earlier.as_ref()),
+            });
             // without it everything is read, and that's all
-            _ = write(&self.path, &format!("{}\n", json!({ "epoch": epoch, "ended": number })));
+            _ = write(&self.path, &format!("{now}\n"));
         }
     }
 }
@@ -285,25 +339,68 @@ mod tests {
             assert_eq!(is_next(ended, now), expected, "{ended:?} {now:?}");
         }
     }
+    /// What was written down at a shutdown counts from the next start on, and for as long as nothing has gone wrong.
+    #[test]
+    fn positions_from_before() {
+        let folder = std::env::temp_dir().join(format!("furl-backup-positions-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let begin = |number, session| Starts::begin(&folder, Some(number), Some(session), "a".into());
+        let at = |next| Position { serial: u64::MAX, journal: 5, next };
+        let noted = |n: u64| Some(Noted { event: Event { number: n, time: "t".into() }, positions: vec![at(n)] });
+        let now = |x: &Starts| x.earlier(|_| Since::Good);
+
+        let first = begin(1, 100);
+        assert!(now(&first).is_empty());
+        first.end(Some(1), noted(10));
+        // Fast Startup: Windows goes on, and what was open still is
+        assert!(now(&begin(1, 100)).is_empty());
+        begin(1, 100).end(Some(1), noted(20));
+        let mut second = begin(2, 200);
+        assert_eq!(now(&second), [at(20)]);
+        // an update, or the service was started again
+        assert_eq!(now(&begin(2, 200)), [at(20)]);
+        // the log says whether that shutdown came to its end
+        for (since, counts) in [(Since::FastStartup, 1), (Since::Bad, 0), (Since::Unknown, 0)] {
+            assert_eq!(second.earlier(|event| if event.number == 20 { since } else { Since::Good }).len(), counts);
+        }
+        // the power goes off, and nobody has written down anything about that time
+        assert_eq!(now(&begin(3, 300)), [at(20)], "from before that, and the log has to agree");
+        begin(3, 300).end(Some(3), None);
+        assert_eq!(now(&begin(4, 400)), [at(20)]);
+        begin(4, 400).end(Some(4), noted(40));
+        // nobody knows which start that is
+        assert!(now(&Starts::begin(&folder, Some(5), None, "a".into())).is_empty());
+
+        // another journal says nothing, and one that has gone back does
+        second.compare(&[Position { journal: 6, next: 1, ..at(0) }, at(20)]);
+        assert_eq!(now(&second), [at(20)]);
+        second.compare(&[at(19)]);
+        assert!(now(&second).is_empty());
+        // the first ones wrote no such thing
+        fs::write(folder.join("starts.json"), "{\"epoch\":\"x\",\"ended\":6}").unwrap();
+        let after = begin(7, 700);
+        assert!(after.epoch() == Some("x") && now(&after).is_empty());
+        fs::remove_dir_all(&folder).unwrap();
+    }
     #[test]
     fn starts_and_files() {
         let folder = std::env::temp_dir().join(format!("furl-backup-changes-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
-        let begin = |number, new: &str| Starts::begin(&folder, number, new.into());
+        let begin = |number, new: &str| Starts::begin(&folder, number, None, new.into());
         let first = begin(Some(1), "a");
         assert_eq!(first.epoch(), Some("a"));
-        first.end(Some(1));
+        first.end(Some(1), None);
         let second = begin(Some(2), "b");
         assert_eq!(second.epoch(), Some("a"), "shut down properly");
         // a power cut
         assert_eq!(begin(Some(3), "c").epoch(), Some("c"));
         // an update or an ordinary stop, while Windows goes on
         assert_eq!(begin(Some(3), "d").epoch(), Some("c"));
-        second.end(None);
+        second.end(None, None);
         assert_eq!(begin(Some(4), "e").epoch(), Some("e"), "nobody knows which start that was");
         fs::write(folder.join("starts.json"), "{").unwrap();
         assert_eq!(begin(Some(5), "f").epoch(), Some("f"));
-        assert!(Starts::begin(&folder.join("none"), Some(6), "g".into()).epoch().is_none());
+        assert!(Starts::begin(&folder.join("none"), Some(6), None, "g".into()).epoch().is_none());
 
         let (file, header) = (file_of(&folder, 3), Header { epoch: "a".into(), full: 5, ..Header::default() });
         save(&file, &header, b"x\ny");

@@ -507,8 +507,9 @@ pub fn back_up_this_pc(words: &[OsString], stop: &Stop) {
     let begin = |folder: &Path| -> Result<_, store::Trouble> {
         let (program, pc) = (std::env::current_exe()?, std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()));
         let new = format!("{:032x}", crate::office::some_number());
-        let starts = Starts::begin(folder, number_of_this_start(), new);
-        let traces = Traces { starts, newest: events::newest, since: events::since };
+        let mut starts = Starts::begin(folder, number_of_this_start(), events::session(), new);
+        starts.compare(&events::positions());
+        let traces = Traces { starts, newest: events::newest, since: events::since, noted: events::noted };
         crate::service::Service::new(Store::new(folder), &program, &pc, true, time())
             .map(|x| x.with(traces))
             .inspect_err(|why| log::note(&format!("can't make any backups, {why:?}")))

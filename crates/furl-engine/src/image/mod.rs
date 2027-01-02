@@ -42,7 +42,8 @@ use plain::Plain;
 pub use restore::{drives, restore};
 #[cfg(windows)]
 use shadow::Shadow;
-use since::{Closed, Facts, Kept, Look};
+pub use since::Position;
+use since::{Closed, Facts, Kept, Look, When};
 use table::Layout;
 pub use vhdx::place_of_size;
 use vhdx::{BLOCK, Vhdx};
@@ -275,8 +276,8 @@ impl Before {
     }
 }
 impl Image {
-    /// `source`: a drive ("C:"), a disk ("\\.\PhysicalDrive3"), or a file with the contents of a disk or a volume. `looks`: for an archive that will have another image of it.
-    fn open(source: &Path, looks: bool) -> Res<(Self, ImageInfo)> {
+    /// `source`: a drive ("C:"), a disk ("\\.\PhysicalDrive3"), or a file with the contents of a disk or a volume. `looks`: for an archive that will have another image of it. See `When::earlier`.
+    fn open(source: &Path, looks: Option<&[Position]>) -> Res<(Self, ImageInfo)> {
         #[cfg(windows)]
         if let Some(volume) = volume_of(source) {
             let begin = Instant::now();
@@ -307,16 +308,17 @@ impl Image {
         };
         let disk: Arc<dyn Disk> =
             if Vhdx::is_one(&file) { Arc::new(Vhdx::open(file)?) } else { Arc::new(Plain::new(file)?) };
-        let (image, about) = Self::of_all(disk, false, true, looks.then_some(Closed::All))?;
+        let (image, about) = Self::of_all(disk, false, true, looks.map(|_| Closed::All.into()))?;
         Ok((Self { still, ..image }, about))
     }
     /// `device`: what Windows calls a volume that nobody writes to; `drive`: what people call it.
     #[cfg(windows)]
-    fn of_device(device: &Path, drive: &Path, looks: bool) -> Res<(Self, ImageInfo)> {
-        Self::of_all(Arc::new(Aligned::new(Device::open(device, drive)?)), true, true, looks.then(closed))
+    fn of_device(device: &Path, drive: &Path, looks: Option<&[Position]>) -> Res<(Self, ImageInfo)> {
+        let moment = looks.map(|earlier| When { closed: closed(), earlier });
+        Self::of_all(Arc::new(Aligned::new(Device::open(device, drive)?)), true, true, moment)
     }
     #[cfg(windows)]
-    fn of_disk_in_use(number: u32, source: &Path, looks: bool) -> Res<(Self, ImageInfo)> {
+    fn of_disk_in_use(number: u32, source: &Path, looks: Option<&[Position]>) -> Res<(Self, ImageInfo)> {
         let whole = Arc::new(Aligned::new(Device::whole_disk(source)?));
         let all = volumes().map_err(|e| {
             let detail = "Windows does not say which drives there are, and what others write to while this disk is read could be damaged in the image.";
@@ -355,8 +357,8 @@ impl Image {
             let size = copy.size().min(place.size);
             copies.add((place.at, Arc::new(Section { disk: copy, at: 0, size })));
         }
-        let (mut image, about) =
-            Self::of_all(Arc::new(InUse { disk: whole, copies }), false, every_gap, looks.then(closed))?;
+        let moment = looks.map(|earlier| When { closed: closed(), earlier });
+        let (mut image, about) = Self::of_all(Arc::new(InUse { disk: whole, copies }), false, every_gap, moment)?;
         vhdx::sign(&mut image.head, &in_use);
         // what is not a copy may change at any time
         Ok((Self { still: false, _shadow: shadow, copying, ..image }, ImageInfo { name, in_use, ..about }))
@@ -367,8 +369,8 @@ impl Image {
     fn of(disk: Arc<dyn Disk>, volume: bool, every_gap: bool) -> Res<(Self, ImageInfo)> {
         Self::of_all(disk, volume, every_gap, None)
     }
-    /// The same, and if the next image is to know anything about it: `closed`.
-    fn of_all(disk: Arc<dyn Disk>, volume: bool, every_gap: bool, closed: Option<Closed>) -> Res<(Self, ImageInfo)> {
+    /// The same, and if the next image is to know anything about it: `moment`.
+    fn of_all(disk: Arc<dyn Disk>, volume: bool, every_gap: bool, moment: Option<When>) -> Res<(Self, ImageInfo)> {
         let table::Table { layout, sector, places } = table::look(&*disk)?;
         let mut about = ImageInfo { size: disk.size(), ..Default::default() };
         let ids: [_; 5] = new_ids()?;
@@ -411,9 +413,10 @@ impl Image {
                     used = Used::all(volume.clusters);
                 }
                 // whoever reads a volume that others write to may get something that never was there at any one moment
-                let is_at_rest = volume_is_copy || disk.is_copy(part.at) || closed == Some(Closed::All);
-                let closed = closed.filter(|_| is_known && is_at_rest);
-                let files: Option<Look> = match closed.map(|closed| since::look(&volume, part.at, closed)) {
+                let is_at_rest =
+                    volume_is_copy || disk.is_copy(part.at) || moment.is_some_and(|x| x.closed == Closed::All);
+                let moment = moment.filter(|_| is_known && is_at_rest);
+                let files: Option<Look> = match moment.map(|moment| since::look(&volume, part.at, moment)) {
                     // it makes no sense, so nothing is known
                     Some(Err(Fault::Damaged)) | None => None,
                     // whoever comes to that place for the image says what becomes of the drive
@@ -467,7 +470,7 @@ impl Image {
             disk
         };
         let mut image = Self::made(disk, spaces, sector, [ids[0], ids[1], ids[2]])?;
-        if closed.is_some() {
+        if moment.is_some() {
             let files: Vec<&Look> = heap::gather(looks.iter().map(|x| &x.1));
             let read = |at: u64, to: &mut [u8]| image.disk.read(at, to);
             image.facts = Facts::of(&files, &image.blocks, |from, to, f| image.each_used(from, to, f), read);
@@ -699,10 +702,10 @@ fn closed() -> Closed {
 
 /// The virtual disk with what is on a drive, to be read like a file. See `image()`.
 pub fn open(drive: &Path) -> Result<(Arc<dyn MadeUp>, ImageInfo)> {
-    let (image, about) = open_it(drive, false)?;
+    let (image, about) = open_it(drive, None)?;
     Ok((Arc::new(image), about))
 }
-fn open_it(drive: &Path, looks: bool) -> Result<(Image, ImageInfo)> {
+fn open_it(drive: &Path, looks: Option<&[Position]>) -> Result<(Image, ImageInfo)> {
     let open = || {
         let (image, about) = Image::open(drive, looks)?;
         let name = if about.name.is_empty() { name_for(drive) } else { about.name.clone() };
@@ -813,7 +816,7 @@ pub fn disk_of(drive: &Path) -> Result<PathBuf> {
 pub fn image(
     archive: &Path, drives: &[PathBuf], options: &CreateOptions, progress: Option<ProgressFn<'_>>, stop: &StopToken,
 ) -> Result<(Stats, Vec<ImageInfo>)> {
-    image_since(archive, drives, Since::Nothing, options, progress, stop).map(|(stats, images, _)| (stats, images))
+    image_since(archive, drives, Since::Nothing, &[], options, progress, stop).map(|(stats, images, _)| (stats, images))
 }
 
 /// How much of a drive has to be read for another image of it. The bytes are `Known::bytes` of the image before, just as they were.
@@ -860,6 +863,8 @@ pub struct Known {
     pub unread: u64,
     /// What could not be taken over. After `Since::Check`, what would not have been.
     pub reasons: Reasons,
+    /// So many bytes the next image has to read again only because the journals of the drives don't go back to the start of Windows, and nobody knew an earlier `Position`.
+    pub unproven: u64,
     /// After `Since::Check`: so many bytes would have been taken over, and were compared. 0: there was nothing to compare, so `missed` says nothing either.
     pub checked: u64,
     /// After `Since::Check`: so many bytes had changed although nothing said so. Anything but 0 means that versions since the last full one may be damaged.
@@ -867,12 +872,12 @@ pub struct Known {
     /// Where that is, and whose it is: the megabyte of the disk, and the files in it. For a log that only administrators can read, as names are in there.
     pub missed_at: Vec<String>,
 }
-/// `image()` for a drive that has an image in the archive already, which doesn't always have to read all of it.
+/// `image()` for a drive that has an image in the archive already, which doesn't always have to read all of it. `earlier`: from before this start of Windows, and whoever passes them vouches for it that it was shut down properly after that.
 pub fn image_since(
-    archive: &Path, drives: &[PathBuf], since: Since<'_>, options: &CreateOptions, progress: Option<ProgressFn<'_>>,
-    stop: &StopToken,
+    archive: &Path, drives: &[PathBuf], since: Since<'_>, earlier: &[Position], options: &CreateOptions,
+    progress: Option<ProgressFn<'_>>, stop: &StopToken,
 ) -> Result<(Stats, Vec<ImageInfo>, Known)> {
-    images_since(archive, drives, &|drive| open_it(drive, true), since, options, progress, stop)
+    images_since(archive, drives, &|drive| open_it(drive, Some(earlier)), since, options, progress, stop)
 }
 /// `open_one`: how to get at a drive.
 fn images_since(
@@ -953,6 +958,7 @@ fn images_since(
         known.unread += unread;
         known.checked += checked;
         known.missed += missed;
+        known.unproven += image.facts.unproven(&kept);
         all.add(kept);
     }
     if !all.is_empty() {
@@ -1064,8 +1070,8 @@ mod tests {
         for (i, e) in a.entries().iter().enumerate().filter(|(_, e)| e.path.ends_with(".img")) {
             let path = folder.join(&e.path);
             std::fs::write(&path, a.read(i as u32, u64::MAX).unwrap()).unwrap();
-            let (as_file, about) = Image::open(&path, false).ok().unwrap();
-            let (as_volume, same) = Image::of_device(&path, Path::new("X:"), false).ok().unwrap();
+            let (as_file, about) = Image::open(&path, None).ok().unwrap();
+            let (as_volume, same) = Image::of_device(&path, Path::new("X:"), None).ok().unwrap();
             assert_eq!(about, same);
             assert!(about.left_out.len() == 3 && about.free > about.size / 4, "{about:?}");
             assert_eq!(as_file.blocks, as_volume.blocks);

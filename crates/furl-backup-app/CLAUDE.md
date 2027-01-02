@@ -24,7 +24,7 @@ From the schedule to the disk:
 - `service`: the loop; `job`: the process for a backup; `run`: the backup itself; `network`: the way to a server.
 - `tester`: which backup in a folder is tested next, and what is known about it, also a plain function of a pretended clock; `tested`: the process for that, and the test itself, which the server uses as well.
 - `existing`: backups that are at a place already and belong to no job here, so that somebody can continue one.
-- `changes`: whether the next backup of a whole PC may read only what has changed, and the file with what the engine knows about the last one; `events`: what Windows says about its starts.
+- `changes`: whether the next backup of a whole PC may read only what has changed, and the file with what the engine knows about the last one; `events`: what Windows says about its starts, and where the journals of the drives are. At each shutdown that is written down (`Starts::end`), and from the next start on it says which files nobody has open any more.
 - `host`: looks after the backups of other PCs: old versions, a monthly test, warnings. What its owner deletes goes on in a thread of its own, one at a time, and a test of that backup gives way. What is suspected of a version (`Settings::suspects`) only goes once that version has gone: without it the rule takes the good ones before it. No old version goes as long as there is a warning about damage, and in folders `Service::rule_now` sees to that.
 - `model`: what window and service tell each other, and the only thing that the window knows; `said`: the same as text; `pipe`: how it gets there; `office`: answers the window.
 - `readers`: who reads a backup on a server through the service just now.

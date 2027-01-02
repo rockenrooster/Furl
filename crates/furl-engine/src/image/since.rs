@@ -5,9 +5,13 @@
 //! An image has a block for every megabyte of the disk with something in it. A block is taken over if all of this holds:
 //! - Everything in it that is in use belongs to contents of ordinary files, and now it is the same parts of the same files as then, in the same places. Their entries in the table of all files are the same
 //!   as well, but for what only says that somebody has read them.
-//! - The volume and its change journal are the same, the journal goes back to that version without a gap, and it has nothing about these files since then.
+//! - The volume and its change journal are the same, and there was no entry about these files since then. The journal says so if it goes back to that version. On a busy drive it may only have the last few hours, and then the
+//!   entries of the files themselves do: NTFS writes the number of each entry of the journal into the file's own one as well. So if that is the same as then, number included, there was none, whether the journal still has the others
+//!   or not. Only very old files have no room for that number, and those need the journal.
 //! - When that version was made, nobody had one of these files open who had written to it. NTFS only makes one entry when a file is changed for the first time, and none for all that follows until the last
-//!   one has closed it. That goes for memory that a file is mapped into as well: there, closing the file is not enough, and the entry with `CLOSE` comes when the mapping has gone, too.
+//!   one has closed it. That goes for memory that a file is mapped into as well: there, closing the file is not enough, and the entry with `CLOSE` comes when the mapping has gone, too. So an entry that is the same as then says
+//!   nothing about a file that was open then: its contents may have changed all the same. Nobody has a file open any more if its last entry is from before Windows has started. The journal tells that if it goes back that far, or
+//!   else a `Position` that somebody has written down before.
 //!
 //! Some things change without the journal, or nobody can say that they don't. `is_special` knows them, and they are always read. That a file has the attribute "system" says nothing about how it is written, and that of a
 //! folder says even less: anybody can set it, and Windows gives it to its fonts and to the image of its recovery environment, which are ordinary files. So these are the reasons:
@@ -68,6 +72,30 @@ pub enum Closed {
     Unknown,
 }
 
+/// Where the journal of a volume was when Windows was last shut down, or some time before that. Whatever lies in front of it is from before this start of Windows, whatever clocks say.
+///
+/// It has to come from the volume itself: in a shadow copy the journal can be a little longer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Position {
+    /// Of the volume, all eight bytes, and of its journal.
+    pub serial: u64,
+    pub journal: u64,
+    /// The number of its next entry.
+    pub next: u64,
+}
+/// What is known of the time when somebody looks at a volume.
+#[derive(Clone, Copy)]
+pub struct When<'a> {
+    pub closed: Closed,
+    /// Of all volumes that somebody has written down.
+    pub earlier: &'a [Position],
+}
+impl From<Closed> for When<'_> {
+    fn from(closed: Closed) -> Self {
+        Self { closed, earlier: &[] }
+    }
+}
+
 /// A short digest. All zeros if nothing is known.
 type Digest = [u8; 16];
 const UNKNOWN: Digest = [0; 16];
@@ -82,6 +110,8 @@ struct File {
     /// The number of its last entry in the journal, as the table has it. 0 if there never was one: then there may be no room for the number either, as in files that came with an image of Windows. That makes
     /// no difference, because the first entry of the journal tells as well.
     last: u64,
+    /// There is room for that number.
+    has_number: bool,
     /// The same as the journal has it, plus one. 0: there is none.
     latest: u64,
     parent: u64,
@@ -138,6 +168,8 @@ pub struct Look {
     closed: Closed,
     /// The journal goes back to before Windows has started, so what is no longer in there is older than that.
     is_long: bool,
+    /// Whatever has a lower number is from before Windows has started, see `Position`.
+    earlier: Option<u64>,
     /// When the last entry was made, which is about when the copy was.
     newest: u64,
 }
@@ -200,7 +232,8 @@ impl Names {
 }
 
 /// `at`: where the volume begins on the disk. None if nothing can be said about it. An error says the same.
-pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
+pub fn look(volume: &Ntfs, at: u64, moment: When) -> Res<Option<Look>> {
+    let closed = moment.closed;
     let _span = trace::span("(look at files)");
     let about = volume.read_entry(ABOUT)?.and_then(|entry| volume.contents(&entry, ABOUT, VERSION, "").ok().flatten());
     // whoever wants it checked by chkdsk may have come upon something
@@ -211,6 +244,7 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
     let none = File {
         digest: UNKNOWN,
         last: 0,
+        has_number: false,
         latest: 0,
         parent: 0,
         is_folder: false,
@@ -258,7 +292,7 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
                 const SYSTEM: usize = 4;
                 file.is_system = u32_at(value, 32)? & SYSTEM != 0;
                 if value.len() >= 72 {
-                    file.last = number(value, 64, 8)?;
+                    (file.last, file.has_number) = (number(value, 64, 8)?, true);
                 }
             } else if a.kind == NAME && a.is_resident() {
                 let value = value()?;
@@ -367,7 +401,10 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
         begin,
         next,
     };
-    Ok(Some(Look { volume: about, cluster: volume.cluster, files, pieces, closed, is_long, newest }))
+    // a volume that somebody has put back as it was has less than that
+    let is_it = |p: &&Position| (p.serial, p.journal) == (about.serial, about.journal) && p.next <= about.next;
+    let earlier = moment.earlier.iter().find(is_it).map(|p| p.next);
+    Ok(Some(Look { volume: about, cluster: volume.cluster, files, pieces, closed, is_long, earlier, newest }))
 }
 
 /// An entry of the journal.
@@ -415,11 +452,16 @@ pub struct Block {
     latest: u64,
     /// Nobody can change one of these files without another entry.
     is_certain: bool,
+    /// That would be so if the journal went back to the start of Windows.
+    is_unproven: bool,
+    /// All of these files have room for the number of their last entry.
+    has_numbers: bool,
     /// Which one.
     volume: usize,
 }
 impl Block {
-    const NOTHING: Self = Self { layout: UNKNOWN, latest: 0, is_certain: false, volume: 0 };
+    const NOTHING: Self =
+        Self { layout: UNKNOWN, latest: 0, is_certain: false, is_unproven: false, has_numbers: false, volume: 0 };
 }
 impl Look {
     /// Everything that lies in this stretch of the disk, and what the journal last said about it. For the log of somebody who may read all of it.
@@ -445,30 +487,39 @@ impl Look {
         }
         all.join("; ")
     }
+    /// Whether nobody has this file open who has written to it. So as long as it has no other entry, its contents stay as they are.
     fn is_certain(&self, file: &File) -> bool {
-        if file.latest != 0 {
-            let is_closed = match self.closed {
-                Closed::All => true,
-                Closed::Since(_) => file.is_old || !file.is_open && file.time.saturating_add(SETTLED) <= self.newest,
-                // then nobody knows how long ago that was
-                Closed::Unknown => false,
-            };
-            return is_closed && file.latest == file.last.wrapping_add(1);
+        if self.closed == Closed::All {
+            return file.latest == 0 || file.latest == file.last.wrapping_add(1);
         }
-        match self.closed {
-            Closed::All => true,
+        let is_before = |number: u64| self.earlier.is_some_and(|earlier| number < earlier);
+        let started = if let Closed::Since(t) = self.closed { Some(t.saturating_sub(TWO_MINUTES)) } else { None };
+        if let Some(latest) = file.latest.checked_sub(1) {
+            let is_settled = || !file.is_open && file.time.saturating_add(SETTLED) <= self.newest;
+            // without a clock that is right nobody knows how long ago that was
+            let is_closed = is_before(latest) || started.is_some() && (file.is_old || is_settled());
+            return is_closed && latest == file.last;
+        }
+        // whether the journal has everything since Windows has started
+        let has_all = started.is_some() && self.is_long || self.earlier.is_some_and(|x| self.volume.begin <= x);
+        if file.last == 0 {
             // never, as long as there is this journal
-            Closed::Since(t) if file.last == 0 => self.volume.journal < t.saturating_sub(TWO_MINUTES),
-            Closed::Since(_) => file.last < self.volume.begin && self.is_long,
-            Closed::Unknown => false,
+            let is_older = self.earlier.is_some() || started.is_some_and(|t| self.volume.journal < t);
+            return is_older && (file.has_number || has_all);
         }
+        file.last < self.volume.begin && (has_all || is_before(file.last))
+    }
+    /// It isn't certain, and only because nobody knows whether its last entry is from before the start of Windows.
+    fn is_only_unproven(&self, file: &File) -> bool {
+        file.latest == 0 && file.last < self.volume.begin
     }
     /// `used`: what is in use of this stretch of the disk. `number`: that of this volume. `read`: reads from the disk.
     fn block(
         &self, here: Range<u64>, used: &[(u64, u64)], number: usize, read: &dyn Fn(u64, &mut [u8]) -> Result,
     ) -> (Block, Vec<Part>) {
         let (mut all, mut doubtful, mut much) = (Vec::<u8>::new(), Vec::<(u64, u64)>::new(), 0);
-        let mut block = Block { latest: 0, is_certain: true, volume: number, layout: UNKNOWN };
+        let mut block = Block { is_certain: true, has_numbers: true, volume: number, ..Block::NOTHING };
+        let mut is_provable = true;
         let mut note = |from: u64, to: u64, whose: u64, digest: &Digest| {
             for n in [from - here.start, to - here.start, whose] {
                 all.add_all(&n.to_le_bytes());
@@ -494,6 +545,8 @@ impl Look {
                         note(at, end, n, &file.digest);
                         block.latest = block.latest.max(file.latest);
                         block.is_certain &= self.is_certain(file);
+                        is_provable &= self.is_certain(file) || self.is_only_unproven(file);
+                        block.has_numbers &= file.has_number;
                     }
                     None => {
                         doubtful.add((at, end));
@@ -518,6 +571,7 @@ impl Look {
             parts.add(Part { from: (from - here.start) as u32, to: (to - here.start) as u32, digest });
         }
         block.layout = digest(&all);
+        block.is_unproven = is_provable && !block.is_certain;
         (block, parts)
     }
     fn is_moving(&self, file: &File) -> bool {
@@ -602,8 +656,9 @@ impl Facts {
             let now = self.volumes.get(x.volume)?;
             let before = old.volumes.iter().find(|v| v.at == now.at)?;
             let is_same = (before.end, before.serial, before.journal) == (now.end, now.serial, now.journal);
-            // the journal goes back to then without a gap, and there is nothing about these files since then
-            let is_known = (now.begin..=now.next).contains(&before.next) && x.latest <= before.next;
+            // There is nothing about these files since then. If some of the journal since then has gone, their own entries say that, which are the same as then.
+            let has_all = now.begin <= before.next || x.has_numbers;
+            let is_known = before.next <= now.next && x.latest <= before.next && has_all;
             (then.is_some() && is_same && is_known).then_some(i)
         };
         if self.all.len() != blocks.len() {
@@ -624,6 +679,11 @@ impl Facts {
             *why += MB;
         }
         all
+    }
+    /// How much the next image has to read only because the journal doesn't go back to the start of Windows. `kept`: what came of `keep`.
+    pub fn unproven(&self, kept: &Kept) -> u64 {
+        self.all.iter().zip(&kept.layouts).filter(|(x, layout)| x.is_unproven && **layout == UNKNOWN).count() as u64
+            * MB
     }
     /// Whether somebody has to compare what is read of a block with what was there before.
     pub fn has_parts(&self, block: usize) -> bool {

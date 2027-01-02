@@ -61,6 +61,8 @@ pub struct Traces {
     /// The newest entry in the system log.
     pub newest: fn() -> Option<changes::Event>,
     pub since: fn(&changes::Event) -> Since,
+    /// For the next start of Windows.
+    pub noted: fn() -> Option<changes::Noted>,
 }
 /// Why a change was not made.
 #[derive(Debug)]
@@ -171,7 +173,8 @@ impl Service {
         };
         let (is_check, is_fast_startup) =
             (matches!(decided, Err(Why::Check | Why::FastStartup | Why::NotTrusted)), decided == Err(Why::FastStartup));
-        Changes { file, is_check, is_fast_startup, read_all: decided.err().map(|x| x.text().into()), next }
+        let earlier = traces.map_or(Vec::new(), |x| x.starts.earlier(x.since));
+        Changes { file, is_check, is_fast_startup, read_all: decided.err().map(|x| x.text().into()), next, earlier }
     }
     /// Returns what people should hear now. An error if the history can't be written. Then no backup begins, as nobody would know of it after the next start of the PC.
     pub fn tick(&mut self, now: Now, calendar: Calendar) -> io::Result<Vec<(u32, News)>> {
@@ -409,6 +412,13 @@ impl Service {
                     let what = if x.checked != 0 { "needed to be read" } else { "read because" };
                     how += &format!(", {what}: {}", reasons.join(", "));
                 }
+                // a little of it is normal
+                if x.unproven > x.on_drives / 20 {
+                    how += &format!(
+                        ", the next one reads {} MB again because the change journal doesn't go back to the last start of Windows. After a restart of this PC and one more backup that's over",
+                        mb(x.unproven)
+                    );
+                }
                 let steps = STEPS.iter().filter_map(|(key, words)| {
                     let time = x.steps.iter().find(|s| s.0 == *key)?.1;
                     (time >= 100).then(|| format!("{words} {}.{} s", time / 1000, time % 1000 / 100))
@@ -612,7 +622,7 @@ impl Service {
     }
     /// Windows is shutting down and not only the service, and nothing is going on any more (`end`). `number`: of this start.
     pub fn note_shutdown(&self, number: Option<u32>) {
-        self.traces.iter().for_each(|x| x.starts.end(number));
+        self.traces.iter().for_each(|x| x.starts.end(number, (x.noted)()));
     }
     /// The PC is shutting down. What is going on breaks off, and is tried again after the next start.
     pub fn end(&mut self) {

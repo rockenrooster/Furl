@@ -279,8 +279,8 @@ impl World {
 }
 
 /// What the next image knows of this one, and which megabytes of the volume this one takes from `old`.
-fn see(world: &World, closed: Closed, old: Option<&Kept>) -> (Kept, Vec<u64>) {
-    let (image, _) = Image::of_all(Arc::new(Bytes(world.bytes(), 512)), true, true, Some(closed)).ok().unwrap();
+fn see<'a>(world: &World, moment: impl Into<When<'a>>, old: Option<&Kept>) -> (Kept, Vec<u64>) {
+    let (image, _) = Image::of_all(Arc::new(Bytes(world.bytes(), 512)), true, true, Some(moment.into())).ok().unwrap();
     let blocks = &image.blocks;
     let taken = old.map_or_else(Vec::new, |old| image.facts.taken(blocks, old));
     // there is a megabyte in front of the volume
@@ -331,7 +331,7 @@ fn why_something_is_read() {
     w.add(44, 14, 1);
     w.write(41);
     w.note(41, START + 3 * HOUR, OVERWRITE | CLOSE);
-    let (image, _) = Image::of_all(Arc::new(Bytes(w.bytes(), 512)), true, true, Some(LIVE)).ok().unwrap();
+    let (image, _) = Image::of_all(Arc::new(Bytes(w.bytes(), 512)), true, true, Some(LIVE.into())).ok().unwrap();
     let taken = image.facts.taken(&image.blocks, &known);
     let of = image.facts.reasons(&image.blocks, &known, &taken);
     assert_eq!((of.new, of.changed, of.unsure, of.stored), (MB, 2 * MB, MB, 0), "{of:?}");
@@ -404,7 +404,8 @@ fn every_sign_of_a_change() {
                 (0..5).for_each(|_| w.note(63, LATER, OVERWRITE | CLOSE));
                 w.first = 5;
             },
-            &[],
+            // the others have no room for the number of their last entry
+            &[4, 5, 6],
         ),
         ("a journal that ends earlier than it did", |w| w.entries.truncate(2), &[]),
         ("another volume", |w| w.serial += 1, &[]),
@@ -429,7 +430,7 @@ fn every_sign_of_a_change() {
     let mut bytes = usual().bytes();
     bytes[PLACES[3].0 as usize * CLUSTER + 64 + 24] ^= 1;
     let volume = Ntfs::open(Arc::new(Bytes(bytes, 512))).ok().unwrap();
-    assert!(!look(&volume, 0, LIVE).is_ok_and(|x| x.is_some()));
+    assert!(!look(&volume, 0, LIVE.into()).is_ok_and(|x| x.is_some()));
 }
 
 /// Nothing at all says that file 41 has changed: because of how it was when the last version was made, or because there never is an entry for such a file.
@@ -504,6 +505,85 @@ fn what_changes_without_a_sign() {
         w.write(41);
         let taken = see(&w, closed, Some(&known)).1;
         assert_eq!([8, 9].map(|m| taken.contains(&m)), [is_taken; 2], "{what}: {taken:?}");
+    }
+}
+
+/// Entries of the journal that were made since the version before have gone again. What the files say themselves has to do then.
+#[test]
+fn a_journal_with_a_gap() {
+    type Setting = fn(&mut World);
+    let nothing: Setting = |_| {};
+    const NOT_41: &[u64] = &[4, 5, 6, 12];
+    // what is different already in the version before, what happens then, and what is taken over
+    let cases: [(&str, Setting, Setting, &[u64]); 9] = [
+        ("nothing has happened to these files", nothing, nothing, &ALL),
+        ("somebody has only read one", nothing, |w| w.file(41).seen += 1, &ALL),
+        ("its entry has gone, and the number tells", nothing, |w| w.file(41).last = Some(World::place(5)), NOT_41),
+        ("its entry is still there", nothing, |w| w.note(41, START + 4 * HOUR, OVERWRITE | CLOSE), NOT_41),
+        ("without a number, but with another date", nothing, |w| w.file(41).written += 1, NOT_41),
+        ("no room for a number", |w| w.file(41).last = None, nothing, NOT_41),
+        // the same number as then, as nobody has closed it since
+        ("it was open then", |w| w.note(41, START + 2 * HOUR, OVERWRITE), nothing, NOT_41),
+        ("another journal", nothing, |w| w.journal = Some(START - 99 * HOUR), &[]),
+        ("another volume", nothing, |w| w.serial += 1, &[]),
+    ];
+    for (what, then, since, expected) in cases {
+        let mut w = usual();
+        // one had its last entry long ago, and the other one never had any
+        (w.file(41).last, w.file(42).last) = (Some(5), Some(0));
+        then(&mut w);
+        let (known, _) = see(&w, LIVE, None);
+        w.write(41);
+        (0..9).for_each(|_| w.note(63, START + 3 * HOUR, OVERWRITE | CLOSE));
+        w.first = w.entries.len() - 1;
+        since(&mut w);
+        assert_eq!(see(&w, LIVE, Some(&known)).1, expected, "{what}");
+    }
+    // that only goes forward
+    let (w, mut later) = (usual(), usual());
+    later.note(63, START + 3 * HOUR, OVERWRITE | CLOSE);
+    let (known, _) = see(&later, LIVE, None);
+    assert!(see(&w, LIVE, Some(&known)).1.is_empty(), "somebody has put the drive back as it was");
+}
+
+/// Windows has been on for longer than the journal goes back. A position from before its start says which files nobody has open any more.
+#[test]
+fn a_position_from_before_the_start() {
+    let journal = START - 100 * HOUR;
+    let at = |next| Position { serial: 77, journal, next };
+    let begin = World::place(1);
+    type Setting = fn(&mut World);
+    let old: Setting = |w| w.file(41).last = Some(5);
+    let cases: [(&str, Setting, Option<Position>, bool); 11] = [
+        ("nobody has written one down", old, None, false),
+        ("its last entry is from before that", old, Some(at(6)), true),
+        ("and here from after that", old, Some(at(5)), false),
+        ("of another volume", old, Some(Position { serial: 78, ..at(6) }), false),
+        ("of another journal", old, Some(Position { journal: journal + 1, ..at(6) }), false),
+        ("the volume has less than that, so somebody has put it back", old, Some(at(World::place(99))), false),
+        ("still open, from before that", |w| w.entries[1].0 = 41, Some(at(begin + 1)), true),
+        ("still open, from after that", |w| w.entries[1].0 = 41, Some(at(begin)), false),
+        ("never an entry", |w| w.file(41).last = Some(0), None, true),
+        ("no room for its number, and the entry may have gone", |w| w.file(41).last = None, Some(at(6)), false),
+        ("no room for its number, and there is no entry", |w| w.file(41).last = None, Some(at(begin)), true),
+    ];
+    for (what, setting, position, is_taken) in cases {
+        for closed in [LIVE, Closed::Unknown] {
+            let mut w = usual();
+            w.first = 1;
+            // this one is the first that is still there
+            w.entries[1] = (40, START + HOUR, OVERWRITE);
+            setting(&mut w);
+            if w.entries[1].0 == 41 {
+                w.file(41).last = Some(begin);
+            }
+            let earlier = position.as_slice();
+            let (known, _) = see(&w, When { closed, earlier }, None);
+            let taken = see(&w, When { closed, earlier }, Some(&known)).1;
+            // if the clock has been set, only such a position says anything
+            let is_taken = is_taken && (closed == LIVE || position.is_some());
+            assert_eq!([8, 9].map(|m| taken.contains(&m)), [is_taken; 2], "{what}, {closed:?}: {taken:?}");
+        }
     }
 }
 
@@ -671,7 +751,7 @@ fn what_changes_after_the_first_look() {
             let (disk, looks) = (Bytes(w.bytes(), 512), AtomicI64::new(0));
             let disk = Arc::new(Moving { disk, place: place.clone(), looks, then });
             let (image, about) =
-                Image::of_all(disk, true, true, Some(LIVE)).map_err(|e| e.into_error(Path::new("X:")))?;
+                Image::of_all(disk, true, true, Some(LIVE.into())).map_err(|e| e.into_error(Path::new("X:")))?;
             Ok((image, ImageInfo { name: "X.vhdx".into(), ..about }))
         };
         images_since(archive, &["X:".into()], &open, since, &options, None, &stop).unwrap().2
@@ -701,7 +781,8 @@ fn what_changes_after_the_first_look() {
 }
 fn make_again(archive: &Path, w: &World, since: Since<'_>, options: &CreateOptions) -> Known {
     let open = |_: &Path| {
-        let (image, about) = Image::of_all(Arc::new(Bytes(w.bytes(), 512)), true, true, Some(LIVE)).ok().unwrap();
+        let (image, about) =
+            Image::of_all(Arc::new(Bytes(w.bytes(), 512)), true, true, Some(LIVE.into())).ok().unwrap();
         Ok((image, ImageInfo { name: "X.vhdx".into(), ..about }))
     };
     images_since(archive, &["X:".into()], &open, since, options, None, &StopToken::new()).unwrap().2
@@ -755,8 +836,8 @@ fn a_copy_that_goes_away() {
     let make = |w: &World, since: Since<'_>, most: i64| {
         let disk = Arc::new(Gone { disk: Bytes(w.bytes(), 512), left: AtomicI64::new(most) });
         let open = |_: &Path| {
-            let (image, about) =
-                Image::of_all(disk.clone(), true, true, Some(LIVE)).map_err(|e| e.into_error(Path::new("X:")))?;
+            let (image, about) = Image::of_all(disk.clone(), true, true, Some(LIVE.into()))
+                .map_err(|e| e.into_error(Path::new("X:")))?;
             Ok((image, ImageInfo { name: "X.vhdx".into(), ..about }))
         };
         let r = images_since(&archive, &["X:".into()], &open, since, &options, None, &stop);
@@ -801,7 +882,7 @@ fn a_version_that_was_deleted() {
     let options = CreateOptions { read_all: true, ..Default::default() };
     let make = |archive: &Path, w: &World, since: Since<'_>| {
         let open = |_: &Path| {
-            let (image, about) = Image::of_all(Arc::new(Bytes(w.bytes(), 512)), true, true, Some(LIVE))
+            let (image, about) = Image::of_all(Arc::new(Bytes(w.bytes(), 512)), true, true, Some(LIVE.into()))
                 .map_err(|e| e.into_error(Path::new("X:")))?;
             Ok((image, ImageInfo { name: "X.vhdx".into(), ..about }))
         };
@@ -876,7 +957,7 @@ fn one_of_two_drives() {
                 Some("Y:") => Arc::new(Bad(bytes, bad.unwrap_or(u64::MAX))),
                 _ => Arc::new(bytes),
             };
-            let (image, about) = Image::of_all(disk, true, true, Some(LIVE)).map_err(|e| e.into_error(drive))?;
+            let (image, about) = Image::of_all(disk, true, true, Some(LIVE.into())).map_err(|e| e.into_error(drive))?;
             let name = format!("Disk with {}.vhdx", &drive.to_str().unwrap()[..1]);
             Ok((image, ImageInfo { name, ..about }))
         };
@@ -931,12 +1012,12 @@ fn quick_and_in_full() {
     let source = [folder.join("drive.img")];
     let (quick, full, other) = (folder.join("quick.furl"), folder.join("full.furl"), folder.join("other.furl"));
     let make =
-        |archive: &Path, since: Since<'_>| image_since(archive, &source, since, &options, None, &stop).unwrap().2;
+        |archive: &Path, since: Since<'_>| image_since(archive, &source, since, &[], &options, None, &stop).unwrap().2;
     // the volume, without what is in front of it and behind it: there are random numbers in there that name the virtual disk
     let contents = |archive: &Path, number: u32| {
         let a = open_version(archive, "", number, &stop).unwrap();
         let all = a.read(0, u64::MAX).unwrap();
-        let front = Image::open(&source[0], false).ok().unwrap().0.head.len() + (1 << 20);
+        let front = Image::open(&source[0], None).ok().unwrap().0.head.len() + (1 << 20);
         all[front..all.len() - (1 << 20)].to_vec()
     };
     let mut seed = 5u64;
@@ -1027,7 +1108,7 @@ fn a_few_bytes_further_behind() {
     let (stop, source) = (StopToken::new(), [folder.join("drive.img")]);
     let make = |archive: &Path, since: Since<'_>, threads| {
         let options = CreateOptions { read_all: true, threads, ..Default::default() };
-        let (stats, _, known) = image_since(archive, &source, since, &options, None, &stop).unwrap();
+        let (stats, _, known) = image_since(archive, &source, since, &[], &options, None, &stop).unwrap();
         (stats.version.unwrap().added, stats.skipped.len(), known)
     };
     // where the files lie, behind a megabyte of the virtual disk and one in front of the volume
@@ -1051,7 +1132,7 @@ fn a_few_bytes_further_behind() {
     w.note(40, START + 2 * HOUR, OVERWRITE | CLOSE);
     std::fs::write(&source[0], w.bytes()).unwrap();
     // every megabyte knows where it was, and the new ones know that they weren't there
-    let (mut image, _) = Image::open(&source[0], true).ok().unwrap();
+    let (mut image, _) = Image::open(&source[0], Some(&[])).ok().unwrap();
     let old = read(&known).remove(0);
     image.goes_on_from(old.clone(), false);
     assert_eq!(image.in_place_of(1), None, "nobody has said yet what the version before has");

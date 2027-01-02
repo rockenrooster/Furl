@@ -3,10 +3,22 @@ use core::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 
+use furl_engine::Position;
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetDriveTypeW,
+    OPEN_EXISTING,
+};
+use windows_sys::Win32::System::IO::DeviceIoControl;
+use windows_sys::Win32::System::Ioctl::{
+    FSCTL_GET_NTFS_VOLUME_DATA, FSCTL_QUERY_USN_JOURNAL, NTFS_VOLUME_DATA_BUFFER, USN_JOURNAL_DATA_V0,
+};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 
-use crate::changes::{Event, Since};
+use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+use crate::changes::{Event, Noted, Since};
 
 /// Which start of Windows this is. None if Windows doesn't count them.
 pub fn number_of_this_start() -> Option<u32> {
@@ -17,6 +29,68 @@ pub fn number_of_this_start() -> Option<u32> {
         RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, null_mut(), to, &mut size)
     };
     (said == 0 && size == 4).then_some(number)
+}
+/// Another number for each time that Windows has really started, and the same one after Fast Startup or hibernation: when its first process began, by the clock of that moment.
+pub fn session() -> Option<u64> {
+    /// The one with this number is Windows itself.
+    const SYSTEM: u32 = 4;
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, SYSTEM) };
+    if process.is_null() {
+        return None;
+    }
+    let mut times = [FILETIME::default(); 4];
+    let [begin, end, kernel, user] = &mut times;
+    let is_there = unsafe { GetProcessTimes(process, begin, end, kernel, user) } != 0;
+    unsafe { CloseHandle(process) };
+    let began = u64::from(times[0].dwHighDateTime) << 32 | u64::from(times[0].dwLowDateTime);
+    (is_there && began != 0).then_some(began)
+}
+/// Where the journals of all drives in this PC are. It only asks for that, and changes nothing.
+pub fn positions() -> Vec<Position> {
+    const FIXED: u32 = 3;
+    let (mut all, mut name) = (Vec::new(), [0u16; 64]);
+    let search = unsafe { FindFirstVolumeW(name.as_mut_ptr(), name.len() as u32) };
+    if search == INVALID_HANDLE_VALUE {
+        return all;
+    }
+    loop {
+        if unsafe { GetDriveTypeW(name.as_ptr()) } == FIXED {
+            all.extend(position_of(&name));
+        }
+        if unsafe { FindNextVolumeW(search, name.as_mut_ptr(), name.len() as u32) } == 0 {
+            break;
+        }
+    }
+    unsafe { FindVolumeClose(search) };
+    all
+}
+/// None if it isn't NTFS, has no journal, or can't be opened.
+fn position_of(name: &[u16]) -> Option<Position> {
+    let mut name = name[..name.iter().position(|x| *x == 0)?].to_vec();
+    // with what stands at its end it would be the folder at the top
+    *name.last_mut().filter(|x| **x == u16::from(b'\\'))? = 0;
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    let volume =
+        unsafe { CreateFileW(name.as_ptr(), GENERIC_READ, share, core::ptr::null(), OPEN_EXISTING, 0, null_mut()) };
+    if volume == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    fn ask<T: Default>(volume: HANDLE, what: u32) -> Option<T> {
+        let (mut answer, mut got, size) = (T::default(), 0, size_of::<T>() as u32);
+        let to = (&raw mut answer).cast();
+        let done = unsafe { DeviceIoControl(volume, what, core::ptr::null(), 0, to, size, &mut got, null_mut()) } != 0;
+        (done && got >= size).then_some(answer)
+    }
+    let about = ask::<NTFS_VOLUME_DATA_BUFFER>(volume, FSCTL_GET_NTFS_VOLUME_DATA);
+    let journal = ask::<USN_JOURNAL_DATA_V0>(volume, FSCTL_QUERY_USN_JOURNAL);
+    unsafe { CloseHandle(volume) };
+    let (about, journal) = about.zip(journal)?;
+    let serial = about.VolumeSerialNumber as u64;
+    Some(Position { serial, journal: journal.UsnJournalID, next: journal.NextUsn.try_into().ok()? })
+}
+/// For `Starts::end`.
+pub fn noted() -> Option<Noted> {
+    Some(Noted { event: newest()?, positions: positions() })
 }
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -170,6 +244,7 @@ mod tests {
         assert_eq!(since(&newest), Since::Good, "nothing comes after the newest one");
         assert_eq!(since(&Event { time: "another".into(), ..newest.clone() }), Since::Unknown);
         let oldest = event_of(&entries("*", false, 1).unwrap()[0]).unwrap();
+        println!("session {:?}, {:?}", session(), positions());
         println!("start {:?}, {} to {}: {:?}", number_of_this_start(), oldest.number, newest.number, since(&oldest));
     }
 }
