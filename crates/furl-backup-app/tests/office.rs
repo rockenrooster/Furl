@@ -219,7 +219,10 @@ fn updates() {
     assert_eq!(act(&one, Command::UpdateItself { on: true }), Answer::Done);
     drop(one);
     let one = office();
-    assert!(one.seen(5, true).always && one.seen(5, true).is_idle && one.look(true).updates_itself);
+    assert!(one.seen(5, true).always && one.seen(5, true).is_idle);
+    // the icon beside the clock asks all the time, and that is no window in which somebody does something
+    assert!(one.look_for_icon(false).updates_itself && one.seen(5, true).is_idle);
+    assert!(one.look(true).updates_itself && !one.seen(5, true).is_idle);
     assert_eq!(act(&one, Command::UpdateItself { on: false }), Answer::Done);
     assert!(!one.seen(5, true).always);
 }

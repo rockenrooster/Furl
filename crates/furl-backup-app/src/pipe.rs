@@ -57,6 +57,8 @@ const LONGEST: Duration = Duration::from_secs(30);
 const FOR_A_TURN: Duration = Duration::from_secs(10);
 /// For an answer of the service that keeps the backups of other PCs. It looks into all their folders for that.
 const LONGEST_ANSWER: Duration = Duration::from_secs(60);
+/// What the icon says when it looks.
+const ICON: &str = "icon";
 /// So many can be connected at a time.
 const MOST: u32 = 16;
 
@@ -94,6 +96,10 @@ fn for_everybody(mut view: View, who: &str) -> View {
 /// Does what it is asked to. `may_change`: for the view. `who`: whoever asks (SID). What is not allowed doesn't get here.
 pub trait Desk: Send + Sync + 'static {
     fn look(&self, may_change: bool) -> View;
+    /// The same for the icon beside the clock. It asks all day long, whether anybody is there or not.
+    fn look_for_icon(&self, may_change: bool) -> View {
+        self.look(may_change)
+    }
     fn act(&self, command: Command, who: &str) -> Answer;
     /// Whether he has set up this backup.
     fn is_his(&self, _id: u32, _who: &str) -> bool {
@@ -169,8 +175,10 @@ fn welcome(there: OwnedHandle, desk: &impl Desk) -> io::Result<()> {
         return let_read(there, desk, id, patience, is_administrator, &who);
     }
     let answer = match (asked.get("look"), said::command(&asked["act"])) {
-        (Some(_), _) if is_administrator => said::view_to_json(&desk.look(true)),
-        (Some(_), _) => said::view_to_json(&for_everybody(desk.look(false), &who)),
+        (Some(from), _) => {
+            let view = if from == ICON { desk.look_for_icon(is_administrator) } else { desk.look(is_administrator) };
+            said::view_to_json(&if is_administrator { view } else { for_everybody(view, &who) })
+        }
         (None, Some(command @ (Command::Stop { id } | Command::History { id } | Command::BackUpAndKeep { id })))
             if !is_administrator && !desk.is_his(id, &who) =>
         {
@@ -473,6 +481,7 @@ pub struct Pipe {
     owner: Option<Owner>,
     /// None: the window can wait, as some things take minutes and it doesn't stand still meanwhile.
     patience: Option<Duration>,
+    is_icon: bool,
 }
 enum Owner {
     /// The system or an administrator.
@@ -483,19 +492,20 @@ enum Owner {
 impl Pipe {
     /// To the service of this PC.
     pub fn to_service() -> Self {
-        Self { name: NAME.into(), owner: Some(Owner::Administrators), patience: None }
+        Self { name: NAME.into(), owner: Some(Owner::Administrators), patience: None, is_icon: false }
     }
     /// The same for the icon beside the clock, where nobody would notice that it waits for ever.
     pub fn for_icon() -> Self {
-        Self { patience: Some(LONGEST_ANSWER), ..Self::to_service() }
+        Self { patience: Some(LONGEST_ANSWER), is_icon: true, ..Self::to_service() }
     }
     /// From that one to the service that keeps the backups of other PCs. `account`: whose pipe that has to be. All that comes from the network goes there, so if somebody has taken it over, or it hangs, the backups of this PC go on.
     pub fn to_server(account: Vec<u8>) -> Self {
-        Self { name: SERVER.into(), owner: Some(Owner::One(account)), patience: Some(LONGEST_ANSWER) }
+        let (owner, patience) = (Some(Owner::One(account)), Some(LONGEST_ANSWER));
+        Self { name: SERVER.into(), owner, patience, is_icon: false }
     }
     /// For tests: one that anybody may have made.
     pub fn of_anybody(name: &str) -> Self {
-        Self { name: name.into(), owner: None, patience: None }
+        Self { name: name.into(), owner: None, patience: None, is_icon: false }
     }
     fn enter(&self) -> io::Result<File> {
         let there = enter(&self.name)?;
@@ -565,7 +575,8 @@ pub fn ask_for_others(from: impl Read, mut to: impl Write) -> io::Result<()> {
 }
 impl Backend for Pipe {
     fn look(&self) -> Option<View> {
-        said::view(&self.ask(&json!({ "look": true })).ok()?)
+        let from = if self.is_icon { json!(ICON) } else { json!(true) };
+        said::view(&self.ask(&json!({ "look": from })).ok()?)
     }
     fn act(&self, command: Command) -> Answer {
         let answer = self.ask(&json!({ "act": said::command_to_json(&command) }));
@@ -620,6 +631,9 @@ mod tests {
         fn look(&self, may_change: bool) -> View {
             View { may_change, ..full() }
         }
+        fn look_for_icon(&self, may_change: bool) -> View {
+            View { may_change, pc: "for the icon".into(), ..full() }
+        }
         fn act(&self, command: Command, who: &str) -> Answer {
             assert!(who.starts_with("S-1-5-"), "{who}");
             self.0.lock().unwrap().push(command);
@@ -659,6 +673,8 @@ mod tests {
             let may_change = view.may_change;
             let all = View { may_change, ..full() };
             assert_eq!(view, if may_change { all } else { for_everybody(all, "S-1-5-7") });
+            let icon = Pipe { is_icon: true, ..to(name) }.look().unwrap();
+            assert!(icon.pc == "for the icon" && view.pc != icon.pc && view.backups == icon.backups);
             let all = commands();
             // he has set up number 1, see `is_his`
             let is_allowed = |x: &Command| {

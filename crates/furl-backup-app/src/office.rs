@@ -539,6 +539,9 @@ impl Desk for Office {
     fn look(&self, may_change: bool) -> View {
         // before anybody has to wait for the service
         *lock(&self.asked) = Some(Instant::now());
+        self.look_for_icon(may_change)
+    }
+    fn look_for_icon(&self, may_change: bool) -> View {
         let (drives, keeps, now) = (self.drives(), self.keeps(), time());
         let update = lock(&self.update).clone();
         let sticks = lock(&self.bench).sticks.clone();
