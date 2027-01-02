@@ -358,6 +358,16 @@ impl Server {
     pub fn alone_with(&self, archive: &Path, patience: Duration) -> Result<Alone<'_>> {
         self.alone(archive, patience, false).map(|x| x.expect("nobody is spared"))
     }
+    /// The same for the owner of the server, who can come back later: an error if anybody has it open. Nobody is disturbed.
+    pub(crate) fn alone_now(&self, archive: &Path) -> Result<Alone<'_>> {
+        let key = key_of(archive);
+        let mut guests = lock(&self.guests);
+        if guests.closed.contains(&key) || guests.all.iter().any(|x| x.archive.as_ref() == Some(&key)) {
+            return Err(in_use(archive));
+        }
+        guests.closed.push(key.clone());
+        Ok(Alone { server: self, key })
+    }
     /// `spares_readers`: None if somebody reads it. His connection goes on, and he doesn't notice anything.
     pub(crate) fn alone(&self, archive: &Path, patience: Duration, spares_readers: bool) -> Result<Option<Alone<'_>>> {
         let key = key_of(archive);

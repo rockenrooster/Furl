@@ -35,7 +35,7 @@ pub use check::check;
 pub use far::{Backup, Far, LOST, Link};
 #[cfg(windows)]
 pub use identity::Identity;
-pub use kept::{Kept, newest, pages_of};
+pub use kept::{DELETED, Kept, newest, pages_of};
 pub use lasting::{AT_FIRST, Dial, DialServer, Lasting, PATIENCE, Persistence, Tried, is_lost};
 #[cfg(windows)]
 pub use net::{aside, connect, connect_soon, listen, pair, visit};
@@ -43,7 +43,7 @@ pub use pairing::Code;
 pub use pass::pass;
 pub use serve::{MOST_BACKUPS, is_a_name, meet, serve};
 pub use server::{About, Alone, FINGERPRINT, Held, News, Pc, Server, Visit};
-pub use tidy::{MANUAL, Strange, Tidied, is_manual, strange, too_old};
+pub use tidy::{MANUAL, Strange, Tidied, is_manual, strange, suspects_without, too_old, unusual, versions_in};
 #[cfg(windows)]
 pub use tls::{Role, Tls};
 pub use wire::{Ask, HEAD, Hello, MOST_DATA, MOST_NAME, Message, PC_TOO_OLD, PROTOCOL, Said};

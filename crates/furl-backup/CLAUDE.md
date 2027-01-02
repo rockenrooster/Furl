@@ -9,7 +9,7 @@ Both sides of Furl Backup, as a library: no window, no service and no schedule. 
 | `check.rs` | whether a new version may count. The heart of it |
 | `kept.rs` | an archive on the server that somebody adds to: the only place that writes to one |
 | `serve.rs`, `server.rs` | what a PC may ask for; who is there, and what the owner of the server should hear of |
-| `tidy.rs` | deletes old versions, by the rule of the server's owner and the server's clock |
+| `tidy.rs` | deletes old versions, by the rule of the server's owner and the server's clock, and whatever that owner wants to have gone |
 | `wire.rs` | the messages and their limits |
 | `pairing.rs`, `identity.rs`, `tls.rs`, `net.rs` | the code, the key of a PC, TLS, sockets. The last three only on Windows |
 | `far.rs` | the PC's side: an archive on the server as a file for the engine (`MadeUp`) |
@@ -18,7 +18,9 @@ Both sides of Furl Backup, as a library: no window, no service and no schedule. 
 
 ## Rules that are easy to break
 
-- **There is no request that deletes something or writes over it, and there never will be one.** Only the server takes versions out, with `forget`, between `alone_with()` and the end of its result: a PC that somebody has taken over never closes its connection by itself.
+- **There is no request that deletes something or writes over it, and there never will be one.** Only the server takes versions out, with `forget`, between `alone_with()` and the end of its result: a PC that somebody has taken over never closes its connection by itself. What the owner deletes by hand (`delete_versions`, `delete_backup`) waits for nobody and ends no connection (`alone_now`). `serve.rs` must never know these names.
+- **A PC begins anew only if `NAME.deleted` is there** (`kept::DELETED`), and only `kept::delete` writes that, before the archive goes. It stays until the first version counts, as that can break off. Any other way in which an archive disappears is an error for the PC.
+- **Whoever takes out an unusual version hands the suspicion on** (`suspects_without`): what was encrypted is new in one version only, and the one after it has the same files and looks harmless. That is written down before anything goes.
 - **`check` compares everything of the earlier versions, field by field** (`PartialEq` of `Edition` and `Group`). Whoever adds a field to one of these gets that for nothing. Whoever adds a shelf to a page adds it to `sheets_of`, or nobody checks where its sheets lie.
 - **A new version of the format** needs the server to write the header, as only it writes in front of the first data. Until then, an archive on a server stays at its version.
 - **The order in `Kept::commit`** is what makes it survive a power failure: data, `.pages`, the page, with a flush behind each. `newest` relies on it: if the newest page can't be read, the last one in `.pages` is the same page as a whole, and goes through `check` once more. If the last one there is older, no PC has sent the lost page: the server itself was taking versions out, and the state before that is whole. In every other case it refuses.

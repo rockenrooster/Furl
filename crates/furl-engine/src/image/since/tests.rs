@@ -670,6 +670,54 @@ fn a_copy_that_goes_away() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// Somebody has deleted the newest version, or the whole archive. What is known was about that one, so nothing is taken over, although it's all true for the drive: the version that is the newest now has an older state of it.
+#[test]
+fn a_version_that_was_deleted() {
+    let folder = std::env::temp_dir().join(format!("furl-deleted-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (archive, stop) = (folder.join("a.furl"), StopToken::new());
+    let options = CreateOptions { read_all: true, ..Default::default() };
+    let make = |archive: &Path, w: &World, since: Since<'_>| {
+        let open = |_: &Path| {
+            let (image, about) = Image::of_all(Arc::new(Bytes(w.bytes(), 512)), true, true, Some(LIVE))
+                .map_err(|e| e.into_error(Path::new("X:")))?;
+            Ok((image, ImageInfo { name: "X.vhdx".into(), ..about }))
+        };
+        images_since(archive, &["X:".into()], &open, since, &options, None, &stop).unwrap().2
+    };
+    let mut w = usual();
+    let first = make(&archive, &w, Since::Nothing);
+    // In front of the blocks are numbers that are new each time, and so they are in the partition tables around the volume: the first megabyte and the last one.
+    let front = read(&first.bytes).remove(0);
+    let front = (front.leaves.len() - front.blocks.len()) << 20;
+    let newest = |archive: &Path| {
+        let to = folder.join("out");
+        crate::open(archive, "", &stop).unwrap().extract(&[], &to, &Default::default(), None, &stop).unwrap();
+        let bytes = std::fs::read(to.join("X.vhdx")).unwrap();
+        std::fs::remove_dir_all(&to).unwrap();
+        assert!(front > 0 && bytes.len() > front + (4 << 20));
+        bytes[front + (1 << 20)..bytes.len() - (1 << 20)].to_vec()
+    };
+    w.write(41);
+    w.note(41, START + 2 * HOUR, OVERWRITE | CLOSE);
+    let second = make(&archive, &w, Since::Before(&first.bytes));
+    assert!(second.unread > 0, "otherwise this says nothing");
+    let right = newest(&archive);
+    let both = std::fs::read(&archive).unwrap();
+    crate::forget(&archive, &[2], &options, None, &stop).unwrap();
+    assert!(newest(&archive) != right);
+    assert_eq!(make(&archive, &w, Since::Before(&second.bytes)).unread, 0);
+    assert!(newest(&archive) == right, "the next one has what is on the drive now");
+    // the one before it has gone, and nobody notices anything
+    std::fs::write(&archive, &both).unwrap();
+    crate::forget(&archive, &[1], &options, None, &stop).unwrap();
+    assert!(make(&archive, &w, Since::Before(&second.bytes)).unread > 0 && newest(&archive) == right);
+    std::fs::remove_file(&archive).unwrap();
+    assert_eq!(make(&archive, &w, Since::Before(&second.bytes)).unread, 0);
+    assert!(newest(&archive) == right, "nor from another archive");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// A disk that can't read one of its places.
 struct Bad(Bytes, u64);
 impl Disk for Bad {

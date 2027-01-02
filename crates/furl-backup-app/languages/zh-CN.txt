@@ -1977,3 +1977,62 @@ Furl's settings can't be saved right now. Please try again.
 
 Open Furl Backup and try it there.
 请打开 Furl Backup，然后在其中重试。
+
+# The versions of other PCs, on the PC that keeps them
+
+Versions...
+版本...
+
+Versions from {}
+来自 {} 的版本
+
+Looking at the versions...
+正在查看版本...
+
+Unusual
+异常
+
+Delete this backup
+删除此备份
+
+Delete "{}"?
+删除“{}”？
+
+Nothing was deleted
+未删除任何内容
+
+The version of "{}" from {} will be deleted from this PC. You can't undo this. All other versions stay as they are.
+“{}”于{}的版本将从此电脑中删除。此操作无法撤消。所有其他版本保持不变。
+
+{} versions of "{}" will be deleted from this PC. The oldest one is from {}, the newest one from {}. You can't undo this. All other versions stay as they are.
+将从此电脑中删除 {} 个“{}”的版本，其中最早的版本来自{}，最新的版本来自{}。此操作无法撤消。所有其他版本保持不变。
+
+The whole backup "{}" of {} will be deleted from this PC. You can't undo this. If {} still makes this backup, the next one saves everything again.
+{1} 的整个备份“{0}”将从此电脑中删除。此操作无法撤消。如果 {2} 仍在进行此备份，下一次将重新保存全部内容。
+
+The whole backup "{}" of {} will be deleted from this PC, with {}. You can't undo this. If {} still makes this backup, the next one saves everything again.
+{1} 的整个备份“{0}”（{2}）将从此电脑中删除。此操作无法撤消。如果 {3} 仍在进行此备份，下一次将重新保存全部内容。
+
+Deleting versions of "{}", {}%. It goes on if you close this window.
+正在删除“{}”的版本，{}%。关闭此窗口后仍会继续。
+
+Not everything in "{}" could be deleted. {}
+“{}”中的部分内容无法删除。{}
+
+Somebody is adding to this backup or reading it right now, so nothing was deleted. Please try again later.
+此备份正在被写入或读取，因此未删除任何内容。请稍后重试。
+
+This backup is in use right now. Please try again later.
+此备份正在使用中。请稍后重试。
+
+Keep at least one version, or delete the whole backup.
+请至少保留一个版本，或删除整个备份。
+
+Other versions are being deleted right now. Please try again when that's done.
+正在删除其他版本。请在完成后重试。
+
+The service ends.
+服务正在结束。
+
+The owner of the backup server has deleted this backup there.
+备份服务器的所有者已在服务器上删除此备份。

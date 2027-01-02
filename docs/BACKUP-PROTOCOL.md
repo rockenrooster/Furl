@@ -73,7 +73,7 @@ After that, the PC asks and the server answers, one thing at a time. Every messa
 | 2 | list | nothing | for every backup: its size (8 bytes), the length of its name (1 byte), its name |
 | 3 | open to read | the name of a backup, up to 200 bytes | its size, without what a PC is adding just now |
 | 4 | open to add a version | the name of a backup | the end: where the next data goes |
-| 5 | start a new backup | a name that isn't used yet | the end |
+| 5 | start a new backup | a name that isn't used yet, or whose backup the server's owner has deleted | the end |
 | 6 | read | a position (8 bytes) and a size (4 bytes), up to 1 MB | the data |
 | 7 | add | the end so far (8 bytes) and up to 1 MB of data | nothing |
 | 8 | let it count | a page of 4096 bytes, as [the format](FORMAT.md#versioned-archives) describes it | the new end |
@@ -107,6 +107,12 @@ Only the server deletes old versions, by a rule that nobody can change over the 
 
 If more than a quarter of a new version is new, or if it has less than half of the files of the one before, the server deletes nothing until its owner says that all is well. That's what it looks like if ransomware has encrypted or deleted files. This doesn't notice somebody who knows how Furl Backup works: how many files there are, and how much is new, is what the PC says, and a hacked PC can lie about it or send its changes bit by bit. The versions from before then stay as long as the rule says. That's why a rule always has days, weeks, months or years in it, and never only a number of versions: a hacked PC could push out all good ones by adding that many new ones.
 
+**The owner of the server can also delete any version, or a whole backup,** in the Furl Backup window on that PC. There is no message for that in this protocol, and there never will be: a PC can't ask for it, whatever it sends. The window asks the service on the same PC, and that only listens to administrators. If a PC is adding to the backup or reading it, nothing is deleted, and the owner can try again later. Versions are numbered on, so no number is ever used twice.
+
+If the owner deletes a version that looks like an attack, the next version that's still there counts as unusual from then on. It may have the same encrypted files, and on its own it would look harmless.
+
+**A PC only starts from scratch if the owner has deleted its backup there.** The server notes that in a file beside the archive, before the archive goes. The next time the PC wants to add a version (4), the server says no, with a sentence that says so, and the PC asks for a new backup (5) on a new connection. Without that file, the server refuses a new backup in place of one that's gone, and the PC tells people that the backup isn't there any more. The file goes when the first new version counts.
+
 ## What the server can do on its PC
 
 The part that listens to the network runs as a Windows service with an account of its own. That account can write to the folder with the backups, and to nothing else that Windows protects. The firewall lets it in on private networks and at work, and only while "Keep backups for other PCs" is on.
@@ -137,7 +143,8 @@ Every PC has a folder of its own, and no request leads out of it.
 | `Furl Backup Server.json`, beside the folders of the PCs | the rule for old versions, the limit for each PC, which versions the owner has confirmed, and when each backup was tested. If this file is damaged, the server neither accepts nor deletes anything |
 | `fingerprint.txt` | the fingerprint of the PC. Without this file, the server doesn't know the PC any more; its backups stay |
 | `NAME.furl` | an ordinary `.furl` archive with versions, which you can open on the server |
-| `NAME.pages` | the page of every version that's still there, and the newest one in any case. Each has 8 bytes in front: the date and time by the server's own clock, as Windows counts it (steps of 100 ns since 1601) |
+| `NAME.deleted` | the owner has deleted this backup, and its PC may start a new one. It goes as soon as that has a version |
+| `NAME.pages` | the page of every version that's still there. Old versions that go by the rule never include the newest one, so its page stays. Each has 8 bytes in front: the date and time by the server's own clock, as Windows counts it (steps of 100 ns since 1601) |
 
 ## Limits
 

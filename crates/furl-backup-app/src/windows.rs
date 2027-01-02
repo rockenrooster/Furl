@@ -594,6 +594,7 @@ pub fn keep_backups(words: &[OsString], stop: &Stop) {
                 while !stop.wait(Duration::from_secs(60)) {
                     host.look_after(time(), &stop.token);
                 }
+                host.end();
             });
         }),
         Err(why) => {

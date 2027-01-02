@@ -127,6 +127,8 @@ The PC with the backups decides how many old versions stay and how much space ea
 - a backup is damaged,
 - **far more data than usual is new, or more than half of the files are gone.** That's what ransomware looks like. Furl Backup then keeps all old versions until you've looked at the backup and clicked **It's fine**.
 
+**To delete versions or a whole backup,** choose **Versions...** in the menu of a PC. You see all versions of its backups, and you can delete any of them, also the newest one and manual ones. That only works on the PC with the backups and takes administrator rights. Your other PCs can never do it. At least one version stays. If you delete a whole backup, that PC starts from scratch with its next backup.
+
 Anyone who takes over the PC with the backups can delete them or read them. So it's best to use that PC for nothing else, give it a password of its own, and encrypt its disk, for example with BitLocker.
 
 [How Furl Backup talks to the backup server](BACKUP-PROTOCOL.md) explains the details for people who want to check them.
@@ -148,7 +150,7 @@ You can also back up to a shared folder on another PC or a NAS. If it has a pass
 
 Furl Backup stays quiet as long as everything works. If a backup fails, it tries again after 10 minutes and after an hour. You get a message if that doesn't help, if there's been no backup for three days, or if one has been running for that long.
 
-**The backup isn't there any more.** Mostly, the drive with the backup just isn't connected. Connect it and click **Back up now**, or wait for the next scheduled backup. If you moved or deleted the archive yourself, set up a new backup. Furl Backup never starts over without telling you, or you'd believe that your old versions are still there.
+**The backup isn't there any more.** Mostly, the drive with the backup just isn't connected. Connect it and click **Back up now**, or wait for the next scheduled backup. If you moved or deleted the archive yourself, set up a new backup. If you deleted it with **Delete this backup** on your backup server, you don't have to: the next backup starts from scratch. Furl Backup never starts over without telling you, or you'd believe that your old versions are still there.
 
 **This PC can't find the backup server.** Check that the other PC is on, awake and connected to the same network. If it has a new address, Furl Backup finds it by itself.
 

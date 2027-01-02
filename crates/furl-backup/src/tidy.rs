@@ -1,5 +1,7 @@
 //! Takes old versions out of the archives on the server. Only the server does that, by a rule that nobody can change from another PC, and by its own clock: what a version says about its time comes from the
 //! other PC, and whoever has taken that over could make good versions look old.
+//!
+//! The owner of the server can also delete any version, or a whole backup (`delete_versions`, `delete_backup`). `serve` knows nothing of that: no PC can ask for it.
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File as Plain};
 use std::io::Write;
@@ -7,16 +9,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use furl_engine::archive::container::Header;
+use furl_engine::archive::container::{Container, Header};
 use furl_engine::archive::io::File;
 use furl_engine::archive::ledger::{Ledger, PAGE};
 use furl_engine::base::Res;
 use furl_engine::base::pool::attempt;
-use furl_engine::{CreateOptions, Errc, Error, Keep, NO_PROGRESS, Result, StopToken, Version, forget};
+use furl_engine::{CreateOptions, Errc, Error, Keep, NO_PROGRESS, ProgressFn, Result, StopToken, Version, forget};
 
 use crate::check::book_of;
 use crate::kept::{self, RECORD, pages_of};
-use crate::{Server, newest};
+use crate::{Kept, Server, newest};
 
 /// What has become of an archive.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -50,14 +52,14 @@ pub fn strange(x: &Version, before: &Version) -> Option<Strange> {
 }
 
 impl Server {
-    /// `confirmed`: the last version that the owner has looked at, or 0. `patience`: so long does a PC that has the archive open get to finish. Nobody is disturbed if there is nothing to do.
+    /// `confirmed`: the last version that the owner has looked at, or 0. `suspects`: see `unusual`. `patience`: so long does a PC that has the archive open get to finish. Nobody is disturbed if there is nothing to do.
     /// `spares_readers`: nor is a PC that only reads the archive, perhaps to restore all of its files. `now`: as FILETIME, for what came in the last 24 hours.
     #[allow(clippy::too_many_arguments)]
     pub fn tidy(
-        &self, archive: &Path, keep: &Keep, confirmed: u32, patience: Duration, spares_readers: bool, now: u64,
-        stop: &StopToken,
+        &self, archive: &Path, keep: &Keep, confirmed: u32, suspects: &[(u32, Strange)], patience: Duration,
+        spares_readers: bool, now: u64, stop: &StopToken,
     ) -> Result<Tidied> {
-        let look = || attempt(|| plan(archive, keep, confirmed, now)).map_err(|e| e.into_error(archive));
+        let look = || attempt(|| plan(archive, keep, confirmed, suspects, now)).map_err(|e| e.into_error(archive));
         let first = look()?;
         if first.gone.is_empty() {
             return Ok(first);
@@ -74,6 +76,70 @@ impl Server {
         }
         Ok(latest)
     }
+    /// The owner of the server wants to have these versions gone, whichever they are. One has to stay. An error if anybody has the archive open: he goes first. `begins`: nobody is in the way any more, and nobody can come, so from here on it can take a while. With an error nothing goes.
+    pub fn delete_versions(
+        &self, archive: &Path, numbers: &[u32], begins: impl FnOnce() -> Result, progress: Option<ProgressFn<'_>>,
+        stop: &StopToken,
+    ) -> Result {
+        let _alone = self.alone_now(archive)?;
+        // If the power has failed while a PC was adding a version, that one comes first, or it would go as well. And whoever reads the archive without asking this server is in the way.
+        attempt(|| {
+            drop(Kept::begin(archive)?);
+            drop(File::open_to_change(archive, true)?);
+            Ok(())
+        })
+        .map_err(|e| e.into_error(archive))?;
+        begins()?;
+        forget(archive, numbers, &CreateOptions::default(), progress, stop)?;
+        // as above
+        let _ = thin_out(archive, &numbers.iter().copied().collect());
+        Ok(())
+    }
+    /// The same for a whole backup. The PC may begin a new one in its place, see `kept::DELETED`.
+    pub fn delete_backup(&self, archive: &Path) -> Result {
+        let _alone = self.alone_now(archive)?;
+        attempt(|| kept::delete(archive)).map_err(|e| e.into_error(archive))
+    }
+}
+/// All versions of an archive, the oldest one first, with the times of this PC's clock.
+pub fn versions_in(archive: &Path) -> Result<Vec<Version>> {
+    let look = || {
+        let file = Arc::new(kept::open(archive)?);
+        let now = newest(&file, file.size()?)?.0;
+        with_times(archive, &now)
+    };
+    attempt(look).map_err(|e| e.into_error(archive))
+}
+fn with_times(archive: &Path, now: &Container) -> Res<Vec<Version>> {
+    let times = times_of(archive, &now.header)?;
+    let mut versions: Vec<Version> = book_of(now).versions.iter().map(|x| x.about.clone()).collect();
+    // one that the owner has put there himself has no other time
+    versions.iter_mut().for_each(|x| x.created = times.get(&x.number).copied().unwrap_or(x.created));
+    Ok(versions)
+}
+/// The versions after `confirmed` that the owner should look at, in order. `suspects`: those that count as unusual whatever they look like, see `suspects_without`.
+pub fn unusual(versions: &[Version], confirmed: u32, suspects: &[(u32, Strange)]) -> Vec<(u32, Strange)> {
+    let why = |x: &[Version]| {
+        let suspect = suspects.iter().find(|s| s.0 == x[1].number).map(|s| s.1);
+        Some((x[1].number, suspect.or_else(|| strange(&x[1], &x[0]))?))
+    };
+    versions.windows(2).filter(|x| x[1].number > confirmed).filter_map(why).collect()
+}
+/// What `suspects` has to be before some versions go. If somebody has encrypted all files, everything is new in one version only. Without that one, the next one would look like any other, although it has the same files, and the good
+/// versions before it would be deleted by the rule. So the suspicion goes over to that one.
+pub fn suspects_without(
+    versions: &[Version], gone: &[u32], unusual: &[(u32, Strange)], suspects: &[(u32, Strange)],
+) -> Vec<(u32, Strange)> {
+    let of = |all: &[(u32, Strange)], v: &Version| all.iter().find(|x| x.0 == v.number).map(|x| x.1);
+    let (mut all, mut handed_on) = (Vec::new(), None);
+    for v in versions {
+        if gone.contains(&v.number) {
+            handed_on = handed_on.or(of(unusual, v));
+        } else if let Some(why) = of(suspects, v).or(handed_on.take()) {
+            all.push((v.number, why));
+        }
+    }
+    all
 }
 /// What the comment of a version ends with if somebody has started it by hand who may decide about the backup.
 pub const MANUAL: &str = " manual";
@@ -89,21 +155,17 @@ pub fn too_old(keep: &Keep, versions: &[Version], keeps_manual: bool, now: u64) 
     let is_recent = |n: &u32| versions.iter().any(|v| v.number == *n && v.created.saturating_add(DAY) > now);
     keep.gone(&versions).into_iter().filter(|n| !(goes_by_date && is_recent(n))).collect()
 }
-fn plan(archive: &Path, keep: &Keep, confirmed: u32, time: u64) -> Res<Tidied> {
+fn plan(archive: &Path, keep: &Keep, confirmed: u32, suspects: &[(u32, Strange)], time: u64) -> Res<Tidied> {
     let file = Arc::new(kept::open(archive)?);
     let (now, page) = newest(&file, file.size()?)?;
     if page.is_some() {
         // the power has failed in the middle of something, and the next PC that adds a version puts that right
         return Ok(Tidied::default());
     }
-    let times = times_of(archive, &now.header)?;
-    let mut versions: Vec<Version> = book_of(&now).versions.iter().map(|x| x.about.clone()).collect();
-    let new = versions.windows(2).filter(|x| x[1].number > confirmed);
-    if let Some(held) = new.filter_map(|x| Some((x[1].number, strange(&x[1], &x[0])?))).next() {
+    let versions = with_times(archive, &now)?;
+    if let Some(held) = unusual(&versions, confirmed, suspects).into_iter().next() {
         return Ok(Tidied { held: Some(held), ..Default::default() });
     }
-    // one that the owner has put there himself has no other time
-    versions.iter_mut().for_each(|x| x.created = times.get(&x.number).copied().unwrap_or(x.created));
     Ok(Tidied { gone: too_old(keep, &versions, true, time), held: None, put_off: false })
 }
 
@@ -137,7 +199,8 @@ fn each_page(archive: &Path, mut act: impl FnMut(&[u8])) -> Res {
     }
     Ok(())
 }
-/// Pages of versions that are gone lead nowhere any more. The last one always stays: it tells what was written last if the power fails.
+/// Pages of versions that are gone lead nowhere any more. By the rule, the last one always stays: it tells what was written last if the power fails. If the owner has deleted the newest version, its page goes as well: the archive is newer than any page
+/// then, so if its newest one can't be read, `newest` knows that the server itself was at it.
 fn thin_out(archive: &Path, gone: &HashSet<u32>) -> Result {
     let failed = |e: std::io::Error| Error::new(Errc::Io, e.to_string(), archive);
     let read = || -> Res<Header> {

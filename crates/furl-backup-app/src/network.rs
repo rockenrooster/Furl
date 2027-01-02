@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use furl_backup::{About, Far, Fingerprint, Identity, Link, PC_TOO_OLD, connect, connect_soon, from_text};
+use furl_backup::{About, DELETED, Far, Fingerprint, Identity, Link, PC_TOO_OLD, connect, connect_soon, from_text};
 use furl_engine::{Errc, Error, Result, StopToken, mount, unmount};
 use serde_json::{Value, json};
 
@@ -123,15 +123,27 @@ impl Drop for Mounted<'_> {
         unmount(self.0);
     }
 }
-/// `most_mb`: MB a second, or 0. `had_one`: there has been a good backup before. Then the server has to have it, or that is an error: nobody begins anew without knowing. The result also says whether the archive is new.
+/// `most_mb`: MB a second, or 0. `had_one`: there has been a good backup before. Then the server has to have it, or that is an error: nobody begins anew without knowing. Only if its owner has deleted it there, this PC begins a new one. The result also says whether the archive is new.
 pub fn mount_to_add<'a>(
     way: &Way, name: &str, most_mb: u32, had_one: bool, path: &'a Path,
 ) -> Result<(Mounted<'a>, bool)> {
-    let mut link = enter(way, &connect, true)?;
-    link.limit(u64::from(most_mb) * 1_000_000);
+    let connect_to_it = || -> Result<Link> {
+        let mut link = enter(way, &connect, true)?;
+        link.limit(u64::from(most_mb) * 1_000_000);
+        Ok(link)
+    };
+    let mut link = connect_to_it()?;
     // The first one can have come through although this PC has never heard so, or went off right after it.
     let is_there = had_one || link.list()?.iter().any(|x| x.name == name);
-    let far = if is_there { link.begin(name) } else { link.begin_new(name) }?;
+    let (far, is_new) = if is_there {
+        match link.begin(name) {
+            // Its owner has confirmed that over there. After a no, a connection is over.
+            Err(e) if e.detail == DELETED => (connect_to_it()?.begin_new(name)?, true),
+            far => (far?, false),
+        }
+    } else {
+        (link.begin_new(name)?, true)
+    };
     mount(path, Arc::new(far));
-    Ok((Mounted(path), !is_there))
+    Ok((Mounted(path), is_new))
 }

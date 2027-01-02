@@ -203,7 +203,43 @@ fn pc(v: &Value) -> Option<Pc> {
 fn keeps_to_json(x: &Keeps) -> Value {
     json!({
         "folder": x.folder, "problem": x.problem, "used": x.used, "free": x.free, "keep": keep_to_json(&x.keep), "limit": x.limit, "pcs": x.pcs.iter().map(pc_to_json).collect::<Vec<_>>(),
-        "code": x.code, "codeFor": x.code_for, "codeHandsOver": x.code_hands_over, "tested": x.tested, "isBusy": x.is_busy, "newest": x.newest,
+        "code": x.code, "codeFor": x.code_for, "codeHandsOver": x.code_hands_over, "tested": x.tested, "isBusy": x.is_busy, "newest": x.newest, "deletion": x.deletion.as_ref().map(deletion_to_json),
+    })
+}
+fn deletion_to_json(x: &Deletion) -> Value {
+    json!({ "fingerprint": x.fingerprint, "backup": x.backup, "percent": x.percent, "failed": x.failed })
+}
+fn deletion(v: &Value) -> Option<Deletion> {
+    Some(Deletion {
+        fingerprint: text(&v["fingerprint"])?,
+        backup: text(&v["backup"])?,
+        percent: small(&v["percent"])?,
+        failed: maybe(v, "failed", text)?,
+    })
+}
+fn stored_to_json(x: &Stored) -> Value {
+    let version = |x: &StoredVersion| json!({ "number": x.number, "at": x.at, "files": x.files, "bytes": x.bytes, "read": x.read, "added": x.added, "leftOut": x.left_out, "isManual": x.is_manual, "isUnusual": x.is_unusual });
+    json!({ "backup": x.backup, "size": x.size, "versions": x.versions.iter().map(version).collect::<Vec<_>>(), "why": x.why })
+}
+fn stored(v: &Value) -> Option<Stored> {
+    let version = |v: &Value| {
+        Some(StoredVersion {
+            number: small(&v["number"])?,
+            at: v["at"].as_u64()?,
+            files: small(&v["files"])?,
+            bytes: v["bytes"].as_u64()?,
+            read: v["read"].as_u64()?,
+            added: v["added"].as_u64()?,
+            left_out: small(&v["leftOut"])?,
+            is_manual: v["isManual"].as_bool()?,
+            is_unusual: v["isUnusual"].as_bool()?,
+        })
+    };
+    Some(Stored {
+        backup: text(&v["backup"])?,
+        size: v["size"].as_u64()?,
+        versions: list(&v["versions"], version)?,
+        why: text(&v["why"])?,
     })
 }
 fn keeps(v: &Value) -> Option<Keeps> {
@@ -221,6 +257,7 @@ fn keeps(v: &Value) -> Option<Keeps> {
         is_busy: v["isBusy"].as_bool()?,
         newest: small(&v["newest"])?,
         tested: maybe(v, "tested", |v| Some((v.get(0)?.as_u64()?, small(v.get(1)?)?)))?,
+        deletion: maybe(v, "deletion", deletion)?,
     })
 }
 pub fn view_to_json(x: &View) -> Value {
@@ -326,6 +363,13 @@ pub fn command_to_json(x: &Command) -> Value {
         Command::Restore { fingerprint } => json!({ "do": "restore", "fingerprint": fingerprint }),
         Command::ConnectNewPc { fingerprint } => json!({ "do": "connect new pc", "fingerprint": fingerprint }),
         Command::EndReading { fingerprint } => json!({ "do": "endReading", "fingerprint": fingerprint }),
+        Command::ListVersions { fingerprint } => json!({ "do": "list the versions", "fingerprint": fingerprint }),
+        Command::DeleteVersions { fingerprint, backup, versions } => {
+            json!({ "do": "delete versions", "fingerprint": fingerprint, "backup": backup, "versions": versions })
+        }
+        Command::DeleteBackup { fingerprint, backup, versions } => {
+            json!({ "do": "delete a whole backup", "fingerprint": fingerprint, "backup": backup, "versions": versions })
+        }
         Command::Confirm { fingerprint, backup, version } => {
             json!({ "do": "confirm", "fingerprint": fingerprint, "backup": backup, "version": version })
         }
@@ -371,6 +415,17 @@ pub fn command(v: &Value) -> Option<Command> {
         "restore" => Command::Restore { fingerprint: fingerprint()? },
         "connect new pc" => Command::ConnectNewPc { fingerprint: fingerprint()? },
         "endReading" => Command::EndReading { fingerprint: fingerprint()? },
+        "list the versions" => Command::ListVersions { fingerprint: fingerprint()? },
+        "delete versions" => Command::DeleteVersions {
+            fingerprint: fingerprint()?,
+            backup: text(&v["backup"])?,
+            versions: list(&v["versions"], small)?,
+        },
+        "delete a whole backup" => Command::DeleteBackup {
+            fingerprint: fingerprint()?,
+            backup: text(&v["backup"])?,
+            versions: small(&v["versions"])?,
+        },
         "confirm" => Command::Confirm {
             fingerprint: fingerprint()?,
             backup: text(&v["backup"])?,
@@ -401,6 +456,7 @@ pub fn answer_to_json(x: &Answer) -> Value {
         Answer::Found(all) => json!({ "found": all }),
         Answer::Usb(all) => json!({ "usb": all.iter().map(seen_to_json).collect::<Vec<_>>() }),
         Answer::SignIn { pc } => json!({ "signIn": pc }),
+        Answer::Stored(all) => json!({ "stored": all.iter().map(stored_to_json).collect::<Vec<_>>() }),
         Answer::History(all) => json!({ "history": all.iter().map(history::to_json).collect::<Vec<_>>() }),
         Answer::Existing(all) => json!({ "existing": all.iter().map(existing_to_json).collect::<Vec<_>>() }),
     }
@@ -414,6 +470,8 @@ pub fn answer(v: &Value) -> Option<Answer> {
         Answer::SignIn { pc: text(&v["signIn"])? }
     } else if v.get("history").is_some() {
         Answer::History(list(&v["history"], history::from_json)?)
+    } else if v.get("stored").is_some() {
+        Answer::Stored(list(&v["stored"], stored)?)
     } else if v.get("existing").is_some() {
         Answer::Existing(list(&v["existing"], existing)?)
     } else if v.get("usb").is_some() {
@@ -532,6 +590,12 @@ pub(crate) mod tests {
                 is_busy: true,
                 newest: 7,
                 tested: Some((8, 0)),
+                deletion: Some(Deletion {
+                    fingerprint: "cd".into(),
+                    backup: "a".into(),
+                    percent: 7,
+                    failed: Some("w".into()),
+                }),
             }),
             sticks: Sticks {
                 making: Some((StickStep::Comparing, 0.5)),
@@ -594,6 +658,9 @@ pub(crate) mod tests {
             Command::Restore { fingerprint: fingerprint.clone() },
             Command::ConnectNewPc { fingerprint: fingerprint.clone() },
             Command::EndReading { fingerprint: fingerprint.clone() },
+            Command::ListVersions { fingerprint: fingerprint.clone() },
+            Command::DeleteVersions { fingerprint: fingerprint.clone(), backup: "ä".into(), versions: vec![4, 9] },
+            Command::DeleteBackup { fingerprint: fingerprint.clone(), backup: "ä".into(), versions: 23 },
             Command::Confirm { fingerprint, backup: "a".into(), version: 4 },
         ]
     }
@@ -614,6 +681,15 @@ pub(crate) mod tests {
             Answer::No("why".into()),
             Answer::Found(vec![("a".into(), "b".into())]),
             Answer::SignIn { pc: "c".into() },
+            Answer::Stored(vec![
+                Stored::default(),
+                Stored {
+                    backup: "Täglich".into(),
+                    size: 1 << 50,
+                    versions: vec![StoredVersion { number: 3, is_manual: true, ..StoredVersion::default() }],
+                    why: "x".into(),
+                },
+            ]),
             Answer::History(vec![Run::default(), Run { why: "ä\n".into(), read: Some(3), ..Run::default() }]),
             Answer::Usb(seen_drives()),
             Answer::Existing(vec![

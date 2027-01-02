@@ -1,20 +1,25 @@
 //! This PC as the one that keeps the backups of others, for as long as its process runs. That has few rights, as all that it hears comes from the network: it can only write to the folder with the backups, and its own settings lie in there as well.
 //!
 //! It looks after the backups: old versions go by the rule of the owner, every backup is tested when it is new and then once a month, and the owner hears of whatever is wrong.
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use furl_backup::{About, Held, Identity, News, Pc as KnownPc, Server, Strange, from_text, listen, to_text};
+use furl_backup::{
+    About, Held, Identity, News, Pc as KnownPc, Server, Strange, from_text, is_manual, listen, suspects_without,
+    to_text, unusual, versions_in,
+};
 use furl_engine::archive::io::IN_USE;
-use furl_engine::{Errc, Error, Keep, StopToken, local_date};
+use furl_engine::{Errc, Error, Keep, Progress, StopToken, Version, local_date, stay_awake};
 use serde_json::{Value, json};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
 use crate::log;
-use crate::model::{Answer, Command, Keeps, Pc, View, Warning};
+use crate::model::{Answer, Command, Deletion, Keeps, Pc, Stored, StoredVersion, View, Warning};
 use crate::office::{some_number, time};
 use crate::pipe::Desk;
 use crate::profile::{CHOOSE_A_RULE, goes_by_date, keep_from_json, keep_to_json};
@@ -38,6 +43,13 @@ const LOOK_AGAIN: Duration = Duration::from_secs(5);
 const UNREADABLE: &str =
     "Its newest version can't be read, so nothing more is added or deleted. The older ones are still there.";
 
+/// Whoever adds or reads goes first, and the owner can come back.
+const NOT_NOW: &str =
+    "Somebody is adding to this backup or reading it right now, so nothing was deleted. Please try again later.";
+const HAS_CHANGED: &str = "This backup has changed in the meantime. Please look at it once more.";
+/// A test of the same backup, or what is being deleted as the service ends, gets so long to stop.
+const TO_STOP: Duration = Duration::from_secs(15);
+
 /// What has to be there after the next start. Backups are called like their files, from the folder with all backups on: "Laptop/Daily.furl".
 #[derive(Clone, PartialEq, Debug)]
 struct Settings {
@@ -49,14 +61,19 @@ struct Settings {
     limit: u64,
     /// The last version of a backup that the owner has looked at.
     confirmed: BTreeMap<String, u32>,
+    /// Versions that the owner has to look at although nothing is strange about themselves, see `furl_backup::suspects_without`.
+    suspects: BTreeMap<String, Vec<(u32, Strange)>>,
     /// When a backup was tested, and whether it was good.
     tested: BTreeMap<String, (u64, bool)>,
 }
 impl Settings {
     fn write(&self) -> String {
         let (certificate, keep) = (store::digits(&self.certificate), keep_to_json(&self.keep));
+        let suspect = |x: &(u32, Strange)| json!([x.0, x.1 == Strange::FilesAreGone]);
+        let suspects = self.suspects.iter().map(|(name, all)| (name.clone(), all.iter().map(suspect).collect()));
+        let suspects: serde_json::Map<String, Value> = suspects.collect();
         let all = json!({
-            "version": 1, "key": self.key, "certificate": certificate, "keep": keep, "limit": self.limit, "confirmed": self.confirmed, "tested": self.tested,
+            "version": 1, "suspects": suspects, "key": self.key, "certificate": certificate, "keep": keep, "limit": self.limit, "confirmed": self.confirmed, "tested": self.tested,
         });
         format!("{all:#}\n")
     }
@@ -64,6 +81,13 @@ impl Settings {
     fn read(text: &str) -> Option<Self> {
         let v: Value = serde_json::from_str(text).ok().filter(|v: &Value| v["version"] == 1)?;
         let confirmed = |(name, v): (&String, &Value)| Some((name.clone(), v.as_u64()?.try_into().ok()?));
+        let suspect = |v: &Value| {
+            let why = if v.get(1)?.as_bool()? { Strange::FilesAreGone } else { Strange::MuchIsNew };
+            Some((v.get(0)?.as_u64()?.try_into().ok()?, why))
+        };
+        let suspects = |(name, v): (&String, &Value)| {
+            Some((name.clone(), v.as_array()?.iter().map(suspect).collect::<Option<_>>()?))
+        };
         let tested = |(name, v): (&String, &Value)| Some((name.clone(), (v.get(0)?.as_u64()?, v.get(1)?.as_bool()?)));
         Some(Self {
             key: v["key"].as_str()?.into(),
@@ -71,6 +95,11 @@ impl Settings {
             keep: keep_from_json(&v["keep"])?,
             limit: v["limit"].as_u64()?,
             confirmed: v["confirmed"].as_object()?.iter().map(confirmed).collect::<Option<_>>()?,
+            // the first ones didn't have that
+            suspects: match v.get("suspects") {
+                Some(v) => v.as_object()?.iter().map(suspects).collect::<Option<_>>()?,
+                None => BTreeMap::new(),
+            },
             tested: v["tested"].as_object()?.iter().map(tested).collect::<Option<_>>()?,
         })
     }
@@ -97,12 +126,18 @@ struct Seen {
     problem: Option<String>,
     /// The newest version of each backup that the log knows of.
     written: BTreeMap<String, Option<u64>>,
+    deletion: Option<Deletion>,
+    /// Which one is being tested, and what ends that.
+    testing: Option<(PathBuf, StopToken)>,
 }
 pub struct Host {
+    me: Weak<Host>,
     folder: PathBuf,
     server: Arc<Server>,
     settings: Mutex<Settings>,
     seen: Mutex<Seen>,
+    /// The service ends.
+    stop: StopToken,
 }
 impl Host {
     /// Keeps the backups of others in this folder from now on, or goes on with it. `door`: where they come in. An error is in words for people.
@@ -125,7 +160,8 @@ impl Host {
         let damaged = settings.tested.iter().filter(|x| !x.1.1);
         let damaged = damaged.map(|x| (x.0.clone(), "The last test found damage in it.".into())).collect();
         let (settings, seen) = (Mutex::new(settings), Mutex::new(Seen { damaged, ..Default::default() }));
-        let host = Arc::new(Self { folder: folder.into(), server, settings, seen });
+        let (folder, stop) = (folder.into(), StopToken::new());
+        let host = Arc::new_cyclic(|me| Self { me: me.clone(), folder, server, settings, seen, stop });
         host.say();
         let its = host.clone();
         let listens = move || {
@@ -226,6 +262,7 @@ impl Host {
         // if that can't be written, as when the whole drive is gone, all of it stays
         _ = self.change(|x| {
             x.confirmed.retain(|name, _| is_there(name));
+            x.suspects.retain(|name, _| is_there(name));
             x.tested.retain(|name, _| is_there(name));
         });
         let mut seen = lock(&self.seen);
@@ -282,13 +319,10 @@ impl Host {
     }
     fn tidy(&self, archive: &Path, time: u64, stop: &StopToken) {
         let name = self.name_of(archive);
-        let (keep, confirmed) = {
-            let settings = lock(&self.settings);
-            (settings.keep, settings.confirmed.get(&name).copied().unwrap_or(0))
-        };
+        let ((confirmed, suspects), keep) = (self.looked_at(&name), lock(&self.settings).keep);
         let since = lock(&self.seen).put_off.get(&name).copied();
         let spares_readers = since.is_none_or(|since| time.saturating_sub(since) < READERS_GET);
-        let done = self.server.tidy(archive, &keep, confirmed, PATIENCE, spares_readers, time, stop);
+        let done = self.server.tidy(archive, &keep, confirmed, &suspects, PATIENCE, spares_readers, time, stop);
         match &done {
             Ok(x) if !x.gone.is_empty() => log::note(&format!("\"{name}\", old versions are deleted, {:?}", x.gone)),
             Ok(x) if x.put_off => log::note(&format!("\"{name}\", somebody reads it, so old versions stay for now")),
@@ -319,8 +353,24 @@ impl Host {
     }
     /// Unpacks every file of every version, and compares it with its checksum.
     fn test(&self, archive: &Path, time: u64, stop: &StopToken) {
-        let began = Instant::now();
-        let flaw = match every_file(archive, None, stop) {
+        let (began, own, is_over) = (Instant::now(), StopToken::new(), Mutex::new(false));
+        lock(&self.seen).testing = Some((archive.into(), own.clone()));
+        let found = std::thread::scope(|scope| {
+            // it also ends if somebody wants to delete some of these versions
+            scope.spawn(|| {
+                while !*lock(&is_over) && !own.cancelled() {
+                    if stop.cancelled() {
+                        own.stop();
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            });
+            let found = every_file(archive, None, &own);
+            *lock(&is_over) = true;
+            found
+        });
+        lock(&self.seen).testing = None;
+        let flaw = match found {
             Err(e) if is_for_later(&e) => return,
             Err(e) => Some(format!("A test of this backup failed: {e}")),
             Ok(found) => found.map(|x| match (&x.files[..], x.count) {
@@ -344,10 +394,167 @@ impl Host {
         }
     }
 
+    // ---- what the owner deletes
+
+    /// The last version of a backup that he has looked at, and those after it that nobody takes for good.
+    fn looked_at(&self, name: &str) -> (u32, Vec<(u32, Strange)>) {
+        let settings = lock(&self.settings);
+        let suspects = settings.suspects.get(name).cloned().unwrap_or_default();
+        (settings.confirmed.get(name).copied().unwrap_or(0), suspects)
+    }
+    fn unusual_in(&self, name: &str, versions: &[Version]) -> Vec<(u32, Strange)> {
+        let (confirmed, suspects) = self.looked_at(name);
+        unusual(versions, confirmed, &suspects)
+    }
+    fn list_versions(&self, fingerprint: &str) -> Result<Vec<Stored>, String> {
+        let pc = self.pc(fingerprint)?;
+        let one = |x: Held| {
+            let (backup, size) = (called(&x), x.size);
+            let versions = match versions_in(&x.archive) {
+                Ok(versions) => versions,
+                Err(e) if is_for_later(&e) => {
+                    let why = "This backup is in use right now. Please try again later.".into();
+                    return Stored { backup, size, why, ..Stored::default() };
+                }
+                Err(e) => return Stored { backup, size, why: e.to_string(), ..Stored::default() },
+            };
+            let unusual = self.unusual_in(&self.name_of(&x.archive), &versions);
+            let version = |v: &Version| StoredVersion {
+                number: v.number,
+                at: v.created,
+                files: v.files,
+                bytes: v.bytes,
+                read: v.read,
+                added: v.added,
+                left_out: v.left_out,
+                is_manual: is_manual(v),
+                is_unusual: unusual.iter().any(|x| x.0 == v.number),
+            };
+            Stored { backup, size, versions: versions.iter().map(version).collect(), why: String::new() }
+        };
+        Ok(self.server.backups_of(&pc).map_err(|e| e.to_string())?.into_iter().map(one).collect())
+    }
+    fn archive_of(&self, fingerprint: &str, backup: &str) -> Result<PathBuf, String> {
+        let all = self.server.backups_of(&self.pc(fingerprint)?).map_err(|e| e.to_string())?;
+        let found = all.into_iter().find(|x| called(x) == backup);
+        Ok(found.ok_or("This backup isn't there any more.")?.archive)
+    }
+    /// A test only reads, and begins again by itself.
+    fn end_test_of(&self, archive: &Path) {
+        let is_going = || lock(&self.seen).testing.clone().filter(|x| x.0 == archive);
+        let until = Instant::now() + TO_STOP;
+        while let Some((_, stop)) = is_going().filter(|_| Instant::now() < until) {
+            stop.stop();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    /// Comes back as soon as nothing is in the way any more, or with what is. The rest goes on by itself.
+    fn delete_versions(&self, fingerprint: String, backup: String, numbers: Vec<u32>) -> Result<(), String> {
+        let (archive, host) = (self.archive_of(&fingerprint, &backup)?, self.me.upgrade().ok_or("The service ends.")?);
+        let name = self.name_of(&archive);
+        let versions = versions_in(&archive).map_err(|e| in_words(&e))?;
+        if numbers.is_empty() || !numbers.iter().all(|n| versions.iter().any(|v| v.number == *n)) {
+            return Err(HAS_CHANGED.into());
+        }
+        if versions.iter().all(|v| numbers.contains(&v.number)) {
+            return Err("Keep at least one version, or delete the whole backup.".into());
+        }
+        {
+            let mut seen = lock(&self.seen);
+            if seen.deletion.as_ref().is_some_and(|x| x.failed.is_none()) {
+                return Err("Other versions are being deleted right now. Please try again when that's done.".into());
+            }
+            seen.deletion = Some(Deletion { fingerprint, backup, percent: 0, failed: None });
+        }
+        let (say, hear) = channel();
+        let work = move || {
+            stay_awake(true);
+            let has_begun = Cell::new(false);
+            let begins = || {
+                // before anything goes: the good versions must never be without this
+                let versions = versions_in(&archive)?;
+                let (suspects, unusual) = (host.looked_at(&name).1, host.unusual_in(&name, &versions));
+                let suspects = suspects_without(&versions, &numbers, &unusual, &suspects);
+                host.change(|x| _ = x.suspects.insert(name.clone(), suspects))
+                    .map_err(|why| Error::new(Errc::Io, why, ""))?;
+                has_begun.set(true);
+                _ = say.send(Ok(()));
+                Ok(())
+            };
+            let tell = |p: &Progress| {
+                let percent = (p.bytes_done as f64 / p.bytes_total.max(1) as f64 * 100.0).min(100.0) as u32;
+                lock(&host.seen).deletion.iter_mut().for_each(|x| x.percent = percent);
+            };
+            host.end_test_of(&archive);
+            let done = host.server.delete_versions(&archive, &numbers, begins, Some(&tell), &host.stop);
+            let done = done.map_err(|e| in_words(&e));
+            stay_awake(false);
+            let how = done.as_ref().err().map_or(String::new(), |why| format!(", and can't, {why}"));
+            log::note(&format!("\"{name}\", deletes the versions {numbers:?}, as its owner wants{how}"));
+            // so the warning is about what is there now
+            let held = versions_in(&archive).map(|x| host.unusual_in(&name, &x).into_iter().next());
+            let mut seen = lock(&host.seen);
+            match held {
+                Ok(Some(held)) => _ = seen.held.insert(name, held),
+                Ok(None) => _ = seen.held.remove(&name),
+                Err(_) => {}
+            }
+            (seen.pcs, seen.tidied) = (None, None);
+            let last = seen.deletion.take();
+            if let Err(why) = done {
+                // whoever has asked for it still waits for the first word
+                if has_begun.get() {
+                    seen.deletion = last.map(|x| Deletion { failed: Some(why), ..x });
+                } else {
+                    _ = say.send(Err(why));
+                }
+            }
+        };
+        let started = std::thread::Builder::new().name("furl delete".into()).spawn(work);
+        if let Err(e) = started {
+            lock(&self.seen).deletion = None;
+            return Err(e.to_string());
+        }
+        hear.recv().unwrap_or_else(|_| Err("The service ends.".into()))
+    }
+    fn delete_backup(&self, fingerprint: &str, backup: &str, versions: u32) -> Result<(), String> {
+        let archive = self.archive_of(fingerprint, backup)?;
+        let name = self.name_of(&archive);
+        // one that can't be read can go all the same
+        if versions_in(&archive).is_ok_and(|x| x.len() != versions as usize) {
+            return Err(HAS_CHANGED.into());
+        }
+        self.end_test_of(&archive);
+        // The PC may begin a new one at once, and nothing that was said about this one goes for that.
+        self.change(|x| {
+            x.confirmed.remove(&name);
+            x.suspects.remove(&name);
+            x.tested.remove(&name);
+        })?;
+        let done = self.server.delete_backup(&archive).map_err(|e| in_words(&e));
+        let how = done.as_ref().err().map_or(String::new(), |why| format!(", and can't, {why}"));
+        log::note(&format!("\"{name}\", deletes all of it, as its owner wants{how}"));
+        if done.is_ok() {
+            let mut seen = lock(&self.seen);
+            seen.held.remove(&name);
+            seen.damaged.remove(&name);
+            seen.untidy.remove(&name);
+            seen.put_off.remove(&name);
+        }
+        done
+    }
+    /// Before the service ends. What is being deleted stops, and the archive is fine.
+    pub fn end(&self) {
+        self.stop.stop();
+        let until = Instant::now() + TO_STOP;
+        while Instant::now() < until && lock(&self.seen).deletion.as_ref().is_some_and(|x| x.failed.is_none()) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// The worst that there is to say about a PC.
     fn warning(&self, pc: &KnownPc, backups: &[Held], time: u64) -> Option<Warning> {
         let seen = lock(&self.seen);
-        let called = |x: &Held| x.archive.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         // somebody may have encrypted the files on that PC
         let held = |x: &Held| {
             let (version, why) = *seen.held.get(&self.name_of(&x.archive))?;
@@ -394,9 +601,13 @@ impl Host {
         let pcs: Vec<Pc> = all.iter().map(pc).collect();
         let nobody_can_look =
             || Some(format!("The folder with the backups can't be read: {}", self.server.pcs().err()?));
-        let (problem, code) = {
+        let (deletion, problem, code) = {
             let seen = lock(&self.seen);
-            (seen.problem.clone().or_else(nobody_can_look), seen.code.clone().filter(|_| self.server.is_inviting()))
+            (
+                seen.deletion.clone(),
+                seen.problem.clone().or_else(nobody_can_look),
+                seen.code.clone().filter(|_| self.server.is_inviting()),
+            )
         };
         let settings = lock(&self.settings);
         // all of them, or people would rely on one that nobody has tested
@@ -417,8 +628,10 @@ impl Host {
             code_hands_over: code.as_ref().and_then(|x| x.2.as_ref()).is_some_and(|x| x.1),
             code: code.map(|(code, until, _)| (code, until.saturating_duration_since(Instant::now()).as_secs() as u32)),
             tested,
-            is_busy: self.server.is_busy(),
+            // an update would break that off
+            is_busy: self.server.is_busy() || deletion.as_ref().is_some_and(|x| x.failed.is_none()),
             newest: self.server.newest(),
+            deletion,
         }
     }
     /// Somebody has looked at this backup.
@@ -433,7 +646,7 @@ impl Host {
         } else {
             // only what has been looked at, and another one may have come meanwhile
             if lock(&self.seen).held.get(&name).is_none_or(|x| x.0 != version) {
-                return Err("This backup has changed in the meantime. Please look at it once more.".into());
+                return Err(HAS_CHANGED.into());
             }
             self.change(|x| _ = x.confirmed.insert(name.clone(), version))?;
             lock(&self.seen).held.remove(&name);
@@ -480,6 +693,15 @@ impl Desk for Host {
     }
     fn act(&self, command: Command, _: &str) -> Answer {
         let done = match command {
+            Command::ListVersions { fingerprint } => {
+                return self.list_versions(&fingerprint).map_or_else(Answer::No, Answer::Stored);
+            }
+            Command::DeleteVersions { fingerprint, backup, versions } => {
+                self.delete_versions(fingerprint, backup, versions)
+            }
+            Command::DeleteBackup { fingerprint, backup, versions } => {
+                self.delete_backup(&fingerprint, &backup, versions)
+            }
             Command::SetRule { keep, limit } => self.set_rule(keep, limit),
             Command::Invite => self.invite(),
             Command::StopInviting => {
@@ -502,6 +724,14 @@ impl Desk for Host {
     }
 }
 
+/// What people call a backup.
+fn called(x: &Held) -> String {
+    x.archive.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+/// Why nothing was deleted.
+fn in_words(e: &Error) -> String {
+    if IN_USE.contains(&e.os_code) { NOT_NOW.into() } else { e.to_string() }
+}
 /// It isn't the archive that is wrong.
 fn is_for_later(e: &Error) -> bool {
     e.code == Errc::Cancelled || IN_USE.contains(&e.os_code)
@@ -517,6 +747,7 @@ fn first_settings(path: &Path) -> Result<Settings, String> {
         keep: Keep { days: 7, weeks: 4, months: 12, ..Default::default() },
         limit: 0,
         confirmed: BTreeMap::new(),
+        suspects: BTreeMap::new(),
         tested: BTreeMap::new(),
     };
     store::write(path, &settings.write()).map_err(|e| {
@@ -546,6 +777,10 @@ mod tests {
             keep: Keep { days: 7, ..Default::default() },
             limit: 1 << 40,
             confirmed: BTreeMap::from([("Büro/a.furl".into(), 7)]),
+            suspects: BTreeMap::from([(
+                "Büro/a.furl".into(),
+                vec![(9, Strange::MuchIsNew), (12, Strange::FilesAreGone)],
+            )]),
             tested: BTreeMap::from([("Büro/a.furl".into(), (5, false))]),
         };
         let text = settings.write();
@@ -554,7 +789,8 @@ mod tests {
         for name in good.as_object().unwrap().keys() {
             let mut v = good.clone();
             v.as_object_mut().unwrap().remove(name);
-            assert_eq!(Settings::read(&v.to_string()), None, "without {name}");
+            // old versions wait for the owner, so without it nothing is taken for good that isn't
+            assert_eq!(Settings::read(&v.to_string()).is_some(), name == "suspects", "without {name}");
         }
         for (name, other) in [
             ("version", json!(2)),

@@ -25,7 +25,7 @@ From the schedule to the disk:
 - `tester`: which backup in a folder is tested next, and what is known about it, also a plain function of a pretended clock; `tested`: the process for that, and the test itself, which the server uses as well.
 - `existing`: backups that are at a place already and belong to no job here, so that somebody can continue one.
 - `changes`: whether the next backup of a whole PC may read only what has changed, and the file with what the engine knows about the last one; `events`: what Windows says about its starts.
-- `host`: looks after the backups of other PCs: old versions, a monthly test, warnings.
+- `host`: looks after the backups of other PCs: old versions, a monthly test, warnings. What its owner deletes goes on in a thread of its own, one at a time, and a test of that backup gives way.
 - `model`: what window and service tell each other, and the only thing that the window knows; `said`: the same as text; `pipe`: how it gets there; `office`: answers the window.
 - `readers`: who reads a backup on a server through the service just now.
 - `rescue`: finds backups and the disks in them, for the USB stick; `stick`: does for its window what this PC really can. The window (`window/rescue.rs`) only knows the trait between them, so tests have a PC that isn't there.

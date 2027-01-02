@@ -6,6 +6,7 @@
 |---|---|
 | `app.rs` | asks the service, sends commands, knows which page is there |
 | `backups.rs`, `edit.rs`, `others.rs`, `silent.rs` | the pages |
+| `versions.rs` | the page with the versions of another PC; the list itself is Furl's own (`VersionList`) |
 | `connect.rs`, `sign_in.rs` | the dialogs that connect this PC to a server, and the service to a folder of another PC |
 | `say.rs` | everything that is said about a backup, a server or a PC. No widgets |
 | `tray.rs` | the same for the icon beside the clock: its signs, its tooltip and its menu |

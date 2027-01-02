@@ -730,7 +730,7 @@ fn files_back_from_a_server() {
     // the server would take old versions out now
     let tidy = || {
         let keep = Keep::parse("1").unwrap();
-        server.tidy(&archive, &keep, 5, Duration::ZERO, true, u64::MAX, &StopToken::new()).unwrap()
+        server.tidy(&archive, &keep, 5, &[], Duration::ZERO, true, u64::MAX, &StopToken::new()).unwrap()
     };
     meanwhile(&four, &fourth, "old versions", &mut || {
         assert_eq!(tidy(), Tidied { put_off: true, ..Tidied::default() });

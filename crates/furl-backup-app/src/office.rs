@@ -645,6 +645,9 @@ impl Desk for Office {
             | Command::Restore { .. }
             | Command::ConnectNewPc { .. }
             | Command::EndReading { .. }
+            | Command::ListVersions { .. }
+            | Command::DeleteVersions { .. }
+            | Command::DeleteBackup { .. }
             | Command::Confirm { .. } => {
                 let kept = self.kept.as_ref().map(lock).filter(|x| x.folder.is_some());
                 return kept.map_or_else(|| Answer::No(NO_SERVER.into()), |x| x.neighbour.act(command));

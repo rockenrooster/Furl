@@ -72,6 +72,10 @@ pub struct VersionList {
     band_base: RefCell<Vec<bool>>,
     /// The number of the one whose files are on screen.
     shown: u32,
+    /// Those that have a sign, and what stands on that.
+    marked: (Vec<u32>, &'static str),
+    /// For somebody who looks at many archives and can only delete something.
+    only_deletes: bool,
     /// Archives of other kinds stay as they are.
     can_change: bool,
     /// It has a place, so that rows can be brought into view.
@@ -83,6 +87,18 @@ pub struct VersionList {
 }
 impl VersionList {
     fn new(versions: &[Version], shown: u32, can_change: bool) -> Rc<Self> {
+        Self::made(versions, shown, can_change, Default::default(), false)
+    }
+    /// For Furl Backup: the same list, where versions can only be deleted. `on_delete` says what that means. `marked`: those that somebody should look at, and `mark` stands on them.
+    pub fn to_delete(versions: &[Version], marked: Vec<u32>, mark: &'static str) -> Rc<Self> {
+        Self::made(versions, 0, true, (marked, mark), true)
+    }
+    pub fn on_delete(&self, act: impl Fn() + 'static) {
+        self.delete.set(act);
+    }
+    fn made(
+        versions: &[Version], shown: u32, can_change: bool, marked: (Vec<u32>, &'static str), only_deletes: bool,
+    ) -> Rc<Self> {
         let list = Rc::new_cyclic(|me: &Weak<Self>| Self {
             me: me.clone(),
             base: Base::new(me),
@@ -91,6 +107,8 @@ impl VersionList {
             picked: RefCell::new(vec![false; versions.len()]),
             band_base: RefCell::default(),
             shown,
+            marked,
+            only_deletes,
             can_change,
             placed: Cell::default(),
             open: Handler::default(),
@@ -103,11 +121,11 @@ impl VersionList {
         list
     }
     /// The numbers of those that are selected.
-    fn chosen(&self) -> Vec<u32> {
+    pub fn chosen(&self) -> Vec<u32> {
         let picked = self.picked.borrow();
         self.rows.iter().zip(&*picked).filter(|x| *x.1).map(|x| x.0.number).collect()
     }
-    fn can_delete(&self) -> bool {
+    pub fn can_delete(&self) -> bool {
         self.can_change && (1..self.rows.len()).contains(&self.chosen().len())
     }
     /// Two versions to compare: those that are selected, or the one that is and what was there before it.
@@ -159,11 +177,13 @@ impl List for VersionList {
         let added = t!("{} added", format::size(v.added));
         c.text(upper.cut_right(120.0 * room, 12.0), &added, Type::Row.end().tabular(), c[Tok::Text1]);
         let used = c.text(upper, &format::date(v.created), Type::RowStrong.tabular(), c[Tok::Text1]);
-        if v.number == self.shown {
-            let width = c.measure(words::of(ON_SCREEN), Type::Caption).w + 14.0;
+        let is_marked = self.marked.0.contains(&v.number);
+        if v.number == self.shown || is_marked {
+            let (sign, tone) = if is_marked { (self.marked.1, Tok::Warn) } else { (words::of(ON_SCREEN), Tok::Accent) };
+            let width = c.measure(sign, Type::Caption).w + 14.0;
             let chip = rect(upper.x + used + 10.0, upper.centre().y - 9.0, width, 18.0);
-            c.stroke(chip, c[Tok::Accent], 9.0);
-            c.text(chip, words::of(ON_SCREEN), Type::Caption.centre(), c[Tok::Accent]);
+            c.stroke(chip, c[tone], 9.0);
+            c.text(chip, sign, Type::Caption.centre(), c[tone]);
         }
         let ink = c[Tok::Text2];
         c.text(lower.cut_right(120.0 * room, 12.0), &news(v), Type::Caption.end().tabular(), ink);
@@ -177,7 +197,8 @@ impl List for VersionList {
         let shown = if v.number == self.shown { t!(", currently open") } else { "" };
         let added = format::size(v.added);
         let when = format::date(v.created);
-        t!("Version {}{}, {}, {}, {}, {} added", v.number, shown, when, contents(v), news(v), added)
+        let sign = if self.marked.0.contains(&v.number) { format!(", {}", self.marked.1) } else { shown.into() };
+        t!("Version {}{}, {}, {}, {}, {} added", v.number, sign, when, contents(v), news(v), added)
     }
     fn activate(&self, _: usize) {
         self.open.call();
@@ -196,8 +217,12 @@ impl List for VersionList {
                 .help(t!("Extract to a folder"))
                 .enabled(one),
         ];
-        if self.can_change {
+        if self.only_deletes {
+            entries.clear();
+        } else if self.can_change {
             entries.push(MenuItem::line());
+        }
+        if self.can_change {
             entries.push(
                 MenuItem::new(t!("Delete"), Icon::Delete, run(|list| &list.delete))
                     .shortcut("Del")

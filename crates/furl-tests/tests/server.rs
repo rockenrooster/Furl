@@ -1121,6 +1121,196 @@ fn a_disk_that_fails_at_a_page() {
     assert!(versions_of(&s, &v.archive)[&3] == files_in(&b.folder));
 }
 
+/// Writes down what comes to the disk, one after the other, so that the power can fail after each of them. `None`: how long the file is from then on.
+struct Noted {
+    file: io::File,
+    writes: std::sync::Mutex<Vec<(u64, Option<Vec<u8>>)>>,
+}
+impl MadeUp for Noted {
+    fn size(&self) -> u64 {
+        self.file.size().unwrap()
+    }
+    fn read_at(&self, offset: u64, to: &mut [u8]) -> Result<usize> {
+        self.file.read_at(offset, to)
+    }
+    fn is_still(&self) -> bool {
+        true
+    }
+    fn write_at(&self, offset: u64, from: &[u8]) -> Result {
+        self.writes.lock().unwrap().push((offset, Some(from.to_vec())));
+        self.file.write_at(offset, from)
+    }
+    fn flush(&self) -> Result {
+        self.file.flush()
+    }
+    fn set_size(&self, size: u64) -> Result {
+        self.writes.lock().unwrap().push((size, None));
+        self.file.set_size(size)
+    }
+}
+/// The owner of the server deletes the newest version and one in the middle, and the power fails at any moment. Every other version is there as it was, and the PC goes on.
+#[test]
+fn the_power_fails_while_versions_are_deleted() {
+    let s = Scratch::new("deleted-and-dark");
+    let b = base(&s, "dark", 4, &[]);
+    let (folder, name) = (s.join("root/pc"), "Documents");
+    let (archive, server) = (folder.join("Documents.furl"), Server::new(&s.join("root")));
+    fs::create_dir_all(&folder).unwrap();
+    for (i, n) in [1, 3, 5, 7].into_iter().enumerate() {
+        save(b.folder.join("more.txt"), format!("{n}").repeat(4000 * n));
+        good(keep_there(&folder, name, &b.folder), "a version");
+        assert_eq!(numbers_in(&archive).len(), i + 1);
+    }
+    let (was, notes, versions) = (load(&archive), load(pages_of(&archive)), versions_of(&s, &archive));
+    let noted =
+        Arc::new(Noted { file: io::File::open_to_change(&archive, false).unwrap(), writes: Default::default() });
+    mount(&archive, noted.clone());
+    let done = server.delete_versions(&archive, &[2, 4], || Ok(()), NO_PROGRESS, &never());
+    unmount(&archive);
+    good(done, "delete");
+    let writes = std::mem::take(&mut *noted.writes.lock().unwrap());
+    drop(noted);
+    assert!(numbers_in(&archive) == [1, 3] && writes.len() > 3, "{} writes", writes.len());
+    let less = load(pages_of(&archive));
+    assert!(less.len() == 2 * RECORD && less[..RECORD] == notes[..RECORD], "the pages of those that are gone as well");
+    for dark in 0..=writes.len() {
+        // only the first half of the last one comes to the disk
+        for half in [false, true] {
+            let mut now = was.clone();
+            for (i, (at, data)) in writes[..dark].iter().enumerate() {
+                let Some(data) = data else {
+                    now.truncate(*at as usize);
+                    continue;
+                };
+                let data = if half && i + 1 == dark { &data[..data.len() / 2] } else { &data[..] };
+                let end = *at as usize + data.len();
+                now.resize(now.len().max(end), 0);
+                now[*at as usize..end].copy_from_slice(data);
+            }
+            save(&archive, &now);
+            save(pages_of(&archive), if dark == writes.len() && !half { &less } else { &notes });
+            let what = format!("{dark} of {} writes, half: {half}", writes.len());
+            let stats = keep_there(&folder, name, &b.folder).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert_eq!(stats.version.unwrap().number, 5, "{what}");
+            let then = versions_of(&s, &archive);
+            assert!(then.contains_key(&1) && then.contains_key(&3), "{what}: {:?}", then.keys());
+            assert!(then.iter().all(|(n, files)| *n == 5 || versions[n] == *files), "{what}");
+            assert!(then[&5] == files_in(&b.folder), "{what}");
+        }
+    }
+}
+
+/// The owner of the server deletes a whole backup, and only then its PC may begin anew. Whatever the power does meanwhile, it's either there as it was, or that.
+#[test]
+fn a_backup_that_its_owner_deletes() {
+    let s = Scratch::new("owner-deletes");
+    let b = base(&s, "owner", 2, &[]);
+    let folder = s.join("root/pc");
+    let (archive, server) = (folder.join("Documents.furl"), Server::new(&s.join("root")));
+    save(&archive, load(&b.before));
+    let (pages, note) = (pages_of(&archive), folder.join("Documents.deleted"));
+    good(keep_there(&folder, "Documents", &b.folder), "a version");
+    let (was, notes) = (load(&archive), load(&pages));
+    let wants = |wants| Served::new(&folder, "Documents", wants).map(drop);
+    let is_deleted = |r: Result<()>| r.is_err_and(|e| e.code == Errc::NotFound && e.detail == DELETED);
+
+    // somebody has it open, and goes first
+    let mut reader = Rogue::at(&server, &folder);
+    reader.try_to(Ask::Open, b"Documents").unwrap();
+    for done in [
+        server.delete_backup(&archive),
+        server.delete_versions(&archive, &[1], || panic!("it begins"), NO_PROGRESS, &never()),
+    ] {
+        assert!(done.is_err_and(|e| IN_USE.contains(&e.os_code)));
+    }
+    assert!(load(&archive) == was && !note.exists() && reader.ask(Ask::List, b"").is_ok());
+    drop(reader);
+
+    good(server.delete_backup(&archive), "delete");
+    assert!(!archive.exists() && !pages.exists());
+    let said = load(&note);
+    // the power has failed right before its pages went
+    for notes in [None, Some(&notes)] {
+        notes.iter().for_each(|x| save(&pages, x));
+        _ = fs::remove_file(&archive);
+        save(&note, &said);
+        assert!(is_deleted(wants(Wants::ToAdd)));
+        assert!(!archive.exists(), "nobody makes one because of that");
+        // the first version breaks off, and the next one begins anew just the same
+        good(wants(Wants::ANewOne), "a new one");
+        assert!(is_deleted(wants(Wants::ToAdd)));
+        good(wants(Wants::ANewOne), "once more");
+        let served = Served::new(&folder, "Documents", Wants::ANewOne).unwrap();
+        good(keep_on(served, &folder, "Documents", &b.folder), "the first version");
+        assert!(versions_of(&s, &archive) == Versions::from([(1, files_in(&b.folder))]) && !note.exists());
+        assert!(wants(Wants::ANewOne).is_err_and(|e| e.code == Errc::AlreadyExists));
+        good(keep_there(&folder, "Documents", &b.folder), "and the second one");
+    }
+    // the power has failed before the archive went
+    save(&archive, &was);
+    save(&pages, &notes);
+    save(&note, &said);
+    assert!(wants(Wants::ANewOne).is_err_and(|e| e.code == Errc::AlreadyExists) && load(&pages) == notes);
+    good(wants(Wants::ToAdd), "it is there as it was");
+    assert!(load(&archive) == was && !note.exists());
+    // and if it goes in any other way, that is noticed
+    fs::remove_file(&archive).unwrap();
+    assert!(wants(Wants::ToAdd).is_err_and(|e| e.code == Errc::NotFound && e.detail != DELETED));
+    assert!(wants(Wants::ANewOne).is_err_and(|e| e.detail.contains("its archive is gone")));
+}
+
+/// Only the owner of the server deletes something, on the server itself. Whatever a PC says over its connection, there is nothing that means this.
+#[test]
+fn no_pc_can_delete_anything() {
+    let s = Scratch::new("no-deleting");
+    let b = base(&s, "no", 3, &[]);
+    let folder = s.join("root/pc");
+    save(folder.join("Documents.furl"), load(&b.before));
+    let before = files_in(&folder);
+    // whoever adds one here has to ask what somebody can do with it who has taken over a PC
+    let known = ["Pair", "List", "Open", "Begin", "New", "Read", "Add", "Commit", "About", "Visit"];
+    assert_eq!(Ask::ALL.map(|x| format!("{x:?}")), known);
+    for kind in (0..=u8::MAX).filter(|x| Ask::of(*x).is_none()) {
+        for body in [&b"Documents"[..], b"", &[2, 0, 0, 0]] {
+            assert!(Rogue::new(&folder).say(kind, body).is_err(), "{kind} gets an answer");
+        }
+    }
+    // nor can it say that the owner has done so, or begin anew without that
+    let mut rogue = Rogue::new(&folder);
+    for name in [&b"Documents.deleted"[..], b"Documents.pages", b"../pc/Documents", b"Documents"] {
+        assert!(rogue.try_to(Ask::Begin, name).is_err() || name == b"Documents");
+        if name == b"Documents" || name.contains(&b'/') {
+            assert!(rogue.try_to(Ask::New, name).is_err());
+        }
+    }
+    _ = rogue.hang_up();
+    assert!(files_in(&folder) == before);
+}
+
+/// Without the version in which everything was new, the one after it looks like any other, although it has the same encrypted files.
+#[test]
+fn a_suspicion_that_is_handed_on() {
+    let of = |number, added| Version { number, added, bytes: 100, files: 10, ..Version::default() };
+    let all = [of(1, 100), of(2, 1), of(3, 90), of(4, 1), of(5, 1)];
+    let strange = unusual(&all, 0, &[]);
+    assert_eq!(strange, [(3, Strange::MuchIsNew)]);
+    let without = |gone: &[u32]| {
+        let suspects = suspects_without(&all, gone, &strange, &[]);
+        let left: Vec<Version> = all.iter().filter(|v| !gone.contains(&v.number)).cloned().collect();
+        unusual(&left, 0, &suspects)
+    };
+    assert_eq!(without(&[2]), [(3, Strange::MuchIsNew)]);
+    assert_eq!(without(&[3]), [(4, Strange::MuchIsNew)]);
+    assert_eq!(without(&[3, 4]), [(5, Strange::MuchIsNew)]);
+    assert!(without(&[3, 4, 5]).is_empty() && without(&[1, 2, 3]).is_empty());
+    // it goes on from there, until the owner says that all is well
+    let suspects = [(4, Strange::MuchIsNew)];
+    let now = [of(1, 100), of(2, 1), of(4, 1), of(5, 1)];
+    assert_eq!(suspects_without(&now, &[4], &unusual(&now, 0, &suspects), &suspects), [(5, Strange::MuchIsNew)]);
+    assert_eq!(suspects_without(&now, &[2], &unusual(&now, 0, &suspects), &suspects), suspects);
+    assert!(unusual(&now, 4, &suspects).is_empty());
+}
+
 /// What the server does not go on with: it says why, and leaves everything as it is.
 #[test]
 fn archives_that_are_not_in_order() {
@@ -2107,7 +2297,16 @@ fn old_versions_go_by_the_servers_rule() {
     set_times(start);
     let tidy = |keep: &str, confirmed| {
         good(
-            server.tidy(&archive, &Keep::parse(keep).unwrap(), confirmed, Duration::ZERO, true, u64::MAX, &never()),
+            server.tidy(
+                &archive,
+                &Keep::parse(keep).unwrap(),
+                confirmed,
+                &[],
+                Duration::ZERO,
+                true,
+                u64::MAX,
+                &never(),
+            ),
             keep,
         )
     };
@@ -2167,7 +2366,10 @@ fn old_versions_go_by_the_servers_rule() {
     assert_eq!((tidy("1", 11), tidy("9", 11)), (put_off, Tidied::default()));
     assert!(reader.ask(Ask::List, b"").is_ok());
     let tidied = |spares| {
-        good(server.tidy(&archive, &Keep::parse("1").unwrap(), 11, Duration::ZERO, spares, u64::MAX, &never()), "1")
+        good(
+            server.tidy(&archive, &Keep::parse("1").unwrap(), 11, &[], Duration::ZERO, spares, u64::MAX, &never()),
+            "1",
+        )
     };
     assert_eq!(tidied(false).gone, [7, 8, 9, 10]);
     assert!(reader.ask(Ask::List, b"").is_err(), "not for ever");
@@ -2226,7 +2428,7 @@ fn one_reads_and_another_one_adds() {
     }
     // the old ones stay as long as somebody reads
     let keep = Keep::parse("1").unwrap();
-    let tidy = || good(server.tidy(&archive, &keep, 3, Duration::ZERO, true, u64::MAX, &never()), "tidy");
+    let tidy = || good(server.tidy(&archive, &keep, 3, &[], Duration::ZERO, true, u64::MAX, &never()), "tidy");
     assert_eq!(tidy(), Tidied { put_off: true, ..Tidied::default() });
     same(&mut first, "the server wanted to tidy up");
     let mut late = comes();

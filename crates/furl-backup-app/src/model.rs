@@ -227,6 +227,43 @@ pub struct Keeps {
     pub newest: u32,
     /// When all backups were tested last, and how many were not as they should be.
     pub tested: Option<(u64, u32)>,
+    /// The last time that somebody has deleted versions here, if that still goes on or has failed.
+    pub deletion: Option<Deletion>,
+}
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Deletion {
+    /// As in `Pc::fingerprint`, and which backup of that one.
+    pub fingerprint: String,
+    pub backup: String,
+    pub percent: u32,
+    /// It's over, and why it didn't work, in words for people.
+    pub failed: Option<String>,
+}
+/// A backup of another PC with its versions, for whoever wants to delete some.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Stored {
+    pub backup: String,
+    pub size: u64,
+    /// The oldest one first.
+    pub versions: Vec<StoredVersion>,
+    /// Why nobody can say which there are, in words for people. Otherwise empty.
+    pub why: String,
+}
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct StoredVersion {
+    pub number: u32,
+    /// When it came, by the clock of this PC.
+    pub at: u64,
+    pub files: u32,
+    /// Of all its files, and of those that were read for it.
+    pub bytes: u64,
+    pub read: u64,
+    /// What it added to the backup.
+    pub added: u64,
+    pub left_out: u32,
+    pub is_manual: bool,
+    /// No old version is deleted by itself until somebody has looked at this one.
+    pub is_unusual: bool,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct Pc {
@@ -350,6 +387,22 @@ pub enum Command {
     Forget {
         fingerprint: String,
     },
+    /// All versions of all backups of this PC. They come as `Answer::Stored`.
+    ListVersions {
+        fingerprint: String,
+    },
+    /// Whichever they are, but one has to stay. It goes on by itself, see `Keeps::deletion`.
+    DeleteVersions {
+        fingerprint: String,
+        backup: String,
+        versions: Vec<u32>,
+    },
+    /// All of it, and the PC may begin a new one in its place. `versions`: so many has somebody seen who has confirmed that.
+    DeleteBackup {
+        fingerprint: String,
+        backup: String,
+        versions: u32,
+    },
     /// Somebody has looked at this version, and all is well. Or, with the number 0, at a backup that is damaged: then there is only another warning if that is still so.
     Confirm {
         fingerprint: String,
@@ -372,6 +425,7 @@ pub enum Answer {
     Existing(Vec<Existing>),
     /// The oldest one first.
     History(Vec<Run>),
+    Stored(Vec<Stored>),
 }
 /// A backup that belongs to no job on this PC, see `existing`.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]

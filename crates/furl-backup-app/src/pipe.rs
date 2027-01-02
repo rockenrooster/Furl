@@ -78,6 +78,9 @@ fn for_everybody(mut view: View, who: &str) -> View {
         (x.profile.owner, x.profile.job) = (0, 0);
     }
     if let Some(keeps) = &mut view.keeps {
+        if let Some(why) = keeps.deletion.as_mut().and_then(|x| x.failed.as_mut()) {
+            *why = "Administrators can see what's wrong.".into();
+        }
         (keeps.code, keeps.code_for) = (None, None);
         for pc in &mut keeps.pcs {
             // that names a file
@@ -198,7 +201,7 @@ fn welcome(there: OwnedHandle, desk: &impl Desk) -> io::Result<()> {
             let answer = desk.act(command, &who);
             let no = if let Answer::No(why) = &answer { format!(", and can't, {why}") } else { String::new() };
             // whoever only looks changes nothing
-            if word != "show the history" {
+            if !["show the history", "list the versions"].contains(&&word[..]) {
                 log::note(&format!("is asked to {word}{no}"));
             }
             said::answer_to_json(&answer)

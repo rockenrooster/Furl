@@ -75,6 +75,10 @@ fn keeps(host: &Host) -> Keeps {
 }
 fn back_up(office: &Office) -> State {
     act(office, Command::BackUpNow { id: 1 });
+    wait(office)
+}
+/// Until no backup is going on.
+fn wait(office: &Office) -> State {
     let began = Instant::now();
     loop {
         office.tick(Now { time: time(), on_for: 0, on_battery: false, is_anybody_there: true }).unwrap();
@@ -286,6 +290,137 @@ fn another_archive_of_the_same_name() {
     assert!(matches!(keeps_now(&host).pcs[0].warning, Some(Warning::Unusual { version: 2, .. })));
 }
 
+/// The backup on this server as the PC gets at it, for somebody who reads.
+fn read_it(room: &Room) -> furl_backup::Far {
+    let settings = fs::read_to_string(room.0.join("settings/servers.json")).unwrap();
+    let way = &serde_json::from_str::<serde_json::Value>(&settings).unwrap()["servers"][0];
+    let text = |name: &str| way[name].as_str().unwrap();
+    let digits = text("certificate").as_bytes().chunks(2).map(|x| std::str::from_utf8(x).unwrap());
+    let certificate: Vec<u8> = digits.map(|x| u8::from_str_radix(x, 16).unwrap()).collect();
+    let me = Identity::open(text("key"), &certificate).unwrap();
+    let server = furl_backup::from_text(text("fingerprint")).unwrap();
+    furl_backup::connect(text("address").parse().unwrap(), &me, &server).unwrap().open("Daily").unwrap()
+}
+/// What comes out of the newest version is what lies in the folder now.
+fn newest_is_right(room: &Room, archive: &Path) {
+    let (to, stop) = (room.0.join("out"), StopToken::new());
+    open(archive, "", &stop).unwrap().extract(&[], &to, &Default::default(), None, &stop).unwrap();
+    let all = |folder: PathBuf| {
+        let files = fs::read_dir(folder).unwrap().map(|x| x.unwrap().path());
+        let one = |x: PathBuf| (x.file_name().unwrap().to_owned(), fs::read(x).unwrap());
+        files.map(one).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert!(all(to.join("Work")) == all(room.0.join("Work")));
+    fs::remove_dir_all(to).unwrap();
+}
+/// Until it is done.
+fn finish(host: &Host) -> Keeps {
+    let began = Instant::now();
+    while keeps(host).deletion.is_some_and(|x| x.failed.is_none()) {
+        assert!(began.elapsed() < Duration::from_secs(60), "it never ends");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    keeps_now(host)
+}
+/// The number of each version, whether it is a manual one, and whether it is held back.
+fn stored(host: &Host, fingerprint: &str) -> Vec<(u32, bool, bool)> {
+    let Answer::Stored(all) = act(host, Command::ListVersions { fingerprint: fingerprint.into() }) else { panic!() };
+    assert!(all.len() == 1 && all[0].backup == "Daily" && all[0].why.is_empty(), "{all:?}");
+    all[0].versions.iter().map(|x| (x.number, x.is_manual, x.is_unusual)).collect()
+}
+/// The version that is held back, or 0.
+fn held(x: &Keeps) -> u32 {
+    match x.pcs[0].warning {
+        Some(Warning::Unusual { version, .. }) => version,
+        _ => 0,
+    }
+}
+
+/// Also the newest one, one from today, a manual one and one that is held back. The PC goes on as if nothing had happened.
+#[test]
+fn versions_that_the_owner_deletes() {
+    let (room, stop) = (Room::new("owner-versions"), StopToken::new());
+    let (host, address) = room.host().unwrap();
+    let (office, archive) = connected(&room, &host, address);
+    let fingerprint = keeps_now(&host).pcs[0].fingerprint.clone();
+    let delete = |versions: &[u32]| {
+        let (fingerprint, backup) = (fingerprint.clone(), "Daily".into());
+        act(&*host, Command::DeleteVersions { fingerprint, backup, versions: versions.into() })
+    };
+    let encrypt = |seed: u64| (0..8).for_each(|i| room.noise(&format!("{i}"), seed + i, 100_000));
+    room.noise("new", 50, 1000);
+    assert_eq!(act(&office, Command::BackUpAndKeep { id: 1 }), Answer::Done);
+    assert_eq!(wait(&office), State::Good);
+    encrypt(100);
+    assert_eq!(back_up(&office), State::Good);
+    host.look_after(time(), &stop);
+    assert_eq!((versions(&archive), held(&keeps_now(&host))), (vec![1, 2, 3], 3));
+    assert_eq!(stored(&host, &fingerprint), [(1, false, false), (2, true, false), (3, false, true)]);
+
+    // whoever reads goes first
+    let far = read_it(&room);
+    let before = fs::read(&archive).unwrap();
+    assert!(matches!(delete(&[3]), Answer::No(why) if why.contains("right now")));
+    assert!(furl_engine::MadeUp::read_at(&far, 0, &mut [0; 10]).is_ok() && keeps(&host).deletion.is_none());
+    drop(far);
+    // none that isn't there, and never all of them
+    for wrong in [&[][..], &[77], &[1, 2, 3]] {
+        assert!(matches!(delete(wrong), Answer::No(_)), "{wrong:?}");
+    }
+    assert!(fs::read(&archive).unwrap() == before);
+
+    // the newest one, and with it the warning. The server hears a moment later that the reader has gone.
+    while matches!(delete(&[3]), Answer::No(why) if why.contains("right now")) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let now = finish(&host);
+    assert!(now.deletion.is_none() && now.pcs[0].warning.is_none(), "{now:?}");
+    assert_eq!(versions(&archive), [1, 2]);
+    assert_eq!(back_up(&office), State::Good);
+    newest_is_right(&room, &archive);
+    assert_eq!(versions(&archive), [1, 2, 4], "no number comes twice");
+
+    // all files are encrypted in the fourth, and so they are in the fifth, which looks like any other
+    room.noise("new", 51, 1000);
+    assert_eq!(back_up(&office), State::Good);
+    host.look_after(time(), &stop);
+    assert_eq!(held(&keeps_now(&host)), 4);
+    assert_eq!(delete(&[4, 2]), Answer::Done);
+    assert_eq!((held(&finish(&host)), versions(&archive)), (5, vec![1, 5]));
+    let (again, _) = room.host().unwrap();
+    again.look_after(time() + 400 * DAY, &stop);
+    assert_eq!((held(&keeps_now(&again)), versions(&archive)), (5, vec![1, 5]), "the good version stays");
+}
+
+/// The PC begins a new one, because the owner has said so, and only then.
+#[test]
+fn a_whole_backup_that_the_owner_deletes() {
+    let (room, stop) = (Room::new("owner-backup"), StopToken::new());
+    let (host, address) = room.host().unwrap();
+    let (office, archive) = connected(&room, &host, address);
+    let fingerprint = keeps_now(&host).pcs[0].fingerprint.clone();
+    let delete = |versions| {
+        let (fingerprint, backup) = (fingerprint.clone(), "Daily".into());
+        act(&*host, Command::DeleteBackup { fingerprint, backup, versions })
+    };
+    assert_eq!(back_up(&office), State::Good);
+    host.look_after(time(), &stop);
+    assert!(matches!(delete(3), Answer::No(why) if why.contains("changed")) && archive.exists());
+    assert_eq!(delete(2), Answer::Done);
+    let now = keeps_now(&host);
+    assert!(!archive.exists() && now.pcs[0].backups == 0 && now.pcs[0].warning.is_none());
+    assert_eq!(back_up(&office), State::Good);
+    assert_eq!(versions(&archive), [1]);
+    newest_is_right(&room, &archive);
+    assert!(keeps_now(&host).tested.is_none(), "nobody has tested this one");
+    assert_eq!(back_up(&office), State::Good);
+    // it's gone in some other way
+    fs::remove_file(&archive).unwrap();
+    let state = back_up(&office);
+    assert!(matches!(&state, State::Failed { why, .. } if why.contains("doesn't have this backup")), "{state:?}");
+    assert!(!archive.exists());
+}
+
 /// A PC restores its files, and old versions wait for a week. That it has to begin again then is tried in furl-tests, as it gets ten minutes here.
 #[test]
 fn a_pc_that_reads() {
@@ -294,14 +429,7 @@ fn a_pc_that_reads() {
     let (office, archive) = connected(&room, &host, address);
     act(&*host, Command::SetRule { keep: Keep { days: 1, ..Default::default() }, limit: 0 });
     assert_eq!(back_up(&office), State::Good);
-    let settings = fs::read_to_string(room.0.join("settings/servers.json")).unwrap();
-    let way = &serde_json::from_str::<serde_json::Value>(&settings).unwrap()["servers"][0];
-    let text = |name: &str| way[name].as_str().unwrap();
-    let digits = text("certificate").as_bytes().chunks(2).map(|x| std::str::from_utf8(x).unwrap());
-    let certificate: Vec<u8> = digits.map(|x| u8::from_str_radix(x, 16).unwrap()).collect();
-    let me = Identity::open(text("key"), &certificate).unwrap();
-    let server = furl_backup::from_text(text("fingerprint")).unwrap();
-    let far = furl_backup::connect(text("address").parse().unwrap(), &me, &server).unwrap().open("Daily").unwrap();
+    let far = read_it(&room);
     let reads = || furl_engine::MadeUp::read_at(&far, 0, &mut [0; 10]).is_ok();
     let start = time();
     for day in 0..7 {

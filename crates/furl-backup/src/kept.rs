@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use furl_engine::archive::container::{Container, HEADER_SIZE, Header, corrupt};
-use furl_engine::archive::io::{File, NewFile, Original, There, now};
+use furl_engine::archive::io::{File, NewFile, Original, There, error_of, now};
 use furl_engine::archive::ledger::{FIRST_DATA, Ledger, PAGE, Undo, begin, mistake};
 use furl_engine::base::{Fault, Res};
 use furl_engine::{Errc, Error};
@@ -30,8 +30,22 @@ pub struct Kept {
     undo: Option<Undo>,
 }
 impl Kept {
-    /// A new archive. An error if there is one already, or if there has been one that is gone now.
+    /// A new archive. An error if there is one already, or if there has been one that is gone now, unless the owner of the server has deleted that.
     pub fn new(path: &Path) -> Res<Self> {
+        if is_let_go(path) {
+            // the first version after that may have broken off
+            let there = if path.exists() { Some(Self::go_on(path)?) } else { None };
+            if there.as_ref().is_some_and(|x| x.1) {
+                return Err(Error::new(Errc::AlreadyExists, "", path).into());
+            }
+            // those of the one that is gone
+            remove(&pages_of(path))?;
+            if let Some((kept, _)) = there {
+                return Ok(kept);
+            }
+            make(path)?;
+            return Ok(Self::go_on(path)?.0);
+        }
         if pages_of(path).exists() && !path.exists() {
             let why = "This backup had versions, but its archive is gone from the backup server. To start again, choose another name, or delete its .pages file on the server.";
             return Err(Error::new(Errc::NotFound, why, path).into());
@@ -41,6 +55,20 @@ impl Kept {
     }
     /// One that is there.
     pub fn begin(path: &Path) -> Res<Self> {
+        if !is_let_go(path) {
+            return Ok(Self::go_on(path)?.0);
+        }
+        if path.exists()
+            && let (kept, true) = Self::go_on(path)?
+        {
+            // the power has failed before it was deleted, so it goes on as if nobody had tried
+            remove(&let_go(path))?;
+            return Ok(kept);
+        }
+        Err(Error::new(Errc::NotFound, DELETED, path).into())
+    }
+    /// And whether it has any versions.
+    fn go_on(path: &Path) -> Res<(Self, bool)> {
         is_there(path)?;
         let file = Arc::new(File::open_to_change(path, false)?);
         let (now, page) = newest(&file, file.size()?)?;
@@ -53,7 +81,8 @@ impl Kept {
         if file.size()? > end {
             file.set_size(end)?;
         }
-        Ok(Self { undo: Undo::new(&file, book), file, end, written: end })
+        let has_versions = !book.versions.is_empty();
+        Ok((Self { undo: Undo::new(&file, book), file, end, written: end }, has_versions))
     }
     pub fn file(&self) -> &File {
         &self.file
@@ -82,7 +111,37 @@ impl Kept {
         self.undo.iter_mut().for_each(|undo| undo.size = self.written);
         turn(&self.file, &book_of(&new).ledger, page)?;
         (self.end, self.undo) = (self.written, Undo::new(&self.file, book_of(&new)));
+        // From here on it's a backup like any other. If that can't be done now, the next one who begins does it.
+        _ = remove(&let_go(self.file.path()));
         Ok(self.end)
+    }
+}
+/// What a PC hears if the owner of the server has deleted its backup there, and only then. It goes by this sentence and asks for a new one: nobody begins anew because a backup is gone for any other reason.
+pub const DELETED: &str = "The owner of the backup server has deleted this backup there.";
+/// A file that says so, beside where the archive was. Only `delete` makes one. No PC can: whatever it asks for is called `.furl`.
+fn let_go(archive: &Path) -> PathBuf {
+    archive.with_extension("deleted")
+}
+fn is_let_go(archive: &Path) -> bool {
+    let_go(archive).is_file()
+}
+/// Nobody has the archive open. First it is written down that somebody wants this, so that whatever the power does meanwhile, the archive is there as it was, or the PC may begin anew.
+pub(crate) fn delete(archive: &Path) -> Res {
+    is_there(archive)?;
+    let note = File::create(&let_go(archive), true)?;
+    note.write_at(0, b"deleted by the owner of this server\r\n")?;
+    note.flush()?;
+    drop(note);
+    remove(archive).inspect_err(|_| _ = remove(&let_go(archive)))?;
+    // without the archive it says nothing any more, and `Kept::new` tries that again
+    _ = remove(&pages_of(archive));
+    Ok(())
+}
+/// Also good if it isn't there.
+fn remove(path: &Path) -> Res {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(error_of(e.raw_os_error().unwrap_or(0) as u32, path).into()),
+        _ => Ok(()),
     }
 }
 /// Lets a page count that `check` has nothing against.

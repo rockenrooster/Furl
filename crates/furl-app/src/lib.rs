@@ -16,6 +16,8 @@ pub mod ui;
 pub mod update;
 mod views;
 
+pub use views::versions_sheet::{ONE_STAYS, VersionList};
+
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::io::Write;

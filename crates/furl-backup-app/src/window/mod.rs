@@ -22,6 +22,7 @@ mod sheet;
 mod sign_in;
 mod stick;
 pub mod tray;
+mod versions;
 
 mod silent;
 

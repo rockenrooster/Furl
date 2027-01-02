@@ -39,6 +39,7 @@ use super::say;
 use super::sign_in;
 use super::silent::SilentPage;
 use super::stick::StickPage;
+use super::versions::VersionsPage;
 use crate::model::{Answer, Backend, Backup, Command, Update, View};
 use crate::profile::Profile;
 use crate::tray;
@@ -56,6 +57,8 @@ pub enum Place {
     Edit,
     /// Of one backup.
     History,
+    /// Of the backups of another PC.
+    Versions,
 }
 pub trait Page: Widget {
     /// The service has answered, or not. Usually nothing has changed.
@@ -451,6 +454,9 @@ impl App {
     pub fn show_history(&self, id: u32) {
         self.put(Place::History, HistoryPage::new(&self.me, id));
     }
+    pub fn show_versions(&self, fingerprint: String) {
+        self.put(Place::Versions, VersionsPage::new(&self.me, fingerprint));
+    }
     /// None: a new backup.
     pub fn edit(&self, profile: Option<Profile>) {
         if let Some(view) = self.view().filter(|v| v.may_change) {
@@ -466,7 +472,7 @@ impl App {
     }
     pub fn go_back(&self) {
         if !self.ui.modal() && self.page().is_some_and(|page| page.has_back()) {
-            self.show(Place::Backups);
+            self.show(if self.place() == Place::Versions { Place::Others } else { Place::Backups });
         }
     }
     fn accelerator(&self, e: &KeyEvent) -> bool {

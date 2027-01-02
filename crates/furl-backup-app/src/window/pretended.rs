@@ -31,6 +31,8 @@ pub struct Pretended {
     /// What the next ones hear who ask for USB drives, each after so many milliseconds. Empty: the usual ones.
     pub usb: Mutex<std::collections::VecDeque<(u64, Vec<Seen>)>>,
     pub told: Mutex<Vec<Command>>,
+    /// The backups that each of the other PCs has here.
+    pub stored: Mutex<Vec<Stored>>,
 }
 impl Pretended {
     pub fn new(view: View) -> Self {
@@ -43,6 +45,7 @@ impl Pretended {
             looks: AtomicU32::default(),
             usb: Mutex::default(),
             told: Mutex::default(),
+            stored: Mutex::new(stored()),
         }
     }
     pub fn change(&self, f: impl FnOnce(&mut View)) {
@@ -239,6 +242,17 @@ impl Backend for Pretended {
             Command::Forget { fingerprint } => {
                 view.keeps.iter_mut().for_each(|k| k.pcs.retain(|pc| pc.fingerprint != fingerprint));
             }
+            Command::ListVersions { .. } => return Answer::Stored(self.stored.lock().unwrap().clone()),
+            Command::DeleteVersions { backup, versions, .. } => {
+                let mut stored = self.stored.lock().unwrap();
+                let it = stored.iter_mut().find(|x| x.backup == backup);
+                it.into_iter().for_each(|x| x.versions.retain(|v| !versions.contains(&v.number)));
+                view.keeps.iter_mut().flat_map(|k| &mut k.pcs).for_each(|pc| pc.size -= 1);
+            }
+            Command::DeleteBackup { backup, .. } => {
+                self.stored.lock().unwrap().retain(|x| x.backup != backup);
+                view.keeps.iter_mut().flat_map(|k| &mut k.pcs).for_each(|pc| pc.size -= 1);
+            }
             Command::Confirm { fingerprint, .. } => {
                 let pcs = view.keeps.iter_mut().flat_map(|k| &mut k.pcs);
                 pcs.filter(|pc| pc.fingerprint == fingerprint).for_each(|pc| pc.warning = None);
@@ -270,6 +284,34 @@ fn history() -> Vec<Run> {
             _ => of(i),
         })
         .collect()
+}
+fn stored() -> Vec<Stored> {
+    let version = |n: u32| StoredVersion {
+        number: n,
+        at: at(31 - i64::from(n), 21, 0),
+        files: 48_000 + 31 * n,
+        bytes: 212 * GB + u64::from(n) * GB / 9,
+        read: if n == 1 { 212 * GB } else { (900 + u64::from(n) * 71 % 700) << 20 },
+        added: match n {
+            1 => 130 * GB,
+            31 => 190 * GB,
+            n => (200 + u64::from(n) * 37 % 400) << 20,
+        },
+        left_out: if n == 28 { 3 } else { 0 },
+        is_manual: n == 29,
+        is_unusual: n == 31,
+    };
+    let of = |backup: &str, size, numbers: &[u32]| Stored {
+        backup: backup.into(),
+        size,
+        versions: numbers.iter().map(|n| version(*n)).collect(),
+        why: String::new(),
+    };
+    vec![
+        of("Shared files", 340 * GB, &[1, 9, 16, 23, 25, 26, 27, 28, 29, 30, 31]),
+        of("Whole PC", 130 * GB, &[1]),
+        Stored { why: "The archive is damaged.".into(), ..of("Old letters", GB, &[]) },
+    ]
 }
 fn existing() -> Vec<Existing> {
     let of = |pc: &str, file: &str, versions, days| Existing {
@@ -574,6 +616,7 @@ fn attic() -> Keeps {
         is_busy: false,
         newest: 0,
         tested: Some((at(17, 3, 0), 0)),
+        deletion: None,
     }
 }
 /// A PC that keeps the backups of others, as in the third sketch.

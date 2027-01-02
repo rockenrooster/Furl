@@ -195,7 +195,12 @@ impl PcLine {
             Icon::None,
             send(|fingerprint| Command::ConnectNewPc { fingerprint }, t!("There is no code")),
         );
-        let entries = vec![restore, new, MenuItem::new(t!("Remove this PC"), Icon::Delete, forget).danger()];
+        let versions = when(&self.me, |line: &Self| {
+            let (pc, Some(app)) = (line.pc.borrow().fingerprint.clone(), line.app.upgrade()) else { return };
+            app.show_versions(pc);
+        });
+        let versions = MenuItem::new(t!("Versions..."), Icon::None, versions);
+        let entries = vec![versions, restore, new, MenuItem::new(t!("Remove this PC"), Icon::Delete, forget).danger()];
         open_menu_under(&self.ui(), self.more.rect(), entries, 0);
     }
     fn plan(&self, r: Rect) -> f32 {

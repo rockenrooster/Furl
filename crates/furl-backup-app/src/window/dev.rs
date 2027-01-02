@@ -18,11 +18,11 @@ use std::sync::atomic::Ordering;
 use furl_app::dev::pictures;
 use furl_app::dev::stage::{Setup, StageOf};
 use furl_app::ui::host::Host;
-use furl_app::ui::widget::key;
+use furl_app::ui::widget::{Behaviour, key};
 
 use super::app::{App, Place};
 use super::pretended::{self, Pretended};
-use crate::model::{Backend, Stick, StickStep, Sticks, Update, View};
+use crate::model::{Backend, Deletion, Stick, StickStep, Sticks, Update, View};
 use crate::profile::{Target, What};
 
 pub type Stage = StageOf<App, Arc<Pretended>>;
@@ -69,6 +69,12 @@ fn show(s: &Stage, view: View) {
 fn others(s: &Stage, view: View) {
     show(s, view);
     s.app.show(Place::Others);
+    s.advance(0.5);
+}
+fn versions(s: &Stage, view: View) {
+    others(s, view);
+    s.app.show_versions("f-Laptop".into());
+    settle(s);
     s.advance(0.5);
 }
 fn new(s: &Stage) {
@@ -443,7 +449,7 @@ const SCENES: &[(&str, fn(&Stage))] = &[
         others(s, pretended::keeps_others());
         s.click("pc-more");
         s.advance(0.2);
-        s.app.ui().top().inspect(|menu| menu.invoke_item(1));
+        s.app.ui().top().inspect(|menu| menu.invoke_item(2));
         settle(s);
         s.advance(0.5);
     }),
@@ -451,8 +457,30 @@ const SCENES: &[(&str, fn(&Stage))] = &[
         others(s, pretended::keeps_others());
         s.click("pc-more");
         s.advance(0.2);
-        s.app.ui().top().inspect(|menu| menu.invoke_item(0));
+        s.app.ui().top().inspect(|menu| menu.invoke_item(3));
         s.advance(0.5);
+    }),
+    ("others-versions", |s| {
+        versions(s, pretended::keeps_others_with_trouble());
+        if let Some(list) = s.app.ui().find("version-list")
+            && let Behaviour::List(list) = list.behaviour()
+        {
+            list.select_range(1, 2, false);
+            list.notify();
+        }
+        s.advance(0.3);
+    }),
+    ("others-versions-ask", |s| {
+        versions(s, pretended::keeps_others());
+        s.click("delete-backup");
+        s.advance(0.5);
+    }),
+    ("others-versions-going", |s| {
+        let mut view = pretended::keeps_others();
+        let deletion =
+            Deletion { fingerprint: "f-Laptop".into(), backup: "Shared files".into(), percent: 41, failed: None };
+        view.keeps.as_mut().unwrap().deletion = Some(deletion);
+        versions(s, view);
     }),
     ("others-stop", |s| {
         others(s, pretended::keeps_others());
