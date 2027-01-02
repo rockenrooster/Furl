@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::super::ntfs::{BITMAP, LIST, LOG, Run, Runs, TABLE, protect};
 use super::super::tests::Bytes;
-use super::super::{Disk, Image, Since, image_since, images_since};
+use super::super::{Disk, Image, Known, Since, image_since, images_since};
 use super::*;
 use crate::{CreateOptions, Errc, Error, ImageInfo, StopToken, forget, open_version};
 
@@ -271,7 +271,7 @@ fn see(world: &World, closed: Closed, old: Option<&Kept>) -> (Kept, Vec<u64>) {
     let taken = old.map_or_else(Vec::new, |old| image.facts.taken(blocks, old));
     // there is a megabyte in front of the volume
     let all = blocks.iter().zip(&taken).filter(|x| x.1.is_some()).map(|x| u64::from(*x.0) - 1).collect();
-    (image.facts.keep("volume", &vec![1; blocks.len() + 1], blocks, &taken), all)
+    (image.facts.keep("volume", &vec![1; blocks.len() + 1], blocks, &taken, |_| true), all)
 }
 const LIVE: Closed = Closed::Since(START);
 
@@ -285,6 +285,8 @@ fn usual() -> World {
     w.note(63, START - 10 * HOUR, OVERWRITE | CLOSE);
     w.note(40, START + HOUR, OVERWRITE);
     w.note(40, START + HOUR, OVERWRITE | CLOSE);
+    // and some time goes by before anybody makes a copy
+    w.note(63, START + 2 * HOUR, OVERWRITE | CLOSE);
     w
 }
 const ALL: [u64; 6] = [4, 5, 6, 8, 9, 12];
@@ -368,7 +370,7 @@ fn every_sign_of_a_change() {
             "a journal that doesn't go back far enough",
             |w| {
                 (0..5).for_each(|_| w.note(63, LATER, OVERWRITE | CLOSE));
-                w.first = 4;
+                w.first = 5;
             },
             &[],
         ),
@@ -402,8 +404,17 @@ fn every_sign_of_a_change() {
 #[test]
 fn what_changes_without_a_sign() {
     type Setting = fn(&mut World);
-    let cases: [(&str, Setting, Closed, bool); 15] = [
-        ("closed", |w| w.note(41, START + HOUR, OVERWRITE | CLOSE), LIVE, true),
+    let cases: [(&str, Setting, Closed, bool); 16] = [
+        (
+            "closed",
+            |w| {
+                w.note(41, START + 2 * HOUR, OVERWRITE | CLOSE);
+                w.note(63, START + 3 * HOUR, OVERWRITE | CLOSE);
+            },
+            LIVE,
+            true,
+        ),
+        ("closed, but a moment ago", |w| w.note(41, START + 2 * HOUR, OVERWRITE | CLOSE), LIVE, false),
         ("still open", |w| w.note(41, START + HOUR, OVERWRITE), LIVE, false),
         (
             "closed, and open once more",
@@ -481,11 +492,104 @@ fn a_folder_in_between() {
     assert_eq!(see(&w, LIVE, Some(&known)).1, [4, 5, 6, 9, 12]);
 }
 
+/// Windows writes the old contents for a shadow copy into a file while somebody reads that copy. If there is only a little of it in a megabyte, that isn't taken over either, even if it looks the same.
+#[test]
+fn a_little_of_a_shadow_copy() {
+    let mut w = usual();
+    w.file(41).runs = vec![(8 * 256, 100), (8 * 256 + 110, 402)];
+    let folder = w.add(50, 14, 1);
+    (folder.is_folder, folder.name) = (true, "System Volume Information");
+    let (kept, runs) = (w.add(49, 0, 0), vec![(8 * 256 + 100, 10)]);
+    (kept.parent, kept.runs) = (50, runs);
+    let (known, _) = see(&w, LIVE, None);
+    assert_eq!(see(&w, LIVE, Some(&known)).1, [4, 5, 6, 9, 12]);
+}
+
+/// A disk on which one place changes after the first look at it.
+struct Moving {
+    disk: Bytes,
+    place: Range<u64>,
+    looks: AtomicI64,
+    /// What is there from the second look on. None: the same as before.
+    then: Option<u8>,
+}
+impl Disk for Moving {
+    fn size(&self) -> u64 {
+        self.disk.size()
+    }
+    fn sector(&self) -> u32 {
+        512
+    }
+    fn read(&self, at: u64, to: &mut [u8]) -> Result {
+        self.disk.read(at, to)?;
+        let (from, end) = (self.place.start.max(at), self.place.end.min(at + to.len() as u64));
+        if from < end {
+            let byte = self.then.filter(|_| self.looks.fetch_add(1, Relaxed) > 0).unwrap_or(0);
+            to[(from - at) as usize..(end - at) as usize].fill(byte);
+        }
+        Ok(())
+    }
+    fn path(&self) -> &Path {
+        Path::new("X:")
+    }
+}
+/// That's how the first mistake was made with a real Windows: what somebody looked at was the same as in the version before, and what came into the archive a minute later was not.
+#[test]
+fn what_changes_after_the_first_look() {
+    let folder = std::env::temp_dir().join(format!("furl-moving-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let stop = StopToken::new();
+    let options = CreateOptions { read_all: true, ..Default::default() };
+    let mut w = usual();
+    let file = w.add(50, 0, 0);
+    (file.attributes, file.runs) = (0x24, vec![(14 * 256 + 232, 24)]);
+    let place = (14 * 256 + 232) * CLUSTER as u64..15 * MB;
+    let make = |archive: &Path, then: Option<u8>, since: Since<'_>| {
+        let open = |_: &Path| {
+            let (disk, looks) = (Bytes(w.bytes(), 512), AtomicI64::new(0));
+            let disk = Arc::new(Moving { disk, place: place.clone(), looks, then });
+            let (image, about) =
+                Image::of_all(disk, true, true, Some(LIVE)).map_err(|e| e.into_error(Path::new("X:")))?;
+            Ok((image, ImageInfo { name: "X.vhdx".into(), ..about }))
+        };
+        images_since(archive, &["X:".into()], &open, since, &options, None, &stop).unwrap().2
+    };
+    // if nothing changes, that megabyte is taken over like the others
+    let still = folder.join("still.furl");
+    let first = make(&still, None, Since::Nothing);
+    let second = make(&still, None, Since::Before(&first.bytes));
+    assert_eq!(second.unread, 7 * MB);
+    // it only changes now, and then the version before had what was there at the first look
+    let third = make(&still, Some(9), Since::Check(&second.bytes));
+    assert_eq!((third.checked, third.missed), (6 * MB, 0));
+    assert_eq!(make(&still, None, Since::Before(&third.bytes)).unread, 6 * MB);
+
+    let moving = folder.join("moving.furl");
+    let first = make(&moving, Some(1), Since::Nothing);
+    let second = make(&moving, Some(2), Since::Before(&first.bytes));
+    assert_eq!(second.unread, 6 * MB, "it looked the same");
+    let third = make(&moving, Some(3), Since::Check(&second.bytes));
+    assert_eq!((third.checked, third.missed, third.missed_at.len()), (6 * MB, 0, 0));
+    // the place is named if something has changed without a sign after all
+    w.write(42);
+    let wrong = make_again(&moving, &w, Since::Check(&third.bytes), &options);
+    assert_eq!((wrong.missed, wrong.missed_at.len()), (MB, 1));
+    assert!(wrong.missed_at[0].starts_with("X.vhdx, megabyte 13: \\file (file 42, "), "{:?}", wrong.missed_at);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+fn make_again(archive: &Path, w: &World, since: Since<'_>, options: &CreateOptions) -> Known {
+    let open = |_: &Path| {
+        let (image, about) = Image::of_all(Arc::new(Bytes(w.bytes(), 512)), true, true, Some(LIVE)).ok().unwrap();
+        Ok((image, ImageInfo { name: "X.vhdx".into(), ..about }))
+    };
+    images_since(archive, &["X:".into()], &open, since, options, None, &StopToken::new()).unwrap().2
+}
+
 /// What was certain stays certain as long as nothing happens to it, also when its entry has long gone from the journal. What wasn't doesn't become so by itself.
 #[test]
 fn from_version_to_version() {
     let mut w = usual();
-    w.note(41, START + HOUR, OVERWRITE);
+    w.note(41, START + 2 * HOUR, OVERWRITE);
     let (mut known, _) = see(&w, LIVE, None);
     for _ in 0..3 {
         // so much has gone that only the last version can know of it
@@ -619,6 +723,7 @@ fn one_of_two_drives() {
     let (_, _, first) = make(&both, &w, None, false, Since::Nothing).unwrap();
     w.write(41);
     w.note(41, START + 2 * HOUR, OVERWRITE | CLOSE);
+    w.note(63, START + 3 * HOUR, OVERWRITE | CLOSE);
     let before = std::fs::read(&archive).unwrap();
     // in file 41, which is read, and in the journal, which is looked at before
     for bad in [8 * MB + 5000, PLACES[3].0 * CLUSTER as u64 + 70] {
@@ -728,6 +833,8 @@ fn quick_and_in_full() {
                 _ => w.note(63, time, OVERWRITE | CLOSE),
             }
         }
+        // the next copy isn't made right away
+        w.note(63, time + HOUR / 2, OVERWRITE | CLOSE);
     }
     assert!(unread > 50 << 20, "{} MB were not read in all rounds, so this says little", unread >> 20);
     // without a journal everything is read, and nobody is told anything else

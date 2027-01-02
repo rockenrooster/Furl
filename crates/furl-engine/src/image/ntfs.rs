@@ -510,6 +510,22 @@ impl Ntfs {
             _ => Err(Fault::Damaged),
         }
     }
+    /// Where people find a file, as far as its entries tell.
+    pub fn path_of(&self, file: u64) -> String {
+        let (mut path, mut at) = (String::new(), file);
+        for _ in 0..64 {
+            if at == TOP {
+                return path;
+            }
+            let entry = self.read_entry(at).ok().flatten();
+            let value = entry.and_then(|entry| self.contents(&entry, at, NAME, "").ok().flatten());
+            let Some(Contents::Here(value)) = value else { break };
+            let (Ok(parent), Ok(name)) = (number(&value, 0, 8), name_of(&value)) else { break };
+            path = format!("\\{name}{path}");
+            at = parent & NUMBER;
+        }
+        format!("?{path}")
+    }
     /// What people call the volume. Nothing if they do not.
     pub fn label(&self) -> Res<String> {
         let entry = self.read_entry(ABOUT)?.ok_or(Fault::Damaged)?;

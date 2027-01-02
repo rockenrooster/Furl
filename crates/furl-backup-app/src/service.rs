@@ -402,6 +402,9 @@ impl Service {
                 } else if x.missed != 0 {
                     how += &format!(". {MISSED} That was {} bytes, and from now on everything is read", x.missed);
                 }
+                for place in &x.missed_at {
+                    how += &format!(". Missed in {place}");
+                }
                 how + &x.kept_all.as_ref().map_or(String::new(), |why| format!(", all old versions stay, {why}"))
             }
             End::Failed(why) => format!("failed after {took} s, {why}"),

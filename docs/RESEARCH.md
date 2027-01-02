@@ -1203,6 +1203,8 @@ The archive got 0.2 MB larger. What is still read is mostly the storage of shado
 
 **What others do.** Veeam's description of its way without a driver says that it compares digests of the table of files, and doesn't speak of files that are mapped or stay open. For large databases it recommends its driver.
 
+**The first mistake in a real Windows.** A virtual PC made images of its own drive, a quick one and a check in turns. Three of five checks found a megabyte that had changed without a sign, each time the same one. Only its last 96 KB were different, and these belonged to the file in which Windows keeps the old contents for the shadow copy. Furl had compared that part when it began, and read it for the archive later, and by then Windows had written something into it. Now such a part only counts if it is the same both times, and nothing that lies beside this storage is taken over. In the five checks 66 GB were compared, and nothing else was different. A test with a disk that changes after the first look finds the same 1,048,576 bytes without the correction.
+
 **Nobody has tried:** an older Windows, a power cut between two images, Fast Startup, BitLocker, chkdsk, defragmentation by Windows itself, encrypted and deduplicated files, and hard disks. That Windows writes the storage of shadow copies and `bootstat.dat` past the journal is an assumption, and both are always read.
 
 ## Tables of numbers

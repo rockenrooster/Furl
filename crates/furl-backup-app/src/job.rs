@@ -105,6 +105,8 @@ pub struct Report {
     pub on_drives: u64,
     pub unread: u64,
     pub missed: u64,
+    /// Names of files are in there, and only the log gets it, which nobody but administrators can read.
+    pub missed_at: Vec<String>,
     pub checked: u64,
     pub check_time: u64,
     pub read_all: Option<String>,
@@ -136,6 +138,7 @@ impl Report {
             on_drives: done.on_drives,
             unread: done.unread,
             missed: done.missed,
+            missed_at: done.missed_at.into_iter().take(MOST_NAMED).collect(),
             checked: done.checked,
             check_time: done.check_time,
             read_all: done.read_all,
@@ -145,7 +148,7 @@ impl Report {
     pub(crate) fn to_json(&self) -> Value {
         json!({
             "version": self.version, "size": self.size, "versions": self.versions, "skipped": self.skipped, "skippedCount": self.skipped_count, "withoutCopy": self.without_copy, "links": self.links, "linksCount": self.links_count,
-            "forgotten": self.forgotten, "keptAll": self.kept_all, "onDrives": self.on_drives, "unread": self.unread, "missed": self.missed, "checked": self.checked, "checkTime": self.check_time, "readAll": self.read_all, "told": self.is_told,
+            "forgotten": self.forgotten, "keptAll": self.kept_all, "onDrives": self.on_drives, "unread": self.unread, "missed": self.missed, "missedAt": self.missed_at, "checked": self.checked, "checkTime": self.check_time, "readAll": self.read_all, "told": self.is_told,
         })
     }
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
@@ -169,6 +172,7 @@ impl Report {
             on_drives: v["onDrives"].as_u64().unwrap_or(0),
             unread: v["unread"].as_u64().unwrap_or(0),
             missed: v["missed"].as_u64().unwrap_or(0),
+            missed_at: texts("missedAt").unwrap_or_default(),
             checked: v["checked"].as_u64().unwrap_or(0),
             check_time: v["checkTime"].as_u64().unwrap_or(0),
             read_all: text(&v["readAll"]),
@@ -514,6 +518,7 @@ mod tests {
             on_drives: 9,
             unread: 8,
             missed: 7,
+            missed_at: vec!["x".into()],
             checked: 6,
             check_time: 5,
             read_all: Some("x".into()),

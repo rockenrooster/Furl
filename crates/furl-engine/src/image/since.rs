@@ -36,6 +36,8 @@ const FIRST_FILE: u64 = 24;
 const CLOSE: u32 = 1 << 31;
 /// Clocks are set right now and then.
 const TWO_MINUTES: u64 = 120 * 10_000_000;
+/// A file that was written to so shortly before a copy was made is read for the next one as well. That is a precaution: nobody has seen contents reach the disk later than the entry that closes the file.
+const SETTLED: u64 = 15 * 60 * 10_000_000;
 /// If no more than this of a megabyte is anything but contents of ordinary files, such as folders, that is read, and its digest stands for it. Otherwise all of it is read.
 const MOST_DOUBT: u64 = MB / 4;
 /// No entry of the journal goes beyond one of these.
@@ -72,10 +74,15 @@ struct File {
     latest: u64,
     parent: u64,
     is_special: bool,
+    /// Windows keeps the old contents for a shadow copy in there, and goes on writing while somebody reads that copy.
+    is_moving: bool,
     /// Its last entry doesn't say that it was closed ...
     is_open: bool,
     /// ... and it is from before Windows has started, if times can be believed.
     is_old: bool,
+    /// Of that entry, for those who want to know why something was missed.
+    reasons: u32,
+    time: u64,
 }
 /// Contents of a file: clusters, and whose they are.
 #[derive(Clone, Copy)]
@@ -98,6 +105,10 @@ pub struct Volume {
     next: u64,
 }
 impl Volume {
+    /// All of this stretch of the disk.
+    pub fn has(&self, here: &Range<u64>) -> bool {
+        self.at <= here.start && here.end <= self.end
+    }
     /// For a volume that gets a disk around it.
     pub fn move_by(&mut self, n: u64) {
         (self.at, self.end) = (self.at + n, self.end + n);
@@ -112,6 +123,8 @@ pub struct Look {
     closed: Closed,
     /// The journal goes back to before Windows has started, so what is no longer in there is older than that.
     is_long: bool,
+    /// When the last entry was made, which is about when the copy was.
+    newest: u64,
 }
 
 /// `at`: where the volume begins on the disk. None if nothing can be said about it. An error says the same.
@@ -123,8 +136,18 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
     if u16_at(&about, 10)? & 1 != 0 {
         return Ok(None);
     }
-    let none =
-        File { digest: UNKNOWN, last: 0, latest: 0, parent: 0, is_special: false, is_open: false, is_old: false };
+    let none = File {
+        digest: UNKNOWN,
+        last: 0,
+        latest: 0,
+        parent: 0,
+        is_special: false,
+        is_moving: false,
+        is_open: false,
+        is_old: false,
+        reasons: 0,
+        time: 0,
+    };
     let mut files = heap::filled(none, usize::try_from(volume.entries).map_err(|_| Fault::NoMemory)?);
     files.iter_mut().take(FIRST_FILE as usize).for_each(|f| f.is_special = true);
     let (mut pieces, mut folders, mut journal) = (Vec::new(), Vec::new(), None);
@@ -169,7 +192,9 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
                 }
                 match &name_of(value)?[..] {
                     "$UsnJrnl" if file.parent == EXTEND => journal = Some(n_main),
-                    "System Volume Information" if file.parent == TOP => file.is_special = true,
+                    "System Volume Information" if file.parent == TOP => {
+                        (file.is_special, file.is_moving) = (true, true)
+                    }
                     _ => {}
                 }
             } else if a.kind == DATA && !a.is_resident() {
@@ -191,10 +216,11 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
     loop {
         let mut more = false;
         for &(n, parent) in &folders {
-            if files.get(parent as usize).is_some_and(|f| f.is_special && parent != TOP)
-                && !files[n as usize].is_special
-            {
-                files[n as usize].is_special = true;
+            let Some(&above) = files.get(parent as usize).filter(|_| parent != TOP) else { continue };
+            let file = &mut files[n as usize];
+            if above.is_special && !file.is_special || above.is_moving && !file.is_moving {
+                file.is_special |= above.is_special;
+                file.is_moving |= above.is_moving;
                 more = true;
             }
         }
@@ -223,7 +249,9 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
     };
     // Since Windows has started nobody has set the clock (`Closed`), but before that somebody may have. So with the first entry that can be from after the start, all that follow are as well.
     let (mut is_first, mut is_long, mut is_old) = (true, false, true);
+    let mut newest = 0;
     let mut each = |x: Entry| {
+        newest = x.time.unwrap_or(newest);
         is_old &= x.time.is_none_or(|t| t < started);
         is_long |= is_first && is_old && x.time.is_some();
         is_first = false;
@@ -231,6 +259,7 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
             file.latest = x.place + 1;
             file.is_open = x.reasons & CLOSE == 0;
             file.is_old = is_old;
+            (file.reasons, file.time) = (x.reasons, newest);
         }
     };
     const AT_ONCE: u64 = MB;
@@ -254,7 +283,7 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
         begin,
         next,
     };
-    Ok(Some(Look { volume: about, cluster: volume.cluster, files, pieces, closed, is_long }))
+    Ok(Some(Look { volume: about, cluster: volume.cluster, files, pieces, closed, is_long, newest }))
 }
 
 /// An entry of the journal.
@@ -309,12 +338,36 @@ impl Block {
     const NOTHING: Self = Self { layout: UNKNOWN, latest: 0, is_certain: false, volume: 0 };
 }
 impl Look {
+    /// Everything that lies in this stretch of the disk, and what the journal last said about it. For the log of somebody who may read all of it.
+    pub fn tell(&self, volume: &Ntfs, here: Range<u64>) -> String {
+        let place = |cluster: u64| self.volume.at + cluster * self.cluster;
+        let mut all: Vec<String> = Vec::new();
+        let first = self.pieces.partition_point(|p| place(p.at + p.count) <= here.start);
+        for p in self.pieces[first..].iter().take_while(|p| place(p.at) < here.end) {
+            let f = &self.files[p.file as usize];
+            let (from, to) =
+                (place(p.at).max(here.start) - here.start, place(p.at + p.count).min(here.end) - here.start);
+            let last = match f.latest {
+                0 => format!("no entry in the journal, its own number is {}", f.last),
+                n => format!(
+                    "last entry {} at {}, reasons {:#x}, its own number is {}",
+                    n - 1,
+                    f.time,
+                    f.reasons,
+                    f.last
+                ),
+            };
+            all.add(format!("{} (file {}, bytes {from} to {to}, {last})", volume.path_of(p.file), p.file));
+        }
+        all.join("; ")
+    }
     fn is_certain(&self, file: &File) -> bool {
         if file.latest != 0 {
             let is_closed = match self.closed {
                 Closed::All => true,
-                Closed::Since(_) => !file.is_open || file.is_old,
-                Closed::Unknown => !file.is_open,
+                Closed::Since(_) => file.is_old || !file.is_open && file.time.saturating_add(SETTLED) <= self.newest,
+                // then nobody knows how long ago that was
+                Closed::Unknown => false,
             };
             return is_closed && file.latest == file.last.wrapping_add(1);
         }
@@ -329,7 +382,7 @@ impl Look {
     /// `used`: what is in use of this stretch of the disk. `number`: that of this volume. `read`: reads from the disk.
     fn block(
         &self, here: Range<u64>, used: &[(u64, u64)], number: usize, read: &dyn Fn(u64, &mut [u8]) -> Result,
-    ) -> Block {
+    ) -> (Block, Vec<Part>) {
         let (mut all, mut doubtful, mut much) = (Vec::<u8>::new(), Vec::<(u64, u64)>::new(), 0);
         let mut block = Block { latest: 0, is_certain: true, volume: number, layout: UNKNOWN };
         let mut note = |from: u64, to: u64, whose: u64, digest: &Digest| {
@@ -349,6 +402,9 @@ impl Look {
                 let file = self.pieces.get(i).filter(|_| next.0 <= at).map(|p| (p.file, &self.files[p.file as usize]));
                 let end = if file.is_some() { next.1 } else { next.0 };
                 i += usize::from(file.is_some());
+                if file.is_some_and(|x| self.is_moving(x.1)) {
+                    return NOTHING;
+                }
                 match file.filter(|x| self.is_ordinary(x.1)) {
                     Some((n, file)) => {
                         note(at, end, n, &file.digest);
@@ -364,24 +420,39 @@ impl Look {
             }
         }
         if much > MOST_DOUBT {
-            return Block::NOTHING;
+            return NOTHING;
         }
         let mut some = heap::filled(0u8, much as usize);
+        let mut parts: Vec<Part> = Vec::new();
         for (from, to) in doubtful {
             let some = &mut some[..(to - from) as usize];
             if read(from, some).is_err() {
-                return Block::NOTHING;
+                return NOTHING;
             }
-            note(from, to, u64::MAX, &digest(some));
+            let digest = digest(some);
+            note(from, to, u64::MAX, &digest);
+            parts.add(Part { from: (from - here.start) as u32, to: (to - here.start) as u32, digest });
         }
         block.layout = digest(&all);
-        block
+        (block, parts)
+    }
+    fn is_moving(&self, file: &File) -> bool {
+        file.is_moving || self.files.get(file.parent as usize).is_some_and(|f| f.is_moving)
     }
     /// What is in it only changes with an entry in the journal.
     fn is_ordinary(&self, file: &File) -> bool {
         let is_in_special = || file.parent != TOP && self.files.get(file.parent as usize).is_none_or(|f| f.is_special);
         !file.is_special && file.digest != UNKNOWN && !is_in_special()
     }
+}
+
+const NOTHING: (Block, Vec<Part>) = (Block::NOTHING, Vec::new());
+/// Something in a block that only its contents can vouch for, and the digest that they had when somebody looked at it. The block itself is read later, and only if this is the same then, the next image may rely on it.
+#[derive(Clone, Copy, Debug)]
+pub struct Part {
+    from: u32,
+    to: u32,
+    digest: Digest,
 }
 
 /// An image, for the next one.
@@ -400,11 +471,13 @@ pub struct Kept {
 pub struct Facts {
     volumes: Vec<Volume>,
     all: Vec<Block>,
+    /// For each block.
+    parts: Vec<Vec<Part>>,
 }
 impl Facts {
     /// `each_used` goes through what is in use between two places on the disk, and `read` reads there.
     pub fn of(
-        looks: &[Look], blocks: &[u32], each_used: impl Fn(u64, u64, &mut dyn FnMut(u64, u64)) + Sync,
+        looks: &[&Look], blocks: &[u32], each_used: impl Fn(u64, u64, &mut dyn FnMut(u64, u64)) + Sync,
         read: impl Fn(u64, &mut [u8]) -> Result + Sync,
     ) -> Self {
         /// Disks answer many small questions sooner if they come together.
@@ -413,13 +486,13 @@ impl Facts {
         let look = |b: u32| {
             let here = u64::from(b) * MB..(u64::from(b) + 1) * MB;
             let of = looks.iter().position(|x| x.volume.at <= here.start && here.end <= x.volume.end);
-            let Some(i) = of else { return Block::NOTHING };
+            let Some(i) = of else { return NOTHING };
             let mut used: Vec<(u64, u64)> = Vec::new();
             each_used(here.start, here.end, &mut |from, to| used.add((from, to)));
             looks[i].block(here, &used, i, &read)
         };
         let _span = trace::span("(look at blocks)");
-        let mut all = heap::filled(Block::NOTHING, blocks.len());
+        let mut all = heap::filled(NOTHING, blocks.len());
         let tasks = Mutex::new(blocks.chunks(STEP).zip(all.chunks_mut(STEP)));
         std::thread::scope(|scope| {
             let work = || {
@@ -434,7 +507,8 @@ impl Facts {
             }
             work();
         });
-        Self { volumes: heap::gather(looks.iter().map(|x| x.volume)), all }
+        let volumes = heap::gather(looks.iter().map(|x| x.volume));
+        Self { volumes, all: heap::gather(all.iter().map(|x| x.0)), parts: heap::gather(all.into_iter().map(|x| x.1)) }
     }
     /// Which block of the image before each block is for certain.
     pub fn taken(&self, blocks: &[u32], old: &Kept) -> Vec<Option<usize>> {
@@ -453,11 +527,22 @@ impl Facts {
         }
         heap::gather(blocks.iter().zip(&self.all).map(is_taken))
     }
-    /// For the next time. What was certain then and has not been touched since then is still certain, even if the journal doesn't go back that far any more.
-    pub fn keep(&self, name: &str, leaves: &[u64], blocks: &[u32], taken: &[Option<usize>]) -> Kept {
+    /// Whether somebody has to compare what is read of a block with what was there before.
+    pub fn has_parts(&self, block: usize) -> bool {
+        self.parts.get(block).is_some_and(|x| !x.is_empty())
+    }
+    /// `data`: all of the block, as it goes into the image.
+    pub fn is_steady(&self, block: usize, data: &[u8]) -> bool {
+        let is_same = |p: &Part| data.get(p.from as usize..p.to as usize).is_some_and(|x| digest(x) == p.digest);
+        self.parts.get(block).is_none_or(|all| all.iter().all(is_same))
+    }
+    /// For the next time. `taken`: what came from the version before or was the same there, `is_steady`: whether nothing has changed in a block since somebody looked at it. What was certain then and has not been touched since then is still certain, even if the journal doesn't go back that far any more.
+    pub fn keep(
+        &self, name: &str, leaves: &[u64], blocks: &[u32], taken: &[Option<usize>], is_steady: impl Fn(usize) -> bool,
+    ) -> Kept {
         let layouts = self.all.iter().enumerate().map(|(i, x)| {
             let is_certain = x.is_certain || taken.get(i).is_some_and(Option::is_some);
-            if is_certain { x.layout } else { UNKNOWN }
+            if is_certain && is_steady(i) { x.layout } else { UNKNOWN }
         });
         Kept {
             name: name.into(),

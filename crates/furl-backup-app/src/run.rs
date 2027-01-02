@@ -39,6 +39,8 @@ pub struct Done {
     pub unread: u64,
     /// So much had changed although nothing said so.
     pub missed: u64,
+    /// Where that was, for the log: see `Known::missed_at`.
+    pub missed_at: Vec<String>,
     /// So much was read and compared with what would have been taken over.
     pub checked: u64,
     /// How long it took to look at what the new version takes from older ones in the archive, in milliseconds.
@@ -239,13 +241,14 @@ pub fn back_up(
             } else {
                 changes.and_then(|x| x.read_all.clone())
             };
-            known = Some((now.unread, now.missed, now.checked, why));
+            known = Some((now.unread, now.missed, now.missed_at, now.checked, why));
             (stats, images)
         }
     };
     let on_drives = stats.bytes_in;
     let mut done = tell(stats, &images);
-    if let Some((unread, missed, checked, why)) = known {
+    if let Some((unread, missed, missed_at, checked, why)) = known {
+        done.missed_at = missed_at;
         (done.on_drives, done.unread, done.missed, done.checked) = (on_drives, unread, missed, checked);
         // the engine has reasons of its own, such as a drive that was formatted
         let nothing = || "as the engine couldn't tell for certain what has changed".to_string();
