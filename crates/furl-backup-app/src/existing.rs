@@ -40,7 +40,15 @@ pub fn look_in(folder: &Path, own: &[u128], stop: &StopToken) -> Vec<Existing> {
 }
 /// One of them, and whose it is, if it says so. None if there is no backup of Furl Backup.
 pub fn look_at(folder: &Path, pc: &str, file: &str, stop: &StopToken) -> Option<(Existing, Option<Mark>)> {
-    look_into(&archive_of(folder, pc, file), Existing { pc: pc.into(), file: file.into(), ..Existing::default() }, stop)
+    let nothing = Existing { pc: pc.into(), file: file.into(), ..Existing::default() };
+    let (mut there, mark) = look_into(&archive_of(folder, pc, file), nothing, stop)?;
+    #[cfg(windows)]
+    if there.refused.is_empty() && crate::locked::would_lock_others(&folder.join(pc)) {
+        there.refused = format!(
+            "The folder \"{pc}\" has other files in it, and you couldn't change those any more if the backup went on in there. Make a new folder next to it and move \"{file}.furl\" into that one. Then open this page again to continue the backup."
+        );
+    }
+    Some((there, mark))
 }
 /// The same for one that lies anywhere.
 pub fn look_into(archive: &Path, nothing: Existing, stop: &StopToken) -> Option<(Existing, Option<Mark>)> {
@@ -116,16 +124,19 @@ mod tests {
         save(r"Laptop\By hand.furl", "nobody's".into(), "");
         save(r"Laptop\Secret.furl", mark(9), "x");
         // not where `archive_in` would put one
-        save(r"Laptop\deep\Daily.furl", mark(10), "");
+        save(r"deep\er\Daily.furl", mark(10), "");
         save("Daily.furl", mark(11), "");
         let cut = save(r"Laptop\Cut.furl", mark(12), "");
         fs::write(&cut, &fs::read(&cut).unwrap()[..5000]).unwrap();
         fs::write(to.join(r"Laptop\text.furl"), "no archive").unwrap();
+        // one that lies among the photos of somebody, who could not change them any more
+        save(r"Photos\Moved.furl", mark(13), "");
+        fs::write(to.join(r"Photos\cat.jpg"), "a cat").unwrap();
         let found = look_in(&to, &[8], &stop);
         let name = |x: &Existing| format!("{} {}", x.pc, x.file);
         assert_eq!(
             found.iter().map(name).collect::<std::collections::BTreeSet<_>>(),
-            ["Laptop Cut", "Laptop Daily", "Laptop Secret"].map(String::from).into()
+            ["Laptop Cut", "Laptop Daily", "Laptop Secret", "Photos Moved"].map(String::from).into()
         );
         for x in &found {
             assert_eq!(x.refused.is_empty(), x.file == "Daily", "{x:?}");
@@ -133,6 +144,11 @@ mod tests {
         let daily = found.iter().find(|x| x.file == "Daily").unwrap();
         assert!(daily.versions == 2 && daily.has_files && daily.names == ["Work"] && daily.last.is_some());
         assert!(found.iter().any(|x| x.file == "Secret" && x.refused.contains("password")));
+        assert!(found.iter().any(|x| x.file == "Moved" && x.refused.contains("has other files in it")));
+        // as it says what to do
+        fs::create_dir(to.join("Photos 2")).unwrap();
+        fs::rename(to.join(r"Photos\Moved.furl"), to.join(r"Photos 2\Moved.furl")).unwrap();
+        assert!(look_at(&to, "Photos 2", "Moved", &stop).unwrap().0.refused.is_empty());
         assert!(look_in(&room.join("nowhere"), &[], &stop).is_empty());
         assert_eq!(letters_in("Disk with C and D"), [r"C:\", r"D:\"]);
         assert!(letters_in("Data").is_empty());

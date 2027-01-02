@@ -110,6 +110,25 @@ pub fn is_ours(file: &Path, accounts: &[&str]) -> io::Result<bool> {
     let there = std::fs::OpenOptions::new().access_mode(access).custom_flags(flags).open(file)?;
     Ok(!there.metadata()?.file_type().is_symlink() && whose(&there, accounts)?.0)
 }
+/// Whether `lock_up` would take something away from somebody: other files are in this folder, and people can still change them. A folder that is locked already stays as it is, whatever an administrator has put in there.
+pub fn would_lock_others(folder: &Path) -> bool {
+    let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    let there = || std::fs::OpenOptions::new().access_mode(READ_CONTROL).custom_flags(flags).open(folder);
+    let is_open = || Ok::<_, io::Error>(knows_rights(folder)? && !whose(&there()?, &[])?.1);
+    // whoever can't look hears why as soon as he tries to lock it
+    has_other_files(folder) && is_open().unwrap_or(false)
+}
+/// Anything but archives, and what is left of one that broke off.
+fn has_other_files(folder: &Path) -> bool {
+    // Windows makes these by itself, and nobody sees them
+    const OF_WINDOWS: [&str; 2] = ["desktop.ini", "thumbs.db"];
+    std::fs::read_dir(folder).into_iter().flatten().flatten().any(|x| {
+        let name = x.file_name().to_string_lossy().to_lowercase();
+        let is_ours = name.ends_with(".furl") || name.contains(".furl.") && name.ends_with(".tmp");
+        let is_file = x.file_type().is_ok_and(|x| x.is_file());
+        !is_file || !(is_ours || OF_WINDOWS.contains(&&name[..]))
+    })
+}
 /// What somebody has put into a folder before it was locked stays his, and he can go on changing it.
 pub fn are_all_ours(folder: &Path) -> io::Result<bool> {
     for entry in std::fs::read_dir(folder)? {
@@ -320,6 +339,25 @@ mod tests {
         assert_eq!(are_all_ours(&room).unwrap(), whose(&open(&room.join("PC")), &[]).unwrap().0);
         std::fs::remove_dir_all(room.join("PC")).unwrap();
         assert!(are_all_ours(&room).unwrap(), "nothing is in there");
+        std::fs::remove_dir_all(&room).unwrap();
+    }
+    /// Nobody can change his photos any more if the folder is locked that a backup lies in as well.
+    #[test]
+    fn a_folder_with_other_files_in_it() {
+        let room = std::env::temp_dir().join(format!("furl-backup-others-{}", std::process::id()));
+        std::fs::create_dir_all(&room).unwrap();
+        assert!(!would_lock_others(&room) && !would_lock_others(&room.join("none")));
+        for name in ["Daily.furl", "Other.FURL", "New.furl.12-34-1.tmp", "desktop.ini"] {
+            std::fs::write(room.join(name), "x").unwrap();
+        }
+        assert!(!would_lock_others(&room), "only backups");
+        for name in ["photo.jpg", "a.tmp", "Daily.furl.txt"] {
+            std::fs::write(room.join(name), "x").unwrap();
+            assert!(would_lock_others(&room), "{name}");
+            std::fs::remove_file(room.join(name)).unwrap();
+        }
+        std::fs::create_dir(room.join("Folder.furl")).unwrap();
+        assert!(would_lock_others(&room), "a folder is no archive, whatever it's called");
         std::fs::remove_dir_all(&room).unwrap();
     }
     /// The installer of Windows is an account like any other here.

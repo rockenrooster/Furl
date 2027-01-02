@@ -146,6 +146,9 @@ fn prepare(
         #[cfg(windows)]
         if let Some(readers) = readers {
             let readers: Vec<&str> = readers.iter().map(String::as_str).collect();
+            if is_new {
+                is_free(folder)?;
+            }
             // also if the archive is there: somebody may have moved all of it to another drive
             held = crate::locked::lock_up(folder, &readers, &[], is_new).map_err(|e| Error {
                 detail: if e.raw_os_error().is_none() { e.to_string() } else { String::new() },
@@ -184,6 +187,18 @@ fn prepare(
     }
     let detail = "This archive belongs to another backup, so nothing was changed. Choose another name or folder.";
     Err(Error::new(Errc::InvalidArgument, detail, archive))
+}
+/// An error if a new backup would lock a folder in which people have other files: one that is called like this PC.
+#[cfg(windows)]
+fn is_free(folder: &Path) -> Result<()> {
+    if !crate::locked::would_lock_others(folder) {
+        return Ok(());
+    }
+    let detail = format!(
+        "The folder \"{}\" has other files in it, and you couldn't change those any more if backups went in there. Choose another folder for the backup.",
+        folder.display()
+    );
+    Err(Error::new(Errc::InvalidArgument, detail, folder))
 }
 /// An error if neither the system, an administrator nor one of these accounts has put the archive there. Before its folder was locked everybody could, and whoever has done that can read all that comes into it: everybody's files.
 #[cfg(windows)]
@@ -500,6 +515,18 @@ mod tests {
         snapshot(&room.archive(), &[room.0.join("Work").into()], &by_hand, None, &StopToken::new()).unwrap();
         let done = room.run(&Profile { keep: room.profile(1).keep, ..ours }, true).unwrap();
         assert_eq!((done.version, done.forgotten, room.versions()), (4, 2, vec![3, 4]));
+    }
+    /// "D:\\Laptop" may be where somebody keeps his files, and not only what the backups of this PC lie in.
+    #[test]
+    fn a_folder_called_like_this_pc() {
+        let room = Room::new("called");
+        let folder = room.0.join("to").join("PC");
+        is_free(&folder).unwrap();
+        room.run(&room.profile(1), false).unwrap();
+        is_free(&folder).unwrap();
+        fs::write(folder.join("letter.txt"), "x").unwrap();
+        let e = is_free(&folder).unwrap_err().to_string();
+        assert!(e.contains("has other files in it") && e.contains("Choose another folder"), "{e}");
     }
     /// Somebody has put an archive there that says it's ours, before the folder was locked.
     #[test]

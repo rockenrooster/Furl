@@ -93,7 +93,7 @@ Furl Backup on a fresh Windows doesn't know your old backups, but it can continu
 
 Only one PC can add to a backup. If the old PC is still around and tries it again, Furl Backup there says that the backup is continued on another PC, and adds nothing. To back up both, start a new backup for one of them.
 
-An archive with a password, a damaged one, or one from a newer Furl Backup can't be continued. The list says why.
+An archive with a password, a damaged one, or one from a newer Furl Backup can't be continued. The list says why. If there are other files in the same folder, move the backup into a new folder first: Furl Backup locks the folder with a backup, so you couldn't change those files any more.
 
 **If your backups are on a backup server,** it has to know your PC first, because the old key is gone:
 

@@ -1276,6 +1276,12 @@ Furl Backup 与其服务的版本不同。请重新启动电脑。
 Somebody without administrator rights has put this archive there and could read new backups in it, so nothing was added. If you trust this archive, put a copy of your own in its place.
 此压缩包是由没有管理员权限的人放在那里的，此人可能会读取其中的新备份，因此未添加任何内容。如果您信任此压缩包，请用您自己复制的副本替换它。
 
+The folder "{}" has other files in it, and you couldn't change those any more if the backup went on in there. Make a new folder next to it and move "{}.furl" into that one. Then open this page again to continue the backup.
+文件夹“{}”中还有其他文件，如果在其中继续备份，您将无法再更改这些文件。请在它旁边新建一个文件夹，并将“{}.furl”移动到其中。然后重新打开此页面以继续该备份。
+
+The folder "{}" has other files in it, and you couldn't change those any more if backups went in there. Choose another folder for the backup.
+文件夹“{}”中还有其他文件，如果在其中存放备份，您将无法再更改这些文件。请为备份选择其他文件夹。
+
 {} wasn't made by an administrator, so Furl Backup doesn't use it. Rename this folder, then try again. If there are backups in it, first make a new folder with the old name and copy them into that one.
 {} 不是由管理员创建的，因此 Furl Backup 不会使用它。请重命名此文件夹，然后重试。如果其中有备份，请先用原来的名称新建一个文件夹，并将这些备份复制到其中。
 

@@ -134,6 +134,14 @@ $services = {
     $x = Save-Now 1
     Say ($x -eq 'good' -and (Get-Acl $folder).Access.Count -eq 4) "but what an administrator allows stays: $x"
     icacls.exe $folder /remove Anna | Out-Null
+    # a folder that is called like this PC, and somebody has his files in it
+    New-Item -ItemType Directory "E:\Files\$env:COMPUTERNAME" | Out-Null; [IO.File]::WriteAllText("E:\Files\$env:COMPUTERNAME\letter.txt", 'x')
+    $before = (Get-Acl "E:\Files\$env:COMPUTERNAME").Sddl
+    Act (New-Profile 'Among files' @{ folder = 'E:\Files' } 'C:\Work') | Out-Null; $id = Get-Number 'Among files'
+    Act @{ do = 'back up'; id = $id } | Out-Null
+    Say (Wait-For 60 { "$((Get-Backup $id).state.why)" -like '*has other files in it*' }) "no folder with other files is locked: $((Get-Backup $id).state.why)"
+    Say ((Get-Acl "E:\Files\$env:COMPUTERNAME").Sddl -eq $before) 'and everybody can still change them'
+    Act @{ do = 'remove'; id = $id } | Out-Null; Remove-Item E:\Files -Recurse
     # as if she had put it there herself, before the folder was locked
     icacls.exe "$folder\Work.furl" /setowner Anna | Out-Null
     Act @{ do = 'back up'; id = 1 } | Out-Null
