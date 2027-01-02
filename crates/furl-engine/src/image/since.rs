@@ -9,8 +9,18 @@
 //! - When that version was made, nobody had one of these files open who had written to it. NTFS only makes one entry when a file is changed for the first time, and none for all that follows until the last
 //!   one has closed it. That goes for memory that a file is mapped into as well: there, closing the file is not enough, and the entry with `CLOSE` comes when the mapping has gone, too.
 //!
-//! Some things change without the journal: folders and all other metadata, what Windows keeps for shadow copies, and what is written while it starts. `is_special` knows them. And some leave no trace at all, such as a
-//! tool that writes to the drive itself. That's what `Since::Check` is for.
+//! Some things change without the journal, or nobody can say that they don't. `is_special` knows them, and they are always read. That a file has the attribute "system" says nothing about how it is written, and that of a
+//! folder says even less: anybody can set it, and Windows gives it to its fonts and to the image of its recovery environment, which are ordinary files. So these are the reasons:
+//! - **What belongs to NTFS**: the files with the first numbers, `$Extend`, folders, and everything else that is no contents of a file. NTFS writes that itself and makes no entries for it.
+//! - **`System Volume Information`**: what Windows keeps for shadow copies, and writes past the file system.
+//! - **Memory on the disk**: `pagefile.sys` and its like. The memory manager writes to the places of such a file without asking NTFS. In the registry it can have other names, so that goes for every file of the system that ends with
+//!   `.sys`. The same is true of `hiberfil.sys` and `DumpStack.log.tmp`, which the drivers for crashes write.
+//! - **What is written before NTFS runs**: the program that starts Windows changes `bootstat.dat`. What else it may write to lies at the top of a drive and is a file of the system.
+//! - **The registry**: the kernel has its files open from the start of Windows to its end. They do have entries in the journal, but nobody can say that each change makes one. Whatever has a `.LOG1`, `.LOG2` or `.LOG` of its
+//!   own beside it is such a file, whoever it belongs to.
+//! - **Logs of CLFS** (`.blf`, `.regtrans-ms`), which a driver writes: of some of them the journal knows nothing at all.
+//!
+//! And some changes leave no trace whatever, such as those of a tool that writes to the drive itself. That's what `Since::Check` is for.
 //!
 //! Everything comes from the volume as it is read for the image, and nothing from the system, so tests can do all of it with files.
 use core::ops::Range;
@@ -22,6 +32,7 @@ use super::ntfs::{
 };
 use crate::Result;
 use crate::base::bytes::{ByteReader, ByteWriter};
+use crate::base::hash::hash_leaf;
 use crate::base::heap::{self, Roomy};
 use crate::base::pool::lock;
 use crate::base::sha256::sha256;
@@ -73,6 +84,9 @@ struct File {
     /// The same as the journal has it, plus one. 0: there is none.
     latest: u64,
     parent: u64,
+    is_folder: bool,
+    is_system: bool,
+    /// It can change without an entry in the journal, for one of the reasons at the top.
     is_special: bool,
     /// Windows keeps the old contents for a shadow copy in there, and goes on writing while somebody reads that copy.
     is_moving: bool,
@@ -127,6 +141,55 @@ pub struct Look {
     newest: u64,
 }
 
+/// What the names of files say about who writes them, see the head of this file.
+#[derive(Default)]
+struct Names {
+    /// Every name and its folder as one number, and the file that is called that.
+    all: Vec<(u64, u64)>,
+    /// What looks like a log of the registry: the same number for the file that it would belong to, and the log itself.
+    logs: Vec<(u64, u64)>,
+    /// Files that are written past the journal, whatever else is known of them ...
+    special: Vec<u64>,
+    /// ... and if they are files of the system.
+    maybe: Vec<u64>,
+}
+impl Names {
+    fn add(&mut self, name: &str, folder: u64, file: u64) {
+        const ALWAYS: [&str; 6] =
+            ["pagefile.sys", "swapfile.sys", "hiberfil.sys", "bootstat.dat", "dumpstack.log", "dumpstack.log.tmp"];
+        let name = name.to_lowercase();
+        let number = |name: &str| hash_leaf(name.as_bytes(), folder);
+        self.all.add((number(&name), file));
+        for end in [".log1", ".log2", ".log"] {
+            self.logs.add_each(name.strip_suffix(end).map(|hive| (number(hive), file)));
+        }
+        let is_always = [".log1", ".log2", ".blf", ".regtrans-ms"].iter().any(|end| name.ends_with(end));
+        if is_always || ALWAYS.contains(&&name[..]) {
+            self.special.add(file);
+        } else if folder == TOP || name.ends_with(".sys") {
+            self.maybe.add(file);
+        }
+    }
+    fn sort_out(mut self, files: &mut [File]) {
+        self.all.sort_unstable();
+        for (hive, log) in self.logs {
+            let first = self.all.partition_point(|x| x.0 < hive);
+            for (_, file) in self.all[first..].iter().take_while(|x| x.0 == hive) {
+                self.special.add_all(&[*file, log]);
+            }
+        }
+        // a folder says nothing about what lies in it
+        for n in self.special {
+            let file = &mut files[n as usize];
+            file.is_special |= !file.is_folder;
+        }
+        for n in self.maybe {
+            let file = &mut files[n as usize];
+            file.is_special |= file.is_system && !file.is_folder;
+        }
+    }
+}
+
 /// `at`: where the volume begins on the disk. None if nothing can be said about it. An error says the same.
 pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
     let _span = trace::span("(look at files)");
@@ -141,6 +204,8 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
         last: 0,
         latest: 0,
         parent: 0,
+        is_folder: false,
+        is_system: false,
         is_special: false,
         is_moving: false,
         is_open: false,
@@ -151,6 +216,7 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
     let mut files = heap::filled(none, usize::try_from(volume.entries).map_err(|_| Fault::NoMemory)?);
     files.iter_mut().take(FIRST_FILE as usize).for_each(|f| f.is_special = true);
     let (mut pieces, mut folders, mut journal) = (Vec::new(), Vec::new(), None);
+    let mut names = Names::default();
     volume.each_entry(&mut |n, entry| {
         if &entry[..4] != b"FILE" {
             return sure(&entry[..4] != b"BAAD");
@@ -166,6 +232,7 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
         let flags = u16_at(entry, 22)?;
         // in use, and a folder; whatever else there is belongs to NTFS
         file.is_special |= flags & !3 != 0;
+        file.is_folder |= flags & 2 != 0;
         // What changes when somebody only reads the file, or when other files change: the place in the log, the marks at the ends of sectors, and when it was last read.
         let (marks, count) = (u16_at(entry, 4)?, u16_at(entry, 6)?);
         let mut without = [8..16, marks..marks + 2 * count, 0..0];
@@ -180,7 +247,7 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
                 let begin = value.as_ptr() as usize - entry.as_ptr() as usize;
                 without[2] = begin + 24..begin + 32;
                 const SYSTEM: usize = 4;
-                file.is_special |= u32_at(value, 32)? & SYSTEM != 0;
+                file.is_system = u32_at(value, 32)? & SYSTEM != 0;
                 if value.len() >= 72 {
                     file.last = number(value, 64, 8)?;
                 }
@@ -190,7 +257,9 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
                 if flags & 2 != 0 {
                     folders.add((n_main, file.parent));
                 }
-                match &name_of(value)?[..] {
+                let name = name_of(value)?;
+                names.add(&name, file.parent, n_main);
+                match &name[..] {
                     "$UsnJrnl" if file.parent == EXTEND => journal = Some(n_main),
                     "System Volume Information" if file.parent == TOP => {
                         (file.is_special, file.is_moving) = (true, true)
@@ -212,6 +281,7 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
         file.digest.iter_mut().zip(digest(&all)).for_each(|(a, b)| *a ^= b);
         Ok(())
     })?;
+    names.sort_out(&mut files);
     // folders in special ones, however deep
     loop {
         let mut more = false;

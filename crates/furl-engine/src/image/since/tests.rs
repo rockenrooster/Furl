@@ -450,7 +450,7 @@ fn what_changes_without_a_sign() {
             false,
         ),
         ("never an entry, and the journal is newer than the start", |w| w.journal = Some(START + HOUR), LIVE, false),
-        ("a file of the system", |w| w.file(41).attributes |= 4, LIVE, false),
+        ("a file of the system at the top", |w| w.file(41).attributes |= 4, LIVE, false),
         ("a file of NTFS", |w| w.file(41).flags |= 4, LIVE, false),
         ("in the folder of NTFS", |w| w.file(41).parent = EXTEND, LIVE, false),
         (
@@ -492,6 +492,65 @@ fn a_folder_in_between() {
     // clusters that nobody needs any more are zeros in the next image
     w.files.remove(&50);
     assert_eq!(see(&w, LIVE, Some(&known)).1, [4, 5, 6, 9, 12]);
+}
+
+/// Who writes a file is a question of what it is, and its name tells. The attribute "system" doesn't, and that of its folder least of all.
+#[test]
+fn who_writes_past_the_journal() {
+    // the name, whether it is a file of the system, what lies beside it, and whether it is read each time
+    let cases: [(&str, bool, &str, bool); 22] = [
+        // the recovery environment, and fonts
+        ("Winre.wim", true, "ReAgent.xml", false),
+        ("arial.ttf", false, "desktop.ini", false),
+        ("StaticCache.dat", true, "", false),
+        ("driver.sys", false, "", false),
+        ("setup.log", false, "setup.exe", false),
+        ("catalog", false, "catalog.log3", false),
+        ("PageFile.sys", false, "", true),
+        ("swapfile.sys", true, "", true),
+        ("hiberfil.sys", true, "", true),
+        // what somebody has called it in the registry
+        ("memory.sys", true, "", true),
+        ("DumpStack.log.tmp", true, "", true),
+        ("bootstat.dat", false, "", true),
+        ("SOFTWARE", false, "software.LOG1", true),
+        ("SOFTWARE", false, "SOFTWARE.LOG2", true),
+        ("BCD", false, "BCD.LOG", true),
+        ("BCD.LOG", false, "BCD", true),
+        ("settings.dat", false, "settings.dat.LOG1", true),
+        ("SYSTEM.LOG1", true, "", true),
+        ("SYSTEM.LOG2", true, "", true),
+        ("NTUSER.DAT{1}.TM.blf", true, "", true),
+        ("NTUSER.DAT{1}.TMContainer1.regtrans-ms", true, "", true),
+        ("NTUSER.DAT{1}.TMContainer1.REGTRANS-MS", false, "", true),
+    ];
+    for (name, is_system, beside, is_read) in cases {
+        let mut w = usual();
+        // a folder of the system
+        let folder = w.add(50, 14, 1);
+        (folder.is_folder, folder.name, folder.attributes) = (true, "Folder", 0x16);
+        let other = w.add(49, 16, 1);
+        (other.name, other.parent) = (beside, 50);
+        let file = w.file(41);
+        (file.name, file.parent, file.attributes) = (name, 50, if is_system { 0x26 } else { 0x20 });
+        let (known, _) = see(&w, LIVE, None);
+        let taken = see(&w, LIVE, Some(&known)).1;
+        assert_eq!([8, 9].map(|m| taken.contains(&m)), [!is_read; 2], "{name} beside {beside:?}: {taken:?}");
+        // and what is taken over is read as soon as the journal has anything to say about it
+        w.write(41);
+        w.note(41, START + 3 * HOUR, OVERWRITE | CLOSE);
+        let taken = see(&w, LIVE, Some(&known)).1;
+        assert_eq!([8, 9].map(|m| taken.contains(&m)), [false; 2], "{name}, after a change: {taken:?}");
+    }
+    // in another folder it says nothing
+    let mut w = usual();
+    let folder = w.add(50, 14, 1);
+    (folder.is_folder, folder.name) = (true, "Folder");
+    let other = w.add(49, 16, 1);
+    (other.name, other.parent) = ("SOFTWARE.LOG1", 50);
+    w.file(41).name = "SOFTWARE";
+    let (known, _) = see(&w, LIVE, None);
+    assert!(see(&w, LIVE, Some(&known)).1.contains(&8));
 }
 
 /// Windows writes the old contents for a shadow copy into a file while somebody reads that copy. If there is only a little of it in a megabyte, that isn't taken over either, even if it looks the same.

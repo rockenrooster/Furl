@@ -1215,7 +1215,38 @@ The first image of this disk takes 73 s. If nothing at all has changed, skipping
 - Leaving out groups of which less than 64 KB are wanted: that is every second step, but only a fifth of the work, and the archive grows by 8% more. They are no guesses at far places: what was in the same place is often stored as a copy of something else.
 - Keeping unpacked blocks for the next group: 3.3 GB are unpacked, and it would be 2.4 GB if none came twice.
 
-**What is read although nothing has changed**, 1.9 GB on this disk: 759 MB are the image of the recovery environment, 348 MB fonts, 347 MB lie below `ProgramData\Microsoft`, and 210 MB are the table of files and the log of NTFS. The first three have the attribute "system", and such files are never taken over.
+**What is read although nothing has changed.** Files of the system were never taken over, and neither was anything in a folder of the system. But that attribute says nothing about how a file is written. Only 215 files on the disk of a Windows 11 have it, and most of the rest was read because of a folder: fonts, and what lies below `ProgramData\Microsoft`. Now it's a question of what the file is (16.5 GB in the image, one run each):
+
+| | before | now |
+|---|---:|---:|
+| read of an unchanged disk | 2,554 MB | 1,170 MB |
+| second image | 3.3 s | 1.9 s |
+| third image | 3.1 s | 1.3 s |
+| compared by a check, without a difference | 13,528 MB | 14,917 MB |
+
+What is taken over now, and why:
+
+| Files | Size | Who writes them |
+|---|---:|---|
+| `Winre.wim`, the recovery environment | 791 MB | Setup and updates, as an ordinary file. Starting from it only reads it. The journal has its moves and its rights |
+| fonts | 354 MB | nobody: the journal has no entry for any of 322 files |
+| `ProgramData\Microsoft`, mostly Defender's | 325 MB | services. The journal has entries for creating, writing and closing the large ones |
+
+What is read every time, and why:
+
+| Files | Size | Why |
+|---|---:|---|
+| partitions without NTFS, and the edges of the others | 363 MB | there is nothing to ask |
+| table of files, log, journal and the rest of NTFS | 231 MB | NTFS makes no entries for its own files |
+| folders and other metadata | 34 MB | the same |
+| the registry with its logs | about 170 MB | The kernel has it open from start to end. It has entries in the journal, but nobody can say that each change makes one. On a PC that runs, most of it has changed anyway |
+| logs of CLFS (`.blf`, `.regtrans-ms`) | about 15 MB | a driver writes them, and some have no entry at all |
+| `pagefile.sys`, `hiberfil.sys` and the like | not in the image | They are only left out at the top of a drive. Elsewhere, and under other names, they are read: memory and the drivers for crashes write to their places without NTFS |
+| `bootstat.dat` | 0.1 MB | the program that starts Windows writes it before NTFS runs |
+
+About 300 MB more would be certain enough, but are read all the same, because the archive has them in too many pieces or can't give them out as they are. Nobody has looked at which ones these are. The storage of shadow copies comes on top on a PC that is running.
+
+**Virtual disks are written by a driver as well**, and a missed change in one of them would be bad. On a PC with Hyper-V, the journal has entries about overwritten and longer data for those of virtual PCs, and for closing them, so they are treated like any other file.
 
 **What NTFS writes into its change journal** (Windows 11, small files of our own, on two drives):
 - The first write after a file was opened makes an entry. Further ones of the same kind make none until it is closed, whatever the handle.
@@ -1232,7 +1263,7 @@ The first image of this disk takes 73 s. If nothing at all has changed, skipping
 
 **The first mistake in a real Windows.** A virtual PC made images of its own drive, a quick one and a check in turns. Three of five checks found a megabyte that had changed without a sign, each time the same one. Only its last 96 KB were different, and these belonged to the file in which Windows keeps the old contents for the shadow copy. Furl had compared that part when it began, and read it for the archive later, and by then Windows had written something into it. Now such a part only counts if it is the same both times, and nothing that lies beside this storage is taken over. In the five checks 66 GB were compared, and nothing else was different. A test with a disk that changes after the first look finds the same 1,048,576 bytes without the correction.
 
-**Nobody has tried:** an older Windows, a power cut between two images, Fast Startup, BitLocker, chkdsk, defragmentation by Windows itself, encrypted and deduplicated files, and hard disks. That Windows writes the storage of shadow copies and `bootstat.dat` past the journal is an assumption, and both are always read.
+**Nobody has tried:** an older Windows, a power cut between two images, Fast Startup, BitLocker, chkdsk, defragmentation by Windows itself, encrypted and deduplicated files, and hard disks. That `bootstat.dat`, memory on the disk and logs of CLFS are written past the journal is an assumption, and all of them are always read.
 
 ## Tables of numbers
 
