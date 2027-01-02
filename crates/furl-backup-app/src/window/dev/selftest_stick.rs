@@ -78,7 +78,7 @@ pub fn pages(r: &Report) {
     t.click("version");
     t.pause(0.2);
     let menu = t.app().ui().top().expect("the versions");
-    let marked = menu.items().filter(|&i| menu.item(i).name.contains("unusually much new")).count();
+    let marked = menu.items().filter(|&i| menu.item(i).name.contains("a lot of new data")).count();
     r.check(menu.items().len() == 23 && marked == 1, "and marks it among all versions");
     menu.invoke_item(1);
     t.until(5.0, || t.app().is_idle());

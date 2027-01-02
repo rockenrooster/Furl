@@ -609,8 +609,8 @@ Out of space
 Problem with a backup
 备份有问题
 
-"{}": {} Check {}, then start a new backup there.
-“{}”：{} 请检查 {}，然后在那里开始新的备份。
+"{}": {} Check {} and the drive with the backups, then start a new backup with another name. Old versions of this one stay until you click "OK, I've seen it".
+“{}”：{} 请检查 {} 和存放备份的驱动器，然后用另一个名称开始新的备份。在您点击“好的，我知道了”之前，此备份的旧版本会一直保留。
 
 The last test on {} found problems: {}.
 {} 的上次测试发现问题：{}。
@@ -835,7 +835,7 @@ Newest version: {}. {} versions, {}
 {} (newest)
 {}（最新）
 
-{}, unusually much new
+{}, a lot of new data
 {}，新数据异常多
 
 This version has far more new data than usual. If your files were encrypted by ransomware, choose an older one.
@@ -1874,8 +1874,8 @@ Part of the backup "{}" is damaged. Open Furl Backup to see which files that is 
 Only read what has changed
 仅读取已更改的内容
 
-Makes later backups of a whole PC much quicker. Once a month, Furl Backup reads everything as a check.
-大幅加快整台电脑的后续备份。Furl Backup 每月会读取全部内容一次作为检查。
+Makes later backups of a whole PC much quicker. As a check, Furl Backup still reads everything after 3 days, and then every 30 days.
+大幅加快整台电脑的后续备份。作为检查，Furl Backup 仍会在 3 天后读取全部内容，之后每 30 天一次。
 
 only {} read
 仅读取 {}

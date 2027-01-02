@@ -949,7 +949,7 @@ fn about_of(backup: &Backup) -> String {
 fn version(v: &Saved, is_newest: bool) -> String {
     let when = say::on(v.created);
     let when = if is_newest { t!("{} (newest)", when) } else { when };
-    if v.is_unusual { t!("{}, unusually much new", when) } else { when }
+    if v.is_unusual { t!("{}, a lot of new data", when) } else { when }
 }
 /// `exactly`: so that nobody takes it for another one of the same model.
 fn drive_name(d: &DriveInfo, exactly: bool) -> String {

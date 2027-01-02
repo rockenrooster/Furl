@@ -306,7 +306,7 @@ impl EditPage {
             only_changed: Switch::new(
                 t!("Only read what has changed"),
                 t!(
-                    "Makes later backups of a whole PC much quicker. Once a month, Furl Backup reads everything as a check."
+                    "Makes later backups of a whole PC much quicker. As a check, Furl Backup still reads everything after 3 days, and then every 30 days."
                 ),
             ),
             network,

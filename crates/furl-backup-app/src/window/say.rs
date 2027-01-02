@@ -390,7 +390,12 @@ fn pc_backups(pc: &Pc) -> (String, Tok, String) {
         Warning::Damaged { backup, why } => (
             t!("Problem with a backup").into(),
             Tok::Bad,
-            t!("\"{}\": {} Check {}, then start a new backup there.", backup, words::of_any(why), pc.name),
+            t!(
+                "\"{}\": {} Check {} and the drive with the backups, then start a new backup with another name. Old versions of this one stay until you click \"OK, I've seen it\".",
+                backup,
+                words::of_any(why),
+                pc.name
+            ),
         ),
         Warning::Untidy { backup, why } => (
             t!("Old versions can't be deleted").into(),
