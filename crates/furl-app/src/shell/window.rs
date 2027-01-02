@@ -53,7 +53,7 @@ use crate::ui::title_bar::{CaptionPart, TitleBar};
 use crate::ui::ui::Ui;
 use crate::ui::widget::{Cursor, KeyEvent, Mods, MouseEvent, Role, WheelEvent, when, when_told};
 use crate::update::Updates;
-use crate::update::installer::is_installed_copy;
+use crate::update::installer::{backup_program, is_installed_copy};
 use crate::update::updates::Changed;
 
 const POSTED: u32 = WM_APP + 1;
@@ -1482,6 +1482,9 @@ impl<A: Program> Host for WindowOf<A> {
     }
     fn open_file_without_rights(&self, path: &Path) -> bool {
         platform::open_with_explorer(path)
+    }
+    fn backup_program(&self) -> Option<PathBuf> {
+        if self.options.test || EXTRACTOR { None } else { backup_program() }
     }
     fn open_page(&self, page: &str) {
         if !self.options.test && !EXTRACTOR {

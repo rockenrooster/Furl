@@ -205,6 +205,12 @@ begin
   Result := WizardSilent and WasThere and (Pos('/VERYSILENT', Uppercase(GetCmdTail)) = 0);
 end;
 
+// Somebody has chosen Furl Backup in the settings of Furl, which has started this to add it (crates\furl-app\src\update\installer.rs). Everything else stays as it is, as with an update.
+function AddsBackup: Boolean;
+begin
+  Result := Pos('/ADDBACKUP', Uppercase(GetCmdTail)) > 0;
+end;
+
 // Whether somebody has said what he wants. An update does not ask, so it leaves everything as it is.
 function SomebodyChose: Boolean;
 begin
@@ -226,6 +232,8 @@ var
   BackupBefore: String;
   // it was stopped, and has not been started again
   BackupStopped: Boolean;
+  // what --install has ended with, for Furl, which tells people
+  BackupCode: Integer;
 
 // Its service can do everything on this PC. So it only lies where nobody but administrators can put another program in its place, wherever people want to have Furl.
 function BackupIsElsewhere: Boolean;
@@ -274,7 +282,7 @@ begin
   if SomebodyChose then
     Result := WizardIsTaskSelected('backup')
   else
-    Result := BackupWasThere;
+    Result := BackupWasThere or AddsBackup;
 end;
 
 function WantsBackupElsewhere: Boolean;
@@ -364,6 +372,7 @@ begin
   begin
     SetBackupIcon;
     Code := AskBackup(BackupExe, '--install');
+    BackupCode := Code;
     case Code of
       0: Why := '';
       ProgramNotSafe: Why := 'People without administrator rights can change the folder ' + BackupFolder('') + ', so they could put another program in the place of Furl Backup. Ask whoever looks after this PC to correct the permissions of this folder, then run Setup again.';
@@ -551,7 +560,7 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  App, Wanted: String;
+  App, Wanted, Added: String;
   Code: Integer;
 begin
   if CurStep <> ssPostInstall then
@@ -580,9 +589,19 @@ begin
 #endif
   // It opens again. An entry of [Run] would be too early: Setup looks at those before it comes here, and only here it
   // turns out whether there was an old copy.
+  Added := '';
+#ifndef Test
+  if AddsBackup then
+  begin
+    // the app only reads digits
+    if BackupCode < 0 then
+      BackupCode := 1;
+    Added := ' --backup ' + IntToStr(BackupCode);
+  end;
+#endif
   if IsUpdate then
     try
-      ExecAsOriginalUser(App, '--updated{#ForApp}', '', SW_SHOWNORMAL, ewNoWait, Code);
+      ExecAsOriginalUser(App, '--updated' + Added + '{#ForApp}', '', SW_SHOWNORMAL, ewNoWait, Code);
     except
       Log('The app did not open again: ' + GetExceptionMessage);
     end;

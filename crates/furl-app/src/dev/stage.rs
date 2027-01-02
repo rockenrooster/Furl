@@ -48,6 +48,8 @@ pub struct StageHost {
     pub picks: Cell<bool>,
     /// What is chosen when it is about a single file, from the folder where the dialog begins.
     pub pick: RefCell<String>,
+    /// Furl Backup is installed there.
+    pub backup: RefCell<Option<PathBuf>>,
     /// The last file that Windows was to open.
     pub opened: RefCell<PathBuf>,
     /// The share of 32 processors that the program is said to use, since when, and how much that was until then.
@@ -79,6 +81,7 @@ impl Default for StageHost {
             selected: RefCell::default(),
             picks: Cell::default(),
             pick: RefCell::default(),
+            backup: RefCell::default(),
             opened: RefCell::default(),
             busy_share: Cell::new(0.87),
             worked: Cell::new((100.0, 0.0)),
@@ -158,6 +161,9 @@ impl Host for StageHost {
     fn open_file(&self, file: &Path) -> bool {
         *self.opened.borrow_mut() = file.into();
         true
+    }
+    fn backup_program(&self) -> Option<PathBuf> {
+        self.backup.borrow().clone()
     }
     fn pick_files(&self) -> Vec<PathBuf> {
         self.picked(&["S:\\x\\Größe.txt", "S:\\x\\b.zip"])

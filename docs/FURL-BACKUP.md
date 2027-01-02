@@ -4,7 +4,7 @@
 
 Furl Backup saves your drives or folders on a schedule. The first backup has everything, and each one after that only adds what's new. Backups run in the background, even when the window is closed, and every backup is an ordinary `.furl` archive that Furl opens.
 
-To get it, [download `Furl-Setup.exe`](https://github.com/rockenrooster/Furl/releases/latest), run it and tick **Install Furl Backup**. If you already have Furl, do the same, because Furl's own updates don't add Furl Backup. Then open **Furl Backup** from the Start menu.
+To get it, [download `Furl-Setup.exe`](https://github.com/rockenrooster/Furl/releases/latest), run it and tick **Install Furl Backup**. If you already have Furl, click **Install** next to **Furl Backup** in Furl's settings. Windows asks for permission, and everything you've chosen for Furl stays as it is. Furl's own updates never add Furl Backup by themselves. Then open **Furl Backup** from the Start menu.
 
 ## Your first backup
 

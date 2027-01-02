@@ -106,6 +106,19 @@ pub fn newest_release(web: &dyn Web, current: Version, public_key: &str) -> Verd
     if newest_number(web).is_some_and(|newest| newest <= current) {
         return Verdict::NothingNewer;
     }
+    release(web, current, public_key, false)
+}
+/// The same for somebody who needs the installer and not a newer version: the newest release, also if that is the version that runs. Never an older one, as its installer would put that in the place of this one.
+pub fn release_with_installer(web: &dyn Web, current: Version, public_key: &str) -> Verdict {
+    match release(web, current, public_key, true) {
+        // as for whoever has built Furl by himself
+        Verdict::NothingNewer => Verdict::Unknown(format!(
+            "The download page doesn't have an installer for Furl {current} yet. Try again later."
+        )),
+        verdict => verdict,
+    }
+}
+fn release(web: &dyn Web, current: Version, public_key: &str, takes_same: bool) -> Verdict {
     let project = PROJECT.split(".com/").last().unwrap_or_default();
     let latest = get(web, &format!("https://api.github.com/repos/{project}/releases/latest"), SMALL);
     match latest.status {
@@ -124,7 +137,7 @@ pub fn newest_release(web: &dyn Web, current: Version, public_key: &str) -> Verd
     let Some(version) = Version::parse(tag) else {
         return Verdict::Unknown(t!("Furl couldn't read the latest version number from GitHub.").into());
     };
-    if version <= current {
+    if version < current || version == current && !takes_same {
         return Verdict::NothingNewer;
     }
 

@@ -1306,6 +1306,69 @@ Another Furl window is still working. Try again when it is done.
 Furl has been updated to {}.
 Furl 已更新到 {}。
 
+Furl Backup: back up this PC on a schedule
+Furl Backup：按计划备份这台电脑
+
+Install
+安装
+
+Furl downloads its installer. Windows asks for permission, and Furl closes for a moment and opens again.
+Furl 会下载其安装程序。Windows 会请求权限，Furl 会暂时关闭，然后重新打开。
+
+This also updates Furl to {}.
+这也会将 Furl 更新到 {}。
+
+Looking for the installer...
+正在查找安装程序...
+
+Downloading Furl {} with Furl Backup... {}%
+正在下载 Furl {} 和 Furl Backup... {}%
+
+Installing... Windows asks for permission first.
+正在安装... Windows 会先请求权限。
+
+This copy of Furl isn't installed. Run Furl-Setup.exe from the download page and tick "Install Furl Backup".
+此 Furl 副本未经安装。请运行下载页面上的 Furl-Setup.exe，并勾选“Install Furl Backup”。
+
+Furl Backup couldn't be installed. Try again later.
+无法安装 Furl Backup。请稍后重试。
+
+Furl Backup wasn't installed.
+未安装 Furl Backup。
+
+Furl is being updated. Try again when that's done.
+Furl 正在更新。请在完成后重试。
+
+Furl is getting Furl Backup, and is updated along with it.
+Furl 正在获取 Furl Backup，并会随之更新。
+
+Windows couldn't start Furl Backup.
+Windows 无法启动 Furl Backup。
+
+Furl Backup is installed.
+Furl Backup 已安装。
+
+Furl Backup didn't start
+Furl Backup 未启动
+
+People without administrator rights can change the folder that Furl Backup is in, so they could put another program in its place. Ask whoever looks after this PC to correct the permissions of this folder, then try again.
+没有管理员权限的人可以更改 Furl Backup 所在的文件夹，因此可能会用其他程序替换它。请联系管理这台电脑的人更正此文件夹的权限，然后重试。
+
+Somebody without administrator rights has made the folder "Furl Backup" in C:\ProgramData, or put files into it. Rename this folder, then try again. If Furl Backup has worked here before, set up your backups again with new names.
+没有管理员权限的人在 C:\ProgramData 中创建了文件夹“Furl Backup”，或在其中放入了文件。请重命名此文件夹，然后重试。如果 Furl Backup 以前在这里使用过，请使用新名称重新设置备份。
+
+Restart your PC, then try again in the settings of Furl.
+请重新启动电脑，然后在 Furl 的设置中重试。
+
+A policy on this PC doesn't allow the installer to start. Ask whoever looks after this PC.
+这台电脑上的策略不允许启动安装程序。请联系管理这台电脑的人。
+
+The download page doesn't have an installer for Furl {} yet. Try again later.
+下载页面上还没有 Furl {} 的安装程序。请稍后重试。
+
+Wait until Furl has finished what it is doing.
+请等待 Furl 完成当前操作。
+
 The update was not installed.
 未安装更新。
 

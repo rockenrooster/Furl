@@ -44,7 +44,7 @@ use crate::views::opening_view::OpeningView;
 use crate::views::unfurl_view::UnfurlView;
 use crate::views::versions_sheet::{ONE_STAYS, VersionList};
 
-pub const ALL: [(&str, fn(&Report)); 20] = [
+pub const ALL: [(&str, fn(&Report)); 21] = [
     ("command-line", command_line),
     ("small-window", small_window),
     ("pausing", pausing),
@@ -62,6 +62,7 @@ pub const ALL: [(&str, fn(&Report)); 20] = [
     ("explorer", explorer_switches),
     ("updates", updates),
     ("update-banner", update_banner),
+    ("furl-backup", furl_backup),
     ("compact", compact),
     ("languages", languages),
     ("labels", labels),
@@ -3457,6 +3458,132 @@ fn updates(r: &Report) {
     }
 }
 
+/// The line in the settings with which somebody gets Furl Backup.
+fn furl_backup(r: &Report) {
+    r.section("Furl Backup");
+    let says = |s: &Stage| s.find("backup-state").unwrap().label();
+    let open = || {
+        let s = stage();
+        s.app.show_settings();
+        s.advance(0.4);
+        s
+    };
+    let click = |s: &Stage| {
+        s.focus("get-backup");
+        s.key(key::ENTER);
+        s.advance(0.3);
+    };
+    let its = |s: &Stage| s.more.updates.for_backup.borrow().clone();
+    let tell = |s: &Stage, stage: Step, progress: f64, message: &str| {
+        its(s).unwrap().stage(stage, progress, message);
+        s.advance(0.3);
+    };
+    {
+        let s = open();
+        s.advance(5.0);
+        r.check(
+            text_of(&s, "get-backup") == "Install" && says(&s).is_empty() && its(&s).is_none(),
+            "nothing happens by itself",
+        );
+        click(&s);
+        let it = its(&s).unwrap();
+        r.check(
+            it.checks.get() == 1 && says(&s) == "Looking for the installer...",
+            "one click looks for the installer",
+        );
+        it.tell(PretendUpdates::news());
+        s.advance(0.3);
+        r.check(it.downloads.get() == 1, "downloads it");
+        tell(&s, Step::Downloading, 0.42, "");
+        r.check(
+            says(&s) == "Downloading Furl 9.1.0 with Furl Backup... 42%" && text_of(&s, "get-backup") == "Cancel",
+            "and says which version that is",
+        );
+        s.app.update_now();
+        r.check(s.more.updates.downloads.get() == 0, "no update begins beside it");
+        tell(&s, Step::Ready, 1.0, "");
+        r.check(it.installs.get() == 1 && says(&s).starts_with("Installing..."), "and starts it");
+        // somebody says no
+        tell(&s, Step::Ready, 1.0, "Furl Backup wasn't installed.");
+        r.check(
+            says(&s) == "Furl Backup wasn't installed." && text_of(&s, "get-backup") == "Try again",
+            "whoever says no to Windows reads that, and can try again",
+        );
+        click(&s);
+        r.check(it.installs.get() == 2 && it.downloads.get() == 1, "without another download");
+    }
+    {
+        let s = open();
+        click(&s);
+        tell(&s, Step::Failed, 0.0, "The connection was interrupted.");
+        r.check(
+            says(&s) == "The connection was interrupted." && text_of(&s, "get-backup") == "Try again",
+            "what went wrong",
+        );
+        click(&s);
+        its(&s).unwrap().tell(PretendUpdates::news());
+        s.advance(0.3);
+        tell(&s, Step::Downloading, 0.1, "");
+        click(&s);
+        let it = its(&s).unwrap();
+        r.check(it.cancels.get() == 1 && text_of(&s, "get-backup") == "Install", "a download can be cancelled");
+        tell(&s, Step::Ready, 1.0, "");
+        r.check(it.installs.get() == 0, "and nothing is installed after that");
+        s.host.others.set(true);
+        click(&s);
+        r.check(
+            it.installs.get() == 0 && says(&s).starts_with("Another Furl window is still working."),
+            "nor while another window works",
+        );
+    }
+    {
+        let s = open();
+        s.more.updates.tell(PretendUpdates::news());
+        s.advance(0.3);
+        r.check(
+            says(&s) == "This also updates Furl to 9.1.0.",
+            "if Furl is updated along with it, people read that before",
+        );
+        // it comes from elsewhere meanwhile
+        *s.host.backup.borrow_mut() = Some("C:\\x\\FurlBackup.exe".into());
+        s.app.updates_changed();
+        s.advance(0.3);
+        r.check(text_of(&s, "get-backup") == "Open" && says(&s).is_empty(), "if it's there already, it can be opened");
+        click(&s);
+        r.check(s.host.opened.borrow().ends_with("FurlBackup.exe") && its(&s).is_none(), "and that's all that happens");
+    }
+    {
+        let s = open();
+        s.more.updates.from_installer.set(false);
+        s.app.updates_changed();
+        s.advance(0.3);
+        r.check(says(&s).starts_with("This copy of Furl isn't installed."), "a copy that isn't installed says so");
+        click(&s);
+        r.check(s.host.page.borrow().contains("example.com") && its(&s).is_none(), "and leads to the download page");
+    }
+    {
+        let s = stage();
+        *s.host.backup.borrow_mut() = Some("C:\\x\\FurlBackup.exe".into());
+        s.app.run_command_line(&["--updated", "--backup", "0"].map(Into::into));
+        s.advance(1.5);
+        r.check(
+            s.host.opened.borrow().ends_with("FurlBackup.exe") && !s.app.ui.modal(),
+            "when it's installed, it opens",
+        );
+        for (code, says) in
+            [("536870913", "correct the permissions"), ("536870914", "Rename this folder"), ("1", "Restart your PC")]
+        {
+            let s = stage();
+            s.app.run_command_line(&["--updated", "--backup", code].map(Into::into));
+            s.advance(0.5);
+            let text = s.app.ui.top().map_or(String::new(), |d| d.value());
+            r.check(
+                text.contains(says) && s.host.opened.borrow().as_os_str().is_empty(),
+                format!("if it doesn't start: {text}"),
+            );
+        }
+    }
+}
 /// The banner under the title bar that tells of a new version, and what it must not do to whoever is at work.
 fn update_banner(r: &Report) {
     r.section("The banner of an update");

@@ -20,6 +20,8 @@ pub const ENTRY: &str =
     "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{E6A8C772-4A80-4EC4-AA5F-BCE8049E0667}_is1";
 /// It asks nothing and only shows how far it is, so that the moment between closing and opening is not a blank.
 pub const WITH_WINDOW: &str = "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS";
+/// The same, and Furl Backup comes along. Everything else stays as it was chosen in Setup: with /TASKS or /MERGETASKS, Setup would take the boxes as they are in a new installation.
+pub const WITH_BACKUP: &str = "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /ADDBACKUP";
 /// For a service. Nobody sees anything, and no window opens afterwards.
 pub const WITHOUT_WINDOW: &str = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS";
 
@@ -35,6 +37,17 @@ pub fn is_installed_copy() -> bool {
     let (own, programs) = (own_folder(), std::env::var_os("ProgramFiles").map(PathBuf::from));
     let of_backup = programs.map(|x| x.join("Furl Backup"));
     installed_folder().is_some_and(|place| same_place(&place, &own) || of_backup.is_some_and(|x| same_place(&x, &own)))
+}
+
+/// The program of Furl Backup, if it's installed. Its service says where that is.
+pub fn backup_program() -> Option<PathBuf> {
+    let line = registry_text(
+        HKEY_LOCAL_MACHINE,
+        &HSTRING::from("SYSTEM\\CurrentControlSet\\Services\\FurlBackup"),
+        "ImagePath",
+    )?;
+    // "C:\...\FurlBackup.exe" --service
+    Some(PathBuf::from(line.strip_prefix('"')?.split('"').next()?)).filter(|x| x.is_file())
 }
 
 /// Checks size and SHA-256 once more, while nobody can change the file any more, and starts it. One sentence when that does
@@ -58,6 +71,10 @@ pub fn start_installer(file: &Path, size: u64, sha256: &str, how: &str) -> Resul
     }
     match Command::new(file).raw_arg(how).spawn() {
         Ok(process) => Ok((process, held)),
+        // of Windows: a rule of whoever looks after this PC
+        Err(e) if e.raw_os_error() == Some(1260) => {
+            Err(t!("A policy on this PC doesn't allow the installer to start. Ask whoever looks after this PC.").into())
+        }
         Err(_) => Err(t!("Windows did not allow the installer to start.").into()),
     }
 }

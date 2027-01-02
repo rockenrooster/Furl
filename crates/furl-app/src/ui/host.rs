@@ -133,6 +133,10 @@ pub trait Host {
     fn open_file_without_rights(&self, file: &Path) -> bool {
         self.open_file(file)
     }
+    /// The program of Furl Backup, if it's installed on this PC.
+    fn backup_program(&self) -> Option<PathBuf> {
+        None
+    }
     /// In the browser.
     fn open_page(&self, _: &str) {}
     /// Everything that goes on in this program lets others go first, as long as they need the processor or the disk.

@@ -352,6 +352,13 @@ $installer = {
     Say ($x -eq 0 -and (Test-Path "$folder\furl.exe") -and (Get-State) -eq $gone) "the Furl from before: $x"
     $x = Install C:\furl\setup.exe
     Say ($x -eq 0 -and (Get-State) -eq $gone) "an update brings nobody Furl Backup who has not asked for it: $x, $(Get-State)"
+    # as the button in Furl's settings does it, for somebody who has changed the boxes: only Furl Backup comes, without a shortcut on the desktop
+    Install C:\furl\setup.exe '/TASKS="open"' | Out-Null
+    function Get-Boxes { "$((Start-Process "$folder\FurlApp.exe" '--state' -Wait -PassThru).ExitCode), $([Environment]::GetEnvironmentVariable('Path', 'Machine') -like '*\Furl*')" }
+    $boxes = Get-Boxes
+    $x = Install C:\furl\setup.exe '/ADDBACKUP'
+    Say ($x -eq 0 -and (Get-State) -eq $there -and !(Test-Path $desktop)) "the button in Furl's settings adds it: $x, $(Get-State)"
+    Say ((Get-Boxes) -eq $boxes) "and changes nothing else: $boxes, $(Get-Boxes)"
     $x = Install C:\furl\setup.exe '/TASKS="*backup"' # with all that belongs to it, as a click on the box does
     Say ($x -eq 0 -and (Get-State) -eq $there -and (Test-Path $desktop)) "with the box it is there, and on the desktop: $x, $(Get-State)"
     Say ((New-Object -ComObject WScript.Shell).CreateShortcut($desktop).TargetPath -eq $app) 'the shortcut leads to it'

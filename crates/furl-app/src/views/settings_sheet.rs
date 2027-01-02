@@ -7,7 +7,7 @@ use furl_engine::{Level, OFFERS_ULTRA, VERSION};
 use super::update_sheet::available_text;
 use crate::base::geom::*;
 use crate::base::words::{self, Language};
-use crate::core::app::App;
+use crate::core::app::{App, BackupOffer};
 use crate::core::settings::ThemeChoice;
 use crate::gfx::canvas::Canvas;
 use crate::gfx::icons::Icon;
@@ -50,6 +50,11 @@ struct SmallPrint {
 impl SmallPrint {
     fn new(text: &str, margin: f32) -> Rc<Self> {
         Rc::new_cyclic(|me| Self { base: Base::new(me), text: RefCell::new(text.into()), margin })
+    }
+    fn set_silently(&self, text: String) {
+        if self.text.replace(text.clone()) != text {
+            self.repaint();
+        }
     }
     fn set(&self, text: String) {
         if self.text.replace(text.clone()) != text {
@@ -94,6 +99,8 @@ struct Places {
     titles: [Rect; 3],
     /// Of the row about the small window.
     window: Rect,
+    /// The name of Furl Backup, and the card that it stands in.
+    backup: [Rect; 2],
 }
 struct SettingsBody {
     base: Base,
@@ -118,6 +125,8 @@ struct SettingsBody {
     check: Rc<Button>,
     get: Rc<Button>,
     look_for: Rc<Switch>,
+    backup: Rc<Button>,
+    backup_state: Rc<SmallPrint>,
     places: Cell<Places>,
 }
 impl SettingsBody {
@@ -150,6 +159,8 @@ impl SettingsBody {
             check: Button::plain(t!("Check for updates")),
             get: Button::new(t!("Update"), Icon::None, Look::Accent),
             look_for: Switch::new(t!("Look for updates when Furl starts"), ""),
+            backup: Button::plain(""),
+            backup_state: SmallPrint::new("", 0.0),
             places: Cell::default(),
         });
         body.set_tag("settings-body");
@@ -282,6 +293,9 @@ impl SettingsBody {
             app.save_settings();
         }));
 
+        self.add(self.backup_state.clone()).set_tag("backup-state");
+        self.add(self.backup.clone()).set_tag("get-backup");
+        self.backup.on_click(when(&self.app, App::take_backup_offer));
         self.add(self.state.clone()).set_tag("update-state");
         self.add(self.check.clone()).set_tag("check-updates");
         self.check.on_click(when(&self.app, |app: &App| app.check_for_updates()));
@@ -307,6 +321,38 @@ impl SettingsBody {
         let buttons = self.get.measure(0.0).w.max(self.check.measure(0.0).w);
         let words = width - 2.0 * PAD - ROLL - ROLL_GAP - BUTTON_GAP - buttons;
         (20.0 + self.state.measure(words).h + 12.0).max(ABOUT)
+    }
+    /// Of the line about Furl Backup, with what there is to say below it.
+    fn backup_height(&self, width: f32) -> f32 {
+        if !self.backup.visible() {
+            return 0.0;
+        }
+        let words = width - 2.0 * PAD - BUTTON_GAP - self.backup.measure(0.0).w;
+        match self.backup_state.measure(words).h {
+            0.0 => ROW + GAP,
+            below => 20.0 + below + 16.0 + GAP,
+        }
+    }
+    fn show_backup(&self, app: &App) {
+        let offer = app.backup_offer();
+        self.backup.show(offer.is_some());
+        self.backup_state.show(offer.is_some());
+        let Some(BackupOffer { text, button, is_on }) = offer else { return };
+        // nobody wants to hear every percent
+        let without = |x: &str| x.replace(|c: char| c.is_ascii_digit(), "");
+        if without(&self.backup_state.label()) == without(&text) {
+            self.backup_state.set_silently(text);
+        } else {
+            self.backup_state.set(text);
+        }
+        self.backup.set_text(button);
+        self.backup.set_label(format!("{button}: {}", t!("Furl Backup: back up this PC on a schedule")));
+        self.backup.set_tooltip(if button == t!("Install") {
+            t!("Furl downloads its installer. Windows asks for permission, and Furl closes for a moment and opens again.")
+        } else {
+            ""
+        });
+        self.backup.enable(is_on);
     }
     fn folder_height(&self) -> f32 {
         if self.app().settings.borrow().beside { 0.0 } else { FOLDER }
@@ -364,6 +410,7 @@ impl Widget for SettingsBody {
         });
         hidden.show(false);
         shown.show(true);
+        self.show_backup(&app);
         self.check.enable(app.has_updates()); // also while checking, or the focus would get lost
         if let Some(ui) = ui.filter(|_| had) {
             ui.focus(Some(&shown.this()), ui.focus_visible());
@@ -371,7 +418,7 @@ impl Widget for SettingsBody {
     }
     fn measure(&self, max_width: f32) -> Size {
         let fixed = 3.0 * TITLE + 3.0 * GAP + 6.0 * ROW + self.explorer_height();
-        size(max_width, fixed + self.folder_height() + self.about_height(max_width))
+        size(max_width, fixed + self.folder_height() + self.about_height(max_width) + self.backup_height(max_width))
     }
     fn layout(&self) {
         let mut r = self.rect();
@@ -434,6 +481,19 @@ impl Widget for SettingsBody {
         p.window = inner;
         control(inner, &*self.close_after, self.close_after.measure(0.0).w);
 
+        // A card of its own above the last one: nobody would find it below the edge of the window.
+        let backup = self.backup_height(r.w);
+        if backup > 0.0 {
+            let card = r.cut_top(backup - GAP, GAP);
+            let mut line = card.inset_by(PAD, 0.0);
+            let w = self.backup.measure(0.0).w;
+            self.backup.place(line.cut_right(w, BUTTON_GAP).middle(w, 30.0));
+            let below = self.backup_state.measure(line.w).h;
+            let mut words = line.middle(line.w, 20.0 + below);
+            p.backup = [words.cut_top(20.0, 0.0), card];
+            self.backup_state.place(words);
+        }
+
         p.titles[2] = r.cut_top(TITLE, 0.0);
         let height = self.about_height(r.w);
         p.about = r.cut_top(height + ROW, 0.0);
@@ -487,6 +547,11 @@ impl Widget for SettingsBody {
         rule(e, p.window.y);
         name(p.window, t!("Small window closes after"));
 
+        let [backup, line] = p.backup;
+        if line.h > 0.0 {
+            card(line);
+            c.text(backup, t!("Furl Backup: back up this PC on a schedule"), Type::Body, c[Tok::Text1]);
+        }
         card(p.about);
         rule(p.about, p.about.bottom() - ROW);
         Roll::fitted(32.0, c.scale).draw_still(c, p.roll, &brand_bands(c.theme), 0.0);

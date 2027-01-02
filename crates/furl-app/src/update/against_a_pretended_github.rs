@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use windows::Win32::Security::Cryptography::*;
 use windows::core::PSTR;
 
-use super::installer::{WITHOUT_WINDOW, is_installed_copy, start_installer};
+use super::installer::{WITH_BACKUP, WITHOUT_WINDOW, is_installed_copy, start_installer};
 use super::key::RELEASE_KEY;
-use super::release::{Release, Verdict, newest_release};
+use super::release::{Release, Verdict, newest_release, release_with_installer};
 use super::trust::{Sha256, is_signed};
 use super::updates::RealUpdates;
 use super::web::{Answer, Web, WindowsWeb, get};
@@ -315,6 +315,56 @@ fn doubtful_releases() {
     ] {
         refused(publish(&signer, "v1.1.0", |facts| facts[key] = value.clone()), &format!("{key}: {value}"));
     }
+}
+
+/// For Furl Backup, somebody needs the installer of the version that he has. A newer one is fine as well, and an older one never is. Everything else has to be right as always.
+#[test]
+fn the_installer_for_furl_backup() {
+    let signer = Signer::new();
+    let publish = |change: fn(&mut Value)| publish(&signer, "v1.1.0", change);
+    let ask = |s: &Arc<Server>, current: &str| {
+        release_with_installer(&PretendWeb::new(s), Version::parse(current).unwrap(), &signer.public)
+    };
+    let s = publish(|_| {});
+    for (current, notes) in [("1.1.0", 0), ("1.0.0", 2)] {
+        let Verdict::Good(r) = ask(&s, current) else { panic!("{current}: {:?}", ask(&s, current)) };
+        assert!(r.version.to_string() == "1.1.0" && r.url == SETUP && r.notes.len() == notes, "{r:?}");
+    }
+    assert!(matches!(ask(&s, "1.2.0"), Verdict::Unknown(why) if why.contains("installer for Furl 1.2.0")));
+    s.answer(API, 404);
+    assert!(matches!(ask(&s, "1.1.0"), Verdict::Unknown(why) if why.contains("installer for Furl 1.1.0")));
+    let s = publish(|facts| facts["version"] = json!("1.0.9"));
+    assert!(matches!(ask(&s, "1.1.0"), Verdict::Doubtful(..)));
+    let s = publish(|_| {});
+    *s.network.lock().unwrap() = "No network.".into();
+    assert_eq!(ask(&s, "1.1.0"), Verdict::Unknown("No network.".into()));
+    // what Setup hears: Furl Backup comes along, and no box is mentioned, or the others would change as well
+    assert!(WITH_BACKUP.ends_with(" /ADDBACKUP") && !WITH_BACKUP.contains("TASKS") && WITH_BACKUP.contains("/SILENT "));
+    let setup = include_str!("../../../../installer/Furl.iss");
+    assert!(setup.contains("Pos('/ADDBACKUP', Uppercase(GetCmdTail))"));
+}
+/// The same as a whole, beside an ordinary update, whose installer stays where it is.
+#[test]
+fn furl_backup_beside_an_update() {
+    let folder = Folder(std::env::temp_dir().join(format!("furl-backup-beside-{}", std::process::id())));
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let signer = Signer::new();
+    let s = publish(&signer, "v1.1.0", |_| {});
+    let web = || Box::new(PretendWeb::new(&s));
+    let updates = RealUpdates::with(web(), &signer.public, now(), folder.0.clone(), Box::new(|| {}));
+    let ready = |updates: &RealUpdates| {
+        updates.check();
+        assert!(until(updates, Stage::Available));
+        updates.download();
+        assert!(until(updates, Stage::Ready));
+    };
+    ready(&updates);
+    let changed: super::updates::Changed = Box::new(|| {});
+    let backup = RealUpdates::for_backup(web(), &signer.public, now(), folder.0.join("Furl Backup"), Arc::new(changed));
+    ready(&backup);
+    assert!(folder.0.join("Furl-Setup.exe").is_file() && folder.0.join("Furl Backup/Furl-Setup.exe").is_file());
+    assert!(!backup.install(), "it's no program");
+    assert_eq!((backup.status().stage, updates.status().stage), (Stage::Failed, Stage::Ready));
 }
 
 struct Folder(PathBuf);

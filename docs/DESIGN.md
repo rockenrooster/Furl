@@ -341,11 +341,26 @@ that is on: Furl among the programs under "Open with", and "Unfurl here" and "Un
 off too, but keeps its position. It never decides what opens those files. Windows lets only people do that, in its own settings; an
 installed copy has a quiet button "Default apps..." at the right end of the heading "Explorer", which opens these at Furl.
 
+"Furl Backup: back up this PC on a schedule" has a card of its own above "About", with the button `Install`. Nothing is offered anywhere else, and nothing is looked for or downloaded before a click. Then the line below says what is going on:
+
+| State | Line below the name | Button |
+|---|---|---|
+| not installed | nothing, or "This also updates Furl to 1.9.0." if there is a newer version | Install |
+| after the click | Looking for the installer... | Install (off) |
+| downloading | Downloading Furl 1.8.1 with Furl Backup... 42% | Cancel |
+| Windows asks, or Setup is at work | Installing... Windows asks for permission first. | Install (off) |
+| somebody has said no to Windows | Furl Backup wasn't installed. | Try again |
+| anything else went wrong | what, in one sentence, as with an update | Try again |
+| it's installed | nothing | Open |
+| Furl itself isn't installed | This copy of Furl isn't installed. Run Furl-Setup.exe from the download page and tick "Install Furl Backup". | Open download page |
+
+It gets the installer of the newest release, which is mostly the version that runs, and with the same checks as an update. Setup adds Furl Backup, closes Furl for a moment and leaves everything else as it was chosen. It makes no shortcut on the desktop. Then Furl opens where it was, Furl Backup opens in front of it, and a toast says "Furl Backup is installed." If Furl Backup doesn't start, a dialog says why and what to do. In self-extracting archives there is nothing of this.
+
 About: the version, and under it what came of looking for a new one ("Checking...", "Furl is up to date", "Furl 1.3.0 is
 available", or what went wrong). The button beside it is "Check for updates" until there is one, then "Update", which opens
 the update sheet. "Look for updates when Furl starts" is on by default. The credit for 7-Zip stands beside "Done".
 
-The sheet fits into the window as it opens for the first time. It scrolls in smaller ones, and while a folder for new archives is shown.
+The sheet scrolls. In the window as it opens for the first time, everything down to Furl Backup can be seen without that.
 
 ### Update (banner)
 It lies between title bar and view: "Furl 1.3.0 is available", under it the same line as in the sheet, and the buttons "What's new"

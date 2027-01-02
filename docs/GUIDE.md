@@ -79,7 +79,7 @@ To see what changed, select a version and click **Changes**. Furl compares it wi
 
 To save time, Furl only reads files that are new or may have changed. In [rare cases](ROADMAP.md#known-limitations), it can miss a change if the size and modification date stayed the same, for example on a network drive. Use `--read-all` to have Furl reread every file.
 
-**To back up on a schedule,** use [Furl Backup](FURL-BACKUP.md). It can also save your whole PC, restore it from a USB stick, and keep the backups of several PCs in one place.
+**To back up on a schedule,** use [Furl Backup](FURL-BACKUP.md). If you don't have it yet, open Furl's settings and click **Install** next to it. It can also save your whole PC, restore it from a USB stick, and keep the backups of several PCs in one place.
 
 ## Self-extracting archives
 

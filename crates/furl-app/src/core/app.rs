@@ -68,6 +68,14 @@ const AFTER_PICTURE: f64 = 0.2;
 const LONG_JOB: f64 = 5.0;
 /// After the start, before looking for a new version.
 const UPDATE_PATIENCE: f64 = 4.0;
+/// See `App::backup_offer`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct BackupOffer {
+    /// What is going on, or what went wrong. Empty if the line says enough.
+    pub text: String,
+    pub button: &'static str,
+    pub is_on: bool,
+}
 /// So long nobody may have touched mouse and keyboard before Furl does something about updates by itself: the look for them takes
 /// some work, and the view moves down for the banner.
 const HANDS_REST: f64 = 1.0;
@@ -264,6 +272,10 @@ pub struct App {
 
     updates: RefCell<Option<Rc<dyn Updates>>>,
     update_offered: Cell<bool>,
+    /// Furl Backup, which somebody wants to have: whoever gets its installer, whether that is going on, and why it didn't work.
+    backup: RefCell<Option<Rc<dyn Updates>>>,
+    adding_backup: Cell<bool>,
+    backup_trouble: RefCell<String>,
     /// From "Update now" until it is installed, cancelled or has failed.
     updating: Cell<bool>,
     /// What kept us from installing, although the installer is ready.
@@ -332,6 +344,9 @@ impl App {
             drag_in: Cell::default(),
             updates: RefCell::default(),
             update_offered: Cell::default(),
+            backup: RefCell::default(),
+            adding_backup: Cell::default(),
+            backup_trouble: RefCell::default(),
             updating: Cell::default(),
             update_trouble: RefCell::default(),
             banner: RefCell::default(),
@@ -1711,6 +1726,7 @@ impl App {
                 _ => self.updating.set(false),
             }
         }
+        self.backup_changed();
         self.place_banner(false);
         for tag in ["update-sheet", "settings-body"] {
             if let Some(w) = self.ui.find(tag) {
@@ -1762,18 +1778,158 @@ impl App {
         self.place_banner(false);
     }
     fn install_update(&self) {
-        let free = !self.working();
-        if free && self.host().others_busy() {
-            // The installer would close that window as well.
-            let trouble = t!("Another Furl window is still working. Try again when it is done.");
-            *self.update_trouble.borrow_mut() = trouble.into();
-        } else if free && self.updates().is_some_and(|u| u.install()) {
-            // It closes this window, and then Furl opens again where somebody has been.
-            let session = self.session.borrow().clone().filter(|_| self.view_as::<ArchiveView>().is_some());
-            self.settings.borrow_mut().reopen = session.map(|s| s.on_disk().to_path_buf());
-            return self.flush_settings();
+        if !self.updates().is_some_and(|u| self.hands_over_to(&*u, &self.update_trouble)) {
+            self.updating.set(false);
         }
-        self.updating.set(false);
+    }
+    /// Starts the installer. False if that doesn't work, and then either `trouble` or the status says why.
+    fn hands_over_to(&self, updates: &dyn Updates, trouble: &RefCell<String>) -> bool {
+        if self.working() {
+            return false;
+        }
+        if self.host().others_busy() {
+            // The installer would close that window as well.
+            *trouble.borrow_mut() = t!("Another Furl window is still working. Try again when it is done.").into();
+            return false;
+        }
+        if !updates.install() {
+            return false;
+        }
+        // It closes this window, and then Furl opens again where somebody has been.
+        let session = self.session.borrow().clone().filter(|_| self.view_as::<ArchiveView>().is_some());
+        self.settings.borrow_mut().reopen = session.map(|s| s.on_disk().to_path_buf());
+        self.flush_settings();
+        true
+    }
+
+    // ---- Furl Backup
+
+    /// What the settings have to say about Furl Backup now. None if there is nothing to offer.
+    pub fn backup_offer(&self) -> Option<BackupOffer> {
+        let updates = self.updates().filter(|_| !EXTRACTOR && !self.only_reads())?;
+        let offer = |text: String, button: &'static str| BackupOffer { text, button, is_on: true };
+        if self.host().backup_program().is_some() {
+            return Some(offer(String::new(), t!("Open")));
+        }
+        if !updates.installed() {
+            let text = t!(
+                "This copy of Furl isn't installed. Run Furl-Setup.exe from the download page and tick \"Install Furl Backup\"."
+            );
+            return Some(offer(text.into(), t!("Open download page")));
+        }
+        let trouble = self.backup_trouble.borrow().clone();
+        let s = self.backup.borrow().as_ref().map(|x| x.status()).unwrap_or_default();
+        if self.adding_backup.get() {
+            return Some(match s.stage {
+                Stage::Downloading => offer(
+                    t!("Downloading Furl {} with Furl Backup... {}%", s.latest, (s.progress * 100.0) as u32),
+                    t!("Cancel"),
+                ),
+                Stage::Installing => BackupOffer {
+                    is_on: false,
+                    ..offer(t!("Installing... Windows asks for permission first.").into(), t!("Install"))
+                },
+                _ => BackupOffer { is_on: false, ..offer(t!("Looking for the installer...").into(), t!("Install")) },
+            });
+        }
+        let why = match s.stage {
+            _ if !trouble.is_empty() => trouble,
+            Stage::Failed if s.message.is_empty() => t!("Furl Backup couldn't be installed. Try again later.").into(),
+            Stage::Failed | Stage::Ready => words::of_any(&s.message),
+            _ => String::new(),
+        };
+        if !why.is_empty() {
+            return Some(offer(why, t!("Try again")));
+        }
+        let latest = self.update_status().latest;
+        let text = if self.update_offered() { t!("This also updates Furl to {}.", latest) } else { String::new() };
+        Some(offer(text, t!("Install")))
+    }
+    /// The button beside that.
+    pub fn take_backup_offer(&self) {
+        let Some(updates) = self.updates() else { return };
+        if let Some(program) = self.host().backup_program() {
+            if !self.host().open_file_without_rights(&program) {
+                self.ui.toast(t!("Windows couldn't start Furl Backup."), Icon::Warning);
+            }
+        } else if !updates.installed() {
+            self.open_download_page();
+        } else if self.adding_backup.get() {
+            self.adding_backup.set(false);
+            self.backup.borrow().iter().for_each(|x| x.cancel());
+            self.updates_changed();
+        } else {
+            self.add_backup(&*updates);
+        }
+    }
+    /// Gets the installer of the newest release, which brings Furl along as well, and starts it. Everything that it needs to know somebody has said with one click.
+    fn add_backup(&self, updates: &dyn Updates) {
+        let trouble = if self.working() {
+            t!("Wait until Furl has finished what it is doing.")
+        } else if self.updating.get() {
+            t!("Furl is being updated. Try again when that's done.")
+        } else {
+            ""
+        };
+        *self.backup_trouble.borrow_mut() = trouble.into();
+        if trouble.is_empty() {
+            let there = self.backup.borrow().clone().or_else(|| updates.with_backup());
+            let Some(there) = there else { return };
+            *self.backup.borrow_mut() = Some(there.clone());
+            self.adding_backup.set(true);
+            // what has been downloaded is still there if somebody has said no to Windows
+            if there.status().stage == Stage::Ready {
+                self.install_backup(&*there);
+            } else {
+                there.check();
+            }
+        }
+        self.updates_changed();
+    }
+    fn install_backup(&self, there: &dyn Updates) {
+        if self.working() {
+            *self.backup_trouble.borrow_mut() = t!("Wait until Furl has finished what it is doing.").into();
+        }
+        if !self.hands_over_to(there, &self.backup_trouble) {
+            self.adding_backup.set(false);
+        }
+    }
+    /// One step after the other. Nothing but the first click begins this.
+    fn backup_changed(&self) {
+        let Some(there) = self.backup.borrow().clone().filter(|_| self.adding_backup.get()) else { return };
+        let UpdateStatus { stage, message, .. } = there.status();
+        match stage {
+            Stage::Checking | Stage::Downloading | Stage::Installing => {}
+            Stage::Available => there.download(),
+            Stage::Ready if message.is_empty() => self.install_backup(&*there),
+            _ => self.adding_backup.set(false),
+        }
+    }
+    /// Setup has just put Furl Backup beside this Furl. `code`: what its own part has ended with, and 0 if all is well.
+    fn backup_was_added(&self, code: u32) {
+        if code == 0 {
+            // That's what somebody wanted to have. A moment after this window, so that it comes up in front.
+            let open = when(&self.me, |app: &Self| {
+                if let Some(program) = app.host().backup_program() {
+                    app.host().open_file_without_rights(&program);
+                }
+            });
+            self.ui.after(1.0, next_id(), open);
+            return self.ui.toast(t!("Furl Backup is installed."), Icon::Check);
+        }
+        // see `windows.rs` of Furl Backup
+        let why = match code {
+            0x2000_0001 => t!(
+                "People without administrator rights can change the folder that Furl Backup is in, so they could put another program in its place. Ask whoever looks after this PC to correct the permissions of this folder, then try again."
+            ),
+            0x2000_0002 => t!(
+                "Somebody without administrator rights has made the folder \"Furl Backup\" in C:\\ProgramData, or put files into it. Rename this folder, then try again. If Furl Backup has worked here before, set up your backups again with new names."
+            ),
+            _ => t!("Restart your PC, then try again in the settings of Furl."),
+        };
+        let dialog = Dialog::new(t!("Furl Backup didn't start"), why, Dialog::WIDTH);
+        dialog.add_button(t!("Done"), Look::Accent, || {}).set_tag("ok");
+        self.ui.open(dialog);
     }
     /// In a few seconds: nothing of it may slow down the start. In a window for one task it is never done.
     pub fn look_for_updates(&self) {
@@ -1820,6 +1976,11 @@ impl App {
     }
     /// Downloads if necessary, and then installs without asking again.
     pub fn update_now(&self) {
+        if self.adding_backup.get() {
+            // that installer brings the new version along
+            *self.update_trouble.borrow_mut() = t!("Furl is getting Furl Backup, and is updated along with it.").into();
+            return self.updates_changed();
+        }
         let Some(updates) = self.updates().filter(|_| !self.working() && !self.updating.get()) else { return };
         self.updating.set(true);
         self.update_trouble.borrow_mut().clear();
@@ -1844,14 +2005,22 @@ impl App {
     pub fn run_command_line(&self, arguments: &[OsString]) {
         let verb = arguments.first().and_then(|a| a.to_str()).filter(|a| a.starts_with("--")).unwrap_or("");
         if verb == "--updated" {
-            let news = t!("Furl has been updated to {}.", Version::current());
+            // "--updated --backup 0"
+            let word = |i: usize| arguments.get(i).and_then(|x| x.to_str());
+            let added = word(2).filter(|_| word(1) == Some("--backup")).and_then(|x| x.parse::<u32>().ok());
+            let news =
+                if added.is_some() { String::new() } else { t!("Furl has been updated to {}.", Version::current()) };
             let archive = self.settings.borrow_mut().reopen.take();
             if let Some(archive) = archive {
                 self.save_settings();
-                return self.load(&archive, "", None, Then::Browse, &news);
+                self.load(&archive, "", None, Then::Browse, &news);
+            } else {
+                self.show_home();
+                if !news.is_empty() {
+                    self.ui.toast(news, Icon::Check);
+                }
             }
-            self.show_home();
-            return self.ui.toast(news, Icon::Check);
+            return added.into_iter().for_each(|code| self.backup_was_added(code));
         }
         let paths = arguments.iter().skip(usize::from(!verb.is_empty()));
         // Explorer passes a bare drive as D:" because of the closing quote after the backslash.

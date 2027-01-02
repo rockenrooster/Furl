@@ -988,6 +988,34 @@ const SCENES: &[(&str, Scene)] = &[
         s.more.updates.stage(Step::Failed, 0.0, why);
         s.advance(0.6);
     }),
+    ("settings-backup", |s| {
+        home(s);
+        s.app.show_settings();
+        s.advance(0.3);
+        s.focus("get-backup");
+        s.advance(0.6);
+    }),
+    ("settings-backup-downloading", |s| {
+        home(s);
+        s.app.show_settings();
+        s.advance(0.3);
+        s.focus("get-backup");
+        s.key(key::ENTER);
+        s.advance(0.1);
+        let it = s.more.updates.for_backup.borrow().clone();
+        it.inspect(|x| {
+            x.tell(crate::update::UpdateStatus { stage: Step::Downloading, progress: 0.42, ..PretendUpdates::news() })
+        });
+        s.advance(0.6);
+    }),
+    ("settings-backup-portable", |s| {
+        home(s);
+        s.more.updates.from_installer.set(false);
+        s.app.show_settings();
+        s.advance(0.3);
+        s.focus("get-backup");
+        s.advance(0.6);
+    }),
     ("update-banner", |s| {
         home(s);
         offer(s, false);

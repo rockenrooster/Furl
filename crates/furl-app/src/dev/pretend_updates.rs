@@ -12,7 +12,7 @@ use crate::update::{Stage, UpdateStatus, Updates, Version, VersionNotes};
 
 struct Shared {
     status: Mutex<UpdateStatus>,
-    changed: Changed,
+    changed: Arc<Changed>,
 }
 impl Shared {
     fn tell(&self, status: UpdateStatus) {
@@ -40,10 +40,16 @@ pub struct PretendUpdates {
     /// Goes from stage to stage by itself, with the pauses of a real one.
     by_itself: bool,
     stop: RefCell<StopToken>,
+    /// The one for Furl Backup, as soon as somebody has asked for it.
+    pub for_backup: RefCell<Option<Rc<Self>>>,
 }
 impl PretendUpdates {
     pub fn new(changed: Changed, by_itself: bool) -> Rc<Self> {
+        Self::telling(Arc::new(changed), by_itself)
+    }
+    fn telling(changed: Arc<Changed>, by_itself: bool) -> Rc<Self> {
         Rc::new(Self {
+            for_backup: RefCell::default(),
             shared: Arc::new(Shared { status: Mutex::default(), changed }),
             checks: Cell::default(),
             downloads: Cell::default(),
@@ -150,5 +156,10 @@ impl Updates for PretendUpdates {
     }
     fn page(&self) -> String {
         "https://example.com/furl".into()
+    }
+    fn with_backup(&self) -> Option<Rc<dyn Updates>> {
+        let new = Self::telling(self.shared.changed.clone(), self.by_itself);
+        *self.for_backup.borrow_mut() = Some(new.clone());
+        Some(new)
     }
 }

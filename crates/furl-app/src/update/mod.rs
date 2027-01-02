@@ -5,6 +5,7 @@
 //! half is in this program. Without a valid signature nothing is offered, and nothing is downloaded or installed that the
 //! user has not asked for.
 use std::fmt;
+use std::rc::Rc;
 
 pub mod installer;
 pub mod key;
@@ -95,6 +96,10 @@ pub trait Updates {
     /// Whether this copy was put here by the installer. Others are not replaced: `page()` is where the new one is.
     fn installed(&self) -> bool;
     fn page(&self) -> String;
+    /// The same with Furl Backup, which this copy doesn't have: `check()` also finds the version that runs, and `install()` adds Furl Backup and changes nothing else that somebody has chosen in Setup. None for whoever can't do that.
+    fn with_backup(&self) -> Option<Rc<dyn Updates>> {
+        None
+    }
 }
 
 #[cfg(test)]

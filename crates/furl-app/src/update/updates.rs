@@ -4,15 +4,16 @@ use std::fs;
 use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
-use super::installer::{WITH_WINDOW, WITHOUT_WINDOW, is_installed_copy, start_installer};
+use super::installer::{WITH_BACKUP, WITH_WINDOW, WITHOUT_WINDOW, is_installed_copy, start_installer};
 use super::key::RELEASE_KEY;
-use super::release::{INSTALLER, PROJECT, Release, Verdict, newest_release};
+use super::release::{INSTALLER, PROJECT, Release, Verdict, newest_release, release_with_installer};
 use super::trust::Sha256;
 use super::web::{Web, WindowsWeb};
 use super::{Stage, UpdateStatus, Updates, Version};
@@ -32,11 +33,13 @@ struct Shared {
     key: String,
     current: Version,
     folder: PathBuf,
-    changed: Changed,
+    changed: Arc<Changed>,
     state: Mutex<State>,
     stop: AtomicBool,
     /// What the installer is told.
     how: &'static str,
+    /// It's about adding Furl Backup, and not about a newer version.
+    adds_backup: bool,
 }
 pub struct RealUpdates {
     shared: Arc<Shared>,
@@ -65,7 +68,8 @@ impl Shared {
     }
 
     fn look(&self) {
-        let verdict = newest_release(&*self.web, self.current, &self.key);
+        let look = if self.adds_backup { release_with_installer } else { newest_release };
+        let verdict = look(&*self.web, self.current, &self.key);
         self.set(|s| {
             let (stage, latest, message) = match &verdict {
                 Verdict::Good(r) => (Stage::Available, r.version, String::new()),
@@ -146,16 +150,23 @@ impl Shared {
     }
 }
 
+/// Below the folder for updates.
+const BACKUP: &str = "Furl Backup";
 impl RealUpdates {
     /// Everything exchangeable, for tests.
     pub fn with(web: Box<dyn Web>, key: &str, current: Version, folder: PathBuf, changed: Changed) -> Self {
-        Self::told(web, key, current, folder, changed, WITH_WINDOW)
+        Self::told(web, key, current, folder, Arc::new(changed), WITH_WINDOW, false)
+    }
+    /// The same to add Furl Backup to a Furl that is installed. Its installer lies elsewhere, so that the two are never in each other's way.
+    pub fn for_backup(web: Box<dyn Web>, key: &str, current: Version, folder: PathBuf, changed: Arc<Changed>) -> Self {
+        Self::told(web, key, current, folder, changed, WITH_BACKUP, true)
     }
     fn told(
-        web: Box<dyn Web>, key: &str, current: Version, folder: PathBuf, changed: Changed, how: &'static str,
+        web: Box<dyn Web>, key: &str, current: Version, folder: PathBuf, changed: Arc<Changed>, how: &'static str,
+        adds_backup: bool,
     ) -> Self {
         let (state, stop) = Default::default();
-        let shared = Shared { web, key: key.into(), current, folder, changed, state, stop, how };
+        let shared = Shared { web, key: key.into(), current, folder, changed, state, stop, how, adds_backup };
         // what an update has left behind; while its installer is still running that stays until the next time
         for old in [shared.installer(), shared.partial()] {
             _ = fs::remove_file(old);
@@ -166,12 +177,15 @@ impl RealUpdates {
         let web = WindowsWeb::new(format!("Furl/{}", furl_engine::VERSION));
         // %LOCALAPPDATA%\Furl\Updates
         let folder = crate::core::settings::local_folder().unwrap_or_default().join("Updates");
+        // what adding Furl Backup has left behind, unless another window is at it
+        _ = fs::remove_dir_all(folder.join(BACKUP));
         Self::with(Box::new(web), RELEASE_KEY, Version::current(), folder, changed)
     }
     /// For a service. `folder`: nobody but administrators may write there, as what comes there is started with all rights.
     pub fn of_service(folder: PathBuf) -> Self {
         let web = WindowsWeb::new(format!("Furl/{}", furl_engine::VERSION));
-        Self::told(Box::new(web), RELEASE_KEY, Version::current(), folder, Box::new(|| {}), WITHOUT_WINDOW)
+        let changed: Changed = Box::new(|| {});
+        Self::told(Box::new(web), RELEASE_KEY, Version::current(), folder, Arc::new(changed), WITHOUT_WINDOW, false)
     }
     fn begin(&self, stage: Stage, may: impl Fn(&State) -> bool, work: fn(&Shared)) {
         let shared = &self.shared;
@@ -252,7 +266,11 @@ impl Updates for RealUpdates {
             drop(checked);
             shared.set(|s| {
                 s.status.stage = Stage::Ready;
-                s.status.message = t!("The update was not installed.").into();
+                s.status.message = match shared.adds_backup {
+                    true => t!("Furl Backup wasn't installed."),
+                    false => t!("The update was not installed."),
+                }
+                .into();
             });
         };
         _ = std::thread::Builder::new().name("furl waits for its installer".into()).spawn(watch);
@@ -263,6 +281,12 @@ impl Updates for RealUpdates {
     }
     fn page(&self) -> String {
         format!("{PROJECT}/releases/latest")
+    }
+    fn with_backup(&self) -> Option<Rc<dyn Updates>> {
+        let shared = &self.shared;
+        let web = Box::new(WindowsWeb::new(format!("Furl/{}", furl_engine::VERSION)));
+        let (folder, changed) = (shared.folder.join(BACKUP), shared.changed.clone());
+        Some(Rc::new(Self::for_backup(web, &shared.key, shared.current, folder, changed)))
     }
 }
 impl Drop for RealUpdates {
