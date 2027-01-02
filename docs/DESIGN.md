@@ -443,7 +443,7 @@ One card for each backup: a sign for what it is, its name, what goes where ("Dri
 | State | In bold | Below |
 |---|---|---|
 | good | Backed up today at 9:04 PM (green) | 23 versions, 214 GB |
-| a test has found damage | Part of this backup is damaged (red) | Backed up today at 9:04 PM |
+| a test or a backup has found damage | Part of this backup is damaged (red) | Backed up today at 9:04 PM |
 | a whole PC of which only a part had to be read | Backed up today at 9:04 PM (green) | 23 versions, 214 GB, only 3.0 GB read |
 | the monthly check has found that changes were missed | Backed up today at 9:04 PM (green) | Changes on this PC were missed in earlier backups. This backup has read everything, so it's complete. |
 | running | Backing up, 41% (accent), and a bar | 1.2 GB of 2.9 GB |
@@ -468,8 +468,9 @@ A reason that is too long for the right end has the full width below. Skipped fi
 | only that, as the PC is never on for long enough | The saved data was unchanged on January 11. Not every file has been tested yet. |
 | just now | "Testing every file, 42%" or "Checking that the saved data is unchanged, 7%" |
 | damage | a button, "3 damaged files", and "Damage was found on January 11" |
+| a new version needed something from the archive that is damaged there | a button, "What's damaged?", and "Damage was found during a backup". Every file is tested soon after that, and then the line is the one above, or the damage is gone from the window |
 
-The button opens a list with the files. Above it stands that the files on the PC weren't touched, and what to do: make a new backup on another drive, and keep this one until that's done. Whoever isn't an administrator doesn't see the names. A backup on a server has no such line, as the server tests it and tells its owner.
+The button opens a list with the files. Above it stands that the files on the PC weren't touched, and what to do: make a new backup on another drive, and keep this one until that's done. Whoever isn't an administrator doesn't see the names. A backup on a server has no such line, as the server tests it and tells its owner. Only damage that a backup has found there is shown here as well.
 
 The line at the bottom leads to "Backups of other PCs", with a warning sign if something is wrong there,
 and says which backup comes next. Before a backup is removed, people hear that the backup files stay, and where.

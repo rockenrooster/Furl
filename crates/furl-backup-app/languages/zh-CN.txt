@@ -1372,6 +1372,9 @@ Another backup has been running for days, and this one waits for it.
 Your PC was on battery. Plug it in, or click "Back up now".
 电脑一直在使用电池。请接通电源，或点击“立即备份”。
 
+Furl Backup tests it by itself soon, and then shows which files are damaged.
+Furl Backup 很快会自动测试它，然后显示哪些文件已损坏。
+
 Administrators can see what's wrong.
 管理员可以查看问题所在。
 
@@ -1846,6 +1849,9 @@ Not tested yet
 
 {}. {}.
 {}。{}。
+
+Damage was found during a backup
+在备份过程中发现了损坏
 
 What's damaged?
 哪里损坏了？

@@ -125,6 +125,8 @@ Tests run at the lowest priority, never on battery, and never while a backup is 
 
 If something is damaged, Furl Backup tells you once, and **damaged files** on the backup shows which ones they are. The files on your PC aren't affected. Make a new backup on another drive, and keep the damaged one until that's done: everything else in it is still good. A backup on a backup server is tested there.
 
+Furl Backup can also come across damage while it makes a backup. It tells you then as well, and tests every file soon after that. Until the test finds nothing wrong, all old versions stay. If the backup is on a backup server, the drive there may be failing.
+
 ## Keep backups on another PC
 
 One of your PCs can keep the backups of all the others. This is the safest way: **your other PCs can add and restore backups, but never delete them.** Even if one of them gets hacked, its old backups survive.

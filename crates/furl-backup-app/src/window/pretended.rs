@@ -485,6 +485,13 @@ pub fn tested() -> View {
             }),
             ..known(long_ago, last_week)
         },
+        Test {
+            flaw: Some(Flaw {
+                why: "Part of this archive is damaged. Furl saved the contents it needed from there again, from your files. Unchanged files and earlier versions may still be damaged, so test the archive. Furl Backup tests it by itself soon, and then shows which files are damaged.".into(),
+                ..Flaw::default()
+            }),
+            ..Test::default()
+        },
     ];
     let mut view = many(0);
     for (i, test) in (1..).zip(all) {

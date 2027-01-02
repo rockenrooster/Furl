@@ -19,7 +19,7 @@ use crate::keeper::Now;
 use crate::log;
 use crate::make::{Report, Stays};
 use crate::model::{
-    Answer, Backend, Backup, Command, Drive, Existing, HowFar, Keeps, Seen as SeenDrive, Server, State, Stick,
+    Answer, Backend, Backup, Command, Drive, Existing, Flaw, HowFar, Keeps, Seen as SeenDrive, Server, State, Stick,
     StickStep, StickTo, Sticks, Test, Testing, Update, View, Warning,
 };
 use crate::network::{self, PORT, Way};
@@ -867,7 +867,11 @@ fn backup(x: &service::State, is_behind: bool, now: u64) -> Backup {
         archive: archive.map(|x| x.to_string_lossy().into_owned()),
         is_on_server: is_there && matches!(target, Target::Server { .. }),
         may_stop: true,
-        test: x.tested.map(|tested| test(tested, x.testing)),
+        // the server tests it, but what a backup has found there people hear here as well
+        test: x.tested.map(|tested| test(tested, x.testing)).or_else(|| {
+            let why = report?.damage.clone()?;
+            Some(Test { flaw: Some(Flaw { why, ..Flaw::default() }), ..Test::default() })
+        }),
         read: report.filter(|x| x.unread != 0).map(|x| x.on_drives.saturating_sub(x.unread)),
         missed_some: changes::IS_TRUSTED && report.is_some_and(|x| x.missed != 0),
         wants_restart: x.wants_restart && report.is_some(),
@@ -943,6 +947,29 @@ mod tests {
     use super::*;
     use crate::profile::What;
 
+    /// Damage that a backup has found on a server is no secret in the window either.
+    #[test]
+    fn damage_on_a_server() {
+        let to = Target::Server { fingerprint: "ab".into(), name: "Attic".into() };
+        let profile = Profile::new(1, 1, "B", What::Files(vec![]), to);
+        let past = Past { good: Some(95 * DAY), began: Some(95 * DAY), ..Default::default() };
+        for damage in [None, Some("It's damaged.".to_string())] {
+            let last = Last::Good(Box::new(crate::job::Report { damage: damage.clone(), ..Default::default() }));
+            let state = service::State {
+                profile: &profile,
+                past: Some(&past),
+                last: Some(&last),
+                progress: None,
+                is_waiting: false,
+                wants_restart: false,
+                trouble: None,
+                tested: None,
+                testing: None,
+            };
+            let shown = backup(&state, false, 96 * DAY).test.and_then(|x| x.flaw).map(|x| x.why);
+            assert_eq!(shown, damage);
+        }
+    }
     /// Whoever wants to continue a backup hears what is wrong with its folder, and nothing about settings.
     #[test]
     fn a_folder_that_cannot_be_used() {

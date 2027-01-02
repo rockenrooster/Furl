@@ -198,6 +198,14 @@ impl Tester {
             Outcome::Stopped => {}
         }
     }
+    /// A backup has come across damage. Every file is tested as soon as there is time for that, and until then nobody may take this backup for good.
+    pub fn came_across(&mut self, id: u32, why: String) {
+        // what is known already says more, and people have heard of it
+        if let Some(x) = self.all.get_mut(&id).filter(|x| x.flaw.is_none()) {
+            let (place, flaw) = (std::mem::take(&mut x.place), Some(Flaw { why, ..Flaw::default() }));
+            *x = Tested { place, flaw, ..Tested::default() };
+        }
+    }
     /// There is a new version. So the drive is there, whatever was before.
     pub fn backed_up(&mut self, id: u32, time: u64) {
         self.not_before.insert(id, time.saturating_add(AFTER_BACKUP));
@@ -291,6 +299,25 @@ mod tests {
         assert_eq!((x.every_file, x.read), (Some(START + HOUR), Some(START + 31 * DAY)));
         // the other one has waited longer by now
         assert_eq!(t.next(at(31 * DAY), true), Next::Begin(2, How::Reading));
+    }
+    /// A backup has come across damage: people hear of it once, every file is tested soon, and what that finds is what counts.
+    #[test]
+    fn damage_that_a_backup_has_found() {
+        for found in [None, Some(some())] {
+            let mut t = Tester::default();
+            t.follow(&[(1, "a".into())]);
+            assert_eq!(t.next(at(0), true), Next::Begin(1, How::EveryFile));
+            t.end(Outcome::Done(None), START + HOUR);
+            t.backed_up(1, START + DAY);
+            t.came_across(1, "why".into());
+            t.came_across(1, "once more".into());
+            assert_eq!(t.of(1).unwrap().flaw.as_ref().map(|x| &x.why[..]), Some("why"));
+            assert!(t.of(1).unwrap().every_file.is_none(), "nobody takes it for good");
+            assert_eq!((t.news(true), t.news(true)), (vec![1], vec![]));
+            assert_eq!(ask(&mut t, DAY, 2 * DAY), Some((Next::Begin(1, How::EveryFile), DAY + AFTER_BACKUP)));
+            t.end(Outcome::Done(found.clone()), START + DAY + HOUR);
+            assert!(t.of(1).unwrap().flaw == found && t.news(true).is_empty());
+        }
     }
     /// A backup comes first, and so does whoever has pulled the plug or just started the PC.
     #[test]

@@ -28,6 +28,8 @@ pub const MISSED: &str =
     "Changes on this PC were missed in earlier backups. This backup has read everything, so it's complete.";
 /// What people see at a backup of a whole PC if Windows' journal didn't go back far enough, see `Report::wants_restart`.
 pub const RESTART: &str = "Restart this PC once, and later backups will be much quicker. Choose Restart, not Shut down. The first backup after that still reads everything.";
+/// Behind what a backup has found, if its archive is tested here.
+const TESTED_SOON: &str = "Furl Backup tests it by itself soon, and then shows which files are damaged.";
 /// How the last backup of a profile ended, in words for people.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Last {
@@ -222,6 +224,7 @@ impl Service {
         }
         let news = news.into_iter().map(|(id, x)| (id, News::Trouble(x)));
         let mut news: Vec<_> = news.chain(damaged.into_iter().map(|id| (id, News::Damaged))).collect();
+        let mut is_changed = false;
         for (id, last) in self.last.iter_mut().filter(|_| now.is_anybody_there) {
             if let Last::Good(x) = last
                 && x.missed != 0
@@ -230,9 +233,23 @@ impl Service {
             {
                 x.is_told = true;
                 news.push((*id, News::Missed));
+                is_changed = true;
             }
         }
-        if news.iter().any(|x| x.1 == News::Missed) {
+        // what is in a folder is tested, and the tests tell people of that
+        let on_servers = self.profiles.iter().filter(|x| matches!(x.target, Target::Server { .. }));
+        for x in on_servers.filter(|_| now.is_anybody_there) {
+            if let Some(Last::Good(report)) = self.last.get_mut(&x.id)
+                && report.damage.is_some()
+                && !report.is_damage_told
+                && self.keeper.past(x.id).is_some_and(|past| past.had_one_at(&x.target.place()))
+            {
+                report.is_damage_told = true;
+                news.push((x.id, News::Damaged));
+                is_changed = true;
+            }
+        }
+        if is_changed {
             _ = self.store.save_last(&self.last);
         }
         Ok(news)
@@ -483,7 +500,10 @@ impl Service {
         let last = match end {
             End::Good(report) => {
                 let session = self.traces.as_ref().and_then(|x| x.starts.session());
-                Some(Last::Good(Box::new(Report { session, ..*report })))
+                // each backup finds the same damage again, and people hear of it once
+                let is_damage_told = report.damage.is_some()
+                    && matches!(self.last.get(&id), Some(Last::Good(x)) if x.damage.is_some() && x.is_damage_told);
+                Some(Last::Good(Box::new(Report { session, is_damage_told, ..*report })))
             }
             End::Failed(why) => Some(Last::Failed(why)),
             End::Crashed => Some(Last::Failed(CRASHED.into())),
@@ -501,6 +521,14 @@ impl Service {
         }
         if self.profiles.iter().any(|x| x.id == id && x.target.place() != self.goes_to) {
             self.keeper.move_from(id, self.goes_to.clone());
+        }
+        if let Some(Last::Good(report)) = &last
+            && let Some(why) = &report.damage
+        {
+            // it may be new there, or be gone from the list, or go to another place by now: then this is about none of those that are tested
+            self.tester.follow(&self.to_test());
+            self.tester.came_across(id, format!("{why} {TESTED_SOON}"));
+            self.save_tests();
         }
         if let Some(last) = last.filter(|_| self.profiles.iter().any(|x| x.id == id)) {
             self.last.insert(id, last);

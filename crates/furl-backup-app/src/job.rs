@@ -105,6 +105,8 @@ pub struct Report {
     pub forgotten: u32,
     /// Why no old version was deleted although it was time.
     pub kept_all: Option<String>,
+    /// See `Done::damage`.
+    pub damage: Option<String>,
     /// These seven as in `run::Done`.
     pub on_drives: u64,
     pub unread: u64,
@@ -120,6 +122,8 @@ pub struct Report {
     pub read_all: Option<String>,
     /// People have heard that changes were missed.
     pub is_told: bool,
+    /// The same about the damage. Only for a server: what is in a folder is tested, and then the tests know it.
+    pub is_damage_told: bool,
 }
 impl Report {
     fn of(done: Done) -> Self {
@@ -143,6 +147,7 @@ impl Report {
             links_count: links.len() as u32,
             forgotten: done.forgotten as u32,
             kept_all: done.kept_all.map(why),
+            damage: done.damage,
             on_drives: done.on_drives,
             unread: done.unread,
             missed: done.missed,
@@ -154,6 +159,7 @@ impl Report {
             steps: done.steps,
             read_all: done.read_all,
             is_told: false,
+            is_damage_told: false,
         }
     }
     /// The next backup reads much again that hasn't changed, only because the journal doesn't go back to the start of Windows. A little of that is normal.
@@ -167,7 +173,7 @@ impl Report {
     pub(crate) fn to_json(&self) -> Value {
         json!({
             "version": self.version, "size": self.size, "versions": self.versions, "skipped": self.skipped, "skippedCount": self.skipped_count, "withoutCopy": self.without_copy, "links": self.links, "linksCount": self.links_count,
-            "forgotten": self.forgotten, "keptAll": self.kept_all, "onDrives": self.on_drives, "unread": self.unread, "missed": self.missed, "missedAt": self.missed_at, "reasons": self.reasons, "unproven": self.unproven, "session": self.session, "checked": self.checked, "steps": self.steps, "readAll": self.read_all, "told": self.is_told,
+            "forgotten": self.forgotten, "keptAll": self.kept_all, "onDrives": self.on_drives, "unread": self.unread, "missed": self.missed, "missedAt": self.missed_at, "reasons": self.reasons, "unproven": self.unproven, "session": self.session, "checked": self.checked, "steps": self.steps, "readAll": self.read_all, "told": self.is_told, "damage": self.damage, "damageTold": self.is_damage_told,
         })
     }
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
@@ -200,6 +206,8 @@ impl Report {
             steps: v["steps"].as_array().map_or_else(Vec::new, |all| all.iter().filter_map(step).collect()),
             read_all: text(&v["readAll"]),
             is_told: v["told"] == true,
+            damage: text(&v["damage"]),
+            is_damage_told: v["damageTold"] == true,
         })
     }
 }
@@ -606,6 +614,8 @@ mod tests {
             steps: vec![("read".into(), 5), ("open".into(), 0)],
             read_all: Some("x".into()),
             is_told: true,
+            damage: Some("d".into()),
+            is_damage_told: true,
         };
         for report in [report, Report::default()] {
             assert_eq!(Report::from_json(&report.to_json()), Some(report));

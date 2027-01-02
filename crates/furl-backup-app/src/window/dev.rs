@@ -247,6 +247,11 @@ const SCENES: &[(&str, fn(&Stage))] = &[
         s.click("damaged");
         s.advance(0.5);
     }),
+    ("damage-found-by-a-backup", |s| {
+        show(s, damaged(10));
+        s.click("damaged");
+        s.advance(0.5);
+    }),
     ("damage-may-only-look", |s| {
         show(s, readonly(damaged(7)));
         s.click("damaged");

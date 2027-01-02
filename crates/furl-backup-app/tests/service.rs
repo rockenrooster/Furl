@@ -511,6 +511,45 @@ fn backups_in_folders_are_tested() {
     assert!(known(&service).flaw.is_none(), "it's good again");
     assert_eq!(service.rule_now(1), keep);
 }
+/// A backup comes across damage before any test does. People hear of it once, no old version goes, and every file is tested soon after that, which says what is lost.
+#[test]
+fn a_backup_comes_across_damage() {
+    let room = Room::new("across");
+    let mut service = room.service(0);
+    let keep = Some(Keep { days: 7, ..Keep::default() });
+    let profile = Profile { keep, ..room.profile(1, "Across") };
+    service.set(Profile { keep: None, ..profile.clone() }).unwrap();
+    finish(&mut service, 0);
+    grow(&room, &mut service, 3);
+    let (archive, lost) = (room.0.join("to/PC/Across.furl"), fs::read(room.0.join("Work/1.bin")).unwrap());
+    let mut bytes = fs::read(&archive).unwrap();
+    let at = bytes.windows(64).position(|x| *x == lost[100_000..100_064]).expect("noise lies there as it is");
+    bytes[at] ^= 1;
+    fs::write(&archive, bytes).unwrap();
+    // the same contents once more, so the archive has to be read for it
+    fs::write(room.0.join("Work/again.bin"), &lost).unwrap();
+    service.set(profile).unwrap();
+    service.back_up_now(1);
+    let (mut news, began) = (all_news(&mut service, 0), Instant::now());
+    while service.states()[0].progress.is_some() {
+        assert!(began.elapsed() < Duration::from_secs(60), "it never ends");
+        std::thread::sleep(Duration::from_millis(5));
+        news.extend(all_news(&mut service, 0));
+    }
+    assert_eq!(news, [(1, News::Damaged)]);
+    let Some(Last::Good(report)) = service.states()[0].last.cloned() else { panic!("the backup is good") };
+    assert_eq!((report.skipped_count, report.forgotten, room.versions("Across")), (0, 0, 5));
+    let flaw = known(&service).flaw.unwrap();
+    assert!(flaw.count == 0 && flaw.why.contains("is damaged") && flaw.why.contains("tests it by itself"), "{flaw:?}");
+    assert_eq!(service.rule_now(1), None);
+    // also after the PC was off
+    drop(service);
+    let mut service = room.service(10 * MINUTE);
+    assert!(all_news(&mut service, 10 * MINUTE).is_empty());
+    finish(&mut service, 10 * MINUTE);
+    let flaw = known(&service).flaw.unwrap();
+    assert!(flaw.files.iter().any(|x| x.0 == "Work/1.bin"), "{flaw:?}");
+}
 /// What was read before the PC went off isn't read again. What was written down about it comes from a file: if that makes no sense, or is far too large, everything begins anew, and nothing worse happens.
 #[test]
 fn a_test_goes_on_where_it_was() {

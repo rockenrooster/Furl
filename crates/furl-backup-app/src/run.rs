@@ -35,6 +35,8 @@ pub struct Done {
     pub forgotten: usize,
     /// ... or why none did although it was time.
     pub kept_all: Option<KeptAll>,
+    /// What is wrong with the archive itself, in words for people, if this has come across that.
+    pub damage: Option<String>,
     /// Of whole drives: how much is on them.
     pub on_drives: u64,
     /// So much of that was taken from the last version without reading it.
@@ -275,7 +277,7 @@ pub fn back_up(
         }
     };
     let on_drives = stats.bytes_in;
-    let mut done = tell(stats, &images);
+    let mut done = tell(stats, &images, archive);
     if let Some((unread, missed, missed_at, checked, reasons, why)) = known {
         (done.missed_at, done.reasons) = (missed_at, reasons_of(&reasons));
         (done.on_drives, done.unread, done.missed, done.checked) = (on_drives, unread, missed, checked);
@@ -296,7 +298,12 @@ pub fn back_up(
         let tell = |p: &Progress| progress.iter().for_each(|f| f(&Progress { phase: Phase::Finishing, ..p.clone() }));
         match clean_up(archive, profile, &keep, &done, Some(&tell), stop) {
             Ok(n) => done.forgotten = n,
-            Err(why) => done.kept_all = Some(why),
+            Err(why) => {
+                if let KeptAll::Flaw(flaw) = &why {
+                    done.damage.get_or_insert_with(|| flaw.clone());
+                }
+                done.kept_all = Some(why);
+            }
         }
         done.size = fs::metadata(archive).map_or(done.size, |x| x.len());
     }
@@ -340,17 +347,24 @@ fn steps_of(x: &Times) -> Vec<(String, u64)> {
     let all = [x.shadow_copy, x.look, x.read, x.compare, x.unpack, x.check, x.write, x.finish];
     STEPS.iter().zip(all).map(|((name, _), s)| (name.to_string(), (s * 1000.0) as u64)).collect()
 }
-fn tell(stats: Stats, images: &[ImageInfo]) -> Done {
+fn tell(stats: Stats, images: &[ImageInfo], archive: &Path) -> Done {
     let in_use = images.iter().flat_map(|x| &x.in_use).map(PathBuf::from);
+    // if the archive itself is among these, that isn't a file that couldn't be read, but damage in the backup
+    let (own, skipped): (Vec<_>, Vec<_>) = stats.skipped.into_iter().partition(|x| x.path == archive);
+    let damage = own.first().map(|x| x.reason.to_string());
     Done {
         version: stats.version.map_or(0, |v| v.number),
         size: stats.bytes_packed,
         versions: None,
-        skipped: stats.skipped,
+        skipped,
         without_copy: stats.without_copy.into_iter().chain(in_use).collect(),
         links: stats.links_outside,
         forgotten: 0,
-        kept_all: stats.stale.map(KeptAll::Unread),
+        kept_all: stats.stale.map(|path| match &damage {
+            Some(why) if path == archive => KeptAll::Flaw(why.clone()),
+            _ => KeptAll::Unread(path),
+        }),
+        damage,
         steps: steps_of(&stats.times),
         ..Done::default()
     }
@@ -359,8 +373,10 @@ fn tell(stats: Stats, images: &[ImageInfo]) -> Done {
 fn clean_up(
     archive: &Path, profile: &Profile, keep: &Keep, done: &Done, progress: Option<ProgressFn<'_>>, stop: &StopToken,
 ) -> core::result::Result<usize, KeptAll> {
-    if let Some(KeptAll::Unread(path)) = &done.kept_all {
-        return Err(KeptAll::Unread(path.clone()));
+    match &done.kept_all {
+        Some(KeptAll::Unread(path)) => return Err(KeptAll::Unread(path.clone())),
+        Some(KeptAll::Flaw(why)) => return Err(KeptAll::Flaw(why.clone())),
+        _ => {}
     }
     let gone = {
         let there = open(archive, "", stop).map_err(KeptAll::Failed)?;
@@ -514,6 +530,32 @@ mod tests {
         let done = room.run(&room.profile(1), true).unwrap();
         assert!(done.kept_all.is_none() && done.forgotten == 3, "{done:?}");
         assert_eq!((room.read("Work/a.txt").as_deref(), room.versions()), (Some("newer"), vec![4]));
+    }
+    /// A place in the archive can't be read any more. That is no file that was skipped, and no version goes.
+    #[test]
+    fn damage_in_the_archive() {
+        let room = Room::new("damage");
+        let mut x = 7u64;
+        let noise: Vec<u8> = (0..400_000)
+            .map(|_| {
+                x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+                (x >> 40) as u8
+            })
+            .collect();
+        fs::write(room.0.join("Work/a.bin"), &noise).unwrap();
+        for had_one in [false, true] {
+            assert!(room.run(&room.profile(5), had_one).unwrap().damage.is_none());
+        }
+        let mut bytes = fs::read(room.archive()).unwrap();
+        let at = bytes.windows(64).position(|x| *x == noise[200_000..200_064]).expect("noise lies there as it is");
+        bytes[at] ^= 1;
+        fs::write(room.archive(), &bytes).unwrap();
+        // the same contents once more, so the archive has to be read for it
+        fs::write(room.0.join("Work/b.bin"), &noise).unwrap();
+        let done = room.run(&room.profile(1), true).unwrap();
+        assert!(done.damage.as_ref().is_some_and(|x| x.contains("is damaged")), "{done:?}");
+        assert!(done.skipped.is_empty() && matches!(done.kept_all, Some(KeptAll::Flaw(_))), "{done:?}");
+        assert_eq!((done.forgotten, room.versions()), (0, vec![1, 2, 3]));
     }
     /// The service can read what others must not see, so it never goes where a link leads.
     #[test]

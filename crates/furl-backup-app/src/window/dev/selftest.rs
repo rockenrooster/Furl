@@ -357,6 +357,9 @@ fn tested(r: &Report) {
     let all_tell = (6..9).all(|i| says(i).contains("Part of this backup is damaged"));
     r.check(all_tell && says(6).contains("Damage was found on"), "damage stands in place of when it was made");
     r.check(t.card(6).damaged.text() == "3 damaged files", "with a button that leads to it");
+    let found =
+        says(9).contains("Part of this backup is damaged") && says(9).contains("Damage was found during a backup");
+    r.check(found && t.card(9).damaged.text() == "What's damaged?", "also if a backup has come across it");
 
     t.news(|v| v.backups.retain(|x| x.profile.id == 7));
     t.pause(0.3);

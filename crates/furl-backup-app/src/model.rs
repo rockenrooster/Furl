@@ -116,7 +116,7 @@ pub struct Backup {
     pub is_on_server: bool,
     /// Whoever has opened the window is an administrator or has set it up. He may read it, too.
     pub may_stop: bool,
-    /// None if it's on a server, which does that itself, or if there is no backup yet.
+    /// None if there is no backup yet. One on a server is tested there, so this only says if a backup has come across damage.
     pub test: Option<Test>,
     /// Of a whole PC: so many bytes were read for the last backup, if that wasn't all of it.
     pub read: Option<u64>,

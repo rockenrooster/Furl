@@ -175,6 +175,8 @@ pub fn is_good(x: &Test) -> String {
         )
     };
     match (x.every_file, x.read) {
+        // a backup has come across it, and it hasn't been tested since then
+        (None, None) if x.flaw.is_some() => t!("Damage was found during a backup").into(),
         (every_file, read) if x.flaw.is_some() => every_file.max(read).map_or_else(String::new, found),
         (None, None) => t!("Not tested yet").into(),
         (None, Some(read)) => t!("{}. Not every file has been tested yet.", unchanged(read)),
@@ -541,6 +543,13 @@ mod tests {
         let mut b = pretended::many(1).backups.remove(0);
         b.state = State::Running(HowFar { is_finishing: true, ..far });
         assert_eq!((&status(&b).head[..], status(&b).progress), ("Finishing...", Some(1.0)));
+    }
+    /// Nobody may read that it isn't tested yet, or nothing at all, if a backup has come across damage.
+    #[test]
+    fn damage_without_a_date() {
+        let b = pretended::tested().backups.pop().unwrap();
+        assert_eq!(status(&b).head, "Part of this backup is damaged");
+        assert_eq!(is_good(b.test.as_ref().unwrap()), "Damage was found during a backup");
     }
     #[test]
     fn how_many_threads() {

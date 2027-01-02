@@ -2294,6 +2294,12 @@ Executable
 Other methods
 其他方法
 
+Part of this archive is damaged. Furl saved the contents it needed from there again, from your files. Unchanged files and earlier versions may still be damaged, so test the archive.
+此压缩包的一部分已损坏。Furl 已从您的文件中重新保存了所需的内容。未更改的文件和较早的版本可能仍有损坏，因此请测试此压缩包。
+
+Part of this archive is damaged, and Furl couldn't check everything that the new version uses from it. Test the archive to see which files are damaged, in the new version as well.
+此压缩包的一部分已损坏，并且 Furl 无法检查新版本从中使用的所有内容。请测试此压缩包，以查看哪些文件已损坏，包括新版本中的文件。
+
 Furl couldn't read the last changes to this archive. The new version replaces those changes. Earlier versions are unchanged.
 无法读取其中的最新状态。新版本将取代它，其他版本全部保留。
 
