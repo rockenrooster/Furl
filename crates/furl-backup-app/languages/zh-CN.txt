@@ -141,6 +141,15 @@ Address
 Name or address of the server, such as 192.168.1.20
 服务器的名称或地址，例如 192.168.1.20
 
+There's no code in what you've pasted. A code looks like K7QF-2MXR.
+您粘贴的内容中没有代码。代码类似于 K7QF-2MXR。
+
+A code never has the letters I and O or the digits 0 and 1, because they look too much alike. Please look at it again.
+代码中不会出现字母 I 和 O 以及数字 0 和 1，因为它们看起来太相似。请再核对一次。
+
+The code couldn't be copied. Please try again.
+无法复制代码。请重试。
+
 Such as K7QF-2MXR
 例如 K7QF-2MXR
 

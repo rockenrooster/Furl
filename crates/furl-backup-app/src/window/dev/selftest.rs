@@ -730,12 +730,34 @@ fn connecting(r: &Report) {
     t.click_at(office.rect().centre());
     t.type_in("abcd");
     r.check(
-        t.value("address") == "192.168.1.31:47820" && t.value("code") == "abcd",
-        "a click takes one and goes to the code",
+        t.value("address") == "192.168.1.31:47820" && t.value("code") == "ABCD-",
+        "a click takes one and goes to the code, which gets its capitals and its dash by itself",
     );
     t.key(key::ENTER);
     t.answered();
     r.check(t.modal() && t.says("This code isn't right."), "a wrong code is said in the dialog");
+    t.key(key::BACK);
+    t.type_in("-e0");
+    r.check(
+        t.value("code") == "ABCE-" && t.says("A code never has the letters I and O"),
+        "what no code has isn't taken",
+    );
+    t.key(key::LEFT);
+    t.key(key::LEFT);
+    t.type_in("x");
+    r.check(t.value("code") == "ABCX-E" && !t.says("A code never has"), "and something in the middle can be changed");
+    let paste = |text: &str| {
+        t.app().ui().host().set_clipboard(text);
+        t.chord(key::of('V'), Mods::CTRL);
+        t.value("code")
+    };
+    r.check(
+        paste("This is no code") == "ABCX-E" && t.says("There's no code in what you've pasted."),
+        "nor any other text",
+    );
+    r.check(paste("Code: k7qf 2mxr\r\n") == "K7QF-2MXR", "but the code in a whole line");
+    t.chord(key::of('Z'), Mods::CTRL);
+    r.check(t.value("code") == "ABCX-E", "which can be undone");
     t.fill("code", " K7QF-2MXR ");
     r.check(!t.says("This code isn't right."), "and no longer when it is changed");
     t.told();
@@ -861,6 +883,15 @@ fn others(r: &Report) {
         t.told() == [Command::Invite] && t.says("K 7 Q F - 2 M X R") && t.says("for another 10:00 minutes"),
         "a code",
     );
+    let copied = || t.app().ui().host().clipboard();
+    t.click("copy-code");
+    let is_said = t.find("copy-code").label() == "Copied";
+    r.check(copied() == "K7QF-2MXR" && is_said, "a click copies it and says so");
+    t.pause(3.2);
+    r.check(t.find("copy-code").label() == "Copy", "for a moment");
+    t.app().ui().host().set_clipboard("");
+    t.chord(key::of('C'), Mods::CTRL);
+    r.check(copied() == "K7QF-2MXR", "so does Ctrl+C");
     t.do_it("stop-inviting");
     r.check(t.told() == [Command::StopInviting] && t.has_visible("invite"), "that can be taken back");
     t.find("pc-more").reveal(t.find("pc-more").rect());

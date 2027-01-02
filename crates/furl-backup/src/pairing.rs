@@ -33,6 +33,62 @@ impl Code {
         random(&mut some)?;
         Ok(Self(some.map(|x| LETTERS[usize::from(x) % LETTERS.len()])))
     }
+    /// So many letters stand together, and so many there are.
+    pub const GROUP: usize = 4;
+    pub const LETTERS: usize = 8;
+    /// A letter or digit as it stands in a code. None for I, O, 0 and 1: nobody can say which other one somebody means who has read one of these.
+    pub fn letter(c: char) -> Option<char> {
+        let c = c.to_ascii_uppercase();
+        u8::try_from(c).is_ok_and(|x| LETTERS.contains(&x)).then_some(c)
+    }
+    /// The code in a text that somebody has copied, with whatever stands around it: "Code: k7qf 2mxr". If there are several that could be one, that which looks most like it, and of these the last.
+    pub fn find_in(text: &str) -> Option<Self> {
+        /// Nobody has a longer message with a code in it.
+        const MOST: usize = 10_000;
+        let text: String = text.chars().take(MOST).collect();
+        // every word, and what stands in front of it
+        let (mut words, mut gap, mut is_open) = (Vec::<(String, String)>::new(), String::new(), false);
+        for c in text.chars() {
+            if !c.is_ascii_alphanumeric() {
+                gap.push(c);
+                is_open = false;
+            } else if let (true, Some(last)) = (is_open, words.last_mut()) {
+                last.1.push(c);
+            } else {
+                words.push((std::mem::take(&mut gap), c.into()));
+                is_open = true;
+            }
+        }
+        let mut best = None;
+        for from in 0..words.len() {
+            let mut all = String::new();
+            for to in from..words.len() {
+                all += &words[to].1;
+                if all.len() >= Self::LETTERS {
+                    let parts = &words[from..=to];
+                    if let Some(code) = Some(&all).filter(|x| x.len() == Self::LETTERS).and_then(|x| Self::typed(x)) {
+                        let is_whole = parts.len() == 1;
+                        let is_as_shown = parts.len() == 2 && parts[0].1.len() == Self::GROUP;
+                        // dashes of all kinds, which some programs make of ours
+                        let has_dash = is_as_shown
+                            && parts[1]
+                                .0
+                                .chars()
+                                .all(|c| "-\u{2010}\u{2011}\u{2012}\u{2013}\u{2014}\u{2212}".contains(c));
+                        let has_digit = all.contains(|c: char| c.is_ascii_digit());
+                        let worth = (has_dash, has_digit, is_as_shown || is_whole);
+                        if best.as_ref().is_none_or(|(least, _)| worth >= *least) {
+                            best = Some((worth, code));
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        // some words have as many letters as a code, and nothing else speaks for these
+        best.filter(|(worth, _)| worth.0 || worth.1 || words.iter().map(|x| x.1.len()).sum::<usize>() == Self::LETTERS)
+            .map(|x| x.1)
+    }
     /// As somebody types it: small letters are fine, with or without the line in the middle. None if that can't be a code, which costs nobody a try.
     pub fn typed(text: &str) -> Option<Self> {
         let letters = text.bytes().filter(|x| !matches!(x, b'-' | b' ')).map(|x| x.to_ascii_uppercase());
@@ -204,6 +260,39 @@ mod tests {
         assert_eq!(all.len(), 2000);
     }
 
+    #[test]
+    fn a_code_in_a_text() {
+        let code = Code::typed("K7QF-2MXR");
+        for text in [
+            "K7QF-2MXR",
+            "  k7qf2mxr\r\n",
+            "Code: k7qf 2mxr",
+            "code K7QF \u{2013} 2MXR.",
+            "The code is K7QF-2MXR, and it works once.",
+            "Your server says:\r\nK7QF-2MXR\r\nWorks once, for another 9:41 minutes",
+            "\u{4ee3}\u{7801}\u{ff1a}K7QF\u{2011}2MXR",
+            "k7 qf 2m xr",
+            "ABCD EFGH then K7QF-2MXR",
+        ] {
+            assert_eq!(Code::find_in(text), code, "{text}");
+        }
+        assert_eq!(Code::find_in("abcd-efgh").unwrap().to_string(), "ABCD-EFGH");
+        assert_eq!(Code::find_in("abcd efgh").unwrap().to_string(), "ABCD-EFGH");
+        for none in [
+            "",
+            "K7QF-2MX",
+            "K7QF-2MXRR",
+            "K7QF-2MX0",
+            "Ask the server",
+            "Backup server",
+            "192.168.1.20",
+            "\u{4ee3}\u{7801}",
+        ] {
+            assert_eq!(Code::find_in(none), None, "{none}");
+        }
+        assert!(Code::find_in(&"ABCD-EFGH ".repeat(5000)).is_some());
+        assert_eq!("k7l-IO01\u{fc}".chars().filter_map(Code::letter).collect::<String>(), "K7L");
+    }
     /// Everything counts that goes into it, and who says it.
     #[test]
     fn proofs_are_about_both() {

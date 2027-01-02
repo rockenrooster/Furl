@@ -16,7 +16,7 @@ use furl_app::ui::text_field::TextField;
 use furl_app::ui::widget::*;
 
 use super::app::App;
-use super::parts::{Stack, Tick, Words, draw_panel};
+use super::parts::{Stack, Tick, Words, code_field, draw_panel};
 use crate::model::{Answer, Command, Server};
 
 struct Body {
@@ -39,6 +39,7 @@ struct Body {
 }
 impl Body {
     fn new(app: &Weak<App>) -> Rc<Self> {
+        let wrong = Words::new("", Type::Row.wrapped(), Tok::Bad);
         let body = Rc::new_cyclic(|me| Self {
             me: me.clone(),
             base: Base::new(me),
@@ -48,13 +49,13 @@ impl Body {
             list: Stack::new(0.0),
             found: RefCell::default(),
             address: TextField::new(t!("Address"), t!("Name or address of the server, such as 192.168.1.20")),
-            code: TextField::new(t!("Code"), t!("Such as K7QF-2MXR")),
+            code: code_field(&wrong),
             code_label: Words::new(
                 t!("On the server, open Furl Backup and choose \"Backups of other PCs\". Type the code you see there:"),
                 Type::Row.wrapped(),
                 Tok::Text2,
             ),
-            wrong: Words::new("", Type::Row.wrapped(), Tok::Bad),
+            wrong,
             ok: RefCell::default(),
             is_busy: Cell::default(),
             is_gone: Cell::default(),

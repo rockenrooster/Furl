@@ -785,7 +785,7 @@ impl ArchiveView {
             entries.push(MenuItem::line());
             entries.extend(self.extract_entries());
             entries.push(MenuItem::line());
-            let copy = when(me, move |view: &Self| view.app().host().set_clipboard(&name));
+            let copy = when(me, move |view: &Self| _ = view.app().host().set_clipboard(&name));
             entries.push(MenuItem::new(t!("Copy name"), Icon::Copy, copy));
             let delete = MenuItem::new(t!("Delete"), Icon::Delete, when(me, Self::delete_selection));
             if !only_reads {

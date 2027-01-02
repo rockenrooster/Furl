@@ -226,11 +226,20 @@ pub fn clipboard_text(owner: HWND) -> String {
     }
     out
 }
-pub fn set_clipboard_text(owner: HWND, text: &str) {
+/// False if it couldn't be done.
+pub fn set_clipboard_text(owner: HWND, text: &str) -> bool {
     let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let mut is_there = false;
     unsafe {
-        if OpenClipboard(Some(owner)).is_err() {
-            return;
+        // only one program can have it at a time, mostly for a moment
+        let opens = |i: u32| {
+            if i != 0 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            OpenClipboard(Some(owner)).is_ok()
+        };
+        if !(0..10).any(opens) {
+            return false;
         }
         _ = EmptyClipboard();
         if let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, text.len() * 2) {
@@ -240,12 +249,14 @@ pub fn set_clipboard_text(owner: HWND, text: &str) {
                 _ = GlobalUnlock(memory);
             }
             // from here on it belongs to the clipboard
-            if SetClipboardData(CF_UNICODETEXT.0.into(), Some(HANDLE(memory.0))).is_err() {
+            is_there = SetClipboardData(CF_UNICODETEXT.0.into(), Some(HANDLE(memory.0))).is_ok();
+            if !is_there {
                 _ = GlobalFree(Some(memory));
             }
         }
         _ = CloseClipboard();
     }
+    is_there
 }
 
 // ---- how Windows is set

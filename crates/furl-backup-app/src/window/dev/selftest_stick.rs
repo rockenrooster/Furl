@@ -275,7 +275,9 @@ pub fn elsewhere(r: &Report) {
     let found = t.until(5.0, || t.says("Attic"));
     let address = t.find("address").as_a::<TextField>().expect("a field").text();
     r.check(found && address == "192.168.1.20:47820", "the only server on the network is filled in");
-    t.fill("code", "R4WN-8TCH");
+    t.fill("code", "r4w1n8tch");
+    let code = t.find("code").as_a::<TextField>().expect("a field").text();
+    r.check(code == "R4WN-8TCH" && !t.says("A code never has"), "capitals and the dash come by themselves");
     t.click("look");
     t.until(5.0, || !t.modal() && t.app().is_idle());
     t.pause(0.3);

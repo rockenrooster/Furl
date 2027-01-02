@@ -6,6 +6,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::BOOL;
 
 use super::anim::{Fade, HOVER, Moves};
+use super::groups::Groups;
 use super::menu::{MenuItem, open_menu};
 use super::widget::*;
 use crate::base::geom::*;
@@ -20,19 +21,19 @@ const DOT: &str = "\u{25CF}";
 
 /// Places in the text are counted in UTF-16 units, as DirectWrite does.
 #[derive(Clone, Default)]
-struct State {
-    text: Vec<u16>,
-    caret: usize,
-    anchor: usize,
+pub(super) struct State {
+    pub(super) text: Vec<u16>,
+    pub(super) caret: usize,
+    pub(super) anchor: usize,
 }
 impl State {
-    fn low(&self) -> usize {
+    pub(super) fn low(&self) -> usize {
         self.caret.min(self.anchor)
     }
-    fn high(&self) -> usize {
+    pub(super) fn high(&self) -> usize {
         self.caret.max(self.anchor)
     }
-    fn has_selection(&self) -> bool {
+    pub(super) fn has_selection(&self) -> bool {
         self.caret != self.anchor
     }
     fn is_word(&self, at: usize) -> bool {
@@ -72,6 +73,9 @@ pub struct TextField {
     /// When it is not set, Enter goes to the dialog.
     pub on_enter: Handler,
     on_key: RefCell<Option<OnKey>>,
+    groups: Cell<Option<Groups>>,
+    /// Only for a code: somebody has typed a letter that no code has, or has pasted something without a code in it, and then this is empty.
+    pub on_strange: Handler<str>,
 }
 impl TextField {
     pub fn new(name: impl Into<String>, placeholder: impl Into<String>) -> Rc<Self> {
@@ -101,6 +105,8 @@ impl TextField {
             on_change: Handler::default(),
             on_enter: Handler::default(),
             on_key: RefCell::default(),
+            groups: Cell::default(),
+            on_strange: Handler::default(),
         })
     }
     pub fn text(&self) -> String {
@@ -121,6 +127,10 @@ impl TextField {
         self.redo.borrow_mut().clear();
         self.typing.set(false);
         self.repaint();
+    }
+    /// For a code. What is in there always looks like one from then on.
+    pub fn set_groups(&self, groups: Groups) {
+        self.groups.set(Some(groups));
     }
     pub fn set_icon(&self, icon: Icon) {
         self.icon.set(icon);
@@ -277,7 +287,31 @@ impl TextField {
         }
         self.redo.borrow_mut().clear();
     }
+    fn take_over(&self, new: State, strange: Option<char>) {
+        let old = self.now.replace(new);
+        if old.text == self.now.borrow().text {
+            self.touch();
+        } else {
+            self.changed_text();
+        }
+        // behind what the change has to say
+        if let Some(c) = strange {
+            self.on_strange.tell(c.encode_utf8(&mut [0; 4]));
+        }
+    }
+    /// From the clipboard, or from a program that fills in the field.
+    fn paste(&self, text: &str) {
+        let Some(groups) = self.groups.get() else { return self.replace_selection(text) };
+        match groups.paste(&self.state(), text) {
+            Ok((new, strange)) => self.take_over(new, strange),
+            Err(()) => self.on_strange.tell(""),
+        }
+    }
     fn replace_selection(&self, with: &str) {
+        if let Some(groups) = self.groups.get() {
+            let (new, strange) = groups.put(&self.state(), with);
+            return self.take_over(new, strange);
+        }
         // one line only
         let line = with.split(['\r', '\n']).next().unwrap_or("");
         let clean: Vec<u16> = line.chars().filter(|c| !c.is_control()).collect::<String>().encode_utf16().collect();
@@ -342,6 +376,10 @@ impl TextField {
     /// Takes the selection away, or what lies between the caret and there.
     fn erase(&self, to: usize) {
         self.remember();
+        if let Some(groups) = self.groups.get() {
+            self.typing.set(false);
+            return self.take_over(groups.erase(&self.state(), to), None);
+        }
         self.edit(|s| {
             if !s.has_selection() {
                 s.anchor = to;
@@ -379,7 +417,7 @@ impl TextField {
                 self.remember();
                 self.typing.set(false);
                 let text = self.ui().host().clipboard();
-                self.replace_selection(&text);
+                self.paste(&text);
             }
             Z if !shift => self.go_back(&self.undo, &self.redo),
             Z | Y => self.go_back(&self.redo, &self.undo),
@@ -620,6 +658,9 @@ impl Widget for TextField {
     }
     fn set_value(&self, value: &str) {
         self.select_all();
-        self.replace_selection(value);
+        match self.groups.get() {
+            Some(groups) if value.is_empty() => self.take_over(groups.erase(&self.state(), 0), None),
+            _ => self.paste(value),
+        }
     }
 }

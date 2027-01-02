@@ -425,7 +425,27 @@ const SCENES: &[(&str, fn(&Stage))] = &[
         settle(s);
         s.advance(0.5);
     }),
+    ("connect-half", |s| {
+        new(s);
+        connect(s);
+        s.app.ui().find("address").inspect(|w| w.set_value("192.168.1.31:47820"));
+        s.click("code");
+        s.type_in("k7qf2m");
+        s.advance(0.5);
+    }),
+    ("connect-strange", |s| {
+        new(s);
+        connect(s);
+        s.click("code");
+        s.type_in("k7q0");
+        s.advance(0.5);
+    }),
     ("others", |s| others(s, pretended::keeps_others())),
+    ("others-copied", |s| {
+        others(s, pretended::keeps_others());
+        s.click("copy-code");
+        s.advance(0.5);
+    }),
     ("others-off", |s| others(s, pretended::usual_view())),
     ("others-new", |s| {
         let mut view = pretended::keeps_others();

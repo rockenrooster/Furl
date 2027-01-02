@@ -26,7 +26,7 @@ use furl_app::ui::ui::Ui;
 use furl_app::ui::widget::*;
 use furl_engine::{DriveInfo, Phase, StopToken};
 
-use super::parts::{DropDown, Stack, Tick, Words};
+use super::parts::{DropDown, Stack, Tick, Words, code_field};
 use super::say;
 use super::sheet::{Goes, Sheet, as_sold};
 use crate::rescue::{Away, Backup, Disk, Failure, Found, Helper, Plan, Saved, Wish};
@@ -748,16 +748,22 @@ impl RescueApp {
         let about = t!(
             "On the server, open Furl Backup and choose \"Backups of other PCs\". In the menu of your PC, choose \"Restore this PC\". Then you see the code."
         );
+        let wrong = Words::new("", Type::Row.wrapped(), Tok::Bad);
         let fields = [
             Field::new("address", t!("Backup server"), t!("Name or address, such as 192.168.1.20"), ""),
-            Field::new("code", t!("Code"), t!("Such as K7QF-2MXR"), about),
+            Field { field: code_field(&wrong), ..Field::new("code", t!("Code"), "", about) },
         ];
         let (address, found) = (Rc::downgrade(&fields[0].field), Rc::downgrade(&fields[0].found));
         let title = t!("Backups on a backup server");
         let still = t!("Still looking. A backup server that was asleep can take a minute to answer.");
-        self.open_dialog(title, t!("Show backups"), still, fields, |helper, [address, code], unknown, stop| {
-            helper.on_server(&address, &code, unknown, stop).map(if_any)
-        });
+        self.open_dialog_with(
+            &wrong,
+            title,
+            t!("Show backups"),
+            still,
+            fields,
+            |helper, [address, code], unknown, stop| helper.on_server(&address, &code, unknown, stop).map(if_any),
+        );
         // what is found on the network meanwhile
         let helper = self.helper.clone();
         let inbox: Rc<RefCell<Option<Inbox<Vec<(String, String)>>>>> = Rc::default();
@@ -783,8 +789,18 @@ impl RescueApp {
         + Send
         + 'static,
     ) {
+        self.open_dialog_with(&Words::new("", Type::Row.wrapped(), Tok::Bad), title, button, still, fields, open);
+    }
+    /// `wrong`: where people read what is wrong, if one of the fields has something to say there as well.
+    fn open_dialog_with<const N: usize>(
+        &self, wrong: &Rc<Words>, title: &str, button: &str, still: &'static str, fields: [Field; N],
+        open: impl Fn(&dyn Helper, [String; N], &dyn Fn(), &StopToken) -> Result<Option<Found>, String>
+        + Clone
+        + Send
+        + 'static,
+    ) {
         let dialog = Dialog::new(title, "", 480.0);
-        let (body, wrong) = (Stack::new(6.0), Words::new("", Type::Row.wrapped(), Tok::Bad));
+        let (body, wrong) = (Stack::new(6.0), wrong.clone());
         for x in &fields {
             body.put(16.0, &Words::new(x.name, Type::RowStrong, Tok::Text1));
             if !x.about.is_empty() {

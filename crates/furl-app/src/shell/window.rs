@@ -278,6 +278,8 @@ pub struct WindowOf<A: Program> {
     failures: Cell<u32>,
     wake: Cell<Option<f64>>,
     caret: Cell<Rect>,
+    /// For tests, instead of the real one.
+    pretended_clipboard: RefCell<String>,
     pan: Cell<POINT>,
     /// The first half of a character that comes in two.
     half: Cell<u16>,
@@ -327,6 +329,7 @@ impl<A: Program> WindowOf<A> {
             failures: Cell::default(),
             wake: Cell::default(),
             caret: Cell::default(),
+            pretended_clipboard: RefCell::default(),
             pan: Cell::default(),
             half: Cell::default(),
             fixed: Cell::default(),
@@ -1347,10 +1350,19 @@ impl<A: Program> Host for WindowOf<A> {
         if ms == u32::MAX || ms == 0 { 1e6 } else { f64::from(ms) / 1000.0 }
     }
     fn clipboard(&self) -> String {
-        platform::clipboard_text(self.hwnd.get())
+        if self.options.test {
+            self.pretended_clipboard.borrow().clone()
+        } else {
+            platform::clipboard_text(self.hwnd.get())
+        }
     }
-    fn set_clipboard(&self, text: &str) {
-        platform::set_clipboard_text(self.hwnd.get(), text);
+    fn set_clipboard(&self, text: &str) -> bool {
+        if self.options.test {
+            // whoever works on this PC keeps what he has copied
+            self.pretended_clipboard.replace(text.into());
+            return true;
+        }
+        platform::set_clipboard_text(self.hwnd.get(), text)
     }
 
     fn set_title(&self, title: &str) {

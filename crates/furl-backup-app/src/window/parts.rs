@@ -12,8 +12,12 @@ use furl_app::gfx::text::{TextStyle, Type};
 use furl_app::gfx::theme::Tok;
 use furl_app::t;
 use furl_app::ui::controls::{Button, Look, draw_check};
+use furl_app::ui::groups::Groups;
 use furl_app::ui::menu::{MenuItem, open_menu_under};
+use furl_app::ui::text_field::TextField;
 use furl_app::ui::widget::*;
+
+use furl_backup::Code;
 
 use super::app::App;
 use crate::model::Update;
@@ -193,6 +197,37 @@ impl Widget for Problem {
     }
 }
 
+/// A field for the code that a backup server shows. Capitals and the dash come by themselves, and whatever somebody pastes, only the code stays. `says`: where people read what is wrong with what they have typed.
+pub fn code_field(says: &Rc<Words>) -> Rc<TextField> {
+    let field = TextField::new(t!("Code"), t!("Such as K7QF-2MXR"));
+    field.set_groups(Groups {
+        of: Code::GROUP,
+        most: Code::LETTERS,
+        letter: Code::letter,
+        find: |text| Code::find_in(text).map(|x| x.to_string()),
+    });
+    let (is_ours, says) = (Rc::new(Cell::new(false)), Rc::downgrade(says));
+    // it's over with the next letter, but what somebody else has said stays
+    let (was_ours, words) = (is_ours.clone(), says.clone());
+    field.on_change.set_with(move |_: &str| {
+        if let Some(says) = words.upgrade().filter(|_| was_ours.take()) {
+            says.set("", Tok::Bad);
+            says.relayout();
+        }
+    });
+    field.on_strange.set_with(move |letter: &str| {
+        let Some(says) = says.upgrade() else { return };
+        let why = match letter {
+            "" => t!("There's no code in what you've pasted. A code looks like K7QF-2MXR."),
+            _ => t!("A code never has the letters I and O or the digits 0 and 1, because they look too much alike. Please look at it again."),
+        };
+        is_ours.set(true);
+        says.set(why, Tok::Bad);
+        says.relayout();
+        says.ui().announce(why);
+    });
+    field
+}
 /// There is a newer Furl. In the same place, and with what is wrong, if something is.
 pub struct NewVersion {
     base: Base,

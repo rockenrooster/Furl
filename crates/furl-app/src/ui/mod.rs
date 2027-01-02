@@ -3,6 +3,7 @@ pub mod anim;
 pub mod controls;
 pub mod dialog;
 pub mod file_list;
+pub mod groups;
 pub mod host;
 pub mod list;
 pub mod menu;

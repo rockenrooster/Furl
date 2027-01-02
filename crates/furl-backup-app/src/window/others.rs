@@ -35,6 +35,11 @@ struct Code {
 impl Code {
     /// So much larger than a title.
     const BY: f32 = 40.0 / 28.0;
+
+    /// As wide as it is at that size.
+    fn wide(&self) -> f32 {
+        (self.ui().text().measure(&self.code.borrow(), Type::Title.tabular()).w * Self::BY).ceil()
+    }
 }
 impl Widget for Code {
     fn base(&self) -> &Base {
@@ -282,12 +287,14 @@ pub struct OthersPage {
 }
 /// What scrolls.
 struct Content {
+    me: Weak<Content>,
     base: Base,
     /// Why nobody can save anything here just now.
     problem: Rc<Problem>,
     invite_title: Rc<Words>,
     invite_about: Rc<Words>,
     code: Rc<Code>,
+    copy: Rc<Button>,
     time_left: Rc<Words>,
     invite: Rc<Button>,
     stop: Rc<Button>,
@@ -386,6 +393,10 @@ fn set_rule(app: &Weak<App>, keep: furl_engine::Keep, limit: u64) {
     }
 }
 impl Page for OthersPage {
+    fn shortcut(&self, e: &KeyEvent) -> bool {
+        // nothing else can be copied on this page
+        e.vk == key::of('C') && e.mods == Mods::CTRL && self.scroll.visible() && self.content.copy_code()
+    }
     fn news(&self, view: Option<&View>) {
         let Some(view) = view else { return };
         let on = view.keeps.is_some();
@@ -463,11 +474,13 @@ impl Content {
             rules.add(Line::new(8.0, &[(Wide::Own, name as _), (Wide::Rest, menu.clone() as _)]).folding());
         }
         let content = Rc::new_cyclic(|me| Self {
+            me: me.clone(),
             base: Base::new(me),
             problem: Problem::inside(),
             invite_title: Words::new(t!("Add a PC"), Type::Heading, Tok::Text1),
             invite_about: Words::new("", Type::Row.wrapped(), Tok::Text2),
             code: Rc::new_cyclic(|me| Code { base: Base::new(me), code: RefCell::default() }),
+            copy: Button::new(t!("Copy"), Icon::Copy, Look::Plain),
             time_left: Words::new("", Type::Caption.tabular(), Tok::Text2),
             invite: Button::new(t!("Show a code"), Icon::None, Look::Accent),
             stop: Button::new(t!("Cancel"), Icon::None, Look::Ghost),
@@ -487,12 +500,16 @@ impl Content {
             bar: Cell::default(),
         });
         content.stop.set_quiet(true);
+        content.copy.may_say([t!("Copy"), t!("Copied")]);
+        content.copy.set_tooltip("Ctrl+C");
+        content.copy.on_click(when(&Rc::downgrade(&content), |content: &Self| _ = content.copy_code()));
         let c = &content;
         for (child, tag) in [
             (c.problem.clone() as Rc<dyn Widget>, ""),
             (c.invite_title.clone(), ""),
             (c.invite_about.clone(), ""),
             (c.code.clone(), "pairing"),
+            (c.copy.clone(), "copy-code"),
             (c.time_left.clone(), ""),
             (c.invite.clone(), "invite"),
             (c.stop.clone(), "stop-inviting"),
@@ -547,8 +564,11 @@ impl Content {
             Tok::Text2,
         );
         let (code, seconds) = keeps.code.clone().unwrap_or_default();
-        *self.code.code.borrow_mut() = code;
+        if self.code.code.replace(code.clone()) != code {
+            self.say_copied(false);
+        }
         self.code.show(has_code);
+        self.copy.show(has_code);
         self.time_left.show(has_code);
         self.time_left.set(t!("Works once, for another {} minutes", format::clock(seconds.into())), Tok::Text2);
         self.invite.show(!has_code);
@@ -588,6 +608,26 @@ impl Content {
         }
         self.lines.borrow().iter().zip(&pcs).for_each(|(line, pc)| line.set(pc, may_change));
     }
+    fn say_copied(&self, on: bool) {
+        self.copy.set_text(if on { t!("Copied") } else { t!("Copy") });
+        self.copy.set_icon(if on { Icon::Check } else { Icon::Copy });
+    }
+    /// False if there is none. Like any other text: it may go into the history of the clipboard, and to the other PCs of whoever uses this account, as that's what people copy it for. It works once and for ten minutes, and a program that could read the clipboard could read it in any case.
+    fn copy_code(&self) -> bool {
+        if !self.code.visible() {
+            return false;
+        }
+        let ui = self.ui();
+        if !ui.host().set_clipboard(&self.code.code.borrow()) {
+            ui.toast(t!("The code couldn't be copied. Please try again."), Icon::Warning);
+            return true;
+        }
+        self.say_copied(true);
+        ui.announce(t!("Copied"));
+        ui.cancel_timers(self.id());
+        ui.after(3.0, self.id(), when(&self.me, |content: &Self| content.say_copied(false)));
+        true
+    }
     /// Puts everything in its place and says how high all of it is.
     fn plan(&self, all: Rect) -> f32 {
         let (ui, mut r) = (self.ui(), rect(all.x, all.y, all.w, 1e5));
@@ -604,7 +644,11 @@ impl Content {
         self.invite_title.cut_top(&mut a, 6.0);
         self.invite_about.cut_top(&mut a, 12.0);
         if self.code.visible() {
-            self.code.place(a.cut_top(self.code.measure(a.w).h, 8.0));
+            let (copy, high) = (self.copy.measure(0.0).w, self.code.measure(a.w).h);
+            let mut line = a.cut_top(high, 8.0);
+            let wide = self.code.wide().min(line.w - copy - 16.0);
+            self.code.place(line.cut_left(wide, 16.0));
+            self.copy.place(line.cut_left(copy, 0.0).middle(copy, 32.0));
             self.time_left.cut_top(&mut a, 0.0);
         } else {
             self.invite.place(a.cut_top(32.0, 0.0).cut_left(self.invite.measure(0.0).w, 0.0));

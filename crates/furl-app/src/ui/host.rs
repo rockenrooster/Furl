@@ -73,7 +73,10 @@ pub trait Host {
     fn clipboard(&self) -> String {
         String::new()
     }
-    fn set_clipboard(&self, _: &str) {}
+    /// False if another program is in the way.
+    fn set_clipboard(&self, _: &str) -> bool {
+        true
+    }
 
     // ---- window
 

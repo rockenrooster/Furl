@@ -136,12 +136,12 @@ One of your PCs can keep the backups of all the others. This is the safest way: 
 **On the PC that keeps the backups:**
 
 1. Click **Keep backups for other PCs**, turn it on and choose a folder with plenty of space.
-2. Click **Show a code**. It looks like `K7QF-2MXR` and works once, for 10 minutes.
+2. Click **Show a code**. It looks like `K7QF-2MXR` and works once, for 10 minutes. Click **Copy** if you want to send it to the other PC.
 
 **On each of your other PCs:**
 
 1. Click **New backup** and choose **Backup server**.
-2. Pick your server from the list, or type its name or address, then type the code.
+2. Pick your server from the list, or type its name or address, then type or paste the code. You don't need to type capitals or the dash.
 
 Both PCs have to be on the same network, and it has to be set to **Private network** in the settings of Windows. The PC with the backups has to be on and awake whenever your other PCs back up.
 
