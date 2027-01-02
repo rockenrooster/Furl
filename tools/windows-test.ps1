@@ -196,8 +196,23 @@ public static class Boxes {
     // what a screen reader says about each line: its words, and whether it has a tick
     public static string[] Look() {
         var said = new List<string>();
-        for (int i = 1; i <= all.accChildCount; i++) said.Add((((int)all.get_accState(i) & 0x10) != 0 ? "[x] " : "[ ] ") + all.get_accName(i));
+        for (int i = 1; i <= all.accChildCount; i++) {
+            int state = (int)all.get_accState(i); // ticked, or ticked without something that belongs to it
+            said.Add(((state & 0x10) != 0 ? "[x] " : (state & 0x20) != 0 ? "[-] " : "[ ] ") + all.get_accName(i));
+        }
         return said.ToArray();
+    }
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageW(IntPtr window, uint what, IntPtr size, StringBuilder text);
+    static string Text(IntPtr window) { var text = new StringBuilder(5000); SendMessageW(window, 0xD, (IntPtr)5000, text); return text.ToString(); }
+    // Goes on to the page that says what is going to be installed, and returns that.
+    public static string Next() {
+        IntPtr next = IntPtr.Zero; string found = "";
+        Each each = (w, _) => { if (IsWindowVisible(w) && Class(w) == "TNewButton" && Text(w).Contains("Next")) next = w; if (IsWindowVisible(w) && Class(w) == "TNewMemo") found = Text(w); return true; };
+        Each tops = (top, _) => { if (IsWindowVisible(top) && Class(top) == "TWizardForm") EnumChildWindows(top, each, IntPtr.Zero); return true; };
+        EnumWindows(tops, IntPtr.Zero); found = "";
+        if (next != IntPtr.Zero) SendMessageW(next, 0xF5, IntPtr.Zero, IntPtr.Zero); // BM_CLICK
+        System.Threading.Thread.Sleep(1000); EnumWindows(tops, IntPtr.Zero);
+        return found;
     }
     public static void Click(string words) {
         for (int i = 1; i <= all.accChildCount; i++) if ((all.get_accName(i) ?? "").StartsWith(words)) {
@@ -222,7 +237,8 @@ public static class Boxes {
         Check 'a click on Furl Backup ticks its shortcut as well' ((& $ticked $backup) -and (& $ticked $icon)) ([Boxes]::Look() -join ' / ')
         Picture 'the boxes after a click'
         [Boxes]::Click($icon); Start-Sleep -Milliseconds 500
-        Check 'and it can do without the shortcut' ((& $ticked $backup) -and !(& $ticked $icon)) ([Boxes]::Look() -join ' / ')
+        $now = [Boxes]::Look(); $page = [Boxes]::Next() -replace '\s+', ' '
+        Check 'and it can do without the shortcut' (!(& { $now | Where-Object { $_.StartsWith("[ ] $backup") } }) -and $page -like "*$backup*" -and $page -notlike "*$icon*") "$($now -join ' / '). Then it says: $page"
         Get-Process Furl-Setup* -ErrorAction SilentlyContinue | Stop-Process -Force # nothing has begun yet
         Start-Sleep 1
         $parts = Parts-OfBackup
@@ -236,7 +252,7 @@ public static class Boxes {
         Check 'and it runs' (Backup-Runs)
     }
     'Furl Backup' { # needs the rights of an administrator to look into a service
-        for ($i = 0; $i -lt 300 -and !(Backup-Runs); $i++) { Start-Sleep -Milliseconds 100 }
+        for ($i = 0; $i -lt 300 -and !(Backup-Runs); $i++) { Start-Sleep 1 } # after a start, Windows leaves it for two minutes
         Check 'its service runs' (Backup-Runs)
         $service = Get-Process -Id (Get-CimInstance Win32_Service -Filter "Name='FurlBackup'").ProcessId
         Check "$(if ($withoutAvx) { 'FurlNoAVX2.dll' } else { 'FurlBackup.exe' }) does the work" ($service.Modules.ModuleName -contains 'kernel32.dll' -and (Is-RightBuild $service)) ($service.Modules.ModuleName -join ', ')
