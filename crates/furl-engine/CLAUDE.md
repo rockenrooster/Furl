@@ -118,6 +118,7 @@ name the drives, or not say whether it can copy one, there is no image, and if i
   - A file that was written to within 15 minutes before the copy is read once more the next time (`SETTLED`). Nobody has seen that this is necessary.
   - When Windows started comes from its own clock. If somebody has set that since then, older entries don't count as closed.
   - `Known::missed_at` says where a check has found a change that was missed: the megabyte, the files in it and their last entries in the journal. Start there.
+  - `Known::reasons` says why the rest was read, one reason for each megabyte. Whoever wants later images to be quicker starts with the largest one.
   - Everything comes from the shadow copy, the journal too. With two copies and 2,371 files changed in ten ways, none was missed, so nobody reads the journal of the drive itself.
   - What writes to the drive past NTFS leaves no trace. Only `Since::Check` finds that, and whether Windows was shut down properly the caller has to know.
   - The archive doesn't know anything of this. `MadeUp::as_before` tells the `Writer` which megabytes it can copy, and `Older::unread` only takes those whose blocks aren't damaged. There are zeros in memory then, so nothing may be stored from there (`lay_over` in `writer.rs`). These zeros cost nothing, and that has to stay so, as it can be 200 GB: they come from the system (`Buffer::with_zeros`), nobody fills them in, and nobody looks at them (`Survey::is_blank`).

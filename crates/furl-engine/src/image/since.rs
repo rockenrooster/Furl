@@ -27,6 +27,7 @@ use core::ops::Range;
 use std::sync::Mutex;
 
 use super::MB;
+use super::Reasons;
 use super::ntfs::{
     ABOUT, Contents, DATA, NAME, NUMBER, Ntfs, TOP, VERSION, attributes, mend, name_of, number, sure, u16_at, u32_at,
 };
@@ -596,6 +597,20 @@ impl Facts {
             return heap::filled(None, blocks.len());
         }
         heap::gather(blocks.iter().zip(&self.all).map(is_taken))
+    }
+    /// How much of the image can't be taken over, and why. Only for the log: nothing depends on it. `taken`: what came of `taken()`.
+    pub fn reasons(&self, blocks: &[u32], old: &Kept, taken: &[Option<usize>]) -> Reasons {
+        let mut all = Reasons::default();
+        for ((b, x), _) in blocks.iter().zip(&self.all).zip(taken).filter(|x| x.1.is_none()) {
+            let why = match old.blocks.binary_search(b).map(|i| old.layouts.get(i)) {
+                _ if x.layout == UNKNOWN => &mut all.always,
+                Ok(Some(&UNKNOWN)) => &mut all.unsure,
+                Ok(Some(_)) => &mut all.changed,
+                _ => &mut all.new,
+            };
+            *why += MB;
+        }
+        all
     }
     /// Whether somebody has to compare what is read of a block with what was there before.
     pub fn has_parts(&self, block: usize) -> bool {

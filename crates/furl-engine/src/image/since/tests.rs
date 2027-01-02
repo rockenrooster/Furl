@@ -308,6 +308,24 @@ fn what_is_the_same() {
         assert_eq!(see(&next, LIVE, Some(&known)).1, ALL);
     }
 }
+/// Each megabyte that isn't taken over has one reason, and only one.
+#[test]
+fn why_something_is_read() {
+    let mut w = usual();
+    // somebody has just written to 42, so nobody relies on it the next time
+    w.note(42, START + 2 * HOUR, OVERWRITE);
+    w.write(42);
+    let (known, _) = see(&w, LIVE, None);
+    w.add(44, 14, 1);
+    w.write(41);
+    w.note(41, START + 3 * HOUR, OVERWRITE | CLOSE);
+    let (image, _) = Image::of_all(Arc::new(Bytes(w.bytes(), 512)), true, true, Some(LIVE)).ok().unwrap();
+    let taken = image.facts.taken(&image.blocks, &known);
+    let of = image.facts.reasons(&image.blocks, &known, &taken);
+    assert_eq!((of.new, of.changed, of.unsure, of.stored), (MB, 2 * MB, MB, 0), "{of:?}");
+    let all = taken.iter().filter(|x| x.is_none()).count() as u64 * MB;
+    assert_eq!(of.new + of.changed + of.unsure + of.always, all);
+}
 #[test]
 fn what_somebody_keeps() {
     let (known, _) = see(&usual(), LIVE, None);

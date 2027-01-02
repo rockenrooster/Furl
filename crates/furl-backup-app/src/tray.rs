@@ -238,11 +238,9 @@ pub fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
     }
     furl_app::keep_crash_log("Furl Backup");
     window::speak_as(&Settings::load(file.as_deref()));
+    let backend: Arc<dyn Backend> = Arc::new(Pipe::for_icon());
     #[cfg(feature = "dev")]
-    let pretended = has("--pretend").map(|_| window::pretended_for_icon());
-    #[cfg(not(feature = "dev"))]
-    let pretended = None;
-    let backend: Arc<dyn Backend> = pretended.unwrap_or_else(|| Arc::new(Pipe::for_icon()));
+    let backend = if has("--pretend").is_some() { window::pretended_for_icon() } else { backend };
 
     let window = make_window()?;
     let (asks, asked) = channel();

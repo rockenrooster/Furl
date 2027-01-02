@@ -7,7 +7,8 @@ use std::time::Instant;
 use furl_engine::archive::keep::Keep;
 use furl_engine::{
     CreateOptions, Errc, Error, ImageInfo, Input, Level, LinkOutside, LinksOutside, NO_VERSION_YET, Phase, Progress,
-    ProgressFn, Result, Since, Skipped, Stats, StopToken, Times, Version, disk_of, forget, image_since, open, snapshot,
+    ProgressFn, Reasons, Result, Since, Skipped, Stats, StopToken, Times, Version, disk_of, forget, image_since, open,
+    snapshot,
 };
 
 use crate::changes::{self, Header};
@@ -44,6 +45,8 @@ pub struct Done {
     pub missed_at: Vec<String>,
     /// So much was read and compared with what would have been taken over.
     pub checked: u64,
+    /// Why the rest was read, or would have been: some of `REASONS`, in bytes.
+    pub reasons: Vec<(String, u64)>,
     /// How long the steps took, in milliseconds: some of `STEPS`.
     pub steps: Vec<(String, u64)>,
     /// Why everything was read, for the log.
@@ -242,14 +245,14 @@ pub fn back_up(
             } else {
                 changes.and_then(|x| x.read_all.clone())
             };
-            known = Some((now.unread, now.missed, now.missed_at, now.checked, why));
+            known = Some((now.unread, now.missed, now.missed_at, now.checked, now.reasons, why));
             (stats, images)
         }
     };
     let on_drives = stats.bytes_in;
     let mut done = tell(stats, &images);
-    if let Some((unread, missed, missed_at, checked, why)) = known {
-        done.missed_at = missed_at;
+    if let Some((unread, missed, missed_at, checked, reasons, why)) = known {
+        (done.missed_at, done.reasons) = (missed_at, reasons_of(&reasons));
         (done.on_drives, done.unread, done.missed, done.checked) = (on_drives, unread, missed, checked);
         // the engine has reasons of its own, such as a drive that was formatted
         let nothing = || "as the engine couldn't tell for certain what has changed".to_string();
@@ -290,6 +293,18 @@ pub const STEPS: [(&str, &str); 10] = [
     ("forget", "deleting old versions"),
     ("open", "opening the archive again"),
 ];
+/// What `Done::reasons` can have, and what the log says for it.
+pub const REASONS: [(&str, &str); 5] = [
+    ("new", "new"),
+    ("changed", "changed"),
+    ("unsure", "open or just written at the last backup"),
+    ("always", "always read"),
+    ("stored", "in too many pieces in the archive"),
+];
+fn reasons_of(x: &Reasons) -> Vec<(String, u64)> {
+    let all = REASONS.iter().zip([x.new, x.changed, x.unsure, x.always, x.stored]);
+    all.filter(|x| x.1 != 0).map(|((name, _), n)| (name.to_string(), n)).collect()
+}
 fn steps_of(x: &Times) -> Vec<(String, u64)> {
     let all = [x.shadow_copy, x.look, x.read, x.compare, x.unpack, x.check, x.write, x.finish];
     STEPS.iter().zip(all).map(|((name, _), s)| (name.to_string(), (s * 1000.0) as u64)).collect()

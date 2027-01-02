@@ -13,7 +13,7 @@ use crate::model::HowFar;
 use crate::network::Way;
 use crate::profile::{Profile, Target, What, at_the_same_place};
 use crate::readers::{Readers, Reading};
-use crate::run::{Changes, STEPS, archive_in};
+use crate::run::{Changes, REASONS, STEPS, archive_in};
 use crate::store::{Store, Trouble as StoreTrouble};
 use crate::tested::{self, Test};
 use crate::tester::{How, Next, Outcome, Tested, Tester};
@@ -390,6 +390,14 @@ impl Service {
                 }
                 if x.checked != 0 {
                     how += &format!(", compared {} MB with the last version", mb(x.checked));
+                }
+                let reasons = REASONS.iter().filter_map(|(key, words)| {
+                    Some(format!("{words} {} MB", mb(x.reasons.iter().find(|r| r.0 == *key)?.1)))
+                });
+                let reasons: Vec<String> = reasons.collect();
+                if !reasons.is_empty() {
+                    let what = if x.checked != 0 { "needed to be read" } else { "read because" };
+                    how += &format!(", {what}: {}", reasons.join(", "));
                 }
                 let steps = STEPS.iter().filter_map(|(key, words)| {
                     let time = x.steps.iter().find(|s| s.0 == *key)?.1;

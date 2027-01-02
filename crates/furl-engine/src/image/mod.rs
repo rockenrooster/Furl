@@ -260,6 +260,7 @@ struct Before {
     old: Kept,
     /// For each block the one there that is the same for certain.
     taken: Vec<Option<usize>>,
+    reasons: Reasons,
     /// Everything is read all the same, to compare it.
     reads_all: bool,
     /// The version before has this very image.
@@ -515,8 +516,16 @@ impl Image {
         // otherwise a megabyte of the file is none of the disk
         if self.head.len() as u64 % MB == 0 {
             let taken = self.facts.taken(&self.blocks, &old);
-            self.before = Before { old, taken, reads_all, belongs: AtomicBool::new(false) };
+            let reasons = self.facts.reasons(&self.blocks, &old, &taken);
+            self.before = Before { old, taken, reasons, reads_all, belongs: AtomicBool::new(false) };
         }
+    }
+    /// For `Known`: why so much had to be read.
+    fn reasons(&self) -> Reasons {
+        let was_read = |i: &usize| self.before.leaf(*i).is_some() && self.was_read[*i].load(Ordering::Relaxed);
+        let stored =
+            if self.before.reads_all { 0 } else { (0..self.blocks.len()).filter(was_read).count() as u64 * MB };
+        Reasons { stored, ..self.before.reasons }
     }
     /// For `Known`, when the version with it counts: what the next one can know, and how many bytes were not read, compared, and wrong.
     fn known(&self, name: &str) -> Option<(Kept, [u64; 3], Vec<String>)> {
@@ -818,6 +827,29 @@ pub enum Since<'a> {
     /// All of it, and `Known::missed` says whether `Before` would have missed something.
     Check(&'a [u8]),
 }
+/// Why an image had to be read again although there is one from before: so many bytes for each reason. It always goes by whole megabytes.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Reasons {
+    /// Nothing was there the last time.
+    pub new: u64,
+    /// Files in there have changed since then, or have moved.
+    pub changed: u64,
+    /// The last time, somebody had a file open there that he had written to, or had only just written to it.
+    pub unsure: u64,
+    /// There is something that can change without a sign, such as the registry, or it belongs to no NTFS at all.
+    pub always: u64,
+    /// The archive has it in too many pieces.
+    pub stored: u64,
+}
+impl Reasons {
+    fn add(&mut self, x: &Self) {
+        self.new += x.new;
+        self.changed += x.changed;
+        self.unsure += x.unsure;
+        self.always += x.always;
+        self.stored += x.stored;
+    }
+}
 /// What the next image of the same drives can start from.
 #[derive(Clone, Default, Debug)]
 pub struct Known {
@@ -826,6 +858,8 @@ pub struct Known {
     pub bytes: Vec<u8>,
     /// So many bytes were taken from the version before without reading them from the drive.
     pub unread: u64,
+    /// What could not be taken over. After `Since::Check`, what would not have been.
+    pub reasons: Reasons,
     /// After `Since::Check`: so many bytes would have been taken over, and were compared. 0: there was nothing to compare, so `missed` says nothing either.
     pub checked: u64,
     /// After `Since::Check`: so many bytes had changed although nothing said so. Anything but 0 means that versions since the last full one may be damaged.
@@ -914,6 +948,7 @@ fn images_since(
     let mut all = Vec::new();
     for (name, image) in lock(&images).iter() {
         let Some((kept, [unread, checked, missed], places)) = image.known(name) else { continue };
+        known.reasons.add(&image.reasons());
         known.missed_at.add_each(places);
         known.unread += unread;
         known.checked += checked;
