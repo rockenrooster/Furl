@@ -158,7 +158,8 @@ impl Names {
     fn add(&mut self, name: &str, folder: u64, file: u64) {
         const ALWAYS: [&str; 6] =
             ["pagefile.sys", "swapfile.sys", "hiberfil.sys", "bootstat.dat", "dumpstack.log", "dumpstack.log.tmp"];
-        let name = name.to_lowercase();
+        // Letter by letter: as a whole, a Greek name can end in another letter than the same name with something behind it.
+        let name: String = name.chars().flat_map(char::to_lowercase).collect();
         let number = |name: &str| hash_leaf(name.as_bytes(), folder);
         self.all.add((number(&name), file));
         for end in [".log1", ".log2", ".log"] {
