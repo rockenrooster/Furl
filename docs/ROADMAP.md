@@ -20,11 +20,10 @@ Before that came 1.7 on 30 December, with smaller archives for many kinds of fil
 **First, for 1.8.1:**
 
 - [ ] **Try Furl Backup on real PCs:** restore a real PC, and delete versions on a real backup server. Backing up a real PC works, and quick backups there missed nothing in four full comparisons
-- [ ] Quick backups of a whole PC without a restart first. Right after Furl Backup is installed, it can't tell which files other programs have had open since Windows started, so it reads them again until you've restarted once. If the service follows the change journal all the time, it knows
+- [x] Codes for restoring end with the PC that they belong to. Uninstalling leaves nothing behind. Furl Backup says so if part of a backup is damaged, never locks a folder with other files in it, and stays quick if the server hangs
+- [ ] Delete versions of a backup in a folder right from Furl Backup, which takes administrator rights today
+- [ ] Quick backups of a whole PC without a restart first. Right after Furl Backup is installed, it can't tell which files other programs have had open since Windows started. Making a shadow copy may settle that by itself, and a trial in a virtual PC has to show whether it always does
 - [ ] Quick backups that read even less. On a real PC with 215 GB, 17 of the 20 GB that a quick backup reads are files that Windows can change without noting it down. Find out which, and which of them can be skipped safely
-- [ ] From the last audit of Furl Backup: the window stays quick if the service for other PCs hangs; uninstalling goes on and reports errors at the end, and also ends an icon that has only just started or a window that's open, so that no file stays behind; continuing a backup doesn't lock a folder that has other files in it; two backups with the same name on two PCs; delete versions of a backup in a folder right from Furl Backup, which takes administrator rights today
-- [ ] **A code for restoring a PC ends at once when the owner of the backup server removes that PC.** Today it still opens its backups for up to ten minutes
-- [ ] If part of a backup is damaged, Furl Backup says so in its window and in a message, and what to do. Today it's only among the files that couldn't be read
 - [ ] A restore goes on after a broken connection, even if the PC has made a new version meanwhile
 - [ ] The USB stick: Wi-Fi, as it only uses a network cable today, and ARM64
 - [ ] Two PCs with the same backup job: if you restore a PC's backup onto a second PC and keep using both, both add to the same archive in a folder or on a USB drive. Furl Backup should notice that and ask
