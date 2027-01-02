@@ -216,7 +216,7 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
     };
     let mut files = heap::filled(none, usize::try_from(volume.entries).map_err(|_| Fault::NoMemory)?);
     files.iter_mut().take(FIRST_FILE as usize).for_each(|f| f.is_special = true);
-    let (mut pieces, mut folders, mut journal) = (Vec::new(), Vec::new(), None);
+    let (mut pieces, mut links, mut journal) = (Vec::new(), Vec::new(), None);
     let mut names = Names::default();
     volume.each_entry(&mut |n, entry| {
         if &entry[..4] != b"FILE" {
@@ -254,10 +254,12 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
                 }
             } else if a.kind == NAME && a.is_resident() {
                 let value = value()?;
-                file.parent = number(value, 0, 8)? & NUMBER;
-                if flags & 2 != 0 {
-                    folders.add((n_main, file.parent));
+                let folder = number(value, 0, 8)? & NUMBER;
+                // each of its names can be in another one
+                if file.parent != 0 && file.parent != folder {
+                    links.add((n_main, file.parent));
                 }
+                file.parent = folder;
                 let name = name_of(value)?;
                 names.add(&name, file.parent, n_main);
                 match &name[..] {
@@ -283,10 +285,13 @@ pub fn look(volume: &Ntfs, at: u64, closed: Closed) -> Res<Option<Look>> {
         Ok(())
     })?;
     names.sort_out(&mut files);
-    // folders in special ones, however deep
+    // Folders in special ones, however deep, and files with several names. Only now it is known which are folders: the entry with the name doesn't always say.
+    links.add_each(
+        files.iter().enumerate().filter(|(_, f)| f.is_folder && f.parent != 0).map(|(n, f)| (n as u64, f.parent)),
+    );
     loop {
         let mut more = false;
-        for &(n, parent) in &folders {
+        for &(n, parent) in &links {
             let Some(&above) = files.get(parent as usize).filter(|_| parent != TOP) else { continue };
             let file = &mut files[n as usize];
             if above.is_special && !file.is_special || above.is_moving && !file.is_moving {

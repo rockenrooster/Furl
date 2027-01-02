@@ -41,6 +41,10 @@ struct Made {
     rest: u64,
     /// The entry where that stands, if it has no room in its own.
     apart: Option<u64>,
+    /// Its name has no room in its own either.
+    is_name_apart: bool,
+    /// More names, and their folders.
+    links: Vec<(&'static str, u64)>,
     last: Option<u64>,
     written: u64,
     seen: u64,
@@ -112,6 +116,8 @@ impl Made {
             runs: Vec::new(),
             rest: 0,
             apart: None,
+            is_name_apart: false,
+            links: Vec::new(),
             last: None,
             written: 5,
             seen: 6,
@@ -126,11 +132,16 @@ impl Made {
         if let Some(last) = self.last {
             about[64..].copy_from_slice(&last.to_le_bytes());
         }
-        let mut name = vec![0; 66];
-        name[..8].copy_from_slice(&self.parent.to_le_bytes());
-        name[64] = self.name.len() as u8;
-        name.extend(units(self.name));
-        vec![resident(ABOUT_FILE, "", &about), resident(NAME, "", &name)]
+        let called = |&(name, folder): &(&str, u64)| {
+            let mut value = vec![0; 66];
+            value[..8].copy_from_slice(&folder.to_le_bytes());
+            value[64] = name.encode_utf16().count() as u8;
+            value.extend(units(name));
+            resident(NAME, "", &value)
+        };
+        let mut all = vec![resident(ABOUT_FILE, "", &about)];
+        all.extend(self.links.iter().chain([&(self.name, self.parent)]).map(called));
+        all
     }
 }
 /// `main`: the file that it goes on with, if it is not one of its own.
@@ -244,11 +255,12 @@ impl World {
             let contents = elsewhere(kind, name, &runs, size);
             let how = [f.flags | u16::from(f.is_folder) * 2, f.uses];
             if let Some(apart) = f.apart {
+                let more = if f.is_name_apart { all.split_off(1) } else { Vec::new() };
                 let mut list = vec![0; 32];
                 (list[0], list[4], list[7]) = (DATA as u8, 32, 26);
                 list[16..24].copy_from_slice(&(apart | 1 << 48).to_le_bytes());
                 all.insert(1, resident(LIST, "", &list));
-                put(apart, record(apart, [1, 1], f.log, n | u64::from(f.uses) << 48, &[contents]));
+                put(apart, record(apart, [1, 1], f.log, n | u64::from(f.uses) << 48, &[more, vec![contents]].concat()));
             } else {
                 all.push(contents);
             }
@@ -569,6 +581,34 @@ fn who_writes_past_the_journal() {
     w.file(41).name = "SOFTWARE";
     let (known, _) = see(&w, LIVE, None);
     assert!(see(&w, LIVE, Some(&known)).1.contains(&8));
+}
+
+/// A file or a folder can have several names, and they can stand in another entry of the table than the rest. Whatever one of them says goes for the file.
+#[test]
+fn every_name_counts() {
+    type Setting = fn(&mut World);
+    let cases: [(&str, Setting); 3] = [
+        ("another name in the folder of NTFS", |w| w.file(41).links = vec![("other", EXTEND)]),
+        ("another name of a file that Windows writes to itself", |w| w.file(41).links = vec![("bootstat.dat", 50)]),
+        ("in a folder whose name has no room in its entry", |w| {
+            let folder = w.add(49, 16, 1);
+            (folder.is_folder, folder.parent, folder.apart, folder.is_name_apart) = (true, 48, Some(46), true);
+            let folder = w.add(48, 18, 1);
+            (folder.is_folder, folder.name) = (true, "System Volume Information");
+            w.file(41).parent = 49;
+        }),
+    ];
+    for (what, setting) in cases {
+        let mut w = usual();
+        let folder = w.add(50, 14, 1);
+        (folder.is_folder, folder.name) = (true, "Folder");
+        let (known, _) = see(&w, LIVE, None);
+        assert!(see(&w, LIVE, Some(&known)).1.contains(&8), "{what}");
+        setting(&mut w);
+        let (known, _) = see(&w, LIVE, None);
+        let taken = see(&w, LIVE, Some(&known)).1;
+        assert!(!taken.contains(&8) && taken.contains(&4), "{what}: {taken:?}");
+    }
 }
 
 /// Windows writes the old contents for a shadow copy into a file while somebody reads that copy. If there is only a little of it in a megabyte, that isn't taken over either, even if it looks the same.
