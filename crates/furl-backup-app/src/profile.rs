@@ -68,6 +68,8 @@ pub struct Profile {
     pub threads: u32,
     /// Of whole drives only what has changed since the last backup, if that is known for certain (`changes`).
     pub only_changed: bool,
+    /// Versions that somebody has started by hand stay, whatever `keep` says.
+    pub keep_manual: bool,
     /// MB a second to and from a server, 0 for no limit.
     pub most_mb: u32,
     /// Nothing happens by itself until somebody goes on.
@@ -96,6 +98,7 @@ impl Profile {
             disk: Rank::Lowest,
             threads: 0,
             only_changed: true,
+            keep_manual: true,
             most_mb: 0,
             paused: false,
             reader: String::new(),
@@ -174,12 +177,12 @@ impl Profile {
         let called = |x: Rank| RANKS.iter().find(|y| y.0 == x).map(|y| y.1);
         json!({
             "id": self.id, "owner": format!("{:032x}", self.owner), "job": format!("{:016x}", self.job), "takesOver": self.takes_over, "name": self.name, "file": self.file, kind: sources, "to": target, "often": often, "keep": keep, "exclude": self.exclude, "cpu": called(self.cpu),
-            "disk": called(self.disk), "threads": self.threads, "onlyChanged": self.only_changed, "mostMB": self.most_mb, "paused": self.paused, "reader": self.reader, "pc": self.pc,
+            "disk": called(self.disk), "threads": self.threads, "onlyChanged": self.only_changed, "keepManual": self.keep_manual, "mostMB": self.most_mb, "paused": self.paused, "reader": self.reader, "pc": self.pc,
         })
     }
     /// None if anything is missing, or is not known: a backup that does something else than people have chosen is worse than one that says it can't be read.
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
-        const KNOWN: [&str; 20] = [
+        const KNOWN: [&str; 21] = [
             "id",
             "owner",
             "job",
@@ -196,6 +199,7 @@ impl Profile {
             "disk",
             "threads",
             "onlyChanged",
+            "keepManual",
             "mostMB",
             "paused",
             "reader",
@@ -241,6 +245,7 @@ impl Profile {
             // the first ones didn't have it
             threads: fields.get("threads").map_or(Some(0), number)?,
             only_changed: fields.get("onlyChanged").map_or(Some(true), Value::as_bool)?,
+            keep_manual: fields.get("keepManual").map_or(Some(true), Value::as_bool)?,
             most_mb: number(&v["mostMB"])?,
             paused: v["paused"].as_bool()?,
             reader: text(&v["reader"])?,
@@ -399,13 +404,16 @@ mod tests {
         let reads = |v: &Value| read(&v.to_string());
         for i in 0..2 {
             let names: Vec<String> = good["profiles"][i].as_object().unwrap().keys().cloned().collect();
-            assert_eq!(names.len(), 19);
+            assert_eq!(names.len(), 20);
             for name in &names {
                 let mut v = good.clone();
                 v["profiles"][i].as_object_mut().unwrap().remove(name);
-                if ["onlyChanged", "job", "takesOver"].contains(&&name[..]) {
+                if ["onlyChanged", "keepManual", "job", "takesOver"].contains(&&name[..]) {
                     let x = &reads(&v).unwrap()[i];
-                    assert!(x.only_changed && x.job == 0 && !x.takes_over, "the first ones didn't have these either");
+                    assert!(
+                        x.only_changed && x.keep_manual && x.job == 0 && !x.takes_over,
+                        "the first ones didn't have these either"
+                    );
                     continue;
                 }
                 if name == "threads" {

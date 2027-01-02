@@ -31,6 +31,7 @@ use furl_app::ui::widget::*;
 use super::SETTINGS;
 use super::backups::BackupsPage;
 use super::edit::EditPage;
+use super::history::HistoryPage;
 use super::others::OthersPage;
 use super::parts::{NewVersion, Problem};
 use super::reader;
@@ -53,6 +54,8 @@ pub enum Place {
     Others,
     Stick,
     Edit,
+    /// Of one backup.
+    History,
 }
 pub trait Page: Widget {
     /// The service has answered, or not. Usually nothing has changed.
@@ -444,6 +447,9 @@ impl App {
         if self.host().open_as_administrator(&settings) {
             self.host().close_window();
         }
+    }
+    pub fn show_history(&self, id: u32) {
+        self.put(Place::History, HistoryPage::new(&self.me, id));
     }
     /// None: a new backup.
     pub fn edit(&self, profile: Option<Profile>) {

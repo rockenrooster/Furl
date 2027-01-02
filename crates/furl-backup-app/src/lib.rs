@@ -9,6 +9,7 @@ mod events;
 pub mod existing;
 #[cfg(windows)]
 pub mod find;
+pub mod history;
 #[cfg(windows)]
 pub mod host;
 #[cfg(windows)]

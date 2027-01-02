@@ -26,6 +26,17 @@ const ROW: f32 = 46.0;
 /// More than these scroll.
 const MOST_ROWS: usize = 8;
 const ON_SCREEN: &str = "Viewing";
+/// In one line. Furl Backup writes down with numbers whose version it is, which says nothing to people.
+fn comment_of(v: &Version) -> String {
+    const BACKUP: &str = "Furl Backup";
+    let is_number = |x: &str| x.len() >= 16 && x.bytes().all(|c| c.is_ascii_hexdigit());
+    match v.comment.strip_prefix(BACKUP) {
+        Some(rest) if rest.starts_with(' ') && rest.split_whitespace().all(|x| is_number(x) || x == "manual") => {
+            if rest.ends_with(" manual") { t!("Furl Backup, manual").into() } else { BACKUP.into() }
+        }
+        _ => v.comment.replace(['\r', '\n'], " "),
+    }
+}
 pub const ONE_STAYS: &str = "Keep at least one version";
 
 /// "4,498 files, 101 MB", and what there is to say besides.
@@ -35,7 +46,7 @@ fn contents(v: &Version) -> String {
         text += &t!(", {} could not be read", format::count(v.left_out.into()));
     }
     if !v.comment.is_empty() {
-        text += &format!(". {}", v.comment.replace(['\r', '\n'], " "));
+        text += &format!(". {}", comment_of(v));
     }
     text
 }

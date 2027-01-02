@@ -288,7 +288,7 @@ impl Host {
         };
         let since = lock(&self.seen).put_off.get(&name).copied();
         let spares_readers = since.is_none_or(|since| time.saturating_sub(since) < READERS_GET);
-        let done = self.server.tidy(archive, &keep, confirmed, PATIENCE, spares_readers, stop);
+        let done = self.server.tidy(archive, &keep, confirmed, PATIENCE, spares_readers, time, stop);
         match &done {
             Ok(x) if !x.gone.is_empty() => log::note(&format!("\"{name}\", old versions are deleted, {:?}", x.gone)),
             Ok(x) if x.put_off => log::note(&format!("\"{name}\", somebody reads it, so old versions stay for now")),

@@ -366,6 +366,8 @@ fn many_versions_in_a_row() {
         assert_eq!(back_up(&office), State::Good);
     }
     host.look_after(time(), &stop);
+    assert_eq!(versions(&archive).len(), 7, "nobody loses a backup of today");
+    host.look_after(time() + 2 * DAY, &stop);
     let left = versions(&archive);
     // one more if it is midnight just now
     assert!(left[0] == 1 && *left.last().unwrap() == 7 && left.len() <= 3, "{left:?}");

@@ -106,11 +106,11 @@ impl Widget for Body {
 pub fn ask(app: &App, now: Keep, is_for_all: bool, then: impl Fn(Keep) + 'static) {
     let text = if is_for_all {
         t!(
-            "This goes for the backups of all your PCs. This PC keeps the last version of each of these days, weeks, months and years, and deletes the other old versions. Leave a field empty if you don't need it."
+            "This goes for the backups of all your PCs. This PC keeps everything from the last 24 hours, and the last version of each of these days, weeks, months and years. It deletes the other old versions. Leave a field empty if you don't need it."
         )
     } else {
         t!(
-            "Furl Backup keeps the last version of each of these days, weeks, months and years, and deletes the other old versions. Leave a field empty if you don't need it."
+            "Furl Backup keeps everything from the last 24 hours, and the last version of each of these days, weeks, months and years. It deletes the other old versions. Leave a field empty if you don't need it."
         )
     };
     let (dialog, body) = (Dialog::new(t!("How many old versions?"), text, Dialog::WIDTH), Body::new(&now));

@@ -109,7 +109,7 @@ mod tests {
             snapshot(&archive, &[work.clone().into()], &options, None, &stop).unwrap();
             archive
         };
-        let mark = |owner: u128| Mark { owner, job: 5 }.text();
+        let mark = |owner: u128| Mark { owner, job: 5, is_manual: false }.text();
         save(r"Laptop\Daily.furl", mark(7), "");
         save(r"Laptop\Daily.furl", mark(7), "");
         save(r"Desktop\Mine.furl", mark(8), "");
@@ -138,7 +138,7 @@ mod tests {
         assert!(letters_in("Data").is_empty());
         // the first ones had no number of their job
         let old = Mark::read(&format!("{MARK}{:032x}", 7)).unwrap();
-        assert!(old == Mark { owner: 7, job: 0 } && Mark::read(&old.text()) == Some(old));
+        assert!(old == Mark { owner: 7, job: 0, is_manual: false } && Mark::read(&old.text()) == Some(old));
         fs::remove_dir_all(&room).unwrap();
     }
 }

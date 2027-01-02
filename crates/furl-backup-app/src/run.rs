@@ -12,6 +12,7 @@ use furl_engine::{
 use crate::changes::{self, Header};
 use crate::network::{Way, mount_to_add};
 use crate::profile::{Profile, Target, What};
+use furl_backup::MANUAL;
 
 /// What became of a backup that has a new version. That one is complete, whatever else is in here.
 #[derive(Default, Debug)]
@@ -84,21 +85,24 @@ pub struct Mark {
     pub owner: u128,
     /// As in `Profile::job`. That is a new one then, and so the old PC notices.
     pub job: u64,
+    /// Somebody has started it by hand, see `furl_backup::MANUAL`.
+    pub is_manual: bool,
 }
 impl Mark {
-    fn of(profile: &Profile) -> Self {
-        Self { owner: profile.owner, job: profile.job }
+    fn of(profile: &Profile, is_manual: bool) -> Self {
+        Self { owner: profile.owner, job: profile.job, is_manual }
     }
     pub fn text(&self) -> String {
         let job = if self.job == 0 { String::new() } else { format!(" {:016x}", self.job) };
-        format!("{MARK}{:032x}{job}", self.owner)
+        format!("{MARK}{:032x}{job}{}", self.owner, if self.is_manual { MANUAL } else { "" })
     }
     /// None if it isn't from Furl Backup.
     pub fn read(comment: &str) -> Option<Self> {
+        let (comment, is_manual) = comment.strip_suffix(MANUAL).map_or((comment, false), |x| (x, true));
         let (owner, job) = comment.strip_prefix(MARK)?.split_at_checked(32)?;
         let owner = u128::from_str_radix(owner, 16).ok()?;
         let job = if job.is_empty() { 0 } else { u64::from_str_radix(job.strip_prefix(' ')?, 16).ok()? };
-        Some(Self { owner, job })
+        Some(Self { owner, job, is_manual })
     }
 }
 fn is_ours(v: &Version, profile: &Profile) -> bool {
@@ -167,8 +171,8 @@ fn prepare(
 
 /// `way`: to the server, if that has the archive. Then `archive` only is a name for it here. `had_one`: there has been a good backup before. `shadow_copy`: the service always wants them; tests never, as they are about real drives. `readers`: accounts that may read a new archive, besides the system and administrators, who alone may change it. None in tests: whoever runs them could not clean up.
 pub fn back_up(
-    profile: &Profile, archive: &Path, way: Option<&Way>, had_one: bool, shadow_copy: bool, readers: Option<&[String]>,
-    changes: Option<&Changes>, progress: Option<ProgressFn<'_>>, stop: &StopToken,
+    profile: &Profile, archive: &Path, way: Option<&Way>, had_one: bool, shadow_copy: bool, is_manual: bool,
+    readers: Option<&[String]>, changes: Option<&Changes>, progress: Option<ProgressFn<'_>>, stop: &StopToken,
 ) -> Result<Done> {
     let there = match (&profile.target, way) {
         (Target::Folder(_), None) => None,
@@ -190,7 +194,7 @@ pub fn back_up(
         threads: profile.threads,
         // at the next one it takes ten times as long to get a single file out of an image
         level: Level::Balanced,
-        comment: Mark::of(profile).text(),
+        comment: Mark::of(profile, is_manual).text(),
         exclude: profile.exclude.clone(),
         shadow_copy,
         // The service can read everything. Whoever can write to one of the folders could otherwise get a copy of files that he must not see.
@@ -294,7 +298,7 @@ fn clean_up(
         }
         // whatever else is in there is none of our business
         let ours: Vec<Version> = info.versions.iter().filter(|v| is_ours(v, profile)).cloned().collect();
-        keep.gone(&ours)
+        furl_backup::too_old(keep, &ours, profile.keep_manual, furl_engine::archive::io::now())
     }; // it has to be closed for what follows
     if !gone.is_empty() {
         forget(archive, &gone, &CreateOptions { threads: profile.threads, ..Default::default() }, progress, stop)
@@ -332,7 +336,7 @@ mod tests {
             archive_in(&self.0.join("to"), &self.profile(1))
         }
         fn run(&self, profile: &Profile, had_one: bool) -> Result<Done> {
-            back_up(profile, &self.archive(), None, had_one, false, None, None, None, &StopToken::new())
+            back_up(profile, &self.archive(), None, had_one, false, false, None, None, None, &StopToken::new())
         }
         fn versions(&self) -> Vec<u32> {
             let there = open(&self.archive(), "", &StopToken::new()).unwrap();
@@ -468,7 +472,8 @@ mod tests {
         room.write("a.txt", "text");
         let stop = StopToken::new();
         stop.stop();
-        let e = back_up(&room.profile(1), &room.archive(), None, false, false, None, None, None, &stop).unwrap_err();
+        let e =
+            back_up(&room.profile(1), &room.archive(), None, false, false, false, None, None, None, &stop).unwrap_err();
         assert_eq!(e.code, Errc::Cancelled);
         assert!(!room.archive().exists());
         // a file is where the folder should be
@@ -496,7 +501,7 @@ mod tests {
         };
         let back_up = |changes: &Changes, had_one| {
             let stop = StopToken::new();
-            back_up(&profile, &room.archive(), None, had_one, false, None, Some(changes), None, &stop).unwrap()
+            back_up(&profile, &room.archive(), None, had_one, false, false, None, Some(changes), None, &stop).unwrap()
         };
         let done = back_up(&changes(false), false);
         assert!(done.on_drives >= 3 << 20 && done.unread == 0 && done.missed == 0);

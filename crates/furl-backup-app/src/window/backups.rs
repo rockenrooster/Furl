@@ -13,7 +13,7 @@ use furl_app::ui::controls::{Button, Look};
 use furl_app::ui::dialog::Dialog;
 use furl_app::ui::file_list::FileList;
 use furl_app::ui::list::List;
-use furl_app::ui::menu::{MenuItem, open_menu_under};
+use furl_app::ui::menu::{MenuItem, open_menu, open_menu_under};
 use furl_app::ui::scroll::ScrollView;
 use furl_app::ui::widget::*;
 
@@ -229,6 +229,12 @@ impl Card {
         self.with_app(|app| archive.iter().for_each(|archive| app.open_archive(archive, &place)));
     }
     fn open_menu(&self) {
+        open_menu_under(&self.ui(), self.more.rect(), self.entries(), 0);
+    }
+    fn show_history(&self) {
+        self.with_app(|app| app.show_history(self.id()));
+    }
+    fn entries(&self) -> Vec<MenuItem> {
         let (may_change, is_paused) = {
             let may_change = self.app.upgrade().and_then(|app| app.view()).is_some_and(|v| v.may_change);
             (may_change, self.backup.borrow().state == State::Paused)
@@ -242,7 +248,11 @@ impl Card {
         } else {
             of(t!("Pause"), Icon::Pause, |card| card.pause(true))
         };
-        let entries = vec![
+        let history = MenuItem::new(t!("History"), Icon::History, when(&self.me, Self::show_history));
+        let may_see = self.backup.borrow().may_stop;
+        let why = t!("Only administrators and the person who set up this backup can see its history.");
+        vec![
+            if may_see { history } else { history.enabled(false).note(why) },
             of(t!("Edit"), Icon::Edit, |card| {
                 let profile = card.backup.borrow().profile.clone();
                 card.with_app(|app| app.edit(Some(profile)));
@@ -250,8 +260,17 @@ impl Card {
             pause,
             MenuItem::line(),
             of(t!("Remove"), Icon::Delete, Self::ask_to_remove).danger(),
-        ];
-        open_menu_under(&self.ui(), self.more.rect(), entries, 0);
+        ]
+    }
+    /// For the self-test.
+    #[cfg(feature = "dev")]
+    pub fn status_at(&self) -> Point {
+        self.places.get().head.centre()
+    }
+    /// What has become of the last one. Whoever wonders about that clicks there.
+    fn is_status(&self, at: Point) -> bool {
+        let p = self.places.get();
+        self.backup.borrow().may_stop && (p.head.contains(at) || p.line.contains(at))
     }
     pub(super) fn ask_to_remove(&self) {
         let p = self.backup.borrow().profile.clone();
@@ -462,8 +481,26 @@ impl Widget for Card {
         }
         self.places.set(p);
     }
-    /// For the tooltip.
+    /// For the tooltip, the menu and the status.
     fn takes_mouse(&self) -> bool {
+        true
+    }
+    fn cursor(&self, at: Point) -> Cursor {
+        if self.is_status(at) { Cursor::Hand } else { Cursor::Arrow }
+    }
+    fn mouse_down(&self, e: &MouseEvent) -> bool {
+        !e.right && self.is_status(e.at)
+    }
+    fn mouse_up(&self, e: &MouseEvent) {
+        if !e.right && self.is_status(e.at) {
+            self.show_history();
+        }
+    }
+    fn context_menu(&self, at: Option<Point>) -> bool {
+        match at {
+            Some(at) => _ = open_menu(&self.ui(), at, self.entries()),
+            None => self.open_menu(),
+        }
         true
     }
     fn tooltip(&self) -> String {

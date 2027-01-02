@@ -1,6 +1,7 @@
 //! What the window and the service tell each other. The window shows a `View` and sends `Command`s, and never touches a backup, a key or a setting itself.
 //!
 //! The service answers through a pipe (`pipe`), and for pictures and tests there is a pretended one. So nothing in here may need the service, or Windows.
+use crate::history::Run;
 use crate::profile::{Profile, Target};
 use crate::when::Trouble;
 
@@ -261,6 +262,10 @@ pub enum Command {
     BackUpNow {
         id: u32,
     },
+    /// What the service makes of that if it comes from somebody who may decide about the backup: the version stays until somebody deletes it.
+    BackUpAndKeep {
+        id: u32,
+    },
     Stop {
         id: u32,
     },
@@ -268,6 +273,10 @@ pub enum Command {
     Set(Box<Profile>),
     /// The archive stays.
     Remove {
+        id: u32,
+    },
+    /// What has become of this backup so far, run by run. It comes as `Answer::History`.
+    History {
         id: u32,
     },
     /// Which backups are there already that belong to no job on this PC. They come as `Answer::Existing`.
@@ -361,6 +370,8 @@ pub enum Answer {
         pc: String,
     },
     Existing(Vec<Existing>),
+    /// The oldest one first.
+    History(Vec<Run>),
 }
 /// A backup that belongs to no job on this PC, see `existing`.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]

@@ -86,7 +86,9 @@ From then on the server refuses the old PC. Its versions stay, and so do the rul
 
 ## Old versions
 
-**7 days, 4 weeks, 12 months** means: one version for each of the last 7 days, one for each of the last 4 weeks, and one for each of the last 12 months. Days without a backup don't count. However many backups run in one day, Furl Backup keeps the last one, so they can't push out your older versions. Furl Backup deletes the others after the next successful backup. If a file couldn't be read this time, it deletes nothing, because an older version may have the last good copy.
+**7 days, 4 weeks, 12 months** means: one version for each of the last 7 days, one for each of the last 4 weeks, and one for each of the last 12 months. Days without a backup don't count. Everything from the last 24 hours stays as well, so you can go back to any backup of today.
+
+**Backups that you start yourself with "Back up now" stay until you delete them,** whatever the rule says. They're marked as manual in the history and in Furl's list of versions, where you can also delete them. To let the rule decide about them too, turn off **Keep manual backups**. If somebody else who uses your PC starts a backup, the rule always decides about it, unless that person is an administrator. However many backups run in one day, Furl Backup keeps the last one, so they can't push out your older versions. Furl Backup deletes the others after the next successful backup. If a file couldn't be read this time, it deletes nothing, because an older version may have the last good copy.
 
 **To make your own rule,** choose **Custom...** at the end of the list, and type how many days, weeks, months and years you want. If you back up every hour, you can also keep some of the newest versions, such as the last 24, even if they're from the same day. The PC that keeps your backups has the same choice. Its rule goes for the backups of all your PCs.
 
@@ -149,6 +151,8 @@ Furl Backup stays quiet as long as everything works. If a backup fails, it tries
 **The backup isn't there any more.** Mostly, the drive with the backup just isn't connected. Connect it and click **Back up now**, or wait for the next scheduled backup. If you moved or deleted the archive yourself, set up a new backup. Furl Backup never starts over without telling you, or you'd believe that your old versions are still there.
 
 **This PC can't find the backup server.** Check that the other PC is on, awake and connected to the same network. If it has a new address, Furl Backup finds it by itself.
+
+**To see how a backup has been going,** right-click it and choose **History**. It shows how long each run took, how much was read and added, and why one failed.
 
 **To find out what happened, and when,** look at the log: `C:\ProgramData\Furl Backup\Furl Backup log.txt`. It says when each backup began, how it ended and why one failed, when your PC was asleep, and much more. A PC that keeps backups for others also has a `Furl Backup Server log.txt`, in the folder with the backups. You need administrator rights to open them. They have names of backups, PCs, folders and files in them, but no passwords or codes, so read through a log before you send it to someone.
 

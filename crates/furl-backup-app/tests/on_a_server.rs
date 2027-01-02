@@ -95,10 +95,11 @@ fn from_the_schedule_to_the_server() {
         (service.states()[0].profile.clone(), room.0.join("mapped.furl"), StopToken::new());
     stopped.stop();
     let there = Some(way(&address.to_string()));
-    let e = back_up(&profile, &mapped, there.as_ref(), false, false, None, None, None, &stopped).unwrap_err();
+    let e = back_up(&profile, &mapped, there.as_ref(), false, false, false, None, None, None, &stopped).unwrap_err();
     assert!(e.code == Errc::Cancelled && archive.exists() && versions(&archive) == 0, "{e}");
     // but not if there has been a good one before
-    let e = back_up(&profile, &mapped, there.as_ref(), true, false, None, None, None, &StopToken::new()).unwrap_err();
+    let e = back_up(&profile, &mapped, there.as_ref(), true, false, false, None, None, None, &StopToken::new())
+        .unwrap_err();
     assert_eq!(e.detail, NO_VERSION_YET);
     for (n, day) in [(1, 1), (2, 2), (3, 3)] {
         fs::write(room.0.join("Work/a.txt"), format!("text {n}")).unwrap();

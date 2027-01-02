@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use furl_backup::{Far, Link};
 use furl_engine::{Keep, local_date};
 
+use crate::history::{Ended, Run};
 use crate::model::*;
 use crate::profile::{Profile, Target, What};
 use crate::when::{DAY, HOUR, MINUTE, Trouble};
@@ -146,7 +147,8 @@ impl Backend for Pretended {
         }
         let mut view = self.view.lock().unwrap();
         let view = &mut *view;
-        let anybody = matches!(command, Command::BackUpNow { .. } | Command::Stop { .. });
+        let anybody =
+            matches!(command, Command::BackUpNow { .. } | Command::BackUpAndKeep { .. } | Command::Stop { .. });
         if !view.may_change && !anybody {
             return Answer::No("Only administrators can change backups.".into());
         }
@@ -165,10 +167,13 @@ impl Backend for Pretended {
                 view.sticks.made.retain(|x| x.made != made);
                 view.sticks.is_too_old = false;
             }
-            Command::BackUpNow { id } => change(view, id, &|b| b.state = State::Running(HowFar::default())),
+            Command::BackUpNow { id } | Command::BackUpAndKeep { id } => {
+                change(view, id, &|b| b.state = State::Running(HowFar::default()))
+            }
             Command::Stop { id } => {
                 change(view, id, &|b| b.state = if b.last_good.is_some() { State::Good } else { State::New });
             }
+            Command::History { id } => return Answer::History(if id == 1 { history() } else { Vec::new() }),
             Command::FindExisting { at } => {
                 return Answer::Existing(match &at {
                     Target::Folder(x) if x.ends_with("Old backups") => existing(),
@@ -243,6 +248,29 @@ impl Backend for Pretended {
     }
 }
 
+/// One a day, of which one has failed and one was stopped. The later ones only read what has changed.
+fn history() -> Vec<Run> {
+    let of = |i: u64| Run {
+        at: at(39 - i as i64, 21, 0),
+        seconds: if i == 0 { 1510 } else { 95 + (i * 37 % 60) as u32 },
+        total: 214 * GB + i * GB / 4,
+        read: Some(if i == 0 { 214 * GB } else { (7 + i % 5) * GB }),
+        added: if i == 0 { 96 * GB } else { (300 + i * 71 % 900) << 20 },
+        size: 97 * GB + i * GB / 2,
+        unread: if i == 30 { 3 } else { 0 },
+        memory: 1_240 << 20,
+        is_manual: i % 13 == 12,
+        ..Run::default()
+    };
+    let gone = "The backup isn't there any more. If it's on another drive, connect that drive.";
+    (0..39)
+        .map(|i| match i {
+            25 => Run { ended: Ended::Failed, why: gone.into(), seconds: 2, added: 0, ..of(i) },
+            33 => Run { ended: Ended::Stopped, seconds: 41, added: 0, ..of(i) },
+            _ => of(i),
+        })
+        .collect()
+}
 fn existing() -> Vec<Existing> {
     let of = |pc: &str, file: &str, versions, days| Existing {
         pc: pc.into(),

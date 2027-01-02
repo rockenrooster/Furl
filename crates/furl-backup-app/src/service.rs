@@ -1,10 +1,11 @@
 //! What the service does all the time: starts backups when they are due, waits for them, and remembers how they went. Whoever calls `tick` every few seconds says what time it is.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::changes::{self, Evidence, Header, Since, Starts, Why};
+use crate::history::{self, Ended, Run};
 use crate::job::{End, Job, Order, Report};
 use crate::keeper::{Keeper, Now};
 use crate::log;
@@ -72,6 +73,7 @@ impl From<StoreTrouble> for Refusal {
     }
 }
 
+const CRASHED: &str = "The backup ended unexpectedly.";
 pub struct Service {
     store: Store,
     /// This program, which makes each backup in a process of its own.
@@ -99,6 +101,9 @@ pub struct Service {
     last: BTreeMap<u32, Last>,
     /// At the last `tick`.
     time: u64,
+    /// Those that somebody waits for who may decide about them, and whether the one that is going on is one of these.
+    manual: BTreeSet<u32>,
+    is_manual: bool,
 }
 impl Service {
     /// An error if the profiles can't be read: then nothing is backed up, and nobody writes over them.
@@ -124,6 +129,8 @@ impl Service {
             begun: 0,
             last,
             time,
+            manual: BTreeSet::new(),
+            is_manual: false,
         };
         service.tester.follow(&service.to_test());
         Ok(service)
@@ -286,6 +293,7 @@ impl Service {
         self.profiles.iter().find(|x| x.id == id).map(|x| &x.name[..])
     }
     fn begin(&mut self, id: u32) -> io::Result<()> {
+        self.is_manual = self.manual.remove(&id);
         let profile = self.profiles.iter().find(|x| x.id == id).ok_or(io::ErrorKind::NotFound)?.clone();
         let (folder, way) = match &profile.target {
             Target::Folder(folder) => (folder.clone(), None),
@@ -308,6 +316,7 @@ impl Service {
             // one that somebody wants to continue is there, and nobody begins anew without a word
             had_one: profile.takes_over || self.keeper.past(id).is_some_and(|x| x.had_one_at(&self.goes_to)),
             shadow_copy: self.shadow_copies,
+            is_manual: self.is_manual,
             // all archives of this PC lie in the same folder there
             readers: self.shadow_copies.then(|| {
                 let same = self.profiles.iter().filter(|x| x.target == profile.target).map(|x| x.reader.clone());
@@ -318,6 +327,37 @@ impl Service {
         };
         self.job = Some((id, Job::start(&self.program, &order)?));
         Ok(())
+    }
+    /// What has become of the one that has just ended.
+    fn run_of(&self, end: &End, far: HowFar, time: u64) -> Run {
+        let seconds = time.saturating_sub(self.begun) / (MINUTE / 60);
+        // the last numbers that it has told
+        let run = Run {
+            at: self.begun,
+            seconds: seconds.try_into().unwrap_or(u32::MAX),
+            total: far.total,
+            added: far.added,
+            memory: far.memory,
+            is_manual: self.is_manual,
+            ..Run::default()
+        };
+        match end {
+            End::Good(x) if x.on_drives != 0 => Run {
+                total: x.on_drives,
+                read: Some(x.on_drives.saturating_sub(x.unread)),
+                size: x.size,
+                unread: x.skipped_count,
+                forgotten: x.forgotten,
+                ..run
+            },
+            End::Good(x) => Run { size: x.size, unread: x.skipped_count, forgotten: x.forgotten, ..run },
+            End::Failed(why) => Run { ended: Ended::Failed, why: why.clone(), ..run },
+            End::Crashed => Run { ended: Ended::Failed, why: CRASHED.into(), ..run },
+            End::Stopped => Run { ended: Ended::Stopped, ..run },
+        }
+    }
+    pub fn history(&self, id: u32) -> Vec<Run> {
+        history::load(&history::file_of(self.store.folder(), id))
     }
     /// For the log: how it went, and how long it took.
     fn write_down(&self, id: u32, end: &End, far: HowFar, time: u64) {
@@ -387,10 +427,13 @@ impl Service {
     }
     fn ended(&mut self, id: u32, end: End, far: HowFar, time: u64) {
         self.write_down(id, &end, far, time);
+        if self.profiles.iter().any(|x| x.id == id) {
+            history::add(&history::file_of(self.store.folder(), id), self.run_of(&end, far, time));
+        }
         let last = match end {
             End::Good(report) => Some(Last::Good(report)),
             End::Failed(why) => Some(Last::Failed(why)),
-            End::Crashed => Some(Last::Failed("The backup ended unexpectedly.".into())),
+            End::Crashed => Some(Last::Failed(CRASHED.into())),
             // whoever has stopped it knows
             End::Stopped => None,
         };
@@ -435,6 +478,14 @@ impl Service {
         }
         all
     }
+    /// The same for somebody who may decide about it: the rule for old versions leaves that version alone.
+    pub fn back_up_and_keep(&mut self, id: u32) -> bool {
+        let is_there = self.back_up_now(id);
+        if is_there && self.job.as_ref().is_none_or(|x| x.0 != id) {
+            self.manual.insert(id);
+        }
+        is_there
+    }
     /// "Back up now". False if there is no such backup.
     pub fn back_up_now(&mut self, id: u32) -> bool {
         let is_there = self.profiles.iter().any(|x| x.id == id);
@@ -465,6 +516,7 @@ impl Service {
     }
     /// It ends within a moment, and the archive has all that was in it before. One that waits for another one doesn't begin.
     pub fn stop(&mut self, id: u32) {
+        self.manual.remove(&id);
         self.keeper.take_back(id);
         self.job.iter_mut().filter(|x| x.0 == id).for_each(|x| x.1.stop());
     }
@@ -562,6 +614,7 @@ impl Service {
         self.stop(id);
         self.last.remove(&id);
         changes::forget(&changes::file_of(self.store.folder(), id), true);
+        _ = std::fs::remove_file(history::file_of(self.store.folder(), id));
         Ok(())
     }
     /// This PC is connected to that server now, or the server has another address.

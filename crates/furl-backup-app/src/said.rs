@@ -2,6 +2,9 @@
 use furl_engine::Keep;
 use serde_json::{Value, json};
 
+use crate::history;
+#[cfg(test)]
+use crate::history::Run;
 use crate::model::*;
 use crate::profile::{Profile, keep_from_json, keep_to_json, target_from_json, target_to_json};
 use crate::when::Trouble;
@@ -293,9 +296,11 @@ pub fn word_for(x: &Command) -> String {
 pub fn command_to_json(x: &Command) -> Value {
     match x {
         Command::BackUpNow { id } => json!({ "do": "back up", "id": id }),
+        Command::BackUpAndKeep { id } => json!({ "do": "back up and keep", "id": id }),
         Command::Stop { id } => json!({ "do": "stop", "id": id }),
         Command::Set(profile) => json!({ "do": "set", "profile": profile.to_json() }),
         Command::Remove { id } => json!({ "do": "remove", "id": id }),
+        Command::History { id } => json!({ "do": "show the history", "id": id }),
         Command::FindExisting { at } => json!({ "do": "find existing", "to": target_to_json(at) }),
         Command::Continue { profile, pc, file } => {
             json!({ "do": "continue", "profile": profile.to_json(), "pc": pc, "file": file })
@@ -330,9 +335,11 @@ pub fn command(v: &Value) -> Option<Command> {
     let (id, fingerprint) = (|| small(&v["id"]), || text(&v["fingerprint"]));
     Some(match v["do"].as_str()? {
         "back up" => Command::BackUpNow { id: id()? },
+        "back up and keep" => Command::BackUpAndKeep { id: id()? },
         "stop" => Command::Stop { id: id()? },
         "set" => Command::Set(Box::new(Profile::from_json(&v["profile"])?)),
         "remove" => Command::Remove { id: id()? },
+        "show the history" => Command::History { id: id()? },
         "find existing" => Command::FindExisting { at: target_from_json(&v["to"])? },
         "continue" => Command::Continue {
             profile: Box::new(Profile::from_json(&v["profile"])?),
@@ -394,6 +401,7 @@ pub fn answer_to_json(x: &Answer) -> Value {
         Answer::Found(all) => json!({ "found": all }),
         Answer::Usb(all) => json!({ "usb": all.iter().map(seen_to_json).collect::<Vec<_>>() }),
         Answer::SignIn { pc } => json!({ "signIn": pc }),
+        Answer::History(all) => json!({ "history": all.iter().map(history::to_json).collect::<Vec<_>>() }),
         Answer::Existing(all) => json!({ "existing": all.iter().map(existing_to_json).collect::<Vec<_>>() }),
     }
 }
@@ -404,6 +412,8 @@ pub fn answer(v: &Value) -> Option<Answer> {
         Answer::No(text(&v["no"])?)
     } else if v.get("signIn").is_some() {
         Answer::SignIn { pc: text(&v["signIn"])? }
+    } else if v.get("history").is_some() {
+        Answer::History(list(&v["history"], history::from_json)?)
     } else if v.get("existing").is_some() {
         Answer::Existing(list(&v["existing"], existing)?)
     } else if v.get("usb").is_some() {
@@ -554,9 +564,14 @@ pub(crate) mod tests {
         let (fingerprint, keep) = ("ab".to_string(), Keep { last: 3, days: 1, ..Default::default() });
         vec![
             Command::BackUpNow { id: 1 },
+            Command::BackUpNow { id: 2 },
+            Command::BackUpAndKeep { id: 1 },
+            Command::BackUpAndKeep { id: 2 },
             Command::Stop { id: 2 },
             Command::FindServers,
             Command::FindUsb,
+            Command::History { id: 1 },
+            Command::History { id: 2 },
             Command::FindExisting { at: Target::Folder(r"E:\ä".into()) },
             Command::Continue { profile: Box::new(profile(0)), pc: "Büro".into(), file: "Täglich".into() },
             Command::MakeStick { to: StickTo::Usb(seen_drives().remove(0)) },
@@ -599,6 +614,7 @@ pub(crate) mod tests {
             Answer::No("why".into()),
             Answer::Found(vec![("a".into(), "b".into())]),
             Answer::SignIn { pc: "c".into() },
+            Answer::History(vec![Run::default(), Run { why: "ä\n".into(), read: Some(3), ..Run::default() }]),
             Answer::Usb(seen_drives()),
             Answer::Existing(vec![
                 Existing {
@@ -635,7 +651,7 @@ pub(crate) mod tests {
             let mut v = good.clone();
             v.pointer_mut(&at).unwrap().as_object_mut().unwrap().remove(&name);
             // profiles from before don't have these, see `Profile::from_json`
-            let is_new = ["threads", "onlyChanged", "job", "takesOver"].contains(&&name[..]);
+            let is_new = ["threads", "onlyChanged", "keepManual", "job", "takesOver"].contains(&&name[..]);
             assert_eq!(view(&v).is_some(), is_new, "without {at}/{name}");
         }
         for v in [json!(null), json!({}), json!([]), json!({ "do": "delete everything" }), json!({ "do": "stop" })] {

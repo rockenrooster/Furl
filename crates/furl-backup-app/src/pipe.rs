@@ -165,20 +165,42 @@ fn welcome(there: OwnedHandle, desk: &impl Desk) -> io::Result<()> {
     let answer = match (asked.get("look"), said::command(&asked["act"])) {
         (Some(_), _) if is_administrator => said::view_to_json(&desk.look(true)),
         (Some(_), _) => said::view_to_json(&for_everybody(desk.look(false), &who)),
-        (None, Some(Command::Stop { id })) if !is_administrator && !desk.is_his(id, &who) => {
-            let why = "Only administrators and the person who set up this backup can stop it.";
+        (None, Some(command @ (Command::Stop { id } | Command::History { id } | Command::BackUpAndKeep { id })))
+            if !is_administrator && !desk.is_his(id, &who) =>
+        {
+            let why = match command {
+                Command::Stop { .. } => "Only administrators and the person who set up this backup can stop it.",
+                Command::BackUpAndKeep { .. } => {
+                    "Only administrators and the person who set up this backup can keep a version."
+                }
+                // the names of files can be in there
+                _ => "Only administrators and the person who set up this backup can see its history.",
+            };
             said::answer_to_json(&Answer::No(why.into()))
         }
         (None, Some(command))
-            if needs_rights(&command) && !is_administrator && !matches!(command, Command::Stop { .. }) =>
+            if needs_rights(&command)
+                && !is_administrator
+                && !matches!(
+                    command,
+                    Command::Stop { .. } | Command::History { .. } | Command::BackUpAndKeep { .. }
+                ) =>
         {
             said::answer_to_json(&Answer::No("Only administrators can change backups.".into()))
         }
         (None, Some(command)) => {
+            // otherwise anybody could fill the drive with versions that never go
+            let command = match command {
+                Command::BackUpNow { id } if is_administrator || desk.is_his(id, &who) => Command::BackUpAndKeep { id },
+                command => command,
+            };
             let word = said::word_for(&command);
             let answer = desk.act(command, &who);
             let no = if let Answer::No(why) = &answer { format!(", and can't, {why}") } else { String::new() };
-            log::note(&format!("is asked to {word}{no}"));
+            // whoever only looks changes nothing
+            if word != "show the history" {
+                log::note(&format!("is asked to {word}{no}"));
+            }
             said::answer_to_json(&answer)
         }
         (None, None) => return Err(ErrorKind::InvalidData.into()),
@@ -632,13 +654,24 @@ mod tests {
             assert_eq!(view, if may_change { all } else { for_everybody(all, "S-1-5-7") });
             let all = commands();
             // he has set up number 1, see `is_his`
-            let is_allowed = |x: &Command| may_change || !needs_rights(x) || matches!(x, Command::Stop { id: 1 });
+            let is_allowed = |x: &Command| {
+                may_change
+                    || !needs_rights(x)
+                    || matches!(
+                        x,
+                        Command::Stop { id: 1 } | Command::History { id: 1 } | Command::BackUpAndKeep { id: 1 }
+                    )
+            };
             for command in &all {
                 let is_allowed = is_allowed(command);
                 let answer = pipe.act(command.clone());
                 assert_eq!(answer == Answer::Done, is_allowed, "{command:?}: {answer:?}");
             }
-            let done: Vec<Command> = all.into_iter().filter(is_allowed).collect();
+            let kept = |x| match x {
+                Command::BackUpNow { id } if may_change || id == 1 => Command::BackUpAndKeep { id },
+                x => x,
+            };
+            let done: Vec<Command> = all.into_iter().filter(is_allowed).map(kept).collect();
             assert_eq!(*desk.0.lock().unwrap(), done, "what somebody may not do gets no further");
             // many at the same time, more than there are ends
             std::thread::scope(|scope| {

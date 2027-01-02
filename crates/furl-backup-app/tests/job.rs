@@ -30,6 +30,7 @@ impl Room {
             way: None,
             had_one: false,
             shadow_copy: false,
+            is_manual: false,
             readers: None,
             changes: None,
         }

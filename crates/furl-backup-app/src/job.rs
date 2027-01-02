@@ -40,6 +40,8 @@ pub struct Order {
     /// See `run::back_up`.
     pub had_one: bool,
     pub shadow_copy: bool,
+    /// Somebody has started it by hand.
+    pub is_manual: bool,
     /// See `run::back_up`.
     pub readers: Option<Vec<String>>,
     /// For whole drives.
@@ -49,7 +51,7 @@ impl Order {
     fn write(&self) -> String {
         let archive = self.archive.to_string_lossy();
         let changes = self.changes.as_ref().map(|x| json!({ "file": x.file.to_string_lossy(), "readAll": x.read_all, "isCheck": x.is_check, "isFastStartup": x.is_fast_startup, "next": x.next.as_ref().map(Header::to_json) }));
-        json!({ "profile": self.profile.to_json(), "archive": archive, "way": self.way.as_ref().map(Way::to_json), "hadOne": self.had_one, "shadowCopy": self.shadow_copy, "readers": self.readers, "changes": changes })
+        json!({ "profile": self.profile.to_json(), "archive": archive, "way": self.way.as_ref().map(Way::to_json), "hadOne": self.had_one, "shadowCopy": self.shadow_copy, "isManual": self.is_manual, "readers": self.readers, "changes": changes })
             .to_string()
     }
     fn read(line: &str) -> Option<Self> {
@@ -60,6 +62,7 @@ impl Order {
             way: if v.get("way")?.is_null() { None } else { Some(Way::from_json(&v["way"])?) },
             had_one: v["hadOne"].as_bool()?,
             shadow_copy: v["shadowCopy"].as_bool()?,
+            is_manual: v["isManual"].as_bool()?,
             readers: match v.get("readers")? {
                 Value::Null => None,
                 v => Some(v.as_array()?.iter().map(|x| x.as_str().map(String::from)).collect::<Option<_>>()?),
@@ -302,6 +305,7 @@ pub fn work(input: impl BufRead + Send + 'static, mut output: impl Write + Send)
         order.way.as_ref(),
         order.had_one,
         order.shadow_copy,
+        order.is_manual,
         order.readers.as_deref(),
         order.changes.as_ref(),
         Some(&tell),
@@ -491,7 +495,8 @@ mod tests {
                 read_all,
                 next: Some(header),
             });
-            let order = Order { profile, archive, way, had_one: true, shadow_copy: false, readers, changes };
+            let order =
+                Order { profile, archive, way, had_one: true, shadow_copy: false, is_manual: true, readers, changes };
             let line = order.write();
             assert!(!line.contains('\n') && Order::read(&line) == Some(order), "{line}");
         }

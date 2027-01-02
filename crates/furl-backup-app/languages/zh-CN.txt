@@ -240,6 +240,57 @@ Choose a folder for the backup
 Keep all versions
 保留所有版本
 
+Manual
+手动
+
+Keep manual backups
+保留手动备份
+
+Backups that you start yourself stay until you delete them.
+您自己启动的备份会一直保留，直到您将其删除。
+
+Only administrators and the person who set up this backup can keep a version.
+只有管理员和设置此备份的人才能保留某个版本。
+
+History
+历史记录
+
+History of {}
+{} 的历史记录
+
+good backups in the last 30 days
+过去 30 天内成功的备份
+
+failed
+失败
+
+{} old versions deleted
+删除了 {} 个旧版本
+
+on average
+平均用时
+
+added
+已添加
+
+Stopped
+已停止
+
+read {} of {}
+读取了 {}，共 {}
+
+read all {}
+读取了全部 {}
+
+How long the last backups took, {} at most
+最近各次备份的用时，最长 {}
+
+Nothing yet. Every backup from now on is listed here.
+暂无记录。从现在起，每次备份都会列在这里。
+
+Only administrators and the person who set up this backup can see its history.
+只有管理员和设置此备份的人才能查看其历史记录。
+
 up to {} of memory
 内存最高 {}
 
@@ -264,11 +315,11 @@ Custom...
 How many old versions?
 保留多少旧版本？
 
-Furl Backup keeps the last version of each of these days, weeks, months and years, and deletes the other old versions. Leave a field empty if you don't need it.
-Furl Backup 会为所设的每一天、每一周、每个月和每一年各保留最后一个版本，并删除其他旧版本。不需要的项目可以留空。
+Furl Backup keeps everything from the last 24 hours, and the last version of each of these days, weeks, months and years. It deletes the other old versions. Leave a field empty if you don't need it.
+Furl Backup 会保留最近 24 小时内的所有版本，并为所设的每一天、每一周、每个月和每一年各保留最后一个版本，并删除其他旧版本。不需要的项目可以留空。
 
-This goes for the backups of all your PCs. This PC keeps the last version of each of these days, weeks, months and years, and deletes the other old versions. Leave a field empty if you don't need it.
-此规则适用于您所有电脑的备份。这台电脑会为所设的每一天、每一周、每个月和每一年各保留最后一个版本，并删除其他旧版本。不需要的项目可以留空。
+This goes for the backups of all your PCs. This PC keeps everything from the last 24 hours, and the last version of each of these days, weeks, months and years. It deletes the other old versions. Leave a field empty if you don't need it.
+此规则适用于您所有电脑的备份。这台电脑会保留最近 24 小时内的所有版本，并为所设的每一天、每一周、每个月和每一年各保留最后一个版本，并删除其他旧版本。不需要的项目可以留空。
 
 days
 天

@@ -614,6 +614,12 @@ impl Desk for Office {
                 let done = (self.around.sign_in)(Path::new(&folder), &user, &password);
                 return done.map_or_else(Answer::No, |()| Answer::Done);
             }
+            Command::History { id } => {
+                return match &*self.service() {
+                    Ok(service) => Answer::History(service.history(id)),
+                    Err(why) => Answer::No(why.clone()),
+                };
+            }
             Command::FindExisting { at } => {
                 let folder = match &at {
                     Target::Folder(folder) => folder.clone(),
@@ -675,7 +681,10 @@ impl Desk for Office {
                 answer(service.continue_one(*profile))
             }
             Command::BackUpNow { id } if service.back_up_now(id) => Answer::Done,
-            Command::BackUpNow { .. } => Answer::No("This backup isn't there any more.".into()),
+            Command::BackUpAndKeep { id } if service.back_up_and_keep(id) => Answer::Done,
+            Command::BackUpNow { .. } | Command::BackUpAndKeep { .. } => {
+                Answer::No("This backup isn't there any more.".into())
+            }
             Command::Stop { id } => {
                 service.stop(id);
                 Answer::Done

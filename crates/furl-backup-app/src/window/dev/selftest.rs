@@ -39,6 +39,7 @@ const ALL: &[(&str, fn(&Report))] = &[
     ("commands", commands),
     ("new", new),
     ("own-rule", own_rule),
+    ("history", history),
     ("edit", edit),
     ("mistakes", mistakes),
     ("connecting", connecting),
@@ -588,7 +589,9 @@ fn own_rule(r: &Report) {
     r.check(!t.modal() && t.says("5 newest versions, 14 days, 3 years"), "Escape changes nothing");
     t.do_it("save");
     let keep = Some(Keep { last: 5, days: 14, years: 3, ..Default::default() });
-    let told = t.told();
+    let mut told = t.told();
+    // it also looks whether there are backups already
+    told.retain(|x| !matches!(x, Command::FindExisting { .. }));
     r.check(matches!(&told[..], [Command::Set(p)] if p.keep == keep), format!("it is sent like that: {told:?}"));
 }
 /// The same for the backups of all PCs, which begins with what the server has.
@@ -603,6 +606,23 @@ fn own_rule_of_the_server(r: &Report, t: &Test) {
     r.check(t.told().len() == 1, "and back");
 }
 
+fn history(r: &Report) {
+    let t = Test::new(r, "The history of a backup", pretended::usual_view());
+    r.check(t.choose("more", "History") && t.app().place() == Place::History, "the menu has it");
+    r.check(
+        t.says("History of Whole PC") && t.says("good backups in the last 30 days"),
+        "with its name and its numbers",
+    );
+    r.check(t.says("connect that drive") && t.says("Stopped"), "and what went wrong");
+    t.key(key::ESCAPE);
+    t.pause(0.3);
+    r.check(t.app().place() == Place::Backups, "Escape leads back");
+    // whoever wonders about the status clicks there
+    let head = t.card(1).status_at();
+    t.click_at(head);
+    t.answered();
+    r.check(t.app().place() == Place::History && t.says("Nothing yet."), "so does a click on the status");
+}
 fn edit(r: &Report) {
     let t = Test::new(r, "Changing a backup", pretended::usual_view());
     t.news(|v| {

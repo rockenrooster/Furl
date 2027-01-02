@@ -2106,7 +2106,10 @@ fn old_versions_go_by_the_servers_rule() {
     let start = io::now() / DAY * DAY - 30 * DAY + DAY / 2;
     set_times(start);
     let tidy = |keep: &str, confirmed| {
-        good(server.tidy(&archive, &Keep::parse(keep).unwrap(), confirmed, Duration::ZERO, true, &never()), keep)
+        good(
+            server.tidy(&archive, &Keep::parse(keep).unwrap(), confirmed, Duration::ZERO, true, u64::MAX, &never()),
+            keep,
+        )
     };
     let before = load(&archive);
     for keep in ["9", "5d", "1,7d"] {
@@ -2163,8 +2166,9 @@ fn old_versions_go_by_the_servers_rule() {
     let put_off = Tidied { put_off: true, ..Tidied::default() };
     assert_eq!((tidy("1", 11), tidy("9", 11)), (put_off, Tidied::default()));
     assert!(reader.ask(Ask::List, b"").is_ok());
-    let tidied =
-        |spares| good(server.tidy(&archive, &Keep::parse("1").unwrap(), 11, Duration::ZERO, spares, &never()), "1");
+    let tidied = |spares| {
+        good(server.tidy(&archive, &Keep::parse("1").unwrap(), 11, Duration::ZERO, spares, u64::MAX, &never()), "1")
+    };
     assert_eq!(tidied(false).gone, [7, 8, 9, 10]);
     assert!(reader.ask(Ask::List, b"").is_err(), "not for ever");
 }
@@ -2222,7 +2226,7 @@ fn one_reads_and_another_one_adds() {
     }
     // the old ones stay as long as somebody reads
     let keep = Keep::parse("1").unwrap();
-    let tidy = || good(server.tidy(&archive, &keep, 3, Duration::ZERO, true, &never()), "tidy");
+    let tidy = || good(server.tidy(&archive, &keep, 3, Duration::ZERO, true, u64::MAX, &never()), "tidy");
     assert_eq!(tidy(), Tidied { put_off: true, ..Tidied::default() });
     same(&mut first, "the server wanted to tidy up");
     let mut late = comes();

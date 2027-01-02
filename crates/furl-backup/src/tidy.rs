@@ -51,11 +51,13 @@ pub fn strange(x: &Version, before: &Version) -> Option<Strange> {
 
 impl Server {
     /// `confirmed`: the last version that the owner has looked at, or 0. `patience`: so long does a PC that has the archive open get to finish. Nobody is disturbed if there is nothing to do.
-    /// `spares_readers`: nor is a PC that only reads the archive, perhaps to restore all of its files.
+    /// `spares_readers`: nor is a PC that only reads the archive, perhaps to restore all of its files. `now`: as FILETIME, for what came in the last 24 hours.
+    #[allow(clippy::too_many_arguments)]
     pub fn tidy(
-        &self, archive: &Path, keep: &Keep, confirmed: u32, patience: Duration, spares_readers: bool, stop: &StopToken,
+        &self, archive: &Path, keep: &Keep, confirmed: u32, patience: Duration, spares_readers: bool, now: u64,
+        stop: &StopToken,
     ) -> Result<Tidied> {
-        let look = || attempt(|| plan(archive, keep, confirmed)).map_err(|e| e.into_error(archive));
+        let look = || attempt(|| plan(archive, keep, confirmed, now)).map_err(|e| e.into_error(archive));
         let first = look()?;
         if first.gone.is_empty() {
             return Ok(first);
@@ -64,16 +66,30 @@ impl Server {
             return Ok(Tidied { put_off: true, ..Tidied::default() });
         };
         // somebody may have added one meanwhile
-        let now = look()?;
-        if !now.gone.is_empty() {
-            forget(archive, &now.gone, &CreateOptions::default(), NO_PROGRESS, stop)?;
+        let latest = look()?;
+        if !latest.gone.is_empty() {
+            forget(archive, &latest.gone, &CreateOptions::default(), NO_PROGRESS, stop)?;
             // If that fails there is more than anybody needs, and the next time does it.
-            let _ = thin_out(archive, &now.gone.iter().copied().collect());
+            let _ = thin_out(archive, &latest.gone.iter().copied().collect());
         }
-        Ok(now)
+        Ok(latest)
     }
 }
-fn plan(archive: &Path, keep: &Keep, confirmed: u32) -> Res<Tidied> {
+/// What the comment of a version ends with if somebody has started it by hand who may decide about the backup.
+pub const MANUAL: &str = " manual";
+pub fn is_manual(v: &Version) -> bool {
+    v.comment.starts_with("Furl Backup ") && v.comment.ends_with(MANUAL)
+}
+/// What a rule for old versions lets go of, by their numbers. With a rule that goes by days and weeks, everything from the last 24 hours stays all the same: whoever makes two backups in a row wants to find both.
+/// Later, only the last one of each day is left. `keeps_manual`: those that somebody has started by hand stay until somebody deletes them, and the rule counts without them. `now`: as FILETIME. Of one that seems to come from the future nobody knows how old it is.
+pub fn too_old(keep: &Keep, versions: &[Version], keeps_manual: bool, now: u64) -> Vec<u32> {
+    let versions: Vec<Version> = versions.iter().filter(|v| !(keeps_manual && is_manual(v))).cloned().collect();
+    const DAY: u64 = 24 * 60 * 60 * 10_000_000;
+    let goes_by_date = Keep { last: 0, ..*keep } != Keep::default();
+    let is_recent = |n: &u32| versions.iter().any(|v| v.number == *n && v.created.saturating_add(DAY) > now);
+    keep.gone(&versions).into_iter().filter(|n| !(goes_by_date && is_recent(n))).collect()
+}
+fn plan(archive: &Path, keep: &Keep, confirmed: u32, time: u64) -> Res<Tidied> {
     let file = Arc::new(kept::open(archive)?);
     let (now, page) = newest(&file, file.size()?)?;
     if page.is_some() {
@@ -88,7 +104,7 @@ fn plan(archive: &Path, keep: &Keep, confirmed: u32) -> Res<Tidied> {
     }
     // one that the owner has put there himself has no other time
     versions.iter_mut().for_each(|x| x.created = times.get(&x.number).copied().unwrap_or(x.created));
-    Ok(Tidied { gone: keep.gone(&versions), held: None, put_off: false })
+    Ok(Tidied { gone: too_old(keep, &versions, true, time), held: None, put_off: false })
 }
 
 /// When which version came, by the clock of this PC.
@@ -145,4 +161,38 @@ fn thin_out(archive: &Path, gone: &HashSet<u32>) -> Result {
     file.write_all(&stay).and_then(|()| file.sync_all()).map_err(failed)?;
     drop(file);
     fs::rename(&new, &path).map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_from_today_stays() {
+        const HOUR: u64 = 60 * 60 * 10_000_000;
+        let now = 1000 * 24 * HOUR;
+        let version = |number, hours: u64| Version { number, created: now - hours * HOUR, ..Version::default() };
+        let all = [version(1, 80), version(2, 79), version(3, 23), version(4, 22), version(5, 0)];
+        let by_date = Keep { days: 7, ..Keep::default() };
+        assert_eq!(
+            too_old(&by_date, &all, true, now),
+            by_date.gone(&all).into_iter().filter(|n| *n < 3).collect::<Vec<_>>()
+        );
+        assert!(
+            too_old(&by_date, &all, true, now).len() < by_date.gone(&all).len(),
+            "the rule alone takes some of today"
+        );
+        // two days later, only the last one of each day is left
+        assert_eq!(too_old(&by_date, &all, true, now + 48 * HOUR), by_date.gone(&all));
+        // whoever wants a number of versions gets that
+        assert_eq!(too_old(&Keep { last: 1, ..Keep::default() }, &all, true, now), [1, 2, 3, 4]);
+        // whoever has started one by hand finds it again
+        let mut mine = all.clone();
+        mine[0].comment = format!("Furl Backup 07{MANUAL}");
+        assert_eq!(too_old(&Keep { last: 1, ..Keep::default() }, &mine, true, now), [2, 3, 4]);
+        assert_eq!(too_old(&Keep { last: 1, ..Keep::default() }, &mine, false, now), [1, 2, 3, 4]);
+        // a clock that was wrong
+        let ahead = [Version { number: 1, created: now + 99 * HOUR, ..Version::default() }, version(2, 0)];
+        assert!(too_old(&by_date, &ahead, true, now).is_empty());
+    }
 }

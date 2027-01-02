@@ -160,6 +160,18 @@ const SCENES: &[(&str, fn(&Stage))] = &[
     }),
     ("backups-may-only-look", |s| show(s, readonly(pretended::usual_view()))),
     ("backups-none-may-only-look", |s| show(s, readonly(pretended::many(0)))),
+    ("history", |s| {
+        s.advance(0.5);
+        s.app.show_history(1);
+        settle(s);
+        s.advance(0.5);
+    }),
+    ("history-none", |s| {
+        s.advance(0.5);
+        s.app.show_history(2);
+        settle(s);
+        s.advance(0.5);
+    }),
     ("backups-menu", |s| {
         s.advance(0.5);
         s.click("more");

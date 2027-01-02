@@ -199,6 +199,7 @@ pub struct EditPage {
     disk: Rc<DropDown>,
     threads: Rc<DropDown>,
     only_changed: Rc<Switch>,
+    keep_manual: Rc<Switch>,
     network: Rc<DropDown>,
     network_line: Rc<Line>,
     /// At the place where the mistake is.
@@ -298,6 +299,10 @@ impl EditPage {
             disk: DropDown::new(t!("Disk"), false),
             network_line: Line::new(8.0, &[(Wide::Rest, label(t!("Network")) as _), (Wide::Own, network.clone() as _)]),
             threads,
+            keep_manual: Switch::new(
+                t!("Keep manual backups"),
+                t!("Backups that you start yourself stay until you delete them."),
+            ),
             only_changed: Switch::new(
                 t!("Only read what has changed"),
                 t!(
@@ -352,6 +357,7 @@ impl EditPage {
         right.put(5.0, &self.when_off);
         right.put(16.0, &label(t!("Old versions")));
         right.put(6.0, &self.keep);
+        right.put(6.0, &self.keep_manual);
         right.put(4.0, self.mistake(Part::Keep));
 
         let speed = Stack::new(0.0);
@@ -390,6 +396,7 @@ impl EditPage {
             (&*self.disk, "disk"),
             (&*self.threads, "threads"),
             (&*self.only_changed, "only-changed"),
+            (&*self.keep_manual, "keep-manual"),
             (&*self.network, "network"),
             (&*self.save, "save"),
         ] {
@@ -490,6 +497,10 @@ impl EditPage {
             });
             page.threads.open(all, Some(&now), Vec::new(), move |to| chosen(&to));
         }));
+        self.keep_manual.on_change.set_with(when_told(me, |page: &Self, &on: &bool| {
+            page.draft.borrow_mut().profile.keep_manual = on;
+            page.changed(None);
+        }));
         self.only_changed.on_change.set_with(when_told(me, |page: &Self, &on: &bool| {
             page.draft.borrow_mut().profile.only_changed = on;
             page.changed(None);
@@ -506,6 +517,8 @@ impl EditPage {
             page.network.open(all, Some(&now), Vec::new(), move |to| chosen(&to));
         }));
         self.sign_in.on_click(when(me, |page: &Self| page.look_for_existing(true)));
+        // only if a shared folder wants a password
+        self.sign_in.show(false);
         self.save.on_click(when(me, Self::send));
     }
     fn app(&self) -> Rc<App> {
@@ -768,6 +781,7 @@ impl EditPage {
             self.time.set_text(&format::time_of(d.time.0, d.time.1));
             self.days.set(d.days);
             self.only_changed.set_on(d.profile.only_changed);
+            self.keep_manual.set_on(d.profile.keep_manual);
         }
         self.show_paths();
         if let Some(view) = self.app().view() {
@@ -839,6 +853,8 @@ impl EditPage {
         self.when_off.show(has_time);
 
         self.keep.enable(!d.to_server);
+        // without a rule all of them stay anyway, and a server always keeps them
+        self.keep_manual.show(!d.to_server && p.keep.is_some());
         self.keep.set(match (d.to_server, server.and_then(|s| s.keep), p.keep) {
             (true, Some(keep), _) => t!("The server decides: {}", say::keep(&keep)),
             (true, None, _) => t!("The server decides").into(),
