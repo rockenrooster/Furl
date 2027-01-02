@@ -33,6 +33,7 @@ If a PC is broken or stolen, its key is gone too. So that you can still restore 
 - Whoever has typed it can list, open and read, and the server refuses everything else.
 - The server only keeps it in memory: for 24 hours after the last connection, and never longer than until it restarts. The owner sees that somebody can read there, and can end it at any time with "Stop restoring".
 - "Stop restoring" and "Remove this PC" also cancel a code for that PC that nobody has typed yet.
+- If you remove a PC by deleting its `fingerprint.txt`, nobody who has used such a code can connect any more either.
 - If the network fails during a restore, the other side connects again with the same key, for up to 10 minutes, and asks for the missing piece once more. It only goes on if the archive is still the same: the same size, and the same first 12 KB, where the header and both pages are. Nobody has to type another code.
 
 ### A new PC for the backups of an old one

@@ -146,7 +146,13 @@ impl Server {
     /// Doesn't know this PC any more, and ends its connections. Its backups stay. If it comes back with a new code it gets another folder.
     pub fn forget(&self, fingerprint: &Fingerprint) -> Result {
         let _alone = lock(&self.changes);
-        for pc in self.pcs()?.iter().filter(|x| x.fingerprint == *fingerprint) {
+        let (all, unread) = self.look()?;
+        let its: Vec<&Pc> = all.iter().filter(|x| x.fingerprint == *fingerprint).collect();
+        // it may be the one that can't be read just now, and then nothing would have happened
+        if let Some(why) = unread.filter(|_| its.is_empty()) {
+            return Err(why);
+        }
+        for pc in its {
             let path = pc.folder.join(FINGERPRINT);
             let done = fs::remove_file(&path).map_err(|e| error_of(e.raw_os_error().unwrap_or(0) as u32, &path));
             // after that, see `let_read`
@@ -240,8 +246,10 @@ impl Server {
             x.until = Instant::now() + READERS_STAY;
             Pc { fingerprint: *fingerprint, folder: x.folder.clone(), only_reads: true }
         };
-        let pc = pcs.into_iter().find(|pc| pc.fingerprint == *fingerprint);
-        let pc = pc.or_else(|| self.those_who_read().get_mut(fingerprint).map(reader));
+        // Its owner can also remove a PC by deleting this file, and nobody tells the server of that.
+        let has_pc = |x: &&mut Reader| pcs.iter().any(|pc| pc.folder == x.folder);
+        let pc = pcs.iter().find(|pc| pc.fingerprint == *fingerprint).cloned();
+        let pc = pc.or_else(|| self.those_who_read().get_mut(fingerprint).filter(has_pc).map(reader));
         if pc.is_none() { unread.map_or(Ok(None), Err) } else { Ok(pc) }
     }
     /// The same, and what is wrong if there is a PC whose fingerprint can't be read.
@@ -505,6 +513,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("furl-readers-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let (server, folder) = (Server::new(&root), root.join("Laptop"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join(FINGERPRINT), to_text(&[9; 32])).unwrap();
         let knows = || server.who_is(&[1; 32]).unwrap().is_some_and(|pc| pc.only_reads && pc.folder == folder);
         let late = || lock(&server.readers).get_mut(&[1; 32]).unwrap().until = Instant::now();
         server.add_reader(&[1; 32], folder.clone());
@@ -523,6 +533,38 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// The owner of the server removes a PC whose backups somebody reads with a code. He can also do that by deleting its file, as BACKUP-PROTOCOL.md says.
+    #[test]
+    fn nobody_reads_the_backups_of_a_pc_that_is_removed() {
+        let root = std::env::temp_dir().join(format!("furl-removed-{}", std::process::id()));
+        let (server, folder, pc, reader) = (Server::new(&root), root.join("Laptop"), [1; 32], [2; 32]);
+        fs::create_dir_all(&folder).unwrap();
+        let knows = |who: &Fingerprint| server.who_is(who).unwrap().is_some();
+        for by_hand in [false, true] {
+            fs::write(folder.join(FINGERPRINT), to_text(&pc)).unwrap();
+            server.add_reader(&reader, folder.clone());
+            assert!(knows(&pc) && knows(&reader));
+            if by_hand {
+                fs::remove_file(folder.join(FINGERPRINT)).unwrap();
+            } else {
+                server.forget(&pc).unwrap();
+            }
+            assert!(!knows(&pc) && !knows(&reader), "by hand: {by_hand}");
+        }
+        // nobody hears that it's removed if it isn't
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::write(folder.join(FINGERPRINT), to_text(&pc)).unwrap();
+            let held = fs::OpenOptions::new().read(true).share_mode(0).open(folder.join(FINGERPRINT)).unwrap();
+            assert!(server.forget(&pc).is_err());
+            drop(held);
+            assert!(knows(&pc));
+            server.forget(&pc).unwrap();
+            assert!(!knows(&pc));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn not_too_many_news() {
         let server = Server::new(Path::new("nowhere"));
