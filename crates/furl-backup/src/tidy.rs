@@ -147,11 +147,13 @@ pub fn is_manual(v: &Version) -> bool {
     v.comment.starts_with("Furl Backup ") && v.comment.ends_with(MANUAL)
 }
 /// What a rule for old versions lets go of, by their numbers. With a rule that goes by days and weeks, everything from the last 24 hours stays all the same: whoever makes two backups in a row wants to find both.
-/// Later, only the last one of each day is left. `keeps_manual`: those that somebody has started by hand stay until somebody deletes them, and the rule counts without them. `now`: as FILETIME. Of one that seems to come from the future nobody knows how old it is.
+/// Later, only the last one of each day is left. Those from the future stay as well, and the rule counts without them: a clock that was wrong for some days must not take the place of the days that come after. `keeps_manual`: those that somebody has started by hand stay until somebody deletes them, and the rule counts without them. `now`: as FILETIME. Of one that seems to come from the future nobody knows how old it is.
 pub fn too_old(keep: &Keep, versions: &[Version], keeps_manual: bool, now: u64) -> Vec<u32> {
-    let versions: Vec<Version> = versions.iter().filter(|v| !(keeps_manual && is_manual(v))).cloned().collect();
     const DAY: u64 = 24 * 60 * 60 * 10_000_000;
     let goes_by_date = Keep { last: 0, ..*keep } != Keep::default();
+    let is_ahead = |v: &Version| goes_by_date && v.created > now.saturating_add(DAY);
+    let counts = |v: &&Version| !(keeps_manual && is_manual(v) || is_ahead(v));
+    let versions: Vec<Version> = versions.iter().filter(counts).cloned().collect();
     let is_recent = |n: &u32| versions.iter().any(|v| v.number == *n && v.created.saturating_add(DAY) > now);
     keep.gone(&versions).into_iter().filter(|n| !(goes_by_date && is_recent(n))).collect()
 }
@@ -257,5 +259,14 @@ mod tests {
         // a clock that was wrong
         let ahead = [Version { number: 1, created: now + 99 * HOUR, ..Version::default() }, version(2, 0)];
         assert!(too_old(&by_date, &ahead, true, now).is_empty());
+        // for more than a week it was years ahead, and now it is right again: that doesn't take the place of the last seven days
+        let wrong = (1..=8).map(|n| Version {
+            number: n,
+            created: now + (9000 + 24 * u64::from(n)) * HOUR,
+            ..Version::default()
+        });
+        let right = (9..=20).map(|n| version(n, 24 * u64::from(20 - n)));
+        let all: Vec<Version> = wrong.chain(right).collect();
+        assert_eq!(too_old(&by_date, &all, true, now), [9, 10, 11, 12, 13]);
     }
 }
