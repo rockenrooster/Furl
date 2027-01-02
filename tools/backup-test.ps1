@@ -360,11 +360,11 @@ $installer = {
     $id = Get-Number 'Drive'; Act @{ do = 'back up'; id = $id } | Out-Null
     Say (Wait-For 60 { (Get-Backup $id).state.done -gt 0 }) 'a backup is going on'
     Say (Wait-For 60 { @(Get-Icon).Count -eq 1 }) 'and the icon is there'
-    $icon = (Get-Icon).ProcessId
+    $old = (Get-Icon).ProcessId
     $x = Install C:\furl\setup.exe
     $now = (Get-CimInstance Win32_Service -Filter "Name='FurlBackup'").ProcessId
     Say ($x -eq 0 -and (Get-State) -eq $there -and $now -ne $before) "an update: $x, $(Get-State)"
-    Say (!(Get-Process -Id $icon -ErrorAction SilentlyContinue) -and (Wait-For 60 { @(Get-Icon).Count -eq 1 })) 'the icon has gone for that, and is back'
+    Say (!(Get-Process -Id $old -ErrorAction SilentlyContinue) -and (Wait-For 60 { @(Get-Icon).Count -eq 1 })) 'the icon has gone for that, and is back'
     Say (!(Select-String 'C:\furl\setup.log' -Pattern 'Need to restart Windows\? Yes' -Quiet)) 'nobody has to restart Windows'
     Say (Test-Path $desktop) 'the shortcut on the desktop is still there'
     Say (!(Get-Process FurlApp -ErrorAction SilentlyContinue)) 'no window comes up'
