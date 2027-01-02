@@ -295,7 +295,7 @@ struct Checks {
     /// Bytes that were read only for that.
     read: u64,
     is_full: bool,
-    /// What `check_ahead` is going to look at. Whoever needs to know waits for it.
+    /// What `Ahead` is going to look at. Whoever needs to know waits for it.
     pending: HashSet<(usize, usize)>,
 }
 impl Checks {
@@ -315,6 +315,69 @@ impl Checks {
             self.bad.make_room();
             self.bad.insert(g);
         }
+    }
+}
+
+/// Blocks that somebody is going to look at while others work on the groups that need them (`Older::ahead`). As soon as this is gone nobody waits for them any more, whether anybody has looked at them, or has never begun because there was
+/// no memory for his thread.
+pub struct Ahead<'a, 'c> {
+    older: &'a Older<'c>,
+    blocks: Vec<(usize, usize)>,
+}
+impl Drop for Ahead<'_, '_> {
+    fn drop(&mut self) {
+        self.older.nobody_checks();
+    }
+}
+
+impl Ahead<'_, '_> {
+    /// The blocks that `unread` is going to ask for first, as many as there is time for. `leaves`: how many megabytes the file has; the rest as in `unread`. From here on others wait for them.
+    pub fn plan(&mut self, file: (u64, u64), leaves: u64, ask: impl Fn(u64) -> Option<u64>) {
+        /// Megabytes: blocks have no more than a few.
+        const STEP: usize = 64;
+        let older = self.older;
+        let (groups, checks) = (older.groups(), &mut *lock(&older.checks));
+        for first in (0..leaves).step_by(STEP) {
+            let mut wanted: Vec<(usize, Ranges)> = Vec::new();
+            for n in first..(first + STEP as u64).min(leaves) {
+                let own = ask(n).and_then(|old| older.segments_of(file, old));
+                own.iter().flatten().for_each(|s| note(&mut wanted, s.group, s.from, s.size));
+            }
+            for (g, which) in wanted {
+                for x in blocks_for(&groups[g], which).into_iter().map(|b| (g, b)) {
+                    if checks.pending.contains(&x) || checks.known.contains_key(&x) {
+                        continue;
+                    }
+                    if !checks.has_time_for(&groups[g], x.1) {
+                        return;
+                    }
+                    checks.pending.make_room();
+                    checks.pending.insert(x);
+                    self.blocks.add(x);
+                }
+            }
+        }
+    }
+    /// Looks at them.
+    pub fn check(&self, threads: usize, stop: &StopToken) -> Res {
+        /// They hardly do anything but wait for the disk.
+        const MOST: usize = 4;
+        let (older, begin) = (self.older, Instant::now());
+        let pool = Pool::new(threads.clamp(1, MOST) as u32)?;
+        pool.each(self.blocks.len(), Priority::Normal, |i| {
+            if older.is_over.load(Ordering::Relaxed) {
+                return Err(Fault::Cancelled);
+            }
+            let (g, b) = self.blocks[i];
+            let is_good = older.look_at(g, b, stop)?;
+            let mut checks = lock(&older.checks);
+            checks.learn(g, b, is_good);
+            checks.pending.remove(&(g, b));
+            older.news.notify_all();
+            Ok(())
+        })?;
+        older.check_time.add(begin);
+        Ok(())
     }
 }
 
@@ -464,69 +527,16 @@ impl<'a> Older<'a> {
         });
         (is_whole && next == end).then_some(own)
     }
-    /// Says which blocks `unread` is going to ask for first, as many as there is time for. `check_ahead` has to look at them then, or `is_over` has to be called. `leaves`: how many megabytes the file has; the rest as in `unread`.
-    pub fn plan_ahead(&self, older: (u64, u64), leaves: u64, ask: impl Fn(u64) -> Option<u64>) -> Vec<(usize, usize)> {
-        /// Megabytes: blocks have no more than a few.
-        const STEP: usize = 64;
-        let (groups, checks) = (self.groups(), &mut *lock(&self.checks));
-        let mut all = Vec::new();
-        for first in (0..leaves).step_by(STEP) {
-            let mut wanted: Vec<(usize, Ranges)> = Vec::new();
-            for n in first..(first + STEP as u64).min(leaves) {
-                let own = ask(n).and_then(|old| self.segments_of(older, old));
-                own.iter().flatten().for_each(|s| note(&mut wanted, s.group, s.from, s.size));
-            }
-            for (g, which) in wanted {
-                for x in blocks_for(&groups[g], which).into_iter().map(|b| (g, b)) {
-                    if checks.pending.contains(&x) || checks.known.contains_key(&x) {
-                        continue;
-                    }
-                    if !checks.has_time_for(&groups[g], x.1) {
-                        return all;
-                    }
-                    checks.pending.make_room();
-                    checks.pending.insert(x);
-                    all.add(x);
-                }
-            }
-        }
-        all
-    }
-    /// Looks at these while others work on the groups that need them.
-    pub fn check_ahead(&self, blocks: &[(usize, usize)], threads: usize, stop: &StopToken) -> Res {
-        /// They hardly do anything but wait for the disk.
-        const MOST: usize = 4;
-        /// Nobody waits for ever for what nobody does.
-        struct End<'a>(&'a Older<'a>);
-        impl Drop for End<'_> {
-            fn drop(&mut self) {
-                self.0.nobody_checks();
-            }
-        }
-        let _end = End(self);
-        let begin = Instant::now();
-        let pool = Pool::new(threads.clamp(1, MOST) as u32)?;
-        pool.each(blocks.len(), Priority::Normal, |i| {
-            if self.is_over.load(Ordering::Relaxed) {
-                return Err(Fault::Cancelled);
-            }
-            let (g, b) = blocks[i];
-            let is_good = self.look_at(g, b, stop)?;
-            let mut checks = lock(&self.checks);
-            checks.learn(g, b, is_good);
-            checks.pending.remove(&(g, b));
-            self.news.notify_all();
-            Ok(())
-        })?;
-        self.check_time.add(begin);
-        Ok(())
+    /// For blocks that somebody looks at before they are asked for.
+    pub fn ahead(&self) -> Ahead<'_, 'a> {
+        Ahead { older: self, blocks: Vec::new() }
     }
     /// What is still pending is left to whoever needs it.
-    pub fn nobody_checks(&self) {
+    fn nobody_checks(&self) {
         lock(&self.checks).pending.clear();
         self.news.notify_all();
     }
-    /// `check_ahead` can end.
+    /// `Ahead::check` can end.
     pub fn is_over(&self) {
         self.is_over.store(true, Ordering::Relaxed);
     }

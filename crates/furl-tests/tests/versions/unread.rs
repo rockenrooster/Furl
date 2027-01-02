@@ -1,8 +1,11 @@
 //! Files of which only a part is read again, because they say that the rest is as in the version before (`MadeUp::as_before`), as images of drives do.
 use std::sync::atomic::AtomicU64;
 
+use furl_engine::archive::group::FilePart;
+use furl_engine::archive::older::{Hands, Older};
 use furl_engine::archive::versions;
 use furl_engine::base::hash::{HASH_LEAF, hash_combine};
+use furl_engine::base::pool::Priority;
 
 use super::*;
 
@@ -205,4 +208,47 @@ fn knowledge_of_another_version() {
     good(add(&archive, &third, &o, 3), "third");
     assert!(third.read.load(Relaxed) >= data.len() as u64, "something was taken over");
     has(&archive, 3, &o, &data, "third");
+}
+
+/// Blocks that somebody has announced to look at, and then never does: because there was no memory for his thread, or for its first step. Nobody waits for them for ever.
+#[test]
+fn announced_and_never_looked_at() {
+    let _alone = alone();
+    let s = Scratch::new("unread-ahead");
+    let mut desk = Desk::new(s.join("in"), "unread-ahead");
+    let (archive, o) = (s.join("a.furl"), at_level(Level::Store));
+    let data = desk.c.make(Kind::Random, 12 << 20);
+    let drive = Drive {
+        data: data.clone(),
+        before: Vec::new(),
+        known: Vec::new(),
+        size_before: 0,
+        belongs: AtomicBool::new(false),
+        read: AtomicU64::new(0),
+        leaves: Leaves::default(),
+    };
+    good(add(&archive, &Arc::new(drive), &o, 1), "first");
+    // in its second half, so that it is among the last to be looked at
+    let mut bytes = load(&archive);
+    let at = bytes.len() / 4 * 3;
+    bytes[at] ^= 1;
+    save(&archive, &bytes);
+    // there is time to look at everything once, but not twice
+    let _most = ReadAtMost::bytes(data.len() as u64 / 4 * 5);
+    let (send, hear) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let stop = StopToken::new();
+        let c = Container::open(&archive, "", &stop).ok().unwrap();
+        let (x, pool) = (&c.index.items[0], Pool::new(2).ok().unwrap());
+        let older = Older::new(Some(&c));
+        let mut ahead = older.ahead();
+        ahead.plan((x.start, x.size), x.size / LEAF as u64, Some);
+        // That's what happens if the thread has no memory to begin with: what it should have called goes, and nobody has called it.
+        drop(move || ahead.check(2, &StopToken::new()));
+        let hands = Hands { pool: &pool, stop: &stop, priority: Priority::Normal };
+        let all = FilePart { offset: 0, size: x.size, file_offset: 0 };
+        let taken = older.unread(&all, x.size, (x.start, x.size), Some, hands).ok().unwrap();
+        send.send(taken.len()).unwrap();
+    });
+    hear.recv_timeout(Duration::from_secs(60)).expect("somebody waits for ever");
 }

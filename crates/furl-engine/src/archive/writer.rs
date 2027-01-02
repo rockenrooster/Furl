@@ -719,19 +719,14 @@ impl<'a> Writer<'a> {
             }
             let _end = End(works.older);
             if let Some(older) = works.older.filter(|_| again) {
-                let mut first = Vec::new();
+                let mut ahead = older.ahead();
                 for s in order.iter().map(|&i| &sources[i].found) {
                     if let (Some(made), Some(before)) = (&s.made, s.older) {
-                        first.add_each(
-                            older.plan_ahead(before, s.size / LEAF, |leaf| made.as_before(leaf).map(|x| x.0)),
-                        );
+                        ahead.plan(before, s.size / LEAF, |leaf| made.as_before(leaf).map(|x| x.0));
                     }
                 }
-                // nobody waits for what comes of it, only for the blocks themselves
-                let all = move || older.check_ahead(&first, works.pool.size(), works.stop);
-                if Aside::new(scope, all).is_err() {
-                    older.nobody_checks();
-                }
+                // Nobody waits for what comes of it, only for the blocks themselves, and for these no longer than there is an `ahead`. It goes along, so it's gone as well if the thread never comes so far as to begin.
+                let _ = Aside::new(scope, move || ahead.check(works.pool.size(), works.stop));
             }
             let mut late = false;
             let mut outcome = None;
