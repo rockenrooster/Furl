@@ -77,6 +77,7 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 **Backups**
 
+- [ ] Two PCs with the same backup job: if you restore a PC's backup onto a second PC and keep using both, both add to the same archive in a folder or on a USB drive. Furl Backup should notice that and ask
 - [x] New versions of large files, such as drive images: Furl now recognizes every unchanged piece, also if part of it is elsewhere in the archive. If nothing has changed in a 2.4 GB file, another version takes 1.5 s instead of 13, and one of a complete Windows 11 disk 27 s instead of two minutes
 - [ ] Notes about which file it was with more than 9 or 12 bits, in the next version of the format. A swapped file that lies all alone is missed once in 511 or 4,096 times
 
