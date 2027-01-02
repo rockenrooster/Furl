@@ -245,7 +245,7 @@ In the source: [`read.rs`](../crates/furl-engine/src/archive/read.rs), [`decode.
 
 ## Is anything lost?
 
-No. Furl is lossless: every file comes out byte for byte as it went in, photos and audio included. The date of the last change and basic attributes are kept too. Creation dates, owners and access control lists aren't, see [Limits](GUIDE.md#limits). Furl protects the contents in two ways:
+No. Furl is lossless: every file comes out byte for byte as it went in, photos and audio included. The date of the last change and basic attributes are kept too. Creation dates, owners and access control lists aren't, see [Limits](GUIDE.md#limits), except in images of whole drives, which have everything. Furl protects the contents in two ways:
 
 - **Checksums.** Every block is checked before it's unpacked, and every file once it's complete. If a checksum doesn't match, Furl tells you and doesn't keep the file.
 - **A trial run while packing.** Photos and files that were already compressed have to be rebuilt when you extract them. Furl does that once while packing and compares. If anything differs, it stores the original bytes.
@@ -254,7 +254,7 @@ What an archive from someone else could try, and what stops it, is in [SAFETY.md
 
 Two things are up to you. Furl doesn't extract a new archive to check it unless you ask for that: turn on **Test new archives** in the settings, add `--test` on the command line, or use **Test** or `furl t photos.furl` at any time. And if an archive gets damaged later, for example by a failing disk, Furl notices but can't repair it. So keep a second copy of everything that matters.
 
-Furl has had bugs too, and the [changelog](../CHANGELOG.md) names them. Version 1.5.0 made some archives at Maximum that only later versions can open. Before 1.5.5, Furl on Windows packed symbolic links to files as empty files. Both are fixed.
+Furl has had bugs too, and the [changelog](../CHANGELOG.md) names them. Version 1.5.0 made some archives at Maximum that only later versions can open. Before 1.5.5, Furl on Windows packed symbolic links to files as empty files. Before 1.7.2, files in a backup could be damaged in rare cases after you had deleted old versions. All three are fixed.
 
 <details>
 <summary><b>In more detail</b></summary>
@@ -286,11 +286,12 @@ An archive can keep every state of a folder, like a backup that you make again a
 - If a file or a whole drive can't be read right now, the new version keeps it as it was in the one before, and `--keep` deletes nothing this time. The new version also notes which files these are, so next time, Furl compares them with the last version that really saw them. If two folders with the same name go into one archive, nobody can always tell whose file it was. So it stays next to the current ones, with a number in its name. If there are many of these, some are only in the earlier versions, which stay as well.
 - On Windows, `--shadow-copy` has Windows make a copy of each drive as it is at one moment. That takes a few seconds and hardly any space, because Windows only sets aside what changes on the drive from then on. Furl reads all files from there, so none of them is locked, and none changes while it's being read. For a program that has its files open, they look as if the power had failed at that moment. The copies are gone as soon as Furl is done.
 - Changed files are compared with their earlier versions. Furl also remembers a fingerprint (SHA-256) of every piece of about 64 KB, so it recognizes contents again if a file has moved or has a new name. That also makes it quick to add a new version of a large file, such as a virtual disk: Furl only reads the file, and hardly anything from the archive.
+- [Furl Backup](FURL-BACKUP.md) saves a whole PC as images of its drives. NTFS keeps a list of changes, its change journal, so for later versions Furl only reads the parts of the drive where something has changed, and takes the others from the version before. Whatever isn't certain is read, such as files that were open during the last backup, and files that Windows or a driver can change without an entry in that list. After a power cut, everything is read. As a check, Furl Backup also reads and compares everything after 3 days, and then every 30 days.
 - When you go back to an earlier version, Furl only writes the files that differ. It unpacks that version and compares it with the files on your disk.
 - From the second version on, Furl checks a new version before it counts, and reads up to 2 GB for that. First come the parts of older versions that the new and changed files use again: if one is damaged, Furl stores those contents once more and tells you. Then it reads back the new files themselves, as far as they fit.
 - What doesn't fit into these 2 GB isn't checked, and neither are files that haven't changed. `--test` checks everything in the new version, and `furl t` the whole archive.
 
-In the source: [`versions.rs`](../crates/furl-engine/src/archive/versions.rs), [`ledger.rs`](../crates/furl-engine/src/archive/ledger.rs), [`older.rs`](../crates/furl-engine/src/archive/older.rs).
+In the source: [`versions.rs`](../crates/furl-engine/src/archive/versions.rs), [`ledger.rs`](../crates/furl-engine/src/archive/ledger.rs), [`older.rs`](../crates/furl-engine/src/archive/older.rs), [`since.rs`](../crates/furl-engine/src/image/since.rs).
 
 </details>
 

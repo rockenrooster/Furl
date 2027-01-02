@@ -1,18 +1,18 @@
 # Using Furl Backup
 
-[Your first backup](#your-first-backup) · [Getting files back](#getting-files-back) · [If your PC doesn't start any more](#if-your-pc-doesnt-start-any-more) · [Reinstalled Windows or a new PC](#if-youve-reinstalled-windows-or-have-a-new-pc) · [Old versions](#old-versions) · [Keep backups on another PC](#keep-backups-on-another-pc) · [Shared folders](#shared-folders) · [If something goes wrong](#if-something-goes-wrong) · [Good to know](#good-to-know)
+[Your first backup](#your-first-backup) · [What your backups protect you from](#what-your-backups-protect-you-from) · [Getting files back](#getting-files-back) · [If your PC doesn't start any more](#if-your-pc-doesnt-start-any-more) · [Reinstalled Windows or a new PC](#if-youve-reinstalled-windows-or-have-a-new-pc) · [Old versions](#old-versions) · [Is a backup still good?](#is-a-backup-still-good) · [Keep backups on another PC](#keep-backups-on-another-pc) · [Shared folders](#shared-folders) · [If something goes wrong](#if-something-goes-wrong) · [Good to know](#good-to-know)
 
 Furl Backup saves your drives or folders on a schedule. The first backup has everything, and each one after that only adds what's new. Backups run in the background, even when the window is closed, and every backup is an ordinary `.furl` archive that Furl opens.
 
-To get it, run `Furl-Setup.exe` and tick **Install Furl Backup**. That also works if you already have Furl. Then open **Furl Backup** from the Start menu.
+To get it, [download `Furl-Setup.exe`](https://github.com/rockenrooster/Furl/releases/latest), run it and tick **Install Furl Backup**. If you already have Furl, do the same, because Furl's own updates don't add Furl Backup. Then open **Furl Backup** from the Start menu.
 
 ## Your first backup
 
 Click **New backup** and answer four questions:
 
-1. **What do you want to back up?** **Whole PC** saves a complete drive with everything Windows needs to start. **Files and folders** saves just the ones you choose.
+1. **What do you want to back up?** **Whole PC** saves complete drives with everything Windows needs to start. **Files and folders** saves just the ones you choose.
 2. **Where should it go?** To a [backup server](#keep-backups-on-another-pc), or to a folder, such as one on a USB drive or in a [shared folder](#shared-folders). Don't use the drive that you're backing up: if it fails, the backup is gone too. A drive with NTFS is best, because FAT32 can't hold files larger than 4 GB.
-3. **When?** Every day at 9 PM, unless you choose something else. If your PC is off at that time, the backup starts soon after you turn it on. On battery, it waits until your PC is plugged in.
+3. **When?** The first backup starts right away, and the next ones every day at 9 PM, unless you choose something else. If your PC is off at that time, the backup starts soon after you turn it on. On battery, it waits until your PC is plugged in.
 4. **How many old versions?** See [Old versions](#old-versions).
 
 The icon in the taskbar, next to the clock, shows whether your backups are fine, one is running, or something needs your attention. Point at it to read more, or right-click it to start or pause a backup. Before pausing, Windows asks for an administrator. Windows may put it behind the small arrow there; drag it out to always see it. To hide it, click the gear in the window and turn off **Show an icon in the taskbar**. Your backups run either way.
@@ -25,6 +25,19 @@ Backups have the lowest priority for the CPU and the disk, so you shouldn't noti
 
 Setting up or changing backups takes administrator rights. Everyone who uses the PC can see them and click **Back up now**. Only administrators and the person who set up a backup can stop it. A backup you've stopped doesn't start again by itself until the next one is due. The files in a backup are protected too: only administrators can change or delete it, and besides them, only the person who set it up can open it. Drives with FAT or exFAT, such as many USB sticks, can't protect files like that.
 
+## What your backups protect you from
+
+| What happens | Backup on a USB drive | In a shared folder | On a [backup server](#keep-backups-on-another-pc) |
+|---|---|---|---|
+| The drive in your PC fails | Yes | Yes | Yes |
+| You delete or change a file by mistake | Yes | Yes | Yes |
+| Ransomware or a hacker takes over your PC | Only if the drive isn't connected at that moment | No | Yes |
+| Fire or theft | Only if the drive is somewhere else | Only if the other PC is somewhere else | Only if the server is somewhere else |
+
+For important files, it's best to have two backups in different places. For example, set up a second one on a USB drive that you keep with a friend, and pause it while the drive is away.
+
+After an attack, get your files back from a version made before it. The newest version may already have the encrypted files. [If a PC was hacked](#if-a-pc-was-hacked)
+
 ## Getting files back
 
 Click **Open** next to a backup. Furl shows your files as they were in the newest version, and you drag out what you need. For an older version, click **Versions**. The backup stays as it is.
@@ -35,7 +48,7 @@ Backups go on while you get files back. The window keeps showing the version tha
 
 **If you need your files on another PC,** install Furl there and connect the drive with the backup. Your old PC has a folder with its name there, so open an archive such as `E:\Backups\Laptop\Documents.furl`. Windows may ask for administrator rights before it lets you in.
 
-**If you need single files from a backup of the whole PC,** open the backup as usual. It has one large file for each disk, such as `Disk with C.vhdx`. Double-click that file, and Furl shows what's on the disk, without extracting all of it. Each partition is a folder, and your files are in the one with Windows, below `Users`. For an older version, click **Versions** first. The arrow above the list takes you back to the backup. Furl can't look into drives with ReFS, but you can unfurl them as an image. [More about disk images](GUIDE.md#open-disk-images)
+**If you need single files from a backup of the whole PC,** open the backup as usual. It has one large file for each disk, such as `Disk with C.vhdx`. Double-click that file, and Furl shows what's on the disk, without extracting all of it. Each partition is a folder, and your files are in the one with Windows, below `Users`. For an older version, click **Versions** first. The arrow above the list takes you back to the backup. Furl can't look into drives with ReFS, or into NTFS drives with sectors of 4 KB, which are rare. You can still unfurl the whole image of such a drive. [More about disk images](GUIDE.md#open-disk-images)
 
 ## If your PC doesn't start any more
 
@@ -48,6 +61,8 @@ With a backup of the kind **Whole PC** and a USB stick, you get everything back,
 3. Try it once: start your PC from it, as described below, and see whether it finds your backup. Then close the window, and the PC restarts. Nothing on your drives changes unless you click **Delete everything and restore**.
 4. Keep the stick in a safe place. Make a new one if Furl Backup tells you that it's too old for your backups.
 
+For a virtual PC, click **Save as an ISO file...** instead.
+
 If a drive is locked with BitLocker, the stick needs its password or its recovery key to read backups on it. Write that key down somewhere outside of your PC.
 
 ### Restore your PC
@@ -57,8 +72,12 @@ If a drive is locked with BitLocker, the stick needs its password or its recover
 3. Furl Backup looks for backups on all drives. If yours isn't in the list, click **In a shared folder...** or **On a backup server...**. For a backup server, you also need a code: open Furl Backup on the server, go to **Backups of other PCs**, and choose **Restore this PC** in the menu of your PC.
 4. Choose the backup and the version. If your files were encrypted or deleted, take a version from before that.
 5. Choose the drive that your PC goes onto. **Everything on it will be deleted**, and you see once more what that is. The drive can be smaller than the old one if everything fits.
-6. Click **Delete everything and restore**. Furl checks the whole backup first. If something is wrong with it, nothing is deleted. If the network fails later or a cable comes loose, Furl waits up to 10 minutes for the backup and then goes on by itself.
+6. Click **Delete everything and restore**. Furl checks the whole backup first. If something is wrong with it, nothing is deleted. If the network fails later or a cable comes loose, you have 10 minutes to fix that, and Furl goes on by itself as soon as the backup is there again. After that, you have to start the restore again.
 7. When your PC is restored, remove the stick and click **Restart**.
+
+**If you didn't make a stick,** install Furl Backup on another PC and make one there. It has the drivers of that PC, so it may not find the drive or the network of yours.
+
+**If you restore your PC onto a second one and keep using both,** remove the backup in Furl Backup on one of them and set up a new one there. Otherwise, both PCs add to the same backup.
 
 **If you only backed up files and folders,** install Windows and your programs again. Then [get your files back](#getting-files-back) from the backup.
 
@@ -86,9 +105,11 @@ From then on the server refuses the old PC. Its versions stay, and so do the rul
 
 ## Old versions
 
-**7 days, 4 weeks, 12 months** means: one version for each of the last 7 days, one for each of the last 4 weeks, and one for each of the last 12 months. Days without a backup don't count. Everything from the last 24 hours stays as well, so you can go back to any backup of today. If a test finds damage in a backup, all of its old versions stay until you've looked at the warning on your backup server. For a backup in a folder, they stay until a later test finds it in order.
+**7 days, 4 weeks, 12 months** means: one version for each of the last 7 days, one for each of the last 4 weeks, and one for each of the last 12 months. Days without a backup don't count. Everything from the last 24 hours stays as well, so you can go back to any backup of today. If a test finds damage in a backup, all of its old versions stay. On a backup server, that lasts until you click **OK, I've seen it** there. For a backup in a folder, it lasts until a later test finds nothing wrong.
 
-**Backups that you start yourself with "Back up now" stay until you delete them,** whatever the rule says. They're marked as manual in the history and in Furl's list of versions, where you can also delete them. To let the rule decide about them too, turn off **Keep manual backups**. If somebody else who uses your PC starts a backup, the rule always decides about it, unless that person is an administrator. However many backups run in one day, Furl Backup keeps the last one, so they can't push out your older versions. Furl Backup deletes the others after the next successful backup. If a file couldn't be read this time, it deletes nothing, because an older version may have the last good copy.
+**Backups that you start yourself with "Back up now" stay until you delete them,** whatever the rule says. They're marked as manual in the history and in Furl's list of versions. To let the rule decide about them too, turn off **Keep manual backups**. A backup server always keeps them. If somebody else who uses your PC starts a backup, the rule always decides about it, unless that person is an administrator. However many backups run in one day, Furl Backup keeps the last one, so they can't push out your older versions. Furl Backup deletes the others after the next successful backup. If a file couldn't be read this time, it deletes nothing, because an older version may have the last good copy.
+
+**To delete a version yourself,** right-click **Furl** in the Start menu and choose **Run as administrator**. Open the backup from there, click **Versions**, select the version and click **Delete**. If you open the backup from Furl Backup's window instead, Furl mostly isn't allowed to delete anything in it. On a backup server, [only its owner can delete versions](#keep-backups-on-another-pc).
 
 **To make your own rule,** choose **Custom...** at the end of the list, and type how many days, weeks, months and years you want. If you back up every hour, you can also keep some of the newest versions, such as the last 24, even if they're from the same day. The PC that keeps your backups has the same choice. Its rule goes for the backups of all your PCs.
 
@@ -162,7 +183,9 @@ Furl Backup stays quiet as long as everything works. If a backup fails, it tries
 
 ## Good to know
 
-- Later backups of a **Whole PC** only read what has changed on the drive, so they're much quicker than the first one. After a power cut or a crash, the next one reads everything again, because then nobody can be sure what has changed. So does one backup a month, as a check, and the first one after your PC has hibernated or started with Fast Startup. If you'd rather read everything every time, turn off **Only read what has changed** under **Speed and priority**. Backups of **Files and folders** skip files that haven't changed.
+- Later backups of a **Whole PC** only read what has changed on the drive, so they're much quicker than the first one. Before that works, you may have to restart your PC once, and Furl Backup's window tells you if so. Choose **Restart**, not **Shut down**. The first backup after that still reads everything, and the ones after it are quick.
+- Some later backups of a **Whole PC** read everything again. That happens after a power cut or a crash, because then nobody can be sure what has changed, and the first time your PC has hibernated or started with Fast Startup. Furl Backup also does it as a check, for the first time after 3 days and then every 30 days. If a check ever finds a change that was missed, Furl Backup tells you, and from then on it always reads everything. Drives with ReFS are always read completely. If you want that for all drives, turn off **Only read what has changed** under **Speed and priority**.
+- Backups of **Files and folders** skip files that haven't changed. They keep the contents, the names and the date of the last change, but not the creation date or who may open a file. A backup of a **Whole PC** keeps all of that.
 - **Whole PC** only works for drives with NTFS or ReFS. For other drives and for drive pools, choose **Files and folders**.
 - Backups aren't encrypted, and neither is a PC after you've restored it. Turn BitLocker on again if you used it. To protect your backups from someone who takes the disk, encrypt the disk.
 - Removing a backup from the window only ends the schedule. The archive stays where it is, also if you uninstall Furl.

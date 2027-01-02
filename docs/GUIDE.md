@@ -166,7 +166,7 @@ Furl reads ordinary ZIP files and ZPAQ archives directly. On Windows, it uses sy
 Furl opens virtual disks and images of drives like archives, so you can get single files out of them. Nothing has to be mounted, and Furl never changes the image. In the app, choose **Open archive** and then **Disk images** as the file type. A virtual disk that you drop on Furl gets furled like any other file.
 
 - **Each partition is a folder** with a number and a name, such as `3 Windows`, or `3 Basic data partition` if the drive has no name. If there's only one, you see its files right away.
-- **Furl can read** NTFS, FAT, ext2, ext3, ext4, HFS+ and APFS. A partition with something else on it, such as XFS, Btrfs, exFAT, ReFS or a drive locked by BitLocker, is listed as a single file, such as `2 Data (BitLocker).img`.
+- **Furl can read** NTFS, FAT, ext2, ext3, ext4, HFS+ and APFS. A partition with something else on it, such as XFS, Btrfs, exFAT, ReFS or a drive locked by BitLocker, is listed as a single file, such as `2 Data (BitLocker).img`. Furl can't look into NTFS drives with sectors of 4 KB yet, which are rare.
 - **Some files have to stay behind:** those that Windows has encrypted (EFS), deduplicated, compressed in its own way or keeps in the cloud. In a fresh Windows 11, that's about 500 of 150,000 files, for example the program files of OneDrive. Furl names each of them.
 - **Snapshots** only contain the changes since another disk. Keep that disk in the same folder, and Furl shows the files as they were in the snapshot. That works for Hyper-V (VHD and VHDX), but not for VMware, VirtualBox and QCOW2.
 - **VMware disks in several files:** keep them in one folder and open the one without a number, such as `Server.vmdk`.
@@ -185,7 +185,7 @@ On Windows, Furl never creates links when it extracts an archive. If an archive 
 
 ## Installation and updates
 
-The Windows installer puts Furl in Program Files. You can add Furl to the right-click menu, associate `.furl` files with Furl, include other formats in **Open with**, and add the `furl` command to PATH. You can change Explorer integration later in **Settings**. To get [Furl Backup](FURL-BACKUP.md), tick it in the installer. You can run the installer again for that at any time.
+The Windows installer puts Furl in Program Files. You can add Furl to the right-click menu, associate `.furl` files with Furl, include other formats in **Open with**, and add the `furl` command to PATH. You can change Explorer integration later in **Settings**. To get [Furl Backup](FURL-BACKUP.md), tick it in the installer. You can run the installer again for that at any time. Updates don't add it by themselves.
 
 By default, Furl checks GitHub for updates a few seconds after it starts. If there's a new version, a banner under the title bar tells you. Furl downloads the installer only when you choose **Update now**, and verifies it before installing it. **Later** hides the banner, and **What's new** shows the changes. You can turn off automatic checks in **Settings**. If you use the portable version, download the new release manually. Furl Backup isn't part of it.
 
