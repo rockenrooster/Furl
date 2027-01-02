@@ -249,12 +249,17 @@ impl Host {
         log::note_change("pcs", &format!("keeps the backups of {} PCs", pcs.len()));
         for x in pcs.iter().flat_map(|x| &x.1) {
             let name = self.name_of(&x.archive);
-            let [_, month, day, hour, minute] = x.last.and_then(local_date).unwrap_or_default();
-            let last = format!("{month:02}-{day:02} {hour:02}:{minute:02}");
+            let last = match x.last.and_then(local_date) {
+                Some([_, month, day, hour, minute]) => {
+                    format!("a version from {month:02}-{day:02} {hour:02}:{minute:02}")
+                }
+                // the first one is going on, or has broken off
+                None => "no complete version yet".into(),
+            };
             let size = x.size / 1_000_000;
             // the room on the disk changes all the time, and by itself that's no news
             if lock(&self.seen).written.insert(name.clone(), x.last) != Some(x.last) {
-                log::note(&format!("\"{name}\" has a version from {last}, {size} MB in all, {free} GB are free"));
+                log::note(&format!("\"{name}\" has {last}, {size} MB in all, {free} GB are free"));
             }
         }
     }
