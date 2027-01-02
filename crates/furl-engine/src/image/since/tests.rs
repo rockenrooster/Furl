@@ -528,7 +528,7 @@ fn a_folder_in_between() {
 #[test]
 fn who_writes_past_the_journal() {
     // the name, whether it is a file of the system, what lies beside it, and whether it is read each time
-    let cases: [(&str, bool, &str, bool); 23] = [
+    let cases: [(&str, bool, &str, bool); 24] = [
         // the recovery environment, and fonts
         ("Winre.wim", true, "ReAgent.xml", false),
         ("arial.ttf", false, "desktop.ini", false),
@@ -546,6 +546,7 @@ fn who_writes_past_the_journal() {
         ("SOFTWARE", false, "software.LOG1", true),
         ("SOFTWARE", false, "SOFTWARE.LOG2", true),
         ("BCD", false, "BCD.LOG", true),
+        ("BCD", false, "", true),
         // a last letter that is another one in a word of its own
         ("ΑΡΧΕΙΟΣ", false, "ΑΡΧΕΙΟΣ.LOG1", true),
         ("BCD.LOG", false, "BCD", true),

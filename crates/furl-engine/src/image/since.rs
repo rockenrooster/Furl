@@ -15,7 +15,7 @@
 //! - **`System Volume Information`**: what Windows keeps for shadow copies, and writes past the file system.
 //! - **Memory on the disk**: `pagefile.sys` and its like. The memory manager writes to the places of such a file without asking NTFS. In the registry it can have other names, so that goes for every file of the system that ends with
 //!   `.sys`. The same is true of `hiberfil.sys` and `DumpStack.log.tmp`, which the drivers for crashes write.
-//! - **What is written before NTFS runs**: the program that starts Windows changes `bootstat.dat`. What else it may write to lies at the top of a drive and is a file of the system.
+//! - **What is written before NTFS runs**: the program that starts Windows changes `bootstat.dat` and its own settings in `BCD`. What else it may write to lies at the top of a drive and is a file of the system.
 //! - **The registry**: the kernel has its files open from the start of Windows to its end. They do have entries in the journal, but nobody can say that each change makes one. Whatever has a `.LOG1`, `.LOG2` or `.LOG` of its
 //!   own beside it is such a file, whoever it belongs to.
 //! - **Logs of CLFS** (`.blf`, `.regtrans-ms`), which a driver writes: of some of them the journal knows nothing at all.
@@ -156,8 +156,15 @@ struct Names {
 }
 impl Names {
     fn add(&mut self, name: &str, folder: u64, file: u64) {
-        const ALWAYS: [&str; 6] =
-            ["pagefile.sys", "swapfile.sys", "hiberfil.sys", "bootstat.dat", "dumpstack.log", "dumpstack.log.tmp"];
+        const ALWAYS: [&str; 7] = [
+            "pagefile.sys",
+            "swapfile.sys",
+            "hiberfil.sys",
+            "bootstat.dat",
+            "bcd",
+            "dumpstack.log",
+            "dumpstack.log.tmp",
+        ];
         // Letter by letter: as a whole, a Greek name can end in another letter than the same name with something behind it.
         let name: String = name.chars().flat_map(char::to_lowercase).collect();
         let number = |name: &str| hash_leaf(name.as_bytes(), folder);
