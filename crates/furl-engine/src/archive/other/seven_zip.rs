@@ -18,7 +18,7 @@ use super::Receiver;
 use super::library::{KIND_MASK, LINK, wide_at};
 use super::volumes::{Known, Volumes};
 use crate::archive::attributes::{A_FILE, A_FOLDER, A_LINK, HAS_MODE, REPARSE_POINT, is_device};
-use crate::archive::io::{File, HAS_LINKS, HAS_MODES, Readable};
+use crate::archive::io::{File, HAS_LINKS, HAS_MODES, Readable, disk_name};
 use crate::base::heap::{self, Roomy};
 use crate::base::pool::{attempt, lock};
 use crate::base::system::{self, OwnedTexts, Wide};
@@ -584,7 +584,9 @@ impl Opening {
             // Snapshots say in which folder the disk was that they belong to. Nobody looks there, but both may have been moved into this one.
             let name = whole.rsplit(['/', '\\', ':']).next().unwrap_or_default();
             let path = o.path.with_file_name(name);
-            if matches!(name, "" | "." | "..") || File::open(&path).is_err() {
+            // a name like "nul" or "com1" leads to a device of this PC
+            let is_file = !matches!(name, "" | "." | "..") && disk_name(name) == Path::new(name);
+            if !is_file || File::open(&path).is_err() {
                 lock(&o.trouble.missing).get_or_insert(name.into());
                 return Ok(S_FALSE);
             }
