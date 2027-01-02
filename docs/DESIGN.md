@@ -454,6 +454,8 @@ One card for each backup: a sign for what it is, its name, what goes where ("Dri
 
 Below the bar of a backup that's running are its numbers, in as many lines as they need: "85 MB/s · 3,420 of 12,041 files · up to 1.2 GB of memory · 310 MB added to the backup · running for 1:15 · about 1:46 left". What isn't known isn't there. The speed is that of the last few seconds, and the time left goes by the average, as in Furl's own window.
 
+If Windows' list of changes doesn't go back far enough, the next backup of a whole PC reads much again. Then a quiet line stands below: "Restart this PC once, and later backups will be much quicker. Choose Restart, not Shut down. The first backup after that still reads everything." It goes with the restart, and nobody gets a message about it.
+
 A reason that is too long for the right end has the full width below. Skipped files are a quiet button on the card, "3 files skipped", which opens a list with the reasons. Links that lead out of the backup have a quiet line of their own at the bottom of the card, "3 links weren't followed", which opens the same kind of list. Backups in folders and on drives have one more line, which says whether they are still good. It never says more than what really happened:
 
 | What happened | The line |

@@ -24,6 +24,8 @@ use crate::when::{Calendar, MINUTE, Past, Trouble};
 /// What people hear if that happens. It is no reason to do anything, as the newest backup has everything.
 pub const MISSED: &str =
     "Changes on this PC were missed in earlier backups. This backup has read everything, so it's complete.";
+/// What people see at a backup of a whole PC if Windows' journal didn't go back far enough, see `Report::wants_restart`.
+pub const RESTART: &str = "Restart this PC once, and later backups will be much quicker. Choose Restart, not Shut down. The first backup after that still reads everything.";
 /// How the last backup of a profile ended, in words for people.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Last {
@@ -39,6 +41,8 @@ pub struct State<'a> {
     pub progress: Option<HowFar>,
     /// It waits for another one.
     pub is_waiting: bool,
+    /// See `RESTART`.
+    pub wants_restart: bool,
     /// What people have heard about it.
     pub trouble: Option<Trouble>,
     /// None if it's on a server, or if there is no backup yet.
@@ -415,7 +419,7 @@ impl Service {
                     how += &format!(", {what}: {}", reasons.join(", "));
                 }
                 // a little of it is normal
-                if x.unproven > x.on_drives / 20 {
+                if x.is_unproven() {
                     how += &format!(
                         ", the next one reads {} MB again because the change journal doesn't go back to the last start of Windows. After a restart of this PC and one more backup that's over",
                         mb(x.unproven)
@@ -469,7 +473,10 @@ impl Service {
             history::add(&history::file_of(self.store.folder(), id), self.run_of(&end, far, time));
         }
         let last = match end {
-            End::Good(report) => Some(Last::Good(report)),
+            End::Good(report) => {
+                let session = self.traces.as_ref().and_then(|x| x.starts.session());
+                Some(Last::Good(Box::new(Report { session, ..*report })))
+            }
             End::Failed(why) => Some(Last::Failed(why)),
             End::Crashed => Some(Last::Failed(CRASHED.into())),
             // whoever has stopped it knows
@@ -497,12 +504,16 @@ impl Service {
 
     pub fn states(&self) -> Vec<State<'_>> {
         let mut all = Vec::new();
+        let session = self.traces.as_ref().and_then(|x| x.starts.session());
         for profile in &self.profiles {
             let job = self.job.as_ref().filter(|x| x.0 == profile.id);
             all.push(State {
                 profile,
                 past: self.keeper.past(profile.id),
                 last: self.last.get(&profile.id),
+                wants_restart: changes::IS_TRUSTED
+                    && profile.only_changed
+                    && matches!(self.last.get(&profile.id), Some(Last::Good(x)) if x.wants_restart(session)),
                 progress: job.map(|x| x.1.progress()),
                 is_waiting: self.keeper.is_waiting(profile.id),
                 trouble: self.keeper.trouble(profile.id),

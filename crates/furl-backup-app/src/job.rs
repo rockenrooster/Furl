@@ -111,6 +111,8 @@ pub struct Report {
     pub checked: u64,
     pub reasons: Vec<(String, u64)>,
     pub unproven: u64,
+    /// In which session of Windows that was, see `events::session`.
+    pub session: Option<u64>,
     pub steps: Vec<(String, u64)>,
     pub read_all: Option<String>,
     /// People have heard that changes were missed.
@@ -145,15 +147,24 @@ impl Report {
             checked: done.checked,
             reasons: done.reasons,
             unproven: done.unproven,
+            session: None,
             steps: done.steps,
             read_all: done.read_all,
             is_told: false,
         }
     }
+    /// The next backup reads much again that hasn't changed, only because the journal doesn't go back to the start of Windows. A little of that is normal.
+    pub fn is_unproven(&self) -> bool {
+        self.unproven > self.on_drives / 20
+    }
+    /// Whether a restart helps later backups. `session`: the one that goes on now. Once Windows has begun anew, people have done what they can.
+    pub fn wants_restart(&self, session: Option<u64>) -> bool {
+        self.is_unproven() && session.is_some() && self.session == session
+    }
     pub(crate) fn to_json(&self) -> Value {
         json!({
             "version": self.version, "size": self.size, "versions": self.versions, "skipped": self.skipped, "skippedCount": self.skipped_count, "withoutCopy": self.without_copy, "links": self.links, "linksCount": self.links_count,
-            "forgotten": self.forgotten, "keptAll": self.kept_all, "onDrives": self.on_drives, "unread": self.unread, "missed": self.missed, "missedAt": self.missed_at, "reasons": self.reasons, "unproven": self.unproven, "checked": self.checked, "steps": self.steps, "readAll": self.read_all, "told": self.is_told,
+            "forgotten": self.forgotten, "keptAll": self.kept_all, "onDrives": self.on_drives, "unread": self.unread, "missed": self.missed, "missedAt": self.missed_at, "reasons": self.reasons, "unproven": self.unproven, "session": self.session, "checked": self.checked, "steps": self.steps, "readAll": self.read_all, "told": self.is_told,
         })
     }
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
@@ -181,6 +192,7 @@ impl Report {
             missed_at: texts("missedAt").unwrap_or_default(),
             checked: v["checked"].as_u64().unwrap_or(0),
             unproven: v["unproven"].as_u64().unwrap_or(0),
+            session: v["session"].as_u64(),
             reasons: v["reasons"].as_array().map_or_else(Vec::new, |all| all.iter().filter_map(step).collect()),
             steps: v["steps"].as_array().map_or_else(Vec::new, |all| all.iter().filter_map(step).collect()),
             read_all: text(&v["readAll"]),
@@ -491,6 +503,15 @@ mod tests {
         assert!(speed.of(35.0, 1_000_000_009) <= still && speed.of(0.1, 9) <= still);
     }
     #[test]
+    fn when_a_restart_helps() {
+        let of = |unproven| Report { on_drives: 200, unproven, session: Some(7), ..Report::default() };
+        assert!(of(11).wants_restart(Some(7)));
+        assert!(!of(10).wants_restart(Some(7)), "a little is normal");
+        assert!(!of(200).wants_restart(Some(8)), "somebody has done that");
+        assert!(!of(200).wants_restart(None) && !Report { session: None, ..of(200) }.wants_restart(None));
+        assert!(!Report::default().wants_restart(Some(7)));
+    }
+    #[test]
     fn what_is_said_arrives() {
         let what = What::Files(vec!["a \"b\"\n".into()]);
         let profile = Profile::new(3, 4, "Täglich", what, Target::Folder("x".into()));
@@ -531,6 +552,7 @@ mod tests {
             checked: 6,
             reasons: vec![("changed".into(), 1 << 20)],
             unproven: 4,
+            session: Some(u64::MAX),
             steps: vec![("read".into(), 5), ("open".into(), 0)],
             read_all: Some("x".into()),
             is_told: true,

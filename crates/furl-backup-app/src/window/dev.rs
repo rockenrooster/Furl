@@ -159,6 +159,11 @@ const SCENES: &[(&str, fn(&Stage))] = &[
     }),
     ("backups-states", |s| show(s, only(|b| b.profile.id <= 5))),
     ("backups-states-more", |s| show(s, only(|b| (6..=10).contains(&b.profile.id)))),
+    ("backups-restart", |s| {
+        let mut view = pretended::usual_view();
+        (view.backups[0].wants_restart, view.backups[0].read) = (true, None);
+        show(s, view);
+    }),
     ("backups-30", |s| show(s, pretended::many(30))),
     ("backups-30-end", |s| {
         show(s, pretended::many(30));

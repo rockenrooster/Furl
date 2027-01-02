@@ -221,6 +221,9 @@ impl Starts {
     pub fn earlier(&self, is_over: impl Fn(&Event) -> bool) -> Vec<Position> {
         self.earlier.as_ref().filter(|x| is_over(&x.event)).map_or(Vec::new(), |x| x.positions.clone())
     }
+    pub fn session(&self) -> Option<u64> {
+        self.session
+    }
     pub fn epoch(&self) -> Option<&str> {
         self.epoch.as_deref()
     }

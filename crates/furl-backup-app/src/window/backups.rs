@@ -22,6 +22,7 @@ use super::parts::{Stack, Words, draw_panel, rights_button};
 use super::say::{self, Status};
 use crate::model::{Backup, Command, State, View};
 use crate::profile::{Profile, Target, What};
+use crate::service::RESTART;
 
 // ---- one backup
 
@@ -36,6 +37,8 @@ struct Shown {
     icon: Icon,
     unread: u32,
     unfollowed: u32,
+    /// What would make later backups quicker.
+    hint: String,
     /// Whether it's still good, as far as anybody knows.
     tested: String,
     /// What the button says that leads to the damage, if there is any.
@@ -55,6 +58,7 @@ struct Places {
     is_below: bool,
     /// The links that nobody followed, in a line of their own.
     links: Rect,
+    hint: Rect,
     damaged: Rect,
     tested: Rect,
     track: Rect,
@@ -135,6 +139,10 @@ impl Card {
             icon: say::icon(&b.profile.what, &b.profile.target),
             unread: if matches!(b.state, State::Good) { b.unread } else { 0 },
             unfollowed: if matches!(b.state, State::Good) { b.unfollowed } else { 0 },
+            hint: match b.state {
+                State::Good if b.wants_restart => furl_app::base::words::of(RESTART).into(),
+                _ => String::new(),
+            },
             // while a backup is going on that says enough
             tested: match &b.test {
                 Some(x) if !matches!(b.state, State::Running(_)) => say::is_good(x),
@@ -410,6 +418,11 @@ impl Card {
             p.line = rect(left.x, r.y + 8.0, w, h);
             r.y += 8.0 + h;
         }
+        if !shown.hint.is_empty() {
+            let w = all.right() - 18.0 - left.x;
+            p.hint = rect(left.x, r.y + 6.0, w, text.measure_in(&shown.hint, Type::Row.wrapped(), w).h.ceil());
+            r.y = p.hint.bottom();
+        }
         if shown.unfollowed > 0 {
             // its words are in line with everything above
             p.links = rect(left.x - 10.0, r.y + 4.0, self.links.measure(0.0).w, row + 6.0);
@@ -540,6 +553,9 @@ impl Widget for Card {
         } else {
             c.text(p.line, &status.line, Type::Row.end().tabular(), c[Tok::Text2]);
         }
+        if !shown.hint.is_empty() {
+            c.text_top(p.hint, &shown.hint, Type::Row.wrapped(), c[Tok::Text2]);
+        }
         if !shown.tested.is_empty() {
             c.text_top(p.tested, &shown.tested, Type::Row.wrapped(), c[Tok::Text2]);
         }
@@ -559,7 +575,7 @@ impl Widget for Card {
         let line =
             if s.status.line.is_empty() { String::new() } else { format!(" {}.", s.status.line.trim_end_matches('.')) };
         let all = t!("{}. {}, to {}. {}.{}", s.name, s.what, s.to, s.status.head, line);
-        let more = [&s.status.facts, &s.tested];
+        let more = [&s.status.facts, &s.hint, &s.tested];
         more.into_iter().filter(|x| !x.is_empty()).fold(all, |all, x| format!("{all} {x}"))
     }
 }

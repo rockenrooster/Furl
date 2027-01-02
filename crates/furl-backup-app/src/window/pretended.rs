@@ -363,6 +363,7 @@ fn one(profile: Profile, state: State) -> Backup {
         test: None,
         read: None,
         missed_some: false,
+        wants_restart: false,
     }
 }
 fn on_attic() -> Target {

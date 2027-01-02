@@ -866,6 +866,7 @@ fn backup(x: &service::State, is_behind: bool, now: u64) -> Backup {
         test: x.tested.map(|tested| test(tested, x.testing)),
         read: report.filter(|x| x.unread != 0).map(|x| x.on_drives.saturating_sub(x.unread)),
         missed_some: changes::IS_TRUSTED && report.is_some_and(|x| x.missed != 0),
+        wants_restart: x.wants_restart && report.is_some(),
     }
 }
 fn test(x: &Tested, now: Option<(How, HowFar)>) -> Test {
@@ -954,6 +955,7 @@ mod tests {
             last: None,
             progress: None,
             is_waiting: false,
+            wants_restart: false,
             trouble: Some(missing),
             tested: None,
             testing: None,

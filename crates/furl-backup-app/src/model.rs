@@ -122,6 +122,8 @@ pub struct Backup {
     pub read: Option<u64>,
     /// See `service::MISSED`.
     pub missed_some: bool,
+    /// See `service::RESTART`.
+    pub wants_restart: bool,
 }
 /// What is known about whether a backup is still good, see `tester`.
 #[derive(Clone, Default, PartialEq, Debug)]

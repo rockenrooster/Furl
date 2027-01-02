@@ -1883,6 +1883,9 @@ only {} read
 Changes on this PC were missed in earlier backups. This backup has read everything, so it's complete.
 之前的备份遗漏了这台电脑上的一些更改。此备份已读取全部内容，因此是完整的。
 
+Restart this PC once, and later backups will be much quicker. Choose Restart, not Shut down. The first backup after that still reads everything.
+重启一次这台电脑，以后的备份就会快得多。请选择“重启”，而不是“关机”。重启后的第一次备份仍会读取全部内容。
+
 Changes on this PC were missed in earlier backups of "{}". The newest one has read everything, so it's complete.
 “{}”之前的备份遗漏了这台电脑上的一些更改。最新的备份已读取全部内容，因此是完整的。
 

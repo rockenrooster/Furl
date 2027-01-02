@@ -90,7 +90,7 @@ fn state(v: &Value) -> Option<State> {
 fn backup_to_json(x: &Backup) -> Value {
     json!({
         "profile": x.profile.to_json(), "state": state_to_json(&x.state), "lastGood": x.last_good, "versions": x.versions, "size": x.size, "next": x.next, "skipped": x.skipped,
-        "mayStop": x.may_stop, "unread": x.unread, "links": x.links, "unfollowed": x.unfollowed, "archive": x.archive, "isOnServer": x.is_on_server, "test": x.test.as_ref().map(test_to_json), "read": x.read, "missedSome": x.missed_some,
+        "mayStop": x.may_stop, "unread": x.unread, "links": x.links, "unfollowed": x.unfollowed, "archive": x.archive, "isOnServer": x.is_on_server, "test": x.test.as_ref().map(test_to_json), "read": x.read, "missedSome": x.missed_some, "wantsRestart": x.wants_restart,
     })
 }
 fn backup(v: &Value) -> Option<Backup> {
@@ -111,6 +111,7 @@ fn backup(v: &Value) -> Option<Backup> {
         test: maybe(v, "test", test)?,
         read: maybe(v, "read", Value::as_u64)?,
         missed_some: v["missedSome"].as_bool()?,
+        wants_restart: v["wantsRestart"].as_bool()?,
     })
 }
 fn test_to_json(x: &Test) -> Value {
@@ -541,6 +542,7 @@ pub(crate) mod tests {
             }),
             read: some,
             missed_some: some.is_some(),
+            wants_restart: some.is_some(),
         };
         let warnings = [
             Warning::Full,
