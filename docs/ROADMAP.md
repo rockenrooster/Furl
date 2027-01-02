@@ -17,7 +17,7 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 
 **1.8 is being made.** Ready so far:
 
-- **Open more:** ZPAQ archives with all their versions, and [virtual disks and images of drives](GUIDE.md#open-disk-images), with a folder for each partition. The command line tool gets single files out of an image in a `.furl` archive without extracting the image. Furl also shows what's inside an archive before you type its password.
+- **Open more:** ZPAQ archives with all their versions, and [virtual disks and images of drives](GUIDE.md#open-disk-images), with a folder for each partition. You get single files out of an image in a `.furl` archive without extracting the image. Furl also shows what's inside an archive before you type its password.
 - **Smaller archives** for small folders, tables, backups of PostgreSQL and more kinds of sound files: over 309 kinds of files, 0.35% at Balanced and 0.7% at Maximum. Maximum is larger than 7-Zip Ultra for 27 of them, down from 44.
 - **Get more back** from damaged CAB and XAR archives, and from downloads whose end is missing. Disks that are failing give back more files, too.
 - **CPUs without AVX2** work with the same download: Intel since 2009, AMD since 2011, and many cheap laptops of today. Archives are the same, and Furl is 10 to 20% slower there.
@@ -96,7 +96,7 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 **Everywhere**
 
 - [x] Open virtual disks (VHDX, VMDK, QCOW2, VDI) and images of drives (NTFS, FAT, ext4) and get files out of them. A complete Windows 11 takes 3 seconds
-- [x] The same for an image that lies in a `.furl` archive, without extracting it first: `furl x backup.furl/C.vhdx Users/Anna/letter.docx`. It takes 4 seconds with a complete Windows 11 packed at Balanced. So far only the command line tool can do it
+- [x] The same for an image that lies in a `.furl` archive, without extracting it first: `furl x backup.furl/C.vhdx Users/Anna/letter.docx`. It takes 3 to 4 seconds with a complete Windows 11 packed at Balanced. In the app, a double-click on the image does the same
 - [ ] Files in such images that Windows has compressed in its own way (XPRESS and LZX, as `compact /exe` does it). Furl names them today. In a fresh Windows 11 they are about 500 of 150,000
 - [ ] Open ISO files that use UDF, such as those of Windows and most DVDs. Today Furl only shows a note that is in them
 - [ ] More codecs in 7z archives: Zstandard works since 1.6. Brotli, LZ4, LZ5, Lizard and Density are not known yet
@@ -127,7 +127,7 @@ Where Furl is going, what's being worked on, and what has been decided. For what
 **Not there yet**
 
 - Linux: the app, owners and access lists, extended attributes, hard links, the graphics card, packages for distributions.
-- Drive images: FAT, exFAT and ReFS without their free space, and in the app, getting a single file out of an image that is still in its archive. Drives with sectors of 4 KB and NTFS can't be looked into. Nobody has tried them on a real drive of many hundred gigabytes.
+- Drive images: FAT, exFAT and ReFS without their free space. Drives with sectors of 4 KB and NTFS can't be looked into. Nobody has tried them on a real drive of many hundred gigabytes.
 - Self-extracting archives cannot keep versions.
 
 **Not tried, or not known**
