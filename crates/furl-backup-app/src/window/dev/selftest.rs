@@ -153,12 +153,17 @@ impl<'a> Test<'a> {
         self.answered();
         self.pause(0.3);
     }
-    /// Opens a menu and takes the entry that begins with this.
+    /// Opens a menu and takes the entry that is called like this, or begins with it. What a long page has further down comes into view first, as with the Tab key: nobody can click on what is below the edge.
     fn choose(&self, tag: &str, entry: &str) -> bool {
+        let field = self.find(tag);
+        field.reveal(field.rect());
+        self.pause(0.5);
         self.click(tag);
         self.pause(0.2);
         let found = self.app().ui().top().and_then(|menu| {
-            let i = menu.items().find(|&i| menu.item(i).name.starts_with(entry))?;
+            let is_it = |i: &usize| menu.item(*i).name == entry;
+            let i =
+                menu.items().find(is_it).or_else(|| menu.items().find(|&i| menu.item(i).name.starts_with(entry)))?;
             menu.item(i).enabled.then(|| menu.item(i).rect.centre())
         });
         if let Some(at) = found {
@@ -501,7 +506,10 @@ fn new(r: &Report) {
     r.check(menus, "the menus can be used");
     r.check(!t.has_visible("network"), "a limit for the network is only offered for a server");
     t.do_it("save");
-    let told = t.told();
+    let mut told = t.told();
+    let looked = told.len();
+    told.retain(|x| !matches!(x, Command::FindExisting { at } if *at == Target::Folder(r"E:\Backups".into())));
+    r.check(looked == told.len() + 1, "once, somebody has looked for backups that are in that folder already");
     let [Command::Set(p)] = &told[..] else {
         r.check(false, format!("it is sent: {told:?}"));
         return;
@@ -511,7 +519,7 @@ fn new(r: &Report) {
             && p.target == Target::Folder(r"E:\Backups".into())
             && p.often == Often::At { hour: 6, minute: 30, on: [false, true, true, true, true, false, false] }
             && p.keep == Some(Keep { days: 7, weeks: 4, ..Default::default() })
-            && (p.cpu, p.disk, p.threads, p.most_mb) == (Rank::Normal, Rank::Lowest, 1, 0)
+            && (p.cpu, p.disk, p.threads, p.most_mb) == (Rank::Normal, Rank::Low, 1, 0)
             && (&p.name[..], &p.file[..]) == ("Büro", "Büro"),
         format!("everything arrives as it was chosen: {p:?}"),
     );
