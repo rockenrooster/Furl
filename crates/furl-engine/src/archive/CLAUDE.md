@@ -107,6 +107,9 @@ finished parts are let go of while others are still in work (`Needed`). Otherwis
 (`base/agenda.rs`): the longest tasks first, but whatever a finished one leads to before the next long one, and block sorts as soon as an L3 cache has room for their
 tables; threads with nothing else to do join them. There are no phases with a wait at their end.
 
+**A test restores the same megabyte of a file only once** (`proven.rs`, `Way::once`): later versions of a large file consist of copies, and if a megabyte comes from the very same places as an earlier one, that one's checksum counts for it as well. It is made from what was unpacked in this very run. Every file still has to have its own checksum, and every block is still unpacked. Only the first pass does that: as soon as
+anything is wrong, all files that are left go the usual way, so the same ones are named. Whoever wants the contents never gets there.
+
 All of that takes it for granted that the archive is in order, and ends at the first mistake. If the target keeps a list (`Target::keeps_a_list`: extracting and testing), `salvage.rs` goes on then: `lost_blocks` finds what is wrong in the group where it
 happened, the index tells how far that reaches, the files that it reaches are refused, and all that are still to come go the same way once more. So nothing about damage belongs into the usual way. Whoever checks what Furl itself has just made
 (`read_back`), or compares with old contents (`older.rs`), keeps no list, and hears of the first mistake: that must stay so.

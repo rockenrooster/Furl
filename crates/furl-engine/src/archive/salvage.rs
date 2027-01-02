@@ -274,7 +274,12 @@ pub fn decode(c: &Container, items: &[Item], chained: bool, request: Request) ->
     let at = AtomicUsize::new(0);
     let go = |files: &[u32], damage: Option<&Damage>| {
         let request = Request { items: heap::copy_of(files), target: &watch, job, status, limit };
-        let way = Way { at: &at, groups: damage.map(|d| &d.groups[..]), careful: true };
+        let way = Way {
+            at: &at,
+            groups: damage.map(|d| &d.groups[..]),
+            careful: true,
+            once: damage.is_none() && target.is_a_test(),
+        };
         decode_on(c, items, chained, request, way)
     };
     let first = match go(&wanted, None) {

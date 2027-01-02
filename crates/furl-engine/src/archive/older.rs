@@ -259,13 +259,13 @@ enum Seen<'a> {
 }
 /// A stretch of an older file, and which group has it as its own.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Segment {
+pub struct Segment {
     /// In the file.
-    at: u64,
-    size: u64,
-    group: usize,
+    pub at: u64,
+    pub size: u64,
+    pub group: usize,
     /// In that group.
-    from: u64,
+    pub from: u64,
 }
 /// What a group does not have to store.
 #[derive(Default)]
@@ -1086,7 +1086,7 @@ fn within(all: &[(u64, u64)], place: u64, s: Segment, f: &mut impl FnMut(Segment
 }
 /// Calls f for everything between two places in a group that is its own, and for what lies there as a copy from another group, where that
 /// one has it. `at` is the place in this group. Holes are left out.
-fn each_own(groups: &[Group], g: usize, from: u64, to: u64, f: &mut impl FnMut(Segment)) {
+pub fn each_own(groups: &[Group], g: usize, from: u64, to: u64, f: &mut impl FnMut(Segment)) {
     let x = &groups[g];
     let mut at = from;
     let first = x.repeats.partition_point(|c| c.end() <= from);

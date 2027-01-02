@@ -1265,6 +1265,23 @@ About 300 MB more would be certain enough, but are read all the same, because th
 
 **Nobody has tried:** an older Windows, a power cut between two images, Fast Startup, BitLocker, chkdsk, defragmentation by Windows itself, encrypted and deduplicated files, and hard disks. That `bootstat.dat`, memory on the disk and logs of CLFS are written past the journal is an assumption, and all of them are always read.
 
+### Testing an archive with many images (1 January)
+
+`furl t` took 16 minutes for 11 versions of a drive in an archive of 6.5 GB. The time went into old groups that were unpacked again for every version. A later version copies from nearly all groups of the first one, far more than there is room for in memory, so each of its groups brought back what it needed: 6,464 of 6,963 times that a group was unpacked were for that, and 563 of 633 seconds.
+
+Now a megabyte that comes from the very same places in the archive as an earlier one isn't restored again. The checksum of the first one counts for it, which is made from what came out in this run. Each file still has to have its own checksum, made of those of its megabytes.
+
+The disk of a Windows 11 in a file, 11 versions with 150 to 600 changed megabytes each, 182 GB in all in 6.17 GB (lowest priority):
+
+| `furl t` | Before | Now |
+|---|---:|---:|
+| 16 threads, two runs each | 291 and 294 s | 17.9 and 17.3 s |
+| 4 threads, one run each | 633 s | 50 s |
+
+- **Nothing is checked less.** Apart from what was unpacked again, both read the same number of blocks, 18,425. If a group has blocks that only such a megabyte would ask for, all of it is restored as before.
+- **Damage** ends this at once, and all files that are left go the old way. So the same versions and files are named, but a damaged archive takes as long as before.
+- Extracting doesn't get quicker by this: whoever extracts wants the contents, and of one version only.
+
 ## Tables of numbers
 
 Measured numbers hardly ever repeat, so neither LZ nor sorting has anything to work with. A catalogue of stars (`sao` in Silesia, 259,000 records of 28 bytes) took 4.24 MB at `-3`. But it is not noise: all positions are multiples of a millisecond of time or a hundredth of an arc second, converted to radians. Coded as such multiples,

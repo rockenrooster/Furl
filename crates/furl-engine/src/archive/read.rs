@@ -10,6 +10,7 @@ use super::group::Job;
 use super::index::{Group, Item, LANES, LiveMap, Repeat, group_at};
 use super::io;
 use super::progress::Status;
+use super::proven::{Leaf, Proven};
 use super::salvage;
 use super::same::Content;
 use crate::base::agenda::Agenda;
@@ -191,6 +192,30 @@ struct State {
     bad: AtomicBool,
     /// Of a file that has several.
     parts: Needed,
+}
+impl State {
+    /// So many more bytes of a file are there. If these were the last ones, it is closed: `first` is called, and then the target hears whether the file is good. `check`: whether there are checksums.
+    #[expect(clippy::too_many_arguments)]
+    fn arrived(
+        &self, n: u64, first: impl FnOnce() -> Res, number: u32, f: &Item, target: &dyn Target, status: &Status,
+        check: bool,
+    ) -> Res {
+        if self.left.fetch_sub(n, Ordering::AcqRel) != n {
+            return Ok(());
+        }
+        let _span = trace::span("finish file");
+        let leaves: Vec<u64> = heap::gather(self.leaves.iter().map(|x| x.load(Ordering::Relaxed)));
+        let is = if check { hash_combine(&leaves, f.size) } else { f.checksum };
+        first()?;
+        if is == f.checksum {
+            target.close(number, true)?;
+            status.files_done.fetch_add(1, Ordering::Relaxed);
+        } else {
+            target.close_wrong(number, is)?;
+            self.bad.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
 }
 
 /// Touches the pages of a mapped file that is being made, before those come who have something to write. When many threads
@@ -435,7 +460,7 @@ pub fn decode_items(c: &Container, items: &[Item], chained: bool, request: Reque
     if request.target.keeps_a_list() && request.limit.is_none() {
         return salvage::decode(c, items, chained, request);
     }
-    decode_on(c, items, chained, request, Way { at: &AtomicUsize::new(0), groups: None, careful: false })
+    decode_on(c, items, chained, request, Way { at: &AtomicUsize::new(0), groups: None, careful: false, once: false })
 }
 /// What `salvage` has to know, and what it knows.
 pub struct Way<'a> {
@@ -445,6 +470,8 @@ pub struct Way<'a> {
     pub groups: Option<&'a [Group]>,
     /// What the disk does not read is damage like any other.
     pub careful: bool,
+    /// Megabytes that are the same for certain are restored only once, see `Proven`. For whoever wants to know whether they are good, and not what is in them.
+    pub once: bool,
 }
 type Payload<'a> = dyn Fn(usize) -> Res<Buffer<u8>> + Sync + 'a;
 /// Ends at the first mistake.
@@ -483,22 +510,41 @@ pub fn decode_on(c: &Container, items: &[Item], chained: bool, request: Request,
     let bytes: u64 = wanted.iter().map(|&i| size_of(item(i))).sum();
     let help = Help::ask(symbols_for_card(groups).min(bytes));
     let mut lending = Lending::new(groups);
+    let mut proven = (way.once && check && lending.any()).then(Proven::default);
     if lending.any() {
         let mut first = 0;
         for (k, g) in groups.iter().enumerate() {
             job.check()?;
-            let parts = parts_of(g, &mut first);
+            let mut parts = parts_of(g, &mut first);
+            if let Some(proven) = &mut proven {
+                let (leaves, others) = leaves_of(&parts);
+                proven.add(groups, k, &leaves, &others);
+                parts = without(parts, &proven.same(k));
+            }
             if !parts.is_empty() {
                 lending.note(k, &stretches(g, &parts));
             }
         }
     }
+    proven.iter_mut().for_each(Proven::is_complete);
     let mut first = 0;
     let writers = OnceLock::new();
     for (k, g) in groups.iter().enumerate() {
         way.at.store(k, Ordering::Relaxed);
         job.check()?;
-        let parts = parts_of(g, &mut first);
+        let mut parts = parts_of(g, &mut first);
+        if let Some(proven) = &proven {
+            let same = proven.same(k);
+            parts = without(parts, &same);
+            for (leaf, checksum) in same {
+                let (s, f) = (&mut states[leaf.file], wanted[leaf.file]);
+                let more = (leaf.number + 1).saturating_sub(s.leaves.len());
+                s.leaves.add_each((0..more).map(|_| AtomicU64::default()));
+                *s.leaves[leaf.number].get_mut() = checksum;
+                job.done(leaf.size);
+                s.arrived(leaf.size, || Ok(()), f, item(f), target, status, check)?;
+            }
+        }
         if parts.is_empty() && lending.of(k).is_none() {
             continue;
         }
@@ -567,6 +613,9 @@ pub fn decode_on(c: &Container, items: &[Item], chained: bool, request: Request,
             lending.kept[k] = kept;
         }
         lending.done(k);
+        if let Some(proven) = &proven {
+            proven.learn(k, |x| states[x.file].leaves.get(x.number).map_or(0, |to| to.load(Ordering::Relaxed)));
+        }
         for p in &parts {
             let s = &mut states[p.state];
             if *s.left.get_mut() == 0 {
@@ -589,6 +638,42 @@ pub fn decode_on(c: &Container, items: &[Item], chained: bool, request: Request,
     Ok(())
 }
 
+/// The megabytes that parts of files consist of, for `Proven`, and the places and sizes of all that it has no use for: small files are in an archive only once anyway.
+fn leaves_of(parts: &[Part]) -> (Vec<Leaf>, Vec<(u64, u64)>) {
+    let (mut leaves, mut others) = (Vec::new(), Vec::new());
+    for p in parts {
+        if p.item_offset % LEAF != 0 || (p.item_offset == 0 && p.size < LEAF) {
+            others.add((p.offset, p.size));
+            continue;
+        }
+        leaves.add_each((0..p.size).step_by(HASH_LEAF).map(|at| {
+            let number = ((p.item_offset + at) / LEAF) as usize;
+            Leaf { file: p.state, number, size: LEAF.min(p.size - at), at: p.offset + at }
+        }));
+    }
+    (leaves, others)
+}
+/// What is left of these parts of files without some megabytes of them, in more parts if these lie in between. Both are sorted.
+fn without(parts: Vec<Part>, same: &[(Leaf, u64)]) -> Vec<Part> {
+    if same.is_empty() {
+        return parts;
+    }
+    let (mut left, mut same) = (Vec::new(), same.iter().map(|x| x.0).peekable());
+    for p in parts {
+        let (mut from, end) = (p.offset, p.offset + p.size);
+        let mut add = |from: u64, to: u64| {
+            if from < to {
+                left.add(Part { offset: from, size: to - from, item_offset: p.item_offset + (from - p.offset), ..p });
+            }
+        };
+        while let Some(x) = same.next_if(|x| x.at < end) {
+            add(from, x.at);
+            from = x.at + x.size;
+        }
+        add(from, end);
+    }
+    left
+}
 /// Everything if that is what the parts are together.
 fn stretches(g: &Group, parts: &[Part]) -> Vec<Stretch> {
     let covered: u64 = parts.iter().map(|p| p.size).sum();
@@ -731,27 +816,15 @@ impl OfGroup<'_> {
             // A file that is complete is closed, and if the group has been made right in it, that takes the memory away. So whoever
             // still wants to read from there afterwards counts as one more byte to come.
             let one_less = |p: &Part, n: u64| -> Res {
-                let s = &self.states[p.state];
-                if s.left.fetch_sub(n, Ordering::AcqRel) != n {
-                    return Ok(());
-                }
-                let _span = trace::span("finish file");
+                let first = || {
+                    if one_file && let Some(early) = lock(&early).take() {
+                        enough.store(true, Ordering::Relaxed);
+                        let _ = early.join();
+                    }
+                    Ok(())
+                };
                 let f = &self.items[p.item as usize];
-                let leaves: Vec<u64> = heap::gather(s.leaves.iter().map(|x| x.load(Ordering::Relaxed)));
-                let is = if check { hash_combine(&leaves, f.size) } else { f.checksum };
-                let good = is == f.checksum;
-                if one_file && let Some(early) = lock(&early).take() {
-                    enough.store(true, Ordering::Relaxed);
-                    let _ = early.join();
-                }
-                if good {
-                    target.close(p.item, true)?;
-                    status.files_done.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    target.close_wrong(p.item, is)?;
-                    s.bad.store(true, Ordering::Relaxed);
-                }
-                Ok(())
+                self.states[p.state].arrived(n, first, p.item, f, target, status, check)
             };
             let stays = one_file && self.keep.is_some();
             if stays {

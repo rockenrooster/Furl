@@ -15,6 +15,7 @@ use furl_engine::archive::index::{Group, Index, LATEST_VERSION, Repeat};
 use furl_engine::archive::io::{self, BadDisk, Found, HAS_LINKS, IN_USE, never_map, pretend_bad, repair};
 use furl_engine::archive::ledger::{Book, Edition, Ledger, PAGE, Scribe, Sheet, VERSIONS};
 use furl_engine::archive::older::{Print, Prints, READ_AT_MOST, write_prints};
+use furl_engine::archive::proven::SAVED;
 use furl_engine::archive::versions::keeps_versions;
 use furl_engine::base::bytes::ByteWriter;
 use furl_engine::base::hash::hash_leaf;
@@ -1304,6 +1305,70 @@ fn damage_is_found() {
         }
         remove_all(bad.parent().unwrap()).unwrap();
     });
+}
+
+/// What versions of a large file have in common is only unpacked once when all of them are tested. That finds the same damage as extracting each of them does, whether only one of them needs the place or all do.
+#[test]
+fn what_versions_have_in_common_is_tested_once() {
+    const VERSIONS: usize = 5;
+    const MB: usize = 1 << 20;
+    let _alone = alone();
+    for level in [Level::Balanced, Level::Store] {
+        let s = Scratch::new("in-common");
+        let (archive, mut desk) = (s.join("a.furl"), Desk::new(s.join("in"), "in-common"));
+        let o = at_level(level);
+        let disk = desk.folder.join("disk");
+        let mut data = [desk.c.make(Kind::Random, 5 * MB), desk.c.make(Kind::Program, 4 * MB)].concat();
+        // something that comes twice, also in the same version
+        let again = data[MB..2 * MB].to_vec();
+        data.extend(again);
+        for n in 0..VERSIONS {
+            desk.write(&disk, &data);
+            desk.settle();
+            good(keep(&archive, &desk.folder, &o), "make");
+            let more = desk.c.make(Kind::Random, 400_000);
+            data[(2 * n + 1) * MB + 70_000..][..more.len()].copy_from_slice(&more);
+        }
+        let saved = SAVED.load(Relaxed);
+        let all = good(good(open_with(&archive, ""), "open").check(), "check");
+        assert_eq!((all.files as usize, all.bytes_in as usize), (VERSIONS, VERSIONS * data.len()));
+        let saved = SAVED.load(Relaxed) - saved;
+        assert!(saved as usize >= 4 * 7 * MB, "{level:?}: {saved} bytes");
+
+        let bytes = load(&archive);
+        // the first version, and then a little more for each of the others
+        let first = good(open_with(&archive, ""), "open").info().versions[0].added as usize;
+        let places = (1..16).map(|i| first * i / 16).chain((1..16).map(|i| first + (bytes.len() - first) * i / 16));
+        let places: Vec<usize> = places.collect();
+        let found = Mutex::new(BTreeSet::new());
+        side_by_side(&places, |&at| {
+            let mut b = bytes.clone();
+            b[at] ^= 1;
+            let to = s.fresh();
+            let bad = to.join("bad.furl");
+            save(&bad, &b);
+            // in lists and pages, which others look at
+            let Ok(a) = open_with(&bad, "") else { return };
+            if a.info().damaged {
+                return;
+            }
+            let r = good(a.test(NO_PROGRESS, &never()), "a list of what is damaged");
+            let lost = (1..=VERSIONS as u32).filter(|n| {
+                let out = to.join(format!("{n}"));
+                let r = good(good(open_at(&bad, *n, ""), "open").extract_all(&out), "extract");
+                assert!(r.skipped.iter().all(|x| x.path.ends_with("disk")), "{:?}", r.skipped);
+                !r.skipped.is_empty()
+            });
+            let lost = lost.count();
+            assert_eq!(VERSIONS - r.files as usize, lost, "{level:?}: damage at {at}");
+            assert!(r.skipped.len() == usize::from(lost != 0) && r.skipped.iter().all(|x| x.path.ends_with("disk")));
+            found.lock().unwrap().insert(lost);
+            drop(a);
+            remove_all(&to).unwrap();
+        });
+        let found = found.into_inner().unwrap();
+        assert!(found.contains(&1) && found.contains(&VERSIONS), "{level:?}: {found:?}, so this says little");
+    }
 }
 
 /// An archive with some versions of a small folder, which has changed once more since the last one.

@@ -36,6 +36,7 @@ pub mod photos;
 pub mod pieces;
 pub mod program;
 pub mod progress;
+pub mod proven;
 pub mod read;
 pub mod recheck;
 pub mod repeats;
