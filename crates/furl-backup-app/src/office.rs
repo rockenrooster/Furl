@@ -4,7 +4,7 @@ use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use furl_backup::{About, Code, Far, Identity, pair, to_text};
@@ -106,9 +106,64 @@ impl Bench {
         Ok(())
     }
 }
+/// The other service, asked aside: if it hangs, because of its drive or of what comes from the network, nobody else has to wait for it. Everybody gets what it has said last.
+struct Beside {
+    neighbour: Arc<dyn Neighbour>,
+    heard: Mutex<Heard>,
+    has_answered: Condvar,
+}
+#[derive(Default)]
+struct Heard {
+    /// None if it hasn't answered.
+    last: Option<Keeps>,
+    /// Somebody asks it since then.
+    asks_since: Option<Instant>,
+    /// So many answers there were so far.
+    count: u64,
+}
+impl Beside {
+    /// So long does somebody wait for an answer. Mostly it's there at once.
+    const PATIENCE: Duration = Duration::from_secs(1);
+
+    fn new(neighbour: Arc<dyn Neighbour>) -> Arc<Self> {
+        Arc::new(Self { neighbour, heard: Mutex::default(), has_answered: Condvar::new() })
+    }
+    /// What it says now. Or what it has said last, if it takes too long: whoever asks next doesn't wait at all then.
+    fn look(self: &Arc<Self>) -> Option<Keeps> {
+        let mut heard = lock(&self.heard);
+        if heard.asks_since.is_none() {
+            let its = self.clone();
+            let ask = move || {
+                // whatever goes wrong in there, somebody can ask again
+                let look = AssertUnwindSafe(|| its.neighbour.look().and_then(|x| x.keeps));
+                let said = std::panic::catch_unwind(look).unwrap_or(None);
+                let mut heard = lock(&its.heard);
+                *heard = Heard { last: said, asks_since: None, count: heard.count + 1 };
+                its.has_answered.notify_all();
+            };
+            // without memory for a thread it's as if there was no answer so far
+            if std::thread::Builder::new().name("furl asks".into()).spawn(ask).is_ok() {
+                heard.asks_since = Some(Instant::now());
+            }
+        }
+        let count = heard.count;
+        while let Some(since) = heard.asks_since.filter(|_| heard.count == count) {
+            let left = Self::PATIENCE.saturating_sub(since.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            heard = self.has_answered.wait_timeout(heard, left).unwrap_or_else(PoisonError::into_inner).0;
+        }
+        heard.last.clone()
+    }
+    /// It has begun anew, or ended, so what it has said before is over.
+    fn forget(&self) {
+        lock(&self.heard).last = None;
+    }
+}
 struct Kept {
     store: Store,
-    neighbour: Box<dyn Neighbour>,
+    beside: Arc<Beside>,
     /// Where, if this PC keeps any, and who has set that up.
     folder: Option<(PathBuf, String)>,
     /// Why that doesn't work.
@@ -128,6 +183,8 @@ pub struct Office {
     wants_update: AtomicBool,
     asked: Mutex<Option<Instant>>,
     kept: Option<Mutex<Kept>>,
+    /// Whoever starts or ends the other service. That can take a minute, and nobody has `kept` for so long.
+    changes_kept: Mutex<()>,
     bench: Arc<Mutex<Bench>>,
     /// Why no backups can be made at the moment, such as a disk that is full.
     problem: Mutex<Option<String>>,
@@ -150,6 +207,7 @@ impl Office {
             wants_update: AtomicBool::new(false),
             asked: Mutex::default(),
             kept: None,
+            changes_kept: Mutex::default(),
             bench: Arc::default(),
             problem: Mutex::default(),
             said: Mutex::default(),
@@ -157,14 +215,14 @@ impl Office {
         }
     }
     /// This PC can keep backups of others as well, and goes on with it if it did. `store`: of the same folder as that of the service.
-    pub fn with_server(mut self, store: Store, neighbour: Box<dyn Neighbour>) -> Self {
+    pub fn with_server(mut self, store: Store, neighbour: Arc<dyn Neighbour>) -> Self {
         let (folder, problem) = match store.load_kept() {
             Ok(folder) => (folder, None),
             // the backups of this PC go on
             Err(StoreTrouble::Profiles(Unreadable::Damaged)) => (None, Some(FOLDER_FORGOTTEN.into())),
             Err(why) => (None, Some(in_words(&why))),
         };
-        self.kept = Some(Mutex::new(Kept { store, neighbour, folder, problem }));
+        self.kept = Some(Mutex::new(Kept { store, beside: Beside::new(neighbour), folder, problem }));
         self
     }
     /// Remembers which USB sticks were made. `store`: as for the server.
@@ -265,22 +323,28 @@ impl Office {
         let rest = bench.sticks.made.iter().filter(|x| x.made != made).cloned().collect();
         bench.save(rest).map_or_else(|e| Answer::No(e.to_string()), |()| Answer::Done)
     }
-    /// Starts the server if it should be there and isn't. Once a minute is often enough. Returns what people should hear of the backups of other PCs, each thing once until it is over, and nothing as long as nobody is there.
+    /// Starts the server if it should be there and isn't. Once a minute is often enough, in a thread of its own, as it can take as long. Returns what people should hear of the backups of other PCs, each thing once until it is over, and nothing as long as nobody is there.
     pub fn watch_server(&self, is_anybody_there: bool) -> Vec<String> {
         let Some(kept) = &self.kept else { return Vec::new() };
-        let mut kept = lock(kept);
-        let Some((folder, reader)) = kept.folder.clone() else {
+        // nobody turns it off or chooses another folder meanwhile
+        let _only = lock(&self.changes_kept);
+        let (folder, beside, trouble) = {
+            let kept = lock(kept);
+            (kept.folder.clone(), kept.beside.clone(), kept.problem.clone())
+        };
+        let Some((folder, reader)) = folder else {
             // nobody would see it in the window either: there it looks as if this PC had never kept any
-            let why = kept.problem.clone().filter(|_| is_anybody_there);
+            let why = trouble.filter(|_| is_anybody_there);
             return why.into_iter().filter(|why| lock(&self.told).insert(why.clone())).collect();
         };
-        let keeps = kept.neighbour.look().and_then(|x| x.keeps);
+        let keeps = beside.look();
         let problem = match &keeps {
             Some(keeps) => keeps.problem.clone(),
             // it would begin anew there, without any of the other PCs, and look as if all was well
             None if !folder.join(crate::host::SETTINGS).exists() => Some(NO_FOLDER.into()),
-            None => kept.neighbour.start(&folder, &reader).err(),
+            None => beside.neighbour.start(&folder, &reader).err(),
         };
+        let mut kept = lock(kept);
         // drives can take a moment after the PC has started
         let lasts = problem.is_some() && problem == kept.problem;
         kept.problem = problem;
@@ -354,18 +418,23 @@ impl Office {
         lock(&self.abouts).retain(|x, _| ways.iter().any(|way| way.fingerprint == *x));
     }
     fn keeps(&self) -> Option<Keeps> {
-        let kept = lock(self.kept.as_ref()?);
-        let (folder, _) = kept.folder.as_ref()?;
-        let there = kept.neighbour.look().and_then(|x| x.keeps);
-        Some(there.unwrap_or_else(|| Keeps {
-            folder: folder.to_string_lossy().into_owned(),
-            problem: Some(kept.problem.clone().unwrap_or_else(|| "The backup server is starting.".into())),
-            ..Default::default()
+        let (folder, beside) = {
+            let kept = lock(self.kept.as_ref()?);
+            (kept.folder.clone()?.0, kept.beside.clone())
+        };
+        Some(beside.look().unwrap_or_else(|| {
+            let problem = self.kept.as_ref().and_then(|x| lock(x).problem.clone());
+            Keeps {
+                folder: folder.to_string_lossy().into_owned(),
+                problem: Some(problem.unwrap_or_else(|| "The backup server is starting.".into())),
+                ..Default::default()
+            }
         }))
     }
     fn keep_for_others(&self, folder: Option<String>, who: &str) -> Answer {
         let Some(kept) = &self.kept else { return Answer::No(NO_SERVER.into()) };
-        let mut kept = lock(kept);
+        let _only = lock(&self.changes_kept);
+        let beside = lock(kept).beside.clone();
         let folder = match folder.map(PathBuf::from) {
             Some(folder) if !is_whole(&folder) => {
                 return Answer::No("Choose a folder for the backups of your other PCs.".into());
@@ -376,9 +445,11 @@ impl Office {
         };
         let folder = folder.map(|x| (x, who.to_string()));
         let done = match &folder {
-            Some((folder, reader)) => kept.neighbour.start(folder, reader),
-            None => kept.neighbour.stop(),
+            Some((folder, reader)) => beside.neighbour.start(folder, reader),
+            None => beside.neighbour.stop(),
         };
+        beside.forget();
+        let mut kept = lock(kept);
         let done =
             done.and_then(|()| kept.store.save_kept(folder.as_ref()).map_err(|e| in_words(&StoreTrouble::Disk(e))));
         if done.is_ok() {
@@ -653,7 +724,9 @@ impl Desk for Office {
             | Command::DeleteBackup { .. }
             | Command::Confirm { .. } => {
                 let kept = self.kept.as_ref().map(lock).filter(|x| x.folder.is_some());
-                return kept.map_or_else(|| Answer::No(NO_SERVER.into()), |x| x.neighbour.act(command));
+                // some of these take a while, and nobody else has to wait for that
+                let Some(beside) = kept.map(|x| x.beside.clone()) else { return Answer::No(NO_SERVER.into()) };
+                return beside.neighbour.act(command);
             }
             _ => {}
         }

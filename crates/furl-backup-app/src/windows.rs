@@ -518,6 +518,13 @@ fn note_time(last: u64, now: &Now) {
     }
     log::note_change("power", if now.on_battery { "this PC runs on its battery" } else { "this PC is plugged in" });
 }
+/// In a message to everybody who is there, and in the log.
+fn say(news: &[String]) {
+    for text in news {
+        log::note(&format!("says to people, {text}"));
+        tell(text);
+    }
+}
 /// Makes the backups of this PC.
 pub fn back_up_this_pc(words: &[OsString], stop: &Stop) {
     if words.iter().any(|x| x == WITH_ICONS) {
@@ -545,7 +552,7 @@ pub fn back_up_this_pc(words: &[OsString], stop: &Stop) {
             note_begin("Furl Backup");
             // whatever is wrong with the backups of this PC, those of the others go on
             Office::new(begin(&folder), Around::REAL)
-                .with_server(Store::new(&folder), Box::new(ServerHere))
+                .with_server(Store::new(&folder), Arc::new(ServerHere))
                 .with_sticks(Store::new(&folder))
         }
         Err(why) => Office::new(Err(store::Trouble::Disk(why)), Around::REAL),
@@ -561,6 +568,14 @@ pub fn back_up_this_pc(words: &[OsString], stop: &Stop) {
                 std::thread::sleep(Duration::from_secs(10));
             }
         });
+        // The other service can take a minute to start, or hang, and the backups of this PC go on meanwhile. This thread ends with the process as well.
+        let (its, ends) = (office.clone(), stop.token.clone());
+        std::thread::spawn(move || {
+            while !ends.stopped() {
+                say(&its.watch_server(now().is_anybody_there));
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        });
         // The installer starts the programs that are there already, with all rights. If everybody can change these, Furl is updated by people.
         let is_safe = installed_folder().is_some_and(|x| is_safe_for_programs(&x).unwrap_or(false));
         let folder = settings_folder().ok().filter(|_| is_safe);
@@ -569,20 +584,16 @@ pub fn back_up_this_pc(words: &[OsString], stop: &Stop) {
         loop {
             let now = now();
             note_time(std::mem::replace(&mut last, now.time), &now);
-            let mut news = office.news(now);
-            if round.is_multiple_of(30) {
-                news.extend(office.watch_server(now.is_anybody_there));
-                if let Some(updates) = &mut updates {
-                    updates.step(office.seen(now.time, nobody_uses_furl()));
-                    let update = updates.update();
-                    log::note_change("update", &format!("the newer version of Furl is {update:?}"));
-                    office.note_update(update);
-                }
+            let news = office.news(now);
+            if round.is_multiple_of(30)
+                && let Some(updates) = &mut updates
+            {
+                updates.step(office.seen(now.time, nobody_uses_furl()));
+                let update = updates.update();
+                log::note_change("update", &format!("the newer version of Furl is {update:?}"));
+                office.note_update(update);
             }
-            for text in &news {
-                log::note(&format!("says to people, {text}"));
-                tell(text);
-            }
+            say(&news);
             round = round.wrapping_add(1);
             if stop.wait(Duration::from_secs(2)) {
                 break;

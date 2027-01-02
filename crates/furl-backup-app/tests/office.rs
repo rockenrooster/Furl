@@ -200,7 +200,7 @@ fn a_backup_from_the_window() {
 #[test]
 fn updates() {
     let room = Room::new("updates");
-    let office = || room.office().with_server(Store::new(&room.0.join("settings")), Box::new(Server2::default()));
+    let office = || room.office().with_server(Store::new(&room.0.join("settings")), Arc::new(Server2::default()));
     let one = office();
     assert!(!one.look(true).updates_itself, "only if somebody wants that");
     let quiet = one.seen(5, true);
@@ -274,7 +274,7 @@ fn settings_that_nobody_can_read() {
 fn begun_anew_after_damage() {
     let room = Room::new("anew");
     let (settings, server) = (room.0.join("settings"), Server2::default());
-    let office = || room.office().with_server(Store::new(&settings), Box::new(server.clone()));
+    let office = || room.office().with_server(Store::new(&settings), Arc::new(server.clone()));
     let keeps = room.0.join("others");
     fs::create_dir(&keeps).unwrap();
     fs::write(keeps.join("Furl Backup Server.json"), "").unwrap();
@@ -317,7 +317,7 @@ fn a_forgotten_folder() {
     let room = Room::new("forgotten");
     let server = Server2::default();
     fs::write(room.0.join("settings/server.json"), "{").unwrap();
-    let office = room.office().with_server(Store::new(&room.0.join("settings")), Box::new(server));
+    let office = room.office().with_server(Store::new(&room.0.join("settings")), Arc::new(server));
     assert!(office.look(true).problem.is_none() && office.watch_server(false).is_empty());
     let news = office.watch_server(true);
     assert!(news.len() == 1 && news[0].contains("choose the same folder"), "{news:?}");
@@ -922,7 +922,7 @@ impl Neighbour for Server2 {
 fn backups_of_other_pcs() {
     let room = Room::new("keeps");
     let server = Server2::default();
-    let office = || room.office().with_server(Store::new(&room.0.join("settings")), Box::new(server.clone()));
+    let office = || room.office().with_server(Store::new(&room.0.join("settings")), Arc::new(server.clone()));
     let one = office();
     let keep = |folder: Option<&str>| act(&one, Command::KeepForOthers { folder: folder.map(Into::into) });
     assert!(one.look(true).keeps.is_none() && one.watch_server(true).is_empty());
@@ -985,6 +985,73 @@ fn backups_of_other_pcs() {
     assert!(one.watch_server(true).is_empty() && one.look(true).keeps.unwrap().pcs.len() == 1);
     assert_eq!(act(&one, Command::KeepForOthers { folder: None }), Answer::Done);
     assert!(office().look(true).keeps.is_none() && server.0.lock().unwrap().folder.is_none());
+}
+
+/// The server hangs, or its drive does. The window gets what it has said last, and nothing else has to wait for it.
+#[test]
+fn a_server_that_hangs() {
+    #[derive(Clone, Default)]
+    struct Hangs(Server2, Arc<(Mutex<bool>, Condvar)>);
+    impl Hangs {
+        fn set(&self, on: bool) {
+            *self.1.0.lock().unwrap() = on;
+            self.1.1.notify_all();
+        }
+        fn wait(&self) {
+            // not for ever, or this test would never end if it fails
+            let wait = self.1.1.wait_timeout_while(self.1.0.lock().unwrap(), 20 * SOON, |hangs| *hangs);
+            drop(wait.unwrap());
+        }
+    }
+    impl Backend for Hangs {
+        fn look(&self) -> Option<View> {
+            self.wait();
+            self.0.look()
+        }
+        fn act(&self, command: Command) -> Answer {
+            self.wait();
+            self.0.act(command)
+        }
+    }
+    impl Neighbour for Hangs {
+        fn start(&self, folder: &Path, reader: &str) -> Result<(), String> {
+            self.wait();
+            self.0.start(folder, reader)
+        }
+        fn stop(&self) -> Result<(), String> {
+            self.0.stop()
+        }
+    }
+    let (room, server) = (Room::new("hangs"), Hangs::default());
+    let office = Arc::new(room.office().with_server(Store::new(&room.0.join("settings")), Arc::new(server.clone())));
+    let folder = room.0.join("backups").to_string_lossy().into_owned();
+    assert_eq!(act(&*office, Command::KeepForOthers { folder: Some(folder) }), Answer::Done);
+    let pcs = || office.look(true).keeps.unwrap().pcs.len();
+    assert_eq!(pcs(), 1);
+
+    server.set(true);
+    // somebody wants something from it, and somebody else looks after it
+    let (its, other) = (office.clone(), office.clone());
+    let asks = [
+        std::thread::spawn(move || _ = act(&*its, Command::Invite)),
+        std::thread::spawn(move || _ = other.watch_server(true)),
+    ];
+    std::thread::sleep(Duration::from_millis(50));
+    let began = Instant::now();
+    for _ in 0..20 {
+        assert_eq!(pcs(), 1, "what it has said last");
+        assert!(began.elapsed() < SOON, "the window waits for it");
+        assert!(!office.seen(time(), true).always);
+    }
+    assert!(began.elapsed() < SOON, "{:?}", began.elapsed());
+    // its answer counts as soon as it's there
+    server.0.0.lock().unwrap().warning = Some(Warning::Full);
+    server.set(false);
+    asks.into_iter().for_each(|x| x.join().unwrap());
+    let began = Instant::now();
+    while office.look(true).keeps.unwrap().pcs[0].warning.is_none() {
+        assert!(began.elapsed() < 2 * SOON, "nobody asks it any more");
+    }
 }
 
 /// A USB stick is made beside everything else, one at a time. Furl Backup remembers it, and says when it is too old for the backups of today.
@@ -1064,7 +1131,7 @@ fn drives_for_a_stick() {
     let server = Server2::default();
     let begin = || {
         let service = Service::new(Store::new(&settings), Path::new("none"), "PC", false, 1);
-        let office = Office::new(service, AROUND).with_server(Store::new(&settings), Box::new(server.clone()));
+        let office = Office::new(service, AROUND).with_server(Store::new(&settings), Arc::new(server.clone()));
         office.with_sticks(Store::new(&settings))
     };
     let (office, to) = (begin(), room.0.join("Backups"));
