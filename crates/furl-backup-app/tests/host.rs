@@ -426,6 +426,11 @@ fn what_is_held_back_stays_so() {
         assert_eq!((held(&keeps_now(host)), versions(&archive)), (3, vec![1, 3]), "the good version stays");
     };
     stays(&host);
+
+    host.end();
+    assert_eq!(delete(&host, &[3]), Answer::Done);
+    assert!(finish(&host).deletion.is_some_and(|x| x.failed.is_some()));
+    stays(&room.host().unwrap().0);
 }
 
 /// The PC begins a new one, because the owner has said so, and only then.

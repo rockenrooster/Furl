@@ -474,8 +474,10 @@ impl Host {
                 // before anything goes: the good versions must never be without this
                 let versions = versions_in(&archive)?;
                 let (suspects, unusual) = (host.looked_at(&name).1, host.unusual_in(&name, &versions));
-                let suspects = suspects_without(&versions, &numbers, &unusual, &suspects);
-                host.change(|x| _ = x.suspects.insert(name.clone(), suspects))
+                let mut new = suspects_without(&versions, &numbers, &unusual, &suspects);
+                // if they stay after all, they are as suspicious as before; the next time leaves out what is gone
+                new.extend(suspects.iter().filter(|x| numbers.contains(&x.0)));
+                host.change(|x| _ = x.suspects.insert(name.clone(), new))
                     .map_err(|why| Error::new(Errc::Io, why, ""))?;
                 has_begun.set(true);
                 _ = say.send(Ok(()));
