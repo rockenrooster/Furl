@@ -788,6 +788,7 @@ fn in_words(why: &StoreTrouble) -> String {
 fn refused(why: &Refusal) -> String {
     match why {
         Refusal::No(why) => (*why).into(),
+        Refusal::Folder(why) => why.to_string(),
         Refusal::Store(why) => in_words(why),
     }
 }
@@ -939,6 +940,12 @@ mod tests {
     use super::*;
     use crate::profile::What;
 
+    /// Whoever wants to continue a backup hears what is wrong with its folder, and nothing about settings.
+    #[test]
+    fn a_folder_that_cannot_be_used() {
+        let why = std::io::Error::new(std::io::ErrorKind::InvalidInput, "E:\\Old is a link.");
+        assert_eq!(answer(Err(Refusal::Folder(why))), Answer::No("E:\\Old is a link.".into()));
+    }
     #[test]
     fn one_that_takes_days() {
         let (now, missing) = (100 * DAY, Trouble::Missing { since: Some(95 * DAY) });

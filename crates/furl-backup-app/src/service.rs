@@ -77,6 +77,8 @@ pub struct Traces {
 pub enum Refusal {
     /// In words for people.
     No(&'static str),
+    /// The same about a folder.
+    Folder(io::Error),
     Store(StoreTrouble),
 }
 impl From<StoreTrouble> for Refusal {
@@ -587,10 +589,10 @@ impl Service {
             let readers: Vec<&str> = readers.collect();
             // before anything is changed, and `run` looks once more
             let is_ours = || Ok(!locked::knows_rights(&folder)? || locked::is_ours(&archive, &readers)?);
-            if !is_ours().map_err(StoreTrouble::Disk)? {
+            if !is_ours().map_err(Refusal::Folder)? {
                 return Err(Refusal::No(locked::PUT_THERE));
             }
-            locked::lock_up(&folder, &readers, &[], true).map_err(StoreTrouble::Disk)?;
+            locked::lock_up(&folder, &readers, &[], true).map_err(Refusal::Folder)?;
         }
         self.set(profile)
     }
