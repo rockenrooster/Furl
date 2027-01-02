@@ -850,7 +850,7 @@ impl EditPage {
         self.threads.set(say::threads(p.threads));
         self.network.set(say::network(p.most_mb));
         self.network_line.show(d.to_server);
-        self.only_changed.show(!d.has_files);
+        self.only_changed.show(!d.has_files && crate::changes::IS_TRUSTED);
 
         // what is wrong, at its place if somebody has been there, and at the button
         let clash = || {

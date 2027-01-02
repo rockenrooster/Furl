@@ -268,6 +268,13 @@ pub fn work(input: impl BufRead + Send + 'static, mut output: impl Write + Send)
     order.profile.paths().for_each(crate::shares::enter);
     stay_awake(true);
     let output = Mutex::new((output, None::<Instant>, Speed::default(), HowFar::default()));
+    // The engine says how large the archive is by now. On a server nobody here knows how large it was, so there it's what the engine says first.
+    let size_before = match std::fs::metadata(&order.archive) {
+        Ok(x) => Some(x.len()),
+        Err(_) if !order.had_one => Some(0),
+        Err(_) => None,
+    };
+    let size_before = size_before.map_or_else(std::sync::OnceLock::new, std::sync::OnceLock::from);
     let tell = |p: &Progress| {
         let (output, last, speed, far) = &mut *lock(&output);
         if last.is_none_or(|last| last.elapsed() >= PACE) {
@@ -277,7 +284,11 @@ pub fn work(input: impl BufRead + Send + 'static, mut output: impl Write + Send)
             far.is_finishing = p.phase == Phase::Finishing;
             // what comes then is counted anew, and has nothing to do with the files of this backup
             if !far.is_finishing {
-                (far.done, far.total, far.added) = (p.bytes_done, p.bytes_total, p.bytes_packed);
+                let added = match p.bytes_packed {
+                    0 => 0, // it hasn't begun
+                    now => now.saturating_sub(*size_before.get_or_init(|| now)),
+                };
+                (far.done, far.total, far.added) = (p.bytes_done, p.bytes_total, added);
                 (far.files, far.files_total, far.seconds) = (p.files_done, p.files_total, p.seconds as u32);
                 far.speed = speed.of(p.seconds, p.bytes_done);
             }

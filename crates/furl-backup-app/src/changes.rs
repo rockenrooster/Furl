@@ -15,6 +15,10 @@ use serde_json::{Value, json};
 use crate::store::{read, write};
 use crate::when::DAY;
 
+/// Nothing is left out as long as this is off: every backup reads everything, and compares that with what would have been left out. What would have been missed is in the log, with the files.
+///
+/// It's off since a changed megabyte was missed on a real drive (1 January 2027). Only switch it on when the cause is known, and nothing was missed in many rounds with a check after each of them.
+pub const IS_TRUSTED: bool = false;
 /// Everything is read once in a while, and compared with what would have been read.
 const CHECK_AGAIN: u64 = 30 * DAY;
 /// Much more than what a drive of 30 TB has.
@@ -31,6 +35,7 @@ pub enum Why {
     NoLog,
     FastStartup,
     Check,
+    NotTrusted,
 }
 impl Why {
     pub fn text(self) -> &'static str {
@@ -43,6 +48,7 @@ impl Why {
             Self::NoLog => "as the system log doesn't say enough about the time since the last backup",
             Self::FastStartup => "to check whether changes are noticed after Fast Startup or hibernation",
             Self::Check => "as a check, once a month",
+            Self::NotTrusted => "to try out whether all changes are noticed",
         }
     }
 }

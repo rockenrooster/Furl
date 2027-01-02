@@ -13,6 +13,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
 };
 
+use crate::changes;
 use crate::existing;
 use crate::keeper::Now;
 use crate::log;
@@ -852,7 +853,7 @@ fn backup(x: &service::State, is_behind: bool, now: u64) -> Backup {
         may_stop: true,
         test: x.tested.map(|tested| test(tested, x.testing)),
         read: report.filter(|x| x.unread != 0).map(|x| x.on_drives.saturating_sub(x.unread)),
-        missed_some: report.is_some_and(|x| x.missed != 0),
+        missed_some: changes::IS_TRUSTED && report.is_some_and(|x| x.missed != 0),
     }
 }
 fn test(x: &Tested, now: Option<(How, HowFar)>) -> Test {

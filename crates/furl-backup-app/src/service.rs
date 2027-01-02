@@ -149,6 +149,7 @@ impl Service {
             since: since().unwrap_or(Since::Unknown),
             time,
         });
+        let decided = decided.and(if changes::IS_TRUSTED { Ok(()) } else { Err(Why::NotTrusted) });
         let is_distrusted = known.as_ref().is_some_and(|x| x.is_distrusted);
         let next = || {
             let (epoch, event) = (epoch?.to_string(), Some((traces?.newest)()?));
@@ -162,7 +163,7 @@ impl Service {
             false => next().filter(|_| profile.only_changed),
         };
         let (is_check, is_fast_startup) =
-            (matches!(decided, Err(Why::Check | Why::FastStartup)), decided == Err(Why::FastStartup));
+            (matches!(decided, Err(Why::Check | Why::FastStartup | Why::NotTrusted)), decided == Err(Why::FastStartup));
         Changes { file, is_check, is_fast_startup, read_all: decided.err().map(|x| x.text().into()), next }
     }
     /// Returns what people should hear now. An error if the history can't be written. Then no backup begins, as nobody would know of it after the next start of the PC.
@@ -203,6 +204,7 @@ impl Service {
         for (id, last) in self.last.iter_mut().filter(|_| now.is_anybody_there) {
             if let Last::Good(x) = last
                 && x.missed != 0
+                && changes::IS_TRUSTED
                 && !x.is_told
             {
                 x.is_told = true;
@@ -352,7 +354,12 @@ impl Service {
                 if x.check_time >= 1000 {
                     how += &format!(", {} s of it to look at older blocks in the archive", x.check_time / 1000);
                 }
-                if x.missed != 0 {
+                if x.missed != 0 && !changes::IS_TRUSTED {
+                    how += &format!(
+                        ". It would have missed {} bytes if it had only read what seems to have changed",
+                        x.missed
+                    );
+                } else if x.missed != 0 {
                     how += &format!(". {MISSED} That was {} bytes, and from now on everything is read", x.missed);
                 }
                 how + &x.kept_all.as_ref().map_or(String::new(), |why| format!(", all old versions stay, {why}"))

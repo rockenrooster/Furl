@@ -221,7 +221,7 @@ pub fn back_up(
                 let header = x.next.clone().unwrap_or_default();
                 let was_checked = x.is_fast_startup && now.missed == 0 && now.checked != 0;
                 let header = Header {
-                    is_distrusted: header.is_distrusted || now.missed != 0,
+                    is_distrusted: header.is_distrusted || changes::IS_TRUSTED && now.missed != 0,
                     trusts_fast_startup: header.trusts_fast_startup || was_checked,
                     ..header
                 };
