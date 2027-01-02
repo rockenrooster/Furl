@@ -1215,6 +1215,12 @@ The first image of this disk takes 73 s. If nothing at all has changed, skipping
 - Leaving out groups of which less than 64 KB are wanted: that is every second step, but only a fifth of the work, and the archive grows by 8% more. They are no guesses at far places: what was in the same place is often stored as a copy of something else.
 - Keeping unpacked blocks for the next group: 3.3 GB are unpacked, and it would be 2.4 GB if none came twice.
 
+**On a real PC** (Windows 10, 215 GB in use, on for hours, with another program for backups): three things that no virtual PC had shown.
+
+- The journal of 32 MB went back three hours only. As the rule asked it about everything, each backup read the whole drive. Since then the numbers in the files' own records count, and a position noted at the last shutdown. 18 minutes became 70 seconds, also after the journal has run over.
+- The driver of Veeam writes to its `.vct` file past NTFS, and a check found that as the only megabyte of 197,527 that had been missed. Such files have the attribute "system", or a defragmenter would move them. So files of the system are read each time again, as they were before the next paragraph, but not what only lies in a folder of the system. That takes `Winre.wim` back out of the first table.
+- Any other program may do something like that. So the first check, which reads and compares everything, comes after three days and not after a month.
+
 **What is read although nothing has changed.** Files of the system were never taken over, and neither was anything in a folder of the system. But that attribute says nothing about how a file is written. Only 215 files on the disk of a Windows 11 have it, and most of the rest was read because of a folder: fonts, and what lies below `ProgramData\Microsoft`. Now it's a question of what the file is (16.5 GB in the image, one run each):
 
 | | before | now |

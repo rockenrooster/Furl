@@ -23,6 +23,8 @@ use crate::when::DAY;
 pub const IS_TRUSTED: bool = false;
 /// Everything is read once in a while, and compared with what would have been read.
 const CHECK_AGAIN: u64 = 30 * DAY;
+/// The first time much sooner. Other programs on a PC may write to the drive in ways that leave no trace, and nobody should rely on such backups for long.
+const CHECK_FIRST: u64 = 3 * DAY;
 /// Much more than what a drive of 30 TB has.
 const MOST: u64 = 256 << 20;
 
@@ -49,7 +51,7 @@ impl Why {
             Self::NotShutDownProperly => "as Windows may not have been shut down properly since the last backup",
             Self::NoLog => "as the system log doesn't say enough about the time since the last backup",
             Self::FastStartup => "to check whether changes are noticed after Fast Startup or hibernation",
-            Self::Check => "as a check, once a month",
+            Self::Check => "as a regular check",
             Self::NotTrusted => "to try out whether all changes are noticed",
         }
     }
@@ -68,13 +70,15 @@ pub struct Header {
     /// After a shutdown with Fast Startup, or out of hibernation, Windows goes on where it was, and the service with it. So the traces should be as good as without it. But each PC has to show that first: the next backup reads
     /// everything and compares, and if nothing was missed, this is set.
     pub trusts_fast_startup: bool,
+    /// Everything was compared once on this PC, and nothing had been missed.
+    pub is_checked: bool,
     /// Changes were missed once, so from then on everything is read. Nothing but this line is in the file then.
     pub is_distrusted: bool,
 }
 impl Header {
     pub fn to_json(&self) -> Value {
         let event = self.event.as_ref().map(|x| json!([x.number, x.time]));
-        json!({ "place": self.place, "epoch": self.epoch, "event": event, "full": self.full, "trustsFastStartup": self.trusts_fast_startup, "distrusted": self.is_distrusted })
+        json!({ "place": self.place, "epoch": self.epoch, "event": event, "full": self.full, "trustsFastStartup": self.trusts_fast_startup, "checked": self.is_checked, "distrusted": self.is_distrusted })
     }
     pub fn from_json(v: &Value) -> Option<Self> {
         let event = match v.get("event")? {
@@ -87,6 +91,7 @@ impl Header {
             event,
             full: v["full"].as_u64()?,
             trusts_fast_startup: v["trustsFastStartup"].as_bool()?,
+            is_checked: v["checked"] == true,
             is_distrusted: v["distrusted"].as_bool()?,
         })
     }
@@ -142,7 +147,8 @@ pub fn decide(x: &Evidence) -> Result<(), Why> {
         Since::Unknown => return Err(Why::NoLog),
     }
     // also if the clock was wrong then
-    if known.full > x.time || x.time - known.full >= CHECK_AGAIN { Err(Why::Check) } else { Ok(()) }
+    let often = if known.is_checked { CHECK_AGAIN } else { CHECK_FIRST };
+    if known.full > x.time || x.time - known.full >= often { Err(Why::Check) } else { Ok(()) }
 }
 /// What is written down when Windows is shut down. After the next start, nobody has a file open any more that he had open then.
 #[derive(Clone, PartialEq, Debug)]
@@ -295,6 +301,7 @@ mod tests {
             event: Some(Event { number: 7, time: "t".into() }),
             full: 100 * DAY,
             trusts_fast_startup: false,
+            is_checked: true,
             is_distrusted: false,
         };
         let good = Evidence {
@@ -307,6 +314,9 @@ mod tests {
         };
         assert_eq!(decide(&good), Ok(()));
         assert_eq!(decide(&Evidence { time: known.full + CHECK_AGAIN - 1, ..good.clone() }), Ok(()));
+        let first = Header { is_checked: false, ..known.clone() };
+        let after = |time| decide(&Evidence { known: Some(&first), time: first.full + time, ..good.clone() });
+        assert_eq!([CHECK_FIRST - 1, CHECK_FIRST].map(after), [Ok(()), Err(Why::Check)]);
         let trusting = Header { trusts_fast_startup: true, ..known.clone() };
         let after_fast_startup = Evidence { since: Since::FastStartup, known: Some(&trusting), ..good.clone() };
         assert_eq!(decide(&after_fast_startup), Ok(()), "it was checked on this PC");

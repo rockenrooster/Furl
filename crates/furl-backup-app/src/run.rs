@@ -235,10 +235,11 @@ pub fn back_up(
             // the new version is there, so what was known before is about another one
             if let Some(x) = changes {
                 let header = x.next.clone().unwrap_or_default();
-                let was_checked = x.is_fast_startup && now.missed == 0 && now.checked != 0;
+                let was_checked = now.missed == 0 && now.checked != 0;
                 let header = Header {
                     is_distrusted: header.is_distrusted || changes::IS_TRUSTED && now.missed != 0,
-                    trusts_fast_startup: header.trusts_fast_startup || was_checked,
+                    trusts_fast_startup: header.trusts_fast_startup || was_checked && x.is_fast_startup,
+                    is_checked: header.is_checked || was_checked,
                     ..header
                 };
                 let has_to_stay = header.is_distrusted || x.next.is_some();

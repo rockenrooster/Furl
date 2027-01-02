@@ -13,8 +13,7 @@
 //!   nothing about a file that was open then: its contents may have changed all the same. Nobody has a file open any more if its last entry is from before Windows has started. The journal tells that if it goes back that far, or
 //!   else a `Position` that somebody has written down before.
 //!
-//! Some things change without the journal, or nobody can say that they don't. `is_special` knows them, and they are always read. That a file has the attribute "system" says nothing about how it is written, and that of a
-//! folder says even less: anybody can set it, and Windows gives it to its fonts and to the image of its recovery environment, which are ordinary files. So these are the reasons:
+//! Some things change without the journal, or nobody can say that they don't. `is_special` knows them, and they are always read. The reasons:
 //! - **What belongs to NTFS**: the files with the first numbers, `$Extend`, folders, and everything else that is no contents of a file. NTFS writes that itself and makes no entries for it.
 //! - **`System Volume Information`**: what Windows keeps for shadow copies, and writes past the file system.
 //! - **Memory on the disk**: `pagefile.sys` and its like. The memory manager writes to the places of such a file without asking NTFS. In the registry it can have other names, so that goes for every file of the system that ends with
@@ -23,6 +22,10 @@
 //! - **The registry**: the kernel has its files open from the start of Windows to its end. They do have entries in the journal, but nobody can say that each change makes one. Whatever has a `.LOG1`, `.LOG2` or `.LOG` of its
 //!   own beside it is such a file, whoever it belongs to.
 //! - **Logs of CLFS** (`.blf`, `.regtrans-ms`), which a driver writes: of some of them the journal knows nothing at all.
+//!
+//! - **Files of the system**: some drivers write to the places of their files without asking NTFS, such as that of Veeam, which notes in there what has changed on the drive (seen on a real PC). Nobody may move such a file
+//!   meanwhile, and the attribute "system" keeps others from that. So whatever has it is read. Only its own counts, and Windows itself has no more than some hundred of them. That of a folder says nothing: Windows gives it to its fonts and to
+//!   much below `ProgramData\Microsoft`, which are ordinary files.
 //!
 //! And some changes leave no trace whatever, such as those of a tool that writes to the drive itself. That's what `Since::Check` is for.
 //!
@@ -181,10 +184,8 @@ struct Names {
     all: Vec<(u64, u64)>,
     /// What looks like a log of the registry: the same number for the file that it would belong to, and the log itself.
     logs: Vec<(u64, u64)>,
-    /// Files that are written past the journal, whatever else is known of them ...
+    /// Files that are written past the journal, whatever else is known of them.
     special: Vec<u64>,
-    /// ... and if they are files of the system.
-    maybe: Vec<u64>,
 }
 impl Names {
     fn add(&mut self, name: &str, folder: u64, file: u64) {
@@ -207,8 +208,6 @@ impl Names {
         let is_always = [".log1", ".log2", ".blf", ".regtrans-ms"].iter().any(|end| name.ends_with(end));
         if is_always || ALWAYS.contains(&&name[..]) {
             self.special.add(file);
-        } else if folder == TOP || name.ends_with(".sys") {
-            self.maybe.add(file);
         }
     }
     fn sort_out(mut self, files: &mut [File]) {
@@ -224,10 +223,7 @@ impl Names {
             let file = &mut files[n as usize];
             file.is_special |= !file.is_folder;
         }
-        for n in self.maybe {
-            let file = &mut files[n as usize];
-            file.is_special |= file.is_system && !file.is_folder;
-        }
+        files.iter_mut().for_each(|f| f.is_special |= f.is_system && !f.is_folder);
     }
 }
 

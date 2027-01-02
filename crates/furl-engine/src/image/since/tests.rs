@@ -608,11 +608,13 @@ fn a_folder_in_between() {
 #[test]
 fn who_writes_past_the_journal() {
     // the name, whether it is a file of the system, what lies beside it, and whether it is read each time
-    let cases: [(&str, bool, &str, bool); 24] = [
+    let cases: [(&str, bool, &str, bool); 25] = [
         // the recovery environment, and fonts
-        ("Winre.wim", true, "ReAgent.xml", false),
+        ("Winre.wim", false, "ReAgent.xml", false),
         ("arial.ttf", false, "desktop.ini", false),
-        ("StaticCache.dat", true, "", false),
+        ("StaticCache.dat", true, "", true),
+        // the driver of another program for backups writes to it
+        ("00000001.vct", true, "00000001.vct.0001", true),
         ("driver.sys", false, "", false),
         ("setup.log", false, "setup.exe", false),
         ("catalog", false, "catalog.log3", false),

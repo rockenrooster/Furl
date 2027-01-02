@@ -171,7 +171,8 @@ impl Service {
             // it was read as a whole then, or is now
             let full = if decided.is_ok() { known.as_ref()?.full } else { time };
             let trusts_fast_startup = known.as_ref().is_some_and(|x| x.trusts_fast_startup);
-            Some(Header { place, epoch, event, full, trusts_fast_startup, is_distrusted })
+            let is_checked = known.as_ref().is_some_and(|x| x.is_checked);
+            Some(Header { place, epoch, event, full, trusts_fast_startup, is_checked, is_distrusted })
         };
         let next = match is_distrusted {
             true => Some(Header { is_distrusted, ..Header::default() }),
