@@ -476,6 +476,9 @@ impl Service {
         self.write_down(id, &end, far, time);
         if self.profiles.iter().any(|x| x.id == id) {
             history::add(&history::file_of(self.store.folder(), id), self.run_of(&end, far, time));
+        } else {
+            // it was removed meanwhile, and its process may have written that at the very end
+            changes::forget(&changes::file_of(self.store.folder(), id), true);
         }
         let last = match end {
             End::Good(report) => {
@@ -706,9 +709,14 @@ impl Service {
     pub fn pc(&self) -> &str {
         &self.pc
     }
-    /// For a new one. Numbers of backups that are gone may still stand in the history until the next `tick`.
+    /// For a new one. Numbers of backups that are gone may still stand in the history until the next `tick`. And one that was removed in the middle of a backup may still be ending: what becomes of that is none of the new one's business.
     pub fn free_id(&self) -> u32 {
-        (1..).find(|id| self.profiles.iter().all(|x| x.id != *id) && self.keeper.past(*id).is_none()).unwrap_or(0)
+        let is_free = |id: &u32| {
+            self.profiles.iter().all(|x| x.id != *id)
+                && self.keeper.past(*id).is_none()
+                && self.job.as_ref().is_none_or(|x| x.0 != *id)
+        };
+        (1..).find(is_free).unwrap_or(0)
     }
 }
 /// For the log. `more`: what the test itself has to say.

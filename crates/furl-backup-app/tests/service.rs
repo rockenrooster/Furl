@@ -408,6 +408,30 @@ fn changing_and_removing() {
     assert_eq!((service.states().len(), room.versions("Daily"), service.free_id()), (0, 2, 1));
 }
 
+/// Somebody removes a backup in the middle of it, and sets up new ones at once. None of these gets its number as long as it's still ending, or it would get its history as well.
+#[test]
+fn removed_in_the_middle() {
+    let room = Room::new("removed");
+    let mut service = room.service(0);
+    service.set(room.profile(1, "Old")).unwrap();
+    tick(&mut service, 0);
+    assert!(service.states()[0].progress.is_some());
+    service.remove(1).unwrap();
+    let new = service.free_id();
+    service.set(room.profile(new, "New")).unwrap();
+    assert!(new == 2 && service.free_id() == 3, "{new}, {}", service.free_id());
+    // as its process writes it
+    let known = room.0.join("settings/changes-1.bin");
+    fs::write(&known, "x").unwrap();
+    let began = Instant::now();
+    while service.free_id() != 1 {
+        assert!(began.elapsed() < Duration::from_secs(60), "it never ends");
+        std::thread::sleep(Duration::from_millis(5));
+        tick(&mut service, 0);
+    }
+    assert!(!known.exists() && service.history(1).is_empty());
+}
+
 // ---- tests of backups
 
 /// Files with so much that is new in each version, so the archive has many parts.
