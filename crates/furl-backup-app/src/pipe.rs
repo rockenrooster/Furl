@@ -456,6 +456,10 @@ impl Pipe {
     pub fn to_service() -> Self {
         Self { name: NAME.into(), owner: Some(Owner::Administrators), patience: None }
     }
+    /// The same for the icon beside the clock, where nobody would notice that it waits for ever.
+    pub fn for_icon() -> Self {
+        Self { patience: Some(LONGEST_ANSWER), ..Self::to_service() }
+    }
     /// From that one to the service that keeps the backups of other PCs. `account`: whose pipe that has to be. All that comes from the network goes there, so if somebody has taken it over, or it hangs, the backups of this PC go on.
     pub fn to_server(account: Vec<u8>) -> Self {
         Self { name: SERVER.into(), owner: Some(Owner::One(account)), patience: Some(LONGEST_ANSWER) }

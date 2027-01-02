@@ -10,6 +10,7 @@ One program, `FurlBackup.exe`. What it does depends on its first word:
 | `--test` | the system, one process for each test | tests one backup in a folder or on a drive, in the same way |
 | `--server` | an account of its own with few rights | keeps the backups of other PCs ([furl-backup](../furl-backup/CLAUDE.md)) |
 | `--tell TEXT` | whoever is signed in | shows one message from the service, in the language that they have chosen in Furl |
+| `--tray` | whoever is signed in, without administrator rights | the icon beside the clock, one for each of them |
 | `--open NUMBER NAME` | whoever is signed in, without administrator rights | Furl's window with a backup that lies on a server, which the service reads for it |
 | `--ask` | anybody | one message to the service from stdin, for `tools/backup-test.ps1` |
 | `--stick` | the system, in Windows' recovery environment | the window of the USB stick, which restores a PC |
@@ -30,6 +31,7 @@ From the schedule to the disk:
 - `make`: makes the stick, out of this PC's own recovery environment; `drivers`: which drivers go along; `iso`: the same as an ISO file; `bitlocker`: unlocks drives when the PC has started from the stick.
 - `reach`: keeps a backup that is a file readable while its drive or the network is gone for a moment.
 - `notes`: what the stick writes into its log, `Furl Backup stick.log` on the stick. Never a name, an address or anything that somebody has typed.
+- `tray`: the icon beside the clock, and how it comes and goes; `window/tray.rs`: its signs, words and menu, all without Windows.
 - `windows`, `tell`, `shares`, `find`: services, messages, folders on other PCs, servers on the network.
 
 ## Rules
@@ -55,5 +57,7 @@ From the schedule to the disk:
 - **A test is never in the way.** It ends before a backup begins, as `forget` needs the archive alone, and one that doesn't end within a minute is ended. What it has read stays in `tests.json`, and whatever makes no sense in there means that it begins anew. A drive that isn't there, or that is in use, says nothing about the backup.
 - **A test reads from the drive, and not from the memory of Windows** (`furl_engine::past_the_cache`): right after a backup that would only say that the memory is good.
 - **In doubt everything is read.** `changes::decide` is the only place that allows less, and it takes proof: every shutdown since the last backup was a proper one. A new reason for doubt goes in there, with a line in its test. If the monthly check ever finds a change that was missed, that backup always reads everything from then on.
+- **The icon never stands in the way of an update.** Setup may run as the system, and then it reaches no window of whoever is signed in. So `--stop` rings an event that each icon has made (`tray::send_all_away`), and ends one that doesn't go. After Setup, the service starts it for everybody who is signed in (`WITH_ICONS`), as only the system can do that; Setup never starts it itself, or it would run as the system. At sign-in Windows does, by the value in `Run`.
+- The icon has the lowest priority, but for its menu and whatever it starts (`tray::in_a_hurry`). Nothing in there may wait for the service, and nothing of the window's drawing may be loaded.
 - Nothing disturbs: lowest priority by default, no message as long as all is well, and each problem is told once. Only a backup that has been stopped ends at normal priority, as somebody waits for it.
 - Tests stay away from real drives, services, the firewall, saved passwords and the network. `office::Around` is there for that. Services and the firewall are only tried in a virtual PC: `tools/backup-test.ps1`, and the USB stick with `tools/stick-test.ps1`.

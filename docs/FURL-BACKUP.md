@@ -15,6 +15,8 @@ Click **New backup** and answer four questions:
 3. **When?** Every day at 9 PM, unless you choose something else. If your PC is off at that time, the backup starts soon after you turn it on. On battery, it waits until your PC is plugged in.
 4. **How many old versions?** See [Old versions](#old-versions).
 
+The icon in the taskbar, next to the clock, shows whether your backups are fine, one is running, or something needs your attention. Point at it to read more, or right-click it to start a backup. Windows may put it behind the small arrow there; drag it out to always see it. To hide it, click the gear in the window and turn off **Show an icon in the taskbar**. Your backups run either way.
+
 Files that are open in other programs are saved too. If a file can't be read anyway, its last saved version stays in the backup, and the window shows which file it was.
 
 Furl Backup doesn't follow links that lead out of the folders you've chosen, such as a Documents folder that's really on another drive. The window shows them, so you can add those places to the backup.

@@ -42,6 +42,7 @@ use crate::renew::Renewal;
 use crate::service::Traces;
 use crate::store::{self, Store};
 use crate::tell::{sessions, tell};
+use crate::tray;
 use crate::when::MINUTE;
 
 /// What Windows calls them. The names never change, or an update would leave the old ones behind.
@@ -49,6 +50,8 @@ pub const SERVICE: &str = "FurlBackup";
 pub const SERVER: &str = "FurlBackupServer";
 pub const AS_SERVICE: &str = "--service";
 pub const AS_SERVER: &str = "--server";
+/// For the first one if Setup starts it: everybody who is signed in gets the icon. Later, Windows starts that whenever somebody signs in.
+const WITH_ICONS: &str = "--with-icons";
 /// Windows waits for so long when it shuts down.
 const MOST_TO_STOP: Duration = Duration::from_secs(20);
 
@@ -394,7 +397,9 @@ pub fn install() -> io::Result<()> {
                 SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
                 &SERVICE_DELAYED_AUTO_START_INFO { fDelayedAutostart: 1 },
             )?;
-            let started = check(unsafe { StartServiceW(service.0, 0, null()) });
+            tray::start_at_sign_in(Some(&program));
+            let word = wide(WITH_ICONS);
+            let started = check(unsafe { StartServiceW(service.0, 1, &word.as_ptr()) });
             if let Err(why) = started
                 && why.raw_os_error() != Some(ERROR_SERVICE_ALREADY_RUNNING as i32)
             {
@@ -411,6 +416,7 @@ impl Service {
 }
 /// Before an update replaces the program. `install` starts the first service again, and that one the other if it was there.
 pub fn stop() -> io::Result<()> {
+    tray::send_all_away();
     // the first one would start the other again
     for name in [SERVICE, SERVER] {
         match Service::open(name, SERVICE_STOP | SERVICE_QUERY_STATUS) {
@@ -423,6 +429,7 @@ pub fn stop() -> io::Result<()> {
 /// Takes both out of Windows. Settings and backups stay.
 pub fn remove() -> io::Result<()> {
     stop()?;
+    tray::start_at_sign_in(None);
     let_others_in(false)?;
     for name in [SERVICE, SERVER] {
         let service = match Service::open(name, SERVICE_ALL_ACCESS) {
@@ -493,7 +500,10 @@ fn note_time(last: u64, now: &Now) {
     log::note_change("power", if now.on_battery { "this PC runs on its battery" } else { "this PC is plugged in" });
 }
 /// Makes the backups of this PC.
-pub fn back_up_this_pc(_: &[OsString], stop: &Stop) {
+pub fn back_up_this_pc(words: &[OsString], stop: &Stop) {
+    if words.iter().any(|x| x == WITH_ICONS) {
+        tray::show_to_all();
+    }
     let begin = |folder: &Path| -> Result<_, store::Trouble> {
         let (program, pc) = (std::env::current_exe()?, std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()));
         let new = format!("{:032x}", crate::office::some_number());

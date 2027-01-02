@@ -14,6 +14,9 @@ $tools = {
     }
     function Act($What) { Ask @{ act = $What } }
     function Look { Ask @{ look = $true } }
+    # The icon beside the clock of whoever sits at the screen, and what starts it when he signs in.
+    function Get-Icon { Get-CimInstance Win32_Process -Filter "Name='FurlBackup.exe'" | Where-Object CommandLine -like '*--tray*' }
+    function Get-Run { (Get-ItemProperty HKLM:\Software\Microsoft\Windows\CurrentVersion\Run).'Furl Backup' }
     function Wait-For([int]$Seconds, [scriptblock]$What) {
         for ($w = [Diagnostics.Stopwatch]::StartNew(); $w.Elapsed.TotalSeconds -lt $Seconds; Start-Sleep -Milliseconds 500) { if (& $What) { return $true } }
         $false

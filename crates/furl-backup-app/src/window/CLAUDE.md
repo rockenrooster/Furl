@@ -8,6 +8,7 @@
 | `backups.rs`, `edit.rs`, `others.rs`, `silent.rs` | the pages |
 | `connect.rs`, `sign_in.rs` | the dialogs that connect this PC to a server, and the service to a folder of another PC |
 | `say.rs` | everything that is said about a backup, a server or a PC. No widgets |
+| `tray.rs` | the same for the icon beside the clock: its signs, its tooltip and its menu |
 | `parts.rs` | small widgets, and `Stack`, `Line` and `Panel`, which put things in their place |
 | `reader.rs` | Furl's own window for a backup on a server, and the line above it that says what is in the way |
 | `letters.rs` | connected drive letters, which the service doesn't have |

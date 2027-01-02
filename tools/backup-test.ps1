@@ -88,6 +88,12 @@ $services = {
     $who = (Get-Acl 'C:\ProgramData\Furl Backup').Access.IdentityReference.Value | Sort-Object -Unique
     Say (($who -join ',') -eq 'BUILTIN\Administrators,NT AUTHORITY\SYSTEM') "who gets at the settings: $($who -join ', ')"
 
+    'the icon beside the clock'
+    Say ((Get-Run) -eq "`"$app`" --tray") "Windows starts it when somebody signs in: $(Get-Run)"
+    Say (Wait-For 120 { Get-Icon }) 'it is there without signing in again'
+    $icon = @(Get-Icon); $owner = Invoke-CimMethod $icon[0] -MethodName GetOwner
+    Say ($icon.Count -eq 1 -and $owner.User -eq 'Furl' -and $icon[0].SessionId -ne 0 -and $icon[0].Priority -eq 4) "once, for whoever is signed in, and in nobody's way: $($icon.Count), $($owner.User), priority $($icon[0].Priority)"
+
     'who may do what'
     $view = Look
     Say ($view.mayChange -and $view.pc -eq $env:COMPUTERNAME -and !$view.problem) "an administrator may change something $($view.problem)"
@@ -291,14 +297,17 @@ $after = {
     Say (@($all).Count -eq 4 -and !($all | Where-Object { !$_.lastGood })) "it knows all $($all.Count) backups"
     foreach ($id in 1, 2, 3) { Say (($x = Save-Now $id) -eq 'good') "another version of $($all[$id - 1].profile.name): $x" }
     Say ((Test-Path E:\Backups\FURLTEST\Work.furl) -and !(Test-Path E:\Backups\FURLNEW)) 'where the others are, whatever the PC is called'
+    Say (Wait-For 120 { @(Get-Icon).Count -eq 1 }) 'the icon is there by itself, once'
 
     'taken away again'
     $p = Start-Process $app '--stop' -Wait -PassThru
     Say ($p.ExitCode -eq 0 -and !(Get-Process FurlBackup -ErrorAction SilentlyContinue)) "both stop ($($p.ExitCode))"
     $p = Start-Process $app '--install' -Wait -PassThru
     Say ($p.ExitCode -eq 0 -and (Wait-For 150 { (Look).keeps.pcs.Count -eq 1 })) 'and go on as if for an update'
+    Say (Wait-For 60 { @(Get-Icon).Count -eq 1 }) 'and so does the icon'
     $p = Start-Process $app '--remove' -Wait -PassThru
     Say ($p.ExitCode -eq 0 -and !(Get-Service FurlBackup* -ErrorAction SilentlyContinue)) "no service is left ($($p.ExitCode))"
+    Say (!(Get-Icon) -and !(Get-Run)) "and no icon: $(Get-Run)"
     Say (!(Get-NetFirewallRule -DisplayName 'Furl Backup Server' -ErrorAction SilentlyContinue)) 'nor anything in the firewall'
     Say ((Test-Path 'E:\Furl Backups\FURLTEST\There.furl') -and (Test-Path 'C:\ProgramData\Furl Backup\profiles.json')) 'backups and settings stay'
     $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000, 1001 } -ErrorAction SilentlyContinue | Where-Object Message -like '*FurlBackup*').Count
@@ -335,9 +344,13 @@ $installer = {
     # as the service does it, and in the middle of a backup
     $id = Get-Number 'Drive'; Act @{ do = 'back up'; id = $id } | Out-Null
     Say (Wait-For 60 { (Get-Backup $id).state.done -gt 0 }) 'a backup is going on'
+    Say (Wait-For 60 { @(Get-Icon).Count -eq 1 }) 'and the icon is there'
+    $icon = (Get-Icon).ProcessId
     $x = Install C:\furl\setup.exe
     $now = (Get-CimInstance Win32_Service -Filter "Name='FurlBackup'").ProcessId
     Say ($x -eq 0 -and (Get-State) -eq $there -and $now -ne $before) "an update: $x, $(Get-State)"
+    Say (!(Get-Process -Id $icon -ErrorAction SilentlyContinue) -and (Wait-For 60 { @(Get-Icon).Count -eq 1 })) 'the icon has gone for that, and is back'
+    Say (!(Select-String 'C:\furl\setup.log' -Pattern 'Need to restart Windows\? Yes' -Quiet)) 'nobody has to restart Windows'
     Say (Test-Path $desktop) 'the shortcut on the desktop is still there'
     Say (!(Get-Process FurlApp -ErrorAction SilentlyContinue)) 'no window comes up'
     Say (Wait-For 60 { @((Look).backups).Count -eq 4 }) 'all backups are still known'
@@ -346,6 +359,7 @@ $installer = {
     Say (($x = Save-Now $id 1500) -eq 'good') "and it goes on: $x"
     $x = Install C:\furl\setup.exe '/TASKS=""'
     Say ($x -eq 0 -and (Get-State) -eq $gone -and !(Test-Path $desktop) -and !(Get-Service FurlBackup* ) -and (Test-Path "$folder\furl.exe")) "without the box it goes, and Furl stays: $x, $(Get-State)"
+    Say (!(Get-Icon) -and !(Get-Run)) 'and the icon goes too'
     Say ((Test-Path E:\Backups\FURLTEST\Work.furl) -and (Test-Path 'C:\ProgramData\Furl Backup\profiles.json')) 'and so do backups and settings'
     Install C:\furl\setup.exe '/TASKS="*backup"' | Out-Null
     Remove-Item $desktop; Install C:\furl\setup.exe | Out-Null

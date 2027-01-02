@@ -28,6 +28,7 @@ use furl_app::ui::title_bar::TitleBar;
 use furl_app::ui::ui::Ui;
 use furl_app::ui::widget::*;
 
+use super::SETTINGS;
 use super::backups::BackupsPage;
 use super::edit::EditPage;
 use super::others::OthersPage;
@@ -39,6 +40,7 @@ use super::silent::SilentPage;
 use super::stick::StickPage;
 use crate::model::{Answer, Backend, Backup, Command, Update, View};
 use crate::profile::Profile;
+use crate::tray;
 use crate::when::MINUTE;
 
 /// So often the window looks for news, in seconds.
@@ -484,8 +486,23 @@ impl App {
             let item = MenuItem::new(t!("Install updates automatically"), icon, when(&self.me, switch));
             entries.push(item.enabled(view.may_change).help(if on { t!("On") } else { t!("Off") }));
         }
+        let on = tray::is_on(self.settings_file.as_deref());
+        let icon = if on { Icon::Check } else { Icon::None };
+        let item =
+            MenuItem::new(t!("Show an icon in the taskbar"), icon, when(&self.me, move |app: &App| app.show_icon(!on)));
+        entries.push(item.help(if on { t!("On") } else { t!("Off") }));
         entries.push(MenuItem::new(t!("About"), Icon::Info, when(&self.me, Self::show_about)));
         open_menu_under(&self.ui, self.title_bar.settings.rect(), entries, 0);
+    }
+    /// Beside the clock, for whoever this window belongs to.
+    fn show_icon(&self, on: bool) {
+        let Some(file) = &self.settings_file else { return };
+        if !tray::switch(file, on) {
+            self.say(t!("That couldn't be changed"), super::tray::not_saved());
+        } else if on {
+            // it gets no administrator rights, also if this window has them
+            self.host().start_without_rights(&format!("{} {SETTINGS} \"{}\"", tray::TRAY, file.display()));
+        }
     }
     pub fn show_about(&self) {
         let title = format!("{} {}", say::NAME, env!("CARGO_PKG_VERSION"));

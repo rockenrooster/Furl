@@ -297,6 +297,7 @@ begin
 end;
 
 // Its services use the files that are replaced now. A backup that is going on breaks off, and begins again later.
+// The icon beside the clock goes as well, for everybody who is signed in, and the service brings it back after --install.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';

@@ -106,6 +106,8 @@ pub struct Settings {
     pub update_put_off: u64,
     /// The archive that was open when an update closed Furl.
     pub reopen: Option<PathBuf>,
+    /// Furl Backup shows an icon beside the clock.
+    pub backup_icon: bool,
     pub old_records: [OldRecord; 4],
     /// There is a file, but it could not be read.
     pub unreadable: bool,
@@ -133,6 +135,7 @@ impl Default for Settings {
             language: None,
             update_put_off: 0,
             reopen: None,
+            backup_icon: true,
             old_records: Default::default(),
             unreadable: false,
         }
@@ -281,6 +284,7 @@ impl Settings {
             "lookForUpdates": self.look_for_updates,
             "updatePutOff": self.update_put_off.to_string(),
             "reopen": self.reopen.as_ref().map(|p| p.to_string_lossy()),
+            "backupIcon": self.backup_icon,
         });
         let all: &mut Map<String, Value> = out.as_object_mut().unwrap();
         let w = &self.window;
@@ -354,6 +358,7 @@ impl Settings {
             look_for_updates: v["lookForUpdates"].as_bool().unwrap_or(d.look_for_updates),
             update_put_off: time(&v["updatePutOff"]),
             reopen: v["reopen"].as_str().filter(|p| !p.is_empty()).map(PathBuf::from),
+            backup_icon: v["backupIcon"].as_bool().unwrap_or(d.backup_icon),
             old_records: OLD_RECORDS.map(|name| record(&v[name])),
             unreadable: false,
         })
@@ -393,7 +398,7 @@ impl Settings {
             };
         }
         changed!(theme level format beside folder threads window columns sort_column sort_descending close_after
-            look_for_updates compact ultra prove language update_put_off reopen old_records; recent sources unreadable);
+            look_for_updates compact ultra prove language update_put_off reopen backup_icon old_records; recent sources unreadable);
         // a list that is full has lost its last one to a new one, and nobody has taken that out
         if self.recent.len() < Self::MOST_RECENT {
             let gone = before.recent.iter().filter(|r| !self.recent.iter().any(|x| same_path(&x.path, &r.path)));
@@ -471,6 +476,7 @@ mod tests {
             compact: true,
             ultra: true,
             prove: true,
+            backup_icon: false,
             language: Some(Language::Chinese),
             update_put_off: u64::MAX,
             reopen: Some("D:\\Größe\\open.furl".into()),

@@ -44,21 +44,27 @@ fn in_quotes(text: &str) -> String {
 /// Says it to everybody who sits at this PC just now, or works on it from elsewhere. Whoever isn't there sees in the window what is wrong.
 pub fn tell(text: &str) {
     for session in sessions() {
-        _ = tell_session(session, text);
+        _ = start_in(session, &format!("{TELL} {}", in_quotes(text)));
     }
 }
 /// Whoever has locked the screen isn't there: the message would be gone when he comes back.
 pub fn sessions() -> Vec<u32> {
+    sessions_that(|x| x.State == WTSActive && !is_locked(x.SessionId))
+}
+/// Everybody who is signed in, also those who aren't there just now.
+pub fn signed_in() -> Vec<u32> {
+    sessions_that(|x| x.State == WTSActive || x.State == WTSDisconnected)
+}
+fn sessions_that(fits: impl Fn(&WTS_SESSION_INFOW) -> bool) -> Vec<u32> {
     let (mut all, mut count) = (null_mut(), 0);
     unsafe {
         if WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut all, &mut count) == 0 {
             return Vec::new();
         }
         let sessions = std::slice::from_raw_parts(all, count as usize);
-        let active = sessions.iter().filter(|x| x.State == WTSActive).map(|x| x.SessionId);
-        let active = active.filter(|x| !is_locked(*x)).collect();
+        let fitting = sessions.iter().filter(|x| fits(x)).map(|x| x.SessionId).collect();
         WTSFreeMemory(all.cast());
-        active
+        fitting
     }
 }
 /// False if nobody knows.
@@ -77,10 +83,11 @@ fn is_locked(session: u32) -> bool {
         is_locked
     }
 }
-fn tell_session(session: u32, text: &str) -> io::Result<()> {
+/// This program once more, in the name and with the rights of whoever is signed in there.
+pub fn start_in(session: u32, arguments: &str) -> io::Result<()> {
     let check = |done: i32| if done == 0 { Err(io::Error::last_os_error()) } else { Ok(()) };
     let program = std::env::current_exe()?;
-    let mut line = wide(&format!("{} {TELL} {}", in_quotes(&program.to_string_lossy()), in_quotes(text)));
+    let mut line = wide(&format!("{} {arguments}", in_quotes(&program.to_string_lossy())));
     let program = wide(&program.to_string_lossy());
     unsafe {
         let (mut token, mut surroundings) = (null_mut(), null_mut());
@@ -179,7 +186,7 @@ unsafe extern "system" fn window(window: HWND, message: u32, a: WPARAM, b: LPARA
     0
 }
 /// As much of it as there is room for.
-fn put(room: &mut [u16], text: &str) {
+pub fn put(room: &mut [u16], text: &str) {
     let mut at = 0;
     for c in text.chars() {
         if at + c.len_utf16() >= room.len() {

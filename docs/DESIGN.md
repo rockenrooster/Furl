@@ -431,7 +431,7 @@ opens its menu, on the current entry if it has one; a letter jumps to the next e
 ## 9. Furl Backup
 
 `FurlBackup.exe` has a window of its own, with the same look: colours, type, controls, title bar, motion and keys are those of Furl, and so are the words where both say the same. It is simple on purpose: three pages, no settings. Theme, language and `Compact UI`
-are those that somebody has chosen in Furl. Its icon stands in the title bar, the gear opens a small menu with "About", and the title is always "Furl Backup".
+are those that somebody has chosen in Furl. Its icon stands in the title bar, the gear opens a small menu with two switches, "Install updates automatically" and "Show an icon in the taskbar", and "About", and the title is always "Furl Backup".
 
 The window only shows what the service says and sends what people want. It asks once a second while it can be seen, and not at all while it is minimized. It never waits: a button that was pressed is off until the service has answered, and everything else goes on.
 
@@ -472,6 +472,28 @@ and says which backup comes next. Before a backup is removed, people hear that t
 
 Without any backup the page has one sentence and the button `New backup`. If the service doesn't answer there is never an empty list, which would look like that, but "The backup service isn't answering" and `Try again`. It goes back by itself as soon as there is an answer. What
 somebody is typing into a form stays meanwhile. If something is wrong with all of Furl Backup, a red frame above every page says so. If there's a newer Furl as well, its banner says both and has the button, because the newer one may put it right.
+
+### The icon in the taskbar
+It's there for each person from the start, until that person hides it. It asks the service now and then, and the backups don't depend on it. It's Furl's icon, with a sign in the corner that has its own shape, so nobody needs to tell colours apart:
+
+| Sign | When |
+|---|---|
+| none | nothing is wrong, and no backup is running |
+| a blue disc with the "play" arrow | a backup is running |
+| a yellow triangle with "!" | the window shows something in yellow or red about a backup, or warns about the backups of another PC, or the service hasn't answered for five minutes |
+
+The tooltip has one or two short lines with the words of the window. What's wrong comes first, then what's running, then which backup is next:
+
+- "All backups are fine" and "Next: Laptop - Whole PC, tomorrow at 9:00 PM"
+- "Backing up Laptop - Whole PC, 41%"
+- "Laptop - Whole PC: The last backup failed"
+- "The backup service isn't answering", from the first moment, although the sign waits. Windows starts the service a while after people have signed in.
+
+A backup that is paused or has never run is named, because "All backups are fine" would say too much.
+
+A click opens the window or brings it to the front. The menu has `Open Furl Backup`, `Back up now`, `Pause` or `Resume`, and `Hide this icon`. With several backups, the ones in the middle open a list of names. What can't be done now is off and says why at its right end: "Backing up, 41%", or "Needs administrator rights" for `Pause` and `Resume`. The icon never has these rights, unless Windows gives them to every program.
+
+`Hide this icon` turns off "Show an icon in the taskbar" in the menu of the window, and one message says where to turn it on again. The icon brings no messages of its own: those come from the service, whether there is an icon or not.
 
 ### A backup on a server
 `Open` shows a backup on a server in Furl's own window, like any other backup. That window is there for this one archive. What can't be done there isn't shown at all: no `Add` and `Delete`, no "Unfurl here", no start page, no settings, and in the list of versions no `Delete` and `New version...`. The back arrow is only there if it leads somewhere, from an older version or from a disk image in the backup.

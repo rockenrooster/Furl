@@ -219,6 +219,7 @@ fn basics(r: &Report) {
     t.pause(0.2);
     t.key(key::DOWN);
     t.key(key::DOWN);
+    t.key(key::DOWN);
     t.key(key::ENTER);
     t.pause(0.3);
     r.check(t.dialog().starts_with("Furl Backup 1."), "the menu has About, with the version");

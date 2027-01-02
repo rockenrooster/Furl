@@ -20,6 +20,7 @@ mod say;
 mod sheet;
 mod sign_in;
 mod stick;
+pub mod tray;
 
 mod silent;
 
@@ -30,7 +31,7 @@ use std::sync::Arc;
 use furl_app::base::words;
 use furl_app::core::settings::Settings;
 use furl_app::shell::platform;
-use furl_app::shell::window::{Options, WindowOf};
+use furl_app::shell::window::{Options, Program, WindowOf};
 
 use crate::model::Backend;
 use app::App;
@@ -57,10 +58,22 @@ fn create_rescue(
 
 /// The service only speaks English. This is what it says in the language of whoever is signed in.
 pub fn in_their_language(text: &str) -> String {
-    words::also_speaks(CHINESE);
-    let settings = Settings::load(Settings::default_file().as_deref());
-    words::speak(settings.language.unwrap_or_else(platform::language));
+    speak_as(&Settings::load(Settings::default_file().as_deref()));
     words::of_any(text)
+}
+/// For what has no window.
+pub fn speak_as(settings: &Settings) {
+    words::also_speaks(CHINESE);
+    words::speak(settings.language.unwrap_or_else(platform::language));
+}
+/// What Windows calls the window, to find one that is open.
+pub fn class() -> *const u16 {
+    <App as Program>::CLASS.0
+}
+/// A service that is none, for `--tray --pretend`.
+#[cfg(feature = "dev")]
+pub fn pretended_for_icon() -> Arc<dyn Backend> {
+    dev::pretended()
 }
 
 /// "--settings FILE": those of Furl, for trying things out without touching the real ones.

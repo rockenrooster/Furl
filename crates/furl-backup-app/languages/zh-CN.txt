@@ -1894,3 +1894,32 @@ Open Furl Backup on the new PC, choose "{}" and type this code. The new PC gets 
 
 This PC has backups of its own on this server already. Remove {} there first, in Furl Backup under "Backups of other PCs". Its backups stay. Then use a new code.
 这台电脑在此服务器上已有自己的备份。请先在服务器的 Furl Backup 中，在“其他电脑的备份”下移除 {}。其备份会保留。然后使用新的代码。
+
+# The icon beside the clock, its tooltip and its menu
+
+Show an icon in the taskbar
+在任务栏中显示图标
+
+Open Furl Backup
+打开 Furl Backup
+
+Hide this icon
+隐藏此图标
+
+All backups are fine
+所有备份都正常
+
+Backing up {}, {}%
+正在备份 {}，{}%
+
+Backing up {}
+正在备份 {}
+
+{}: {}
+{}：{}
+
+The icon is hidden, and your backups go on. To show it again, open Furl Backup, click the gear and choose "Show an icon in the taskbar".
+图标已隐藏，备份会继续进行。要重新显示图标，请打开 Furl Backup，点击齿轮，然后选择“在任务栏中显示图标”。
+
+Furl's settings can't be saved right now. Please try again.
+现在无法保存 Furl 的设置。请重试。
