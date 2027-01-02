@@ -119,14 +119,14 @@ fn what_has_changed_on_a_drive() {
     save(&source, &data);
     good(keep(&archive, &source), "the second version");
     let after = inside(2);
-    let all = good(differences_by_date(&*before, &*after), "compare");
+    let all = good(differences_by_date(&*before, &*after), "compare").files;
     let path = |i: Option<u32>| &after.entries()[i.unwrap() as usize].path;
     assert!(all.iter().any(|d| d.change == Change::Changed && *path(d.after) == file.path), "{all:?}");
     for d in &all {
         let was = &before.entries()[d.before.unwrap() as usize];
         assert!(d.change == Change::Changed && was.modified == file.modified, "{}", was.path);
     }
-    assert!(good(differences_by_date(&*before, &*inside(1)), "the same").is_empty());
+    assert!(good(differences_by_date(&*before, &*inside(1)), "the same").files.is_empty());
 }
 
 #[test]

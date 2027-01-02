@@ -25,6 +25,7 @@
 //! program.exe   a program without anything in it
 //! links.*       has something in it that would get lost, so it cannot be changed whatever its kind
 //! *whole pc*    the backup of a PC: nothing but the image of a disk. "*two disks*" has one more, "*odd disks*" some that nobody can look into
+//! *drives*      with the one before and with versions: what is on the disk is that of a PC, and one drive is locked
 //! *versions*    keeps 14 versions; the older ones have fewer files. Only .furl and .zpaq can do that
 //! *lost*        with versions: there was a newer state, but nobody can read it
 //! *slow*        with versions, or if it is the image of a disk: it takes two seconds to open it
@@ -37,7 +38,7 @@
 //! *mistake*     jobs come upon a mistake in Furl itself, and mistaken.* cannot even be opened for that
 //! ```
 //! What `create()` made in this process opens again as the kind it was asked for, with its password.
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -487,6 +488,35 @@ fn whole_pc(path: &Path) -> Vec<Entry> {
         ["Closed disk.vhdx", "Slow disk.vhdx", "Strange.vhdx"].iter().for_each(|name| t.file(*name, 9e9, 0.7));
     }
     t.take()
+}
+/// What is on the disk of a PC: files of a person, and many more that are none of his.
+fn on_drives() -> Vec<Entry> {
+    let of = |folder: &str, x: &Entry| Entry { path: format!("{folder}/{}", x.path), ..x.clone() };
+    let mut all: Vec<Entry> = Vec::new();
+    for folder in ["Windows/System32", "Users/Anna/AppData/Local", "Users/Anna/Documents/Harbour"] {
+        all.extend(project().iter().map(|x| of(&format!("3 Basic data partition/{folder}"), x)));
+    }
+    let mut t = Tree { random: Random::new(7), entries: Vec::new() };
+    t.file("1 EFI system partition/EFI/Boot/bootx64.efi", 3e6, 0.5);
+    t.file("3 Basic data partition/Users/Anna/NTUSER.DAT", 9e5, 0.3);
+    t.file("3 Basic data partition/pagefile.sys", 9e9, 0.3);
+    t.file("4 Archive (BitLocker).img", 9e10, 1.0);
+    all.extend(t.take());
+    let mut there: BTreeSet<String> = all.iter().filter(|x| x.is_folder()).map(|x| x.path.clone()).collect();
+    for path in all.iter().map(|x| x.path.clone()).collect::<Vec<_>>() {
+        for (at, _) in path.match_indices('/') {
+            if there.insert(path[..at].to_string()) {
+                all.push(Entry {
+                    path: path[..at].into(),
+                    kind: EntryKind::Folder,
+                    attributes: 0x10,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    all.sort_by(|a, b| a.path.cmp(&b.path));
+    all
 }
 fn alike() -> Vec<Entry> {
     let mut t = Tree { random: Random::new(7), entries: Vec::new() };
@@ -1051,6 +1081,7 @@ fn open_as(
         "many" => many(),
         "closed disk" => closed_drive(),
         _ if says(path, "whole pc") && !is_disk(path) => whole_pc(path),
+        _ if is_disk(path) && path.parent().is_some_and(|around| says(around, "drives")) => on_drives(),
         _ => project().to_vec(),
     };
     // an image has none of its own: what it has in it is what was there then
@@ -1087,6 +1118,8 @@ fn open_as(
             }
         }
         entries.sort_by(|a, b| a.path.cmp(&b.path));
+    } else if says(path, "drives") {
+        entries.iter_mut().for_each(|e| e.checksum ^= u64::from(shown));
     }
     Ok(Box::new(MockArchive::new(path, entries, nature.format, encrypted).with_versions(versions, shown)))
 }

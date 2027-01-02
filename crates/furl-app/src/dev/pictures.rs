@@ -35,6 +35,8 @@ fn apply_state<A: Program, M>(s: &StageOf<A, M>, state: &str) {
             "wait" => s.advance(what.parse().unwrap_or(0.0)),
             // until an archive is open, however long that takes
             "opened" => s.wait_for(|| !s.app.is_opening()),
+            // until something is on the screen that takes its time
+            "until" => s.wait_for(|| s.app.ui().find(what).is_some()),
             "type" => s.type_in(what),
             _ => say(&format!("nobody knows how to {verb}")),
         }

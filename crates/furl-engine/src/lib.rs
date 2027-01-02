@@ -16,7 +16,7 @@ pub mod codec;
 pub mod image;
 
 pub use api::*;
-pub use archive::compare::{differences, differences_by_date};
+pub use archive::compare::{OnDrives, differences, differences_by_date};
 pub use archive::create::{create, update};
 pub use archive::ends::{END_IS_MISSING, ends_early};
 pub use archive::forget::forget;

@@ -2,6 +2,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
+use furl_engine::archive::attributes::is_link;
 use furl_engine::{Archive, Change, Errc, Result, StopToken, Version, differences, differences_by_date};
 
 use crate::base::format;
@@ -28,6 +29,8 @@ struct Row {
     /// Where it was before, or how large.
     before: String,
     size: u64,
+    /// On a drive: one that somebody has made himself, and not Windows or a program.
+    is_own: bool,
 }
 
 /// What has become of the files, ready to be shown. Made in another thread.
@@ -37,6 +40,15 @@ pub struct Changes {
     rows: Vec<Row>,
     /// They are about the files on a drive whose image is in there, and that isn't known as exactly.
     is_about_a_drive: bool,
+    /// Drives and images that Furl can't look into.
+    closed: Vec<String>,
+}
+/// The name of a file on a drive, without that of the drive.
+fn on_drive<'a>(path: &'a str, drives: &[String]) -> &'a str {
+    match path.split_once('/') {
+        Some((drive, rest)) if drives.iter().any(|x| x == drive) => rest,
+        _ => path,
+    }
 }
 impl Changes {
     /// `open`: a file in both of them as an archive of its own, for images of drives.
@@ -48,21 +60,23 @@ impl Changes {
             let i = a.info();
             i.versions.iter().find(|v| v.number == i.version).cloned().unwrap_or_default()
         };
-        let row = |d: &furl_engine::Difference, before: &dyn Archive, after: &dyn Archive, folder: &str| {
+        let row = |d: &furl_engine::Difference, before: &dyn Archive, after: &dyn Archive, names: &[Vec<String>; 2]| {
             let was = d.before.and_then(|i| before.entries().get(i as usize));
             let is = d.after.and_then(|i| after.entries().get(i as usize));
             let e = is.or(was)?;
             let before = match (d.change, was) {
                 (Change::Changed, Some(was)) if was.size != e.size => t!("{} before", format::size(was.size)),
-                (Change::Moved, Some(was)) => t!("from {}", was.path),
+                (Change::Moved, Some(was)) => t!("from {}", on_drive(&was.path, &names[0])),
                 _ => String::new(),
             };
-            let path = format!("{folder}{}", e.path);
-            Some(Row { change: d.change, folder: e.is_folder(), path, before, size: e.size })
+            let bare = on_drive(&e.path, &names[usize::from(is.is_some())]);
+            let is_own = !is_link(e.attributes) && is_of_people(bare);
+            Some(Row { change: d.change, folder: e.is_folder(), path: e.path.clone(), before, size: e.size, is_own })
         };
-        let (mut rows, mut of_drives) = (Vec::new(), Vec::new());
+        let (mut rows, mut of_drives, mut closed) = (Vec::new(), Vec::new(), Vec::new());
+        let mut is_about_a_drive = false;
         for d in differences(before, after, stop)? {
-            let Some(image) = row(&d, before, after, "") else { continue };
+            let Some(image) = row(&d, before, after, &Default::default()) else { continue };
             // That an image has changed says nothing. What people want to know is which files on the drive have.
             let inner = if d.change == Change::Changed && is_disk_image(&image.path) {
                 open(&image.path)
@@ -71,19 +85,47 @@ impl Changes {
             };
             match inner {
                 Ok([was, is]) => {
-                    let all = differences_by_date(&*was, &*is)?;
-                    of_drives.extend(all.iter().filter_map(|d| row(d, &*was, &*is, "")));
+                    let mut all = differences_by_date(&*was, &*is)?;
+                    let first = of_drives.len();
+                    of_drives.extend(all.files.iter().filter_map(|d| row(d, &*was, &*is, &all.names)));
+                    // which drive that is only matters if there are own files on several of them
+                    let names = all.names.concat();
+                    let drive = |x: &Row| names.iter().position(|y| x.path.starts_with(&format!("{y}/")));
+                    let mut own = of_drives[first..].iter().filter(|x| x.is_own).map(drive);
+                    let one = own.next().flatten().filter(|one| own.all(|x| x == Some(*one)));
+                    if let Some(one) = one {
+                        for x in of_drives[first..].iter_mut().filter(|x| drive(x) == Some(one)) {
+                            x.path.drain(..=names[one].len());
+                        }
+                    }
+                    // a whole drive is one thing, however much there is on it
+                    rows.extend(all.drives.drain(..).map(|(change, name, files)| {
+                        let before = t!("a whole drive, {} files", format::count(files));
+                        let path = if name.is_empty() { image.path.clone() } else { name };
+                        Row { change, folder: true, path, before, size: 0, is_own: true }
+                    }));
+                    closed.append(&mut all.closed);
+                    is_about_a_drive = true;
                 }
-                Err(e) if e.code == Errc::Cancelled => return Err(e),
+                Err(e) if matches!(e.code, Errc::Cancelled | Errc::OutOfMemory) => return Err(e),
                 // one that Furl can't look into stays what it is: a file that has changed
-                Err(_) => rows.push(image),
+                Err(_) => {
+                    if d.change == Change::Changed && is_disk_image(&image.path) {
+                        closed.push(image.path.clone());
+                    }
+                    rows.push(image);
+                }
             }
         }
-        let is_about_a_drive = !of_drives.is_empty();
         // Windows changes thousands of its own files every day
-        of_drives.sort_by_key(|x| !is_of_people(&x.path));
+        of_drives.sort_by_key(|x| !x.is_own);
         rows.append(&mut of_drives);
-        Ok(Self { from: version(before), to: version(after), rows, is_about_a_drive })
+        Ok(Self { from: version(before), to: version(after), rows, is_about_a_drive, closed })
+    }
+    /// How many of a person's own, if there are others as well.
+    fn own(&self) -> Option<usize> {
+        let own = self.rows.iter().filter(|x| x.is_own).count();
+        (self.is_about_a_drive && own != 0 && own != self.rows.len()).then_some(own)
     }
     /// "4 new", "1 gone", and what that is about.
     fn counts(&self) -> Vec<(Change, String)> {
@@ -103,18 +145,73 @@ impl Changes {
     }
 }
 
-/// On the drive with Windows: what lies in the folder of a person, and not what programs keep there. On other drives all of it.
+/// Whether somebody has made this file himself, as far as its place tells: what lies in the folder of a person, and not what programs keep there. On other drives it's all but what programs put there. `path`: on its drive.
 fn is_of_people(path: &str) -> bool {
-    let mut parts = path.split('/').filter(|x| !x.is_empty());
-    let is_windows = |x: &str| {
-        ["Windows", "Program Files", "Program Files (x86)", "ProgramData", "System Volume Information", "Recovery"]
-            .iter()
-            .chain(&["$Recycle.Bin", "$WinREAgent", "EFI", "PerfLogs"])
-            .any(|y| y.eq_ignore_ascii_case(x))
-    };
-    // the first one can be the partition
-    let first: Vec<&str> = parts.by_ref().take(2).collect();
-    !first.iter().any(|x| is_windows(x)) && !path.to_ascii_lowercase().contains("/appdata/")
+    const OF_WINDOWS: [&str; 30] = [
+        "Windows",
+        "Windows.old",
+        "$Windows.~BT",
+        "$Windows.~WS",
+        "$WinREAgent",
+        "$SysReset",
+        "$GetCurrent",
+        "$Recycle.Bin",
+        "System Volume Information",
+        "Recovery",
+        "Boot",
+        "EFI",
+        "PerfLogs",
+        "ESD",
+        "Config.Msi",
+        "MSOCache",
+        "inetpub",
+        "OneDriveTemp",
+        "Documents and Settings",
+        "ProgramData",
+        "Program Files",
+        "Program Files (x86)",
+        "Program Files (Arm)",
+        // what games and the store put on other drives
+        "WindowsApps",
+        "WpSystem",
+        "WUDownloadCache",
+        "XboxGames",
+        "SteamLibrary",
+        "Epic Games",
+        "DeliveryOptimization",
+    ];
+    const AT_THE_TOP: [&str; 8] = [
+        "pagefile.sys",
+        "swapfile.sys",
+        "hiberfil.sys",
+        "DumpStack.log",
+        "DumpStack.log.tmp",
+        "bootmgr",
+        "BOOTNXT",
+        "BOOTSECT.BAK",
+    ];
+    // nobody's: new people on this PC begin with these
+    const NOBODY: [&str; 4] = ["Default", "Default User", "All Users", "defaultuser0"];
+    let is_in = |all: &[&str], x: &str| all.iter().any(|y| y.eq_ignore_ascii_case(x));
+    let parts: Vec<&str> = path.split('/').collect();
+    let name = parts.last().copied().unwrap_or_default();
+    if is_in(&OF_WINDOWS, parts[0]) || is_in(&["desktop.ini", "Thumbs.db"], name) {
+        return false;
+    }
+    if parts.len() == 1 {
+        return !is_in(&AT_THE_TOP, name);
+    }
+    if !parts[0].eq_ignore_ascii_case("Users") {
+        return true;
+    }
+    let is_registry = name.get(..10).is_some_and(|x| x.eq_ignore_ascii_case("ntuser.dat"));
+    match parts[1..] {
+        [person, ..] if is_in(&NOBODY, person) => false,
+        [_, _] => !is_registry && !name.eq_ignore_ascii_case("ntuser.ini"),
+        // ".nuget" and the like
+        [_, folder, ..] => !folder.eq_ignore_ascii_case("AppData") && !folder.starts_with('.'),
+        _ => true,
+    }
 }
 fn word(change: Change) -> &'static str {
     match change {
@@ -148,6 +245,12 @@ impl Places {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Show {
+    Own,
+    All,
+    Only(Change),
+}
 pub struct ChangeList {
     base: Base,
     list: ListState,
@@ -168,9 +271,12 @@ impl ChangeList {
         list.set_tag("change-list");
         list
     }
-    /// None: all of them.
-    fn show_only(&self, change: Option<Change>) {
-        let is_one = |x: &Row| change.is_none_or(|change| x.change == change);
+    fn show_only(&self, show: Show) {
+        let is_one = |x: &Row| match show {
+            Show::Own => x.is_own,
+            Show::All => true,
+            Show::Only(change) => x.change == change,
+        };
         *self.shown.borrow_mut() = (0..).zip(&self.rows).filter(|(_, x)| is_one(x)).map(|(i, _)| i).collect();
         self.select_none();
         self.rows_changed(false);
@@ -270,15 +376,21 @@ impl ChangesBody {
     const CHOICE: f32 = 32.0;
     const GAP: f32 = 10.0;
 
-    fn new(counts: Vec<(Change, String)>, rows: Vec<Row>) -> Rc<Self> {
-        let all = t!("All {}", format::count(rows.len() as u64));
+    /// `own`: how many of them are a person's own. They are what he sees first.
+    fn new(counts: Vec<(Change, String)>, own: Option<usize>, rows: Vec<Row>) -> Rc<Self> {
+        let mut choices: Vec<(Show, String)> = Vec::new();
+        choices.extend(own.map(|n| (Show::Own, t!("Your files: {}", format::count(n as u64)))));
+        choices.push((Show::All, t!("All {}", format::count(rows.len() as u64))));
+        if counts.len() > 1 {
+            choices.extend(counts.into_iter().map(|(change, text)| (Show::Only(change), text)));
+        }
         let list = ChangeList::new(rows);
-        let choice = (counts.len() > 1).then(|| {
-            let texts: Vec<&str> = [&all[..]].into_iter().chain(counts.iter().map(|x| &x.1[..])).collect();
-            let choice = Segmented::new(t!("Show"), &texts);
+        list.show_only(choices[0].0);
+        let choice = (choices.len() > 1).then(|| {
+            let (kinds, texts): (Vec<Show>, Vec<String>) = choices.into_iter().unzip();
+            let choice = Segmented::new(t!("Show"), &texts.iter().map(|x| &x[..]).collect::<Vec<_>>());
             choice.set_tag("show-changes");
-            let kinds: Vec<Change> = counts.iter().map(|x| x.0).collect();
-            let show = move |list: &ChangeList, &i: &usize| list.show_only(i.checked_sub(1).map(|i| kinds[i]));
+            let show = move |list: &ChangeList, &i: &usize| list.show_only(kinds[i]);
             choice.on_change.set_with(when_told(&Rc::downgrade(&list), show));
             choice
         });
@@ -318,22 +430,28 @@ impl Widget for ChangesBody {
 pub fn changes_sheet(app: &Weak<App>, changes: Changes, picked: Vec<u32>) -> Rc<Dialog> {
     let (from, to) = (changes.from.number, changes.to.number);
     let when_made = format::date(changes.from.created);
-    let counts = changes.counts();
+    let (counts, own) = (changes.counts(), changes.own());
     let note = match &counts[..] {
         [] => t!("No file is different from version {} of {}.", from, when_made),
         [one] => t!("Since version {} of {}: {}.", from, when_made, one.1),
         // the list says how many of each
         _ => t!("Compared with version {} of {}.", from, when_made),
     };
-    let note = if changes.is_about_a_drive {
-        format!("{note} {}", t!("Files with the same size and date count as unchanged. Your own files come first."))
-    } else {
-        note.to_string()
-    };
+    let mut note = note.to_string();
+    if changes.is_about_a_drive {
+        note += &format!(" {}", t!("Files with the same size and date count as unchanged."));
+        if !changes.rows.is_empty() && !changes.rows.iter().any(|x| x.is_own) {
+            note += &format!(" {}", t!("None of these are your own files."));
+        }
+    }
+    if !changes.closed.is_empty() {
+        let names = changes.closed.join(", ");
+        note += &format!(" {}", t!("Furl can't look into {}, so it can't tell what has changed there.", names));
+    }
     let dialog = Dialog::new(t!("Changes in version {}", to), note, 720.0);
     dialog.set_tag("changes-sheet");
     if !changes.rows.is_empty() {
-        let body = dialog.set_body(ChangesBody::new(counts, changes.rows));
+        let body = dialog.set_body(ChangesBody::new(counts, own, changes.rows));
         dialog.set_first_focus(&*body.list);
     }
     dialog.add_button(t!("Close"), Look::Accent, || {}).set_tag("cancel");
@@ -341,4 +459,51 @@ pub fn changes_sheet(app: &Weak<App>, changes: Changes, picked: Vec<u32>) -> Rc<
         .add_button(t!("Versions"), Look::Plain, when(app, move |app: &App| app.show_versions_with(&picked)))
         .set_tag("back-to-versions");
     dialog
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Names from a Windows 11 on which somebody has worked, and a few of other drives.
+    #[test]
+    fn whose_file_it_is() {
+        let own = [
+            "Users/Anna/Documents/letter.docx",
+            "users/anna/Desktop/plan.txt",
+            "Users/Public/Pictures/a.jpg",
+            "Users/Anna/notes.txt",
+            "Work/files/1.bin",
+            "Windows photos/a.jpg",
+            "Films/Windows/a.mkv",
+            "letter.txt",
+        ];
+        let others = [
+            "Windows/System32/config/SOFTWARE",
+            "WINDOWS/explorer.exe",
+            "Windows",
+            "Program Files/Furl/Furl.exe",
+            "Program Files (x86)/a.dll",
+            "ProgramData/Microsoft/a.db",
+            "Users/Anna/AppData/Local/Temp/a.tmp",
+            "Users/Anna/appdata/a",
+            "Users/Anna/NTUSER.DAT",
+            "Users/Anna/ntuser.dat.LOG1",
+            "Users/Anna/NTUSER.DAT{53b39e88}.TM.blf",
+            "Users/Anna/ntuser.ini",
+            "Users/Anna/.nuget/packages/a.dll",
+            "Users/Anna/Documents/desktop.ini",
+            "Users/Default/NTUSER.DAT",
+            "Users/Default/Documents/a",
+            "$Recycle.Bin/S-1-5-21/$R1.docx",
+            "System Volume Information/tracking.log",
+            "Recovery/WindowsRE/Winre.wim",
+            "EFI/Boot/bootx64.efi",
+            "pagefile.sys",
+            "DumpStack.log.tmp",
+            "SteamLibrary/steamapps/common/a.pak",
+        ];
+        assert!(own.iter().all(|x| is_of_people(x)), "{:?}", own.iter().find(|x| !is_of_people(x)));
+        assert!(!others.iter().any(|x| is_of_people(x)), "{:?}", others.iter().find(|x| is_of_people(x)));
+    }
 }

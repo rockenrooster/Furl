@@ -93,6 +93,7 @@ fn open(s: &Stage, path: &str) {
 const HARBOUR: &str = "D:\\Backups\\Harbour.furl";
 const RAR: &str = "D:\\Backups\\Harbour.rar";
 const WHOLE_PC: &str = "D:\\Backups\\Whole PC.furl";
+const DRIVES: &str = "D:\\Backups\\Whole PC, drives, versions.furl";
 const ODD_DISKS: &str = "D:\\Backups\\Whole PC, odd disks.furl";
 /// Opens the image of a disk in the archive on the screen.
 fn look(s: &Stage, i: usize) {
@@ -738,6 +739,16 @@ const SCENES: &[(&str, Scene)] = &[
     ("versions", versions),
     ("changes", |s| {
         versions(s);
+        (0..6).for_each(|_| _ = s.key(key::DOWN));
+        s.click("compare-versions");
+        s.wait_for(|| s.app.ui.find("changes-sheet").is_some());
+        s.advance(0.6);
+    }),
+    // of the files on a drive, a person's own come first
+    ("changes-drive", |s| {
+        open(s, DRIVES);
+        s.click("versions");
+        s.advance(0.6);
         (0..6).for_each(|_| _ = s.key(key::DOWN));
         s.click("compare-versions");
         s.wait_for(|| s.app.ui.find("changes-sheet").is_some());

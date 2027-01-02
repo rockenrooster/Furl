@@ -347,8 +347,20 @@ Drop files here to add them
 {} versions
 {} 个版本
 
-Files with the same size and date count as unchanged. Your own files come first.
-大小和日期相同的文件视为未更改。您自己的文件排在最前面。
+Files with the same size and date count as unchanged.
+大小和日期相同的文件视为未更改。
+
+Your files: {}
+您的文件：{}
+
+None of these are your own files.
+其中没有您自己的文件。
+
+a whole drive, {} files
+整个驱动器，{} 个文件
+
+Furl can't look into {}, so it can't tell what has changed there.
+Furl 无法查看 {} 的内容，因此不知道其中有哪些更改。
 
 Furl Backup, manual
 Furl Backup，手动

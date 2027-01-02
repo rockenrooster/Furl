@@ -1808,6 +1808,40 @@ fn versions(r: &Report) {
     choice.select_item(0);
     s.advance(0.3);
     r.check(changes().unwrap_or_default() == since_last, "and then all of them again");
+    // on a drive, what somebody has made himself comes first, and what nobody can look into is no file that has changed
+    {
+        let s = stage();
+        open(&s, "D:\\Backups\\quick clean whole pc, drives, versions.furl");
+        s.click("versions");
+        s.advance(0.3);
+        s.click("compare-versions");
+        s.wait_for(|| s.app.ui.find("changes-sheet").is_some());
+        s.advance(0.3);
+        let rows = || {
+            let list = s.find("change-list").unwrap();
+            let list = list.as_a::<ChangeList>().unwrap();
+            (0..list.count()).map(|i| list.row_label(i)).collect::<Vec<_>>()
+        };
+        let choice = s.find("show-changes").unwrap();
+        let (own, name) = (rows(), choice.item(0).name);
+        let is_own = |x: &String| x.contains(", Users/Anna/Documents/");
+        r.check(
+            name == format!("Your files: {}", own.len()) && !own.is_empty() && own.iter().all(is_own),
+            format!("the changes on a drive begin with a person's own files: {name}"),
+        );
+        choice.select_item(1);
+        s.advance(0.3);
+        let all = rows();
+        r.check(
+            all.len() > 2 * own.len() && all.starts_with(&own) && !all[own.len()..].iter().any(is_own),
+            format!("and all others are one click away, behind them: {}", all.len()),
+        );
+        let says = s.find("changes-sheet").unwrap().value();
+        r.check(
+            says.contains("Furl can't look into 4 Archive (BitLocker)") && !all.iter().any(|x| x.contains("BitLocker")),
+            "a locked drive is named, and nothing is claimed about it",
+        );
+    }
     // names that are too long for the list
     let wide = s.size();
     s.resize(size(420.0, 640.0));
