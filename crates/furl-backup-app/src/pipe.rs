@@ -213,7 +213,8 @@ fn welcome(there: OwnedHandle, desk: &impl Desk) -> io::Result<()> {
             let no = if let Answer::No(why) = &answer { format!(", and can't, {why}") } else { String::new() };
             // whoever only looks changes nothing
             if !["show the history", "list the versions"].contains(&&word[..]) {
-                log::note(&format!("is asked to {word}{no}"));
+                let text = format!("is asked to {word}{no}");
+                if is_administrator { log::note(&text) } else { log::note_rarely(&word, &text) }
             }
             said::answer_to_json(&answer)
         }

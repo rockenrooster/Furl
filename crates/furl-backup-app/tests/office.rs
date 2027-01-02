@@ -633,6 +633,7 @@ fn files_back_from_a_server() {
     assert!(why(7).contains("isn't there") || !may_change);
     // somebody who may not do that tries all numbers, see the log below
     assert!(may_change || (100..130).all(|id| why(id).contains("Only administrators")));
+    (100..130).for_each(|id| assert!(no(pipe.act(Command::BackUpNow { id })).contains("isn't there")));
 
     let place = room.0.join("Attic/PC/Daily.furl");
     // the same archive, where the server has it
@@ -783,6 +784,8 @@ fn files_back_from_a_server() {
     assert!(count("is opened to be read") > 0 && count("and had to go") == 1, "{log}");
     let refused = log.lines().filter(|x| x.contains("Only administrators")).count();
     assert!(may_change || refused == 1, "one line, however often and for whatever somebody asks: {log}");
+    let asked = log.lines().filter(|x| x.contains("is asked to back up")).count();
+    assert!(may_change || asked < 10, "a line a minute, and everybody can ask for that: {log}");
     assert!(all < 60, "not one for each request: {log}");
 }
 

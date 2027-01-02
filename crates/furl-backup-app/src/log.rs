@@ -6,12 +6,15 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use furl_engine::archive::io::now;
 use furl_engine::local_date;
 
 /// If there is more in it, a new one begins. The old one stays until the next one is full as well.
 const MOST: u64 = 1 << 20;
+/// See `note_rarely`.
+const RARELY: Duration = Duration::from_secs(60);
 
 static LOG: Mutex<Option<Log>> = Mutex::new(None);
 fn lock() -> MutexGuard<'static, Option<Log>> {
@@ -43,15 +46,23 @@ pub fn note_change(about: &str, text: &str) {
         log.change(about, text);
     }
 }
+/// For what somebody without rights can make happen as often as he likes: a line a minute, or he could push everything else out of the log. `about`: one of a few words, and never anything that he can choose.
+pub fn note_rarely(about: &str, text: &str) {
+    if let Some(log) = &mut *lock() {
+        log.write_rarely(about, text);
+    }
+}
 
 struct Log {
     path: PathBuf,
     /// What was said last, see `note_change`.
     last: BTreeMap<String, String>,
+    /// When something was said, see `note_rarely`.
+    when: BTreeMap<String, Instant>,
 }
 impl Log {
     fn new(path: PathBuf) -> Self {
-        Self { path, last: BTreeMap::new() }
+        Self { path, last: BTreeMap::new(), when: BTreeMap::new() }
     }
     fn write(&self, text: &str) {
         let time = now();
@@ -65,6 +76,12 @@ impl Log {
         }
         let file = File::options().create(true).append(true).open(&self.path);
         _ = file.and_then(|mut file| file.write_all(line.as_bytes()));
+    }
+    fn write_rarely(&mut self, about: &str, text: &str) {
+        if self.when.get(about).is_none_or(|last| last.elapsed() >= RARELY) {
+            self.write(text);
+            self.when.insert(about.into(), Instant::now());
+        }
     }
     fn change(&mut self, about: &str, text: &str) {
         if self.last.get(about).is_none_or(|last| last != text) {
@@ -99,6 +116,15 @@ mod tests {
         // "2027-01-01 13:04:22  "
         let is_date = |x: &&str| x.len() == 21 && x.starts_with("20") && x.ends_with("  ") && &x[10..11] == " ";
         assert!(dates.iter().all(is_date), "{dates:?}");
+
+        // however often somebody does something, and whatever comes of it
+        for i in 0..100 {
+            log.write_rarely("back up", if i % 2 == 0 { "asked" } else { "asked, and can't" });
+        }
+        log.write_rarely("stop", "asked to stop");
+        let text = fs::read_to_string(&log.path).unwrap();
+        let said: Vec<&str> = text.lines().skip(6).map(|x| x.split_at(21).1).collect();
+        assert_eq!(said, ["asked", "asked to stop"]);
 
         // it doesn't grow for ever, and what was last is still there
         fs::write(&log.path, vec![b'x'; MOST as usize + 1]).unwrap();
