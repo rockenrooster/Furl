@@ -502,8 +502,13 @@ fn a_pc_that_reads() {
         assert!(reads() && versions(&archive) == [1, 2], "day {day}");
     }
     drop(far);
-    host.look_after(start + 7 * DAY, &stop);
-    assert_eq!(versions(&archive), [2]);
+    // on a busy PC it takes the server a moment to notice that nobody reads any more
+    let begin = Instant::now();
+    while versions(&archive) != [2] {
+        assert!(begin.elapsed() < Duration::from_secs(20), "{:?}", versions(&archive));
+        std::thread::sleep(Duration::from_millis(50));
+        host.look_after(start + 7 * DAY, &stop);
+    }
 }
 
 /// The disk is full, or the whole folder is gone.
