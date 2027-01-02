@@ -2,11 +2,12 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use furl_engine::{Archive, Change, Result, StopToken, Version, differences};
+use furl_engine::{Archive, Change, Errc, Result, StopToken, Version, differences, differences_by_date};
 
 use crate::base::format;
 use crate::base::geom::*;
 use crate::core::app::App;
+use crate::core::names::is_disk_image;
 use crate::gfx::canvas::Canvas;
 use crate::gfx::icons::Icon;
 use crate::gfx::text::{TextEngine, Type};
@@ -34,26 +35,55 @@ pub struct Changes {
     from: Version,
     to: Version,
     rows: Vec<Row>,
+    /// They are about the files on a drive whose image is in there, and that isn't known as exactly.
+    is_about_a_drive: bool,
 }
 impl Changes {
-    pub fn between(before: &dyn Archive, after: &dyn Archive, stop: &StopToken) -> Result<Self> {
+    /// `open`: a file in both of them as an archive of its own, for images of drives.
+    pub fn between(
+        before: &dyn Archive, after: &dyn Archive, open: impl Fn(&str) -> Result<[Box<dyn Archive>; 2]>,
+        stop: &StopToken,
+    ) -> Result<Self> {
         let version = |a: &dyn Archive| {
             let i = a.info();
             i.versions.iter().find(|v| v.number == i.version).cloned().unwrap_or_default()
         };
-        let (old, new) = (before.entries(), after.entries());
-        let row = |d: &furl_engine::Difference| {
-            let (was, is) = (d.before.map(|i| &old[i as usize]), d.after.map(|i| &new[i as usize]));
+        let row = |d: &furl_engine::Difference, before: &dyn Archive, after: &dyn Archive, folder: &str| {
+            let was = d.before.and_then(|i| before.entries().get(i as usize));
+            let is = d.after.and_then(|i| after.entries().get(i as usize));
             let e = is.or(was)?;
             let before = match (d.change, was) {
                 (Change::Changed, Some(was)) if was.size != e.size => t!("{} before", format::size(was.size)),
                 (Change::Moved, Some(was)) => t!("from {}", was.path),
                 _ => String::new(),
             };
-            Some(Row { change: d.change, folder: e.is_folder(), path: e.path.clone(), before, size: e.size })
+            let path = format!("{folder}{}", e.path);
+            Some(Row { change: d.change, folder: e.is_folder(), path, before, size: e.size })
         };
-        let rows = differences(before, after, stop)?.iter().filter_map(row).collect();
-        Ok(Self { from: version(before), to: version(after), rows })
+        let (mut rows, mut of_drives) = (Vec::new(), Vec::new());
+        for d in differences(before, after, stop)? {
+            let Some(image) = row(&d, before, after, "") else { continue };
+            // That an image has changed says nothing. What people want to know is which files on the drive have.
+            let inner = if d.change == Change::Changed && is_disk_image(&image.path) {
+                open(&image.path)
+            } else {
+                Err(Errc::Unsupported.into())
+            };
+            match inner {
+                Ok([was, is]) => {
+                    let all = differences_by_date(&*was, &*is)?;
+                    of_drives.extend(all.iter().filter_map(|d| row(d, &*was, &*is, "")));
+                }
+                Err(e) if e.code == Errc::Cancelled => return Err(e),
+                // one that Furl can't look into stays what it is: a file that has changed
+                Err(_) => rows.push(image),
+            }
+        }
+        let is_about_a_drive = !of_drives.is_empty();
+        // Windows changes thousands of its own files every day
+        of_drives.sort_by_key(|x| !is_of_people(&x.path));
+        rows.append(&mut of_drives);
+        Ok(Self { from: version(before), to: version(after), rows, is_about_a_drive })
     }
     /// "4 new", "1 gone", and what that is about.
     fn counts(&self) -> Vec<(Change, String)> {
@@ -73,6 +103,19 @@ impl Changes {
     }
 }
 
+/// On the drive with Windows: what lies in the folder of a person, and not what programs keep there. On other drives all of it.
+fn is_of_people(path: &str) -> bool {
+    let mut parts = path.split('/').filter(|x| !x.is_empty());
+    let is_windows = |x: &str| {
+        ["Windows", "Program Files", "Program Files (x86)", "ProgramData", "System Volume Information", "Recovery"]
+            .iter()
+            .chain(&["$Recycle.Bin", "$WinREAgent", "EFI", "PerfLogs"])
+            .any(|y| y.eq_ignore_ascii_case(x))
+    };
+    // the first one can be the partition
+    let first: Vec<&str> = parts.by_ref().take(2).collect();
+    !first.iter().any(|x| is_windows(x)) && !path.to_ascii_lowercase().contains("/appdata/")
+}
 fn word(change: Change) -> &'static str {
     match change {
         Change::New => t!("New"),
@@ -281,6 +324,11 @@ pub fn changes_sheet(app: &Weak<App>, changes: Changes, picked: Vec<u32>) -> Rc<
         [one] => t!("Since version {} of {}: {}.", from, when_made, one.1),
         // the list says how many of each
         _ => t!("Compared with version {} of {}.", from, when_made),
+    };
+    let note = if changes.is_about_a_drive {
+        format!("{note} {}", t!("Files with the same size and date count as unchanged. Your own files come first."))
+    } else {
+        note.to_string()
     };
     let dialog = Dialog::new(t!("Changes in version {}", to), note, 720.0);
     dialog.set_tag("changes-sheet");

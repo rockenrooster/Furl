@@ -10,13 +10,24 @@ use crate::{Archive, Change, Difference, Entry, Result, Same, StopToken};
 /// What has become of the files in one version of an archive, and of folders with nothing in them, in the order of their names. A file that only has another date is the same.
 pub fn differences(before: &dyn Archive, after: &dyn Archive, stop: &StopToken) -> Result<Vec<Difference>> {
     let same = |files: &[&Entry]| after.same(files, stop).map_err(Fault::from);
-    attempt(|| find(before.entries(), after.entries(), same)).map_err(|e| e.into_error(after.path()))
+    attempt(|| find(before.entries(), after.entries(), true, same)).map_err(|e| e.into_error(after.path()))
+}
+/// The same for archives that have no checksums of their files, such as images of drives: what has the same size and date counts as the same. One that has moved is only recognized if it's still called the same.
+pub fn differences_by_date(before: &dyn Archive, after: &dyn Archive) -> Result<Vec<Difference>> {
+    let of = |all: &[Entry]| -> Vec<Entry> {
+        let one = |x: &Entry| Entry { checksum: if x.is_folder() { 0 } else { x.modified }, start: 0, ..x.clone() };
+        heap::gather(all.iter().map(one))
+    };
+    let all = || find(&of(before.entries()), &of(after.entries()), false, |_| Ok(Same::default()));
+    attempt(all).map_err(|e| e.into_error(after.path()))
 }
 
 type Ids = Vec<u32>;
 
-/// `same`: see `Archive::same()`. Is asked about all files with the same size and checksum of which it matters.
-fn find(before: &[Entry], after: &[Entry], same: impl FnOnce(&[&Entry]) -> Res<Same>) -> Res<Vec<Difference>> {
+/// `by_contents_alone`: a file with another name can have moved as well. `same`: see `Archive::same()`. Is asked about all files with the same size and checksum of which it matters.
+fn find(
+    before: &[Entry], after: &[Entry], by_contents_alone: bool, same: impl FnOnce(&[&Entry]) -> Res<Same>,
+) -> Res<Vec<Difference>> {
     let (mut gone, mut added, mut out) = (Ids::new(), Ids::new(), Vec::new());
     let mut both: Vec<(u32, u32)> = Vec::new();
     let looks = |x: &Entry| (x.checksum, x.size);
@@ -63,7 +74,8 @@ fn find(before: &[Entry], after: &[Entry], same: impl FnOnce(&[&Entry]) -> Res<S
     // what is gone here and new there is the same file, first of all if it is still called the same
     let name = |x: &Entry| x.path.rfind('/').map_or(0, |at| at + 1);
     let by_name = |a: &Entry, b: &Entry| by_contents(a, b).then_with(|| a.path[name(a)..].cmp(&b.path[name(b)..]));
-    for order in [&by_name as &dyn Fn(&Entry, &Entry) -> Ordering, &by_contents] {
+    let orders = [&by_name as &dyn Fn(&Entry, &Entry) -> Ordering, &by_contents];
+    for order in &orders[..if by_contents_alone { 2 } else { 1 }] {
         let sorted = |all: &[Entry], ids: Ids| {
             let mut ids = ids;
             ids.sort_unstable_by(|&a, &b| order(&all[a as usize], &all[b as usize]).then(a.cmp(&b)));
@@ -150,7 +162,7 @@ mod tests {
             let path = |all: &[Entry], i: Option<u32>| i.map_or(String::new(), |i| all[i as usize].path.clone());
             format!("{:?} {}>{}", d.change, path(&before, d.before), path(&after, d.after))
         };
-        find(&before, &after, |_| Ok(Same::default())).unwrap().iter().map(say).collect()
+        find(&before, &after, true, |_| Ok(Same::default())).unwrap().iter().map(say).collect()
     }
 
     #[test]
@@ -168,6 +180,14 @@ mod tests {
         assert_eq!(say(&before, &after), all);
         assert!(say(&before, &before).is_empty() && say(&[], &[]).is_empty());
         assert_eq!(say(&[], &["a=1"]), ["New >a"]);
+    }
+    /// In an image, files from the same moment often have the same size and date. Only one with the same name has moved.
+    #[test]
+    fn without_checksums() {
+        let (before, after) = (list(&["a/x=11", "a/y=22"]), list(&["b/x=11", "b/z=22"]));
+        let all = find(&before, &after, false, |_| Ok(Same::default())).unwrap();
+        let all: Vec<_> = all.iter().map(|d| d.change).collect();
+        assert_eq!(all, [Change::Gone, Change::Moved, Change::New]);
     }
     /// A folder is only worth a word if there is nothing in it: the files say the rest. "a-b" stands between "a" and "a/c".
     #[test]

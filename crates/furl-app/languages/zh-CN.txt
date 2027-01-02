@@ -347,6 +347,9 @@ Drop files here to add them
 {} versions
 {} 个版本
 
+Files with the same size and date count as unchanged. Your own files come first.
+大小和日期相同的文件视为未更改。您自己的文件排在最前面。
+
 Furl Backup, manual
 Furl Backup，手动
 

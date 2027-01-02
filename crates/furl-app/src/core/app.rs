@@ -646,7 +646,11 @@ impl App {
         let work = move |stop: &StopToken| {
             Some(or_error(|| {
                 let open = |number| engine::open(&file, &secret, Some(number), stop);
-                Changes::between(&*open(first)?, &*open(second)?, stop)
+                let inside = |name: &str| {
+                    let open = |number| engine::open(&path_within(&file, name), &secret, Some(number), stop);
+                    Ok([open(first)?, open(second)?])
+                };
+                Changes::between(&*open(first)?, &*open(second)?, inside, stop)
             }))
         };
         let me = self.me.clone();

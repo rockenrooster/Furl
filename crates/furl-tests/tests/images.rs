@@ -95,6 +95,40 @@ fn restore(s: &Scratch, archive: &Path, version: Option<u32>) -> PathBuf {
     to.join(&e.path)
 }
 
+/// Two backups of a drive: which files have changed on it says the comparison of what is in both images. They have no checksums, so size and date have to do.
+#[test]
+fn what_has_changed_on_a_drive() {
+    let s = Scratch::new("image-changes");
+    let v = volumes().into_iter().find(|v| v.name != "large sectors").unwrap();
+    let (source, archive) = (s.join("C.img"), s.join("a.furl"));
+    save(&source, &v.data);
+    good(keep(&archive, &source), "the first version");
+    let inside = |n| {
+        let path = archive.join("C.vhdx");
+        good(open_version(&path, "", n, &StopToken::new()), "the image in a version")
+    };
+    let before = inside(1);
+    let is_it = |x: &&Entry| !x.is_folder() && x.size > 0 && x.modified > 0;
+    let file = before.entries().iter().rev().find(is_it).unwrap().clone();
+
+    // another date in the table of files, which several files may share
+    let mut data = v.data.clone();
+    let (old, new) = (file.modified.to_le_bytes(), (file.modified + 10_000_000).to_le_bytes());
+    let places: Vec<usize> = data.windows(8).enumerate().filter(|x| x.1 == old).map(|x| x.0).collect();
+    places.iter().for_each(|&at| data[at..at + 8].copy_from_slice(&new));
+    save(&source, &data);
+    good(keep(&archive, &source), "the second version");
+    let after = inside(2);
+    let all = good(differences_by_date(&*before, &*after), "compare");
+    let path = |i: Option<u32>| &after.entries()[i.unwrap() as usize].path;
+    assert!(all.iter().any(|d| d.change == Change::Changed && *path(d.after) == file.path), "{all:?}");
+    for d in &all {
+        let was = &before.entries()[d.before.unwrap() as usize];
+        assert!(d.change == Change::Changed && was.modified == file.modified, "{}", was.path);
+    }
+    assert!(good(differences_by_date(&*before, &*inside(1)), "the same").is_empty());
+}
+
 #[test]
 fn volumes_come_back() {
     let s = Scratch::new("images");
