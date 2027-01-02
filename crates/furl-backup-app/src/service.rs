@@ -4,6 +4,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use furl_engine::Keep;
+
 use crate::changes::{self, Evidence, Header, Since, Starts, Why};
 use crate::history::{self, Ended, Run};
 use crate::job::{End, Job, Order, Report};
@@ -292,9 +294,19 @@ impl Service {
     fn name(&self, id: u32) -> Option<&str> {
         self.profiles.iter().find(|x| x.id == id).map(|x| &x.name[..])
     }
+    /// The rule for old versions, as it goes for the next backup. If a test has found damage, all of them stay until a test says that the backup is good: the damage may be in the newer versions only, and then the old ones are the good ones.
+    pub fn rule_now(&self, id: u32) -> Option<Keep> {
+        let is_damaged = self.tester.of(id).is_some_and(|x| x.flaw.is_some());
+        self.profiles.iter().find(|x| x.id == id)?.keep.filter(|_| !is_damaged)
+    }
     fn begin(&mut self, id: u32) -> io::Result<()> {
         self.is_manual = self.manual.remove(&id);
-        let profile = self.profiles.iter().find(|x| x.id == id).ok_or(io::ErrorKind::NotFound)?.clone();
+        let mut profile = self.profiles.iter().find(|x| x.id == id).ok_or(io::ErrorKind::NotFound)?.clone();
+        let rule = self.rule_now(id);
+        if rule != profile.keep {
+            log::note(&format!("\"{}\", all old versions stay, as a test has found damage", profile.name));
+            profile.keep = rule;
+        }
         let (folder, way) = match &profile.target {
             Target::Folder(folder) => (folder.clone(), None),
             // nothing is ever made there, it only is a name

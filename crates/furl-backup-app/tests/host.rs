@@ -260,6 +260,30 @@ fn damage_is_remembered() {
     assert!(is_damaged(&again));
 }
 
+/// Only the newest version is damaged. By the rule the good one before it would go, and nobody could get these files back.
+#[test]
+fn good_versions_stay_as_long_as_there_is_damage() {
+    let (room, stop) = (Room::new("damaged-newest"), StopToken::new());
+    let (host, address) = room.host().unwrap();
+    let (office, archive) = connected(&room, &host, address);
+    act(&*host, Command::SetRule { keep: Keep { days: 1, ..Default::default() }, limit: 0 });
+    let before = fs::metadata(&archive).unwrap().len() as usize;
+    room.noise("3", 50, 100_000);
+    assert_eq!(back_up(&office), State::Good);
+    let mut data = fs::read(&archive).unwrap();
+    data[before + 50_000] ^= 1;
+    fs::write(&archive, data).unwrap();
+    host.look_after(time(), &stop);
+    assert!(matches!(keeps_now(&host).pcs[0].warning, Some(Warning::Damaged { .. })));
+    host.look_after(time() + 2 * DAY, &stop);
+    assert_eq!(versions(&archive), [1, 2]);
+    // after the owner has seen it
+    let (fingerprint, backup) = (keeps_now(&host).pcs[0].fingerprint.clone(), "Daily".into());
+    assert_eq!(act(&*host, Command::Confirm { fingerprint, backup, version: 0 }), Answer::Done);
+    host.look_after(time() + 4 * DAY, &stop);
+    assert_eq!(versions(&archive), [2]);
+}
+
 /// The owner of the server deletes an archive, and the PC begins anew with the same name. What was said about the old one doesn't go for this one, or the good version could be deleted after all files were encrypted.
 #[test]
 fn another_archive_of_the_same_name() {

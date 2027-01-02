@@ -227,7 +227,9 @@ impl Host {
         if is_over(tidied, DAY) {
             lock(&self.seen).tidied = Some(time);
             for x in &all {
-                if !stop.stopped() {
+                // The damage may be in the newer versions only, and then the old ones are the good ones. They stay until the owner has seen that.
+                let is_damaged = lock(&self.seen).damaged.contains_key(&self.name_of(&x.archive));
+                if !is_damaged && !stop.stopped() {
                     self.tidy(&x.archive, time, stop);
                 }
             }

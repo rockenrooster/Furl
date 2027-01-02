@@ -11,7 +11,7 @@ use furl_backup_app::service::{Last, News, Refusal, Service};
 use furl_backup_app::store::Store;
 use furl_backup_app::tester::{TEST_AGAIN, Tested};
 use furl_backup_app::when::{DAY, HOUR, MINUTE, Often, Trouble};
-use furl_engine::{StopToken, open};
+use furl_engine::{Keep, StopToken, open};
 
 const START: u64 = 1000 * DAY;
 
@@ -442,6 +442,10 @@ fn backups_in_folders_are_tested() {
     assert_eq!(news, [(1, News::Damaged)]);
     let flaw = known(&service).flaw.unwrap();
     assert!(flaw.count == 1 && flaw.files[0].0 == "Work/1.bin" && flaw.why.is_empty(), "{flaw:?}");
+    // the good versions may be the old ones
+    let keep = Some(Keep { days: 7, ..Keep::default() });
+    service.set(Profile { paused: true, keep, ..room.profile(1, "Is tested") }).unwrap();
+    assert_eq!(service.rule_now(1), None);
     // also after the PC was off, and when the next test finds the same
     drop(service);
     let mut service = room.service(2 * month);
@@ -453,6 +457,7 @@ fn backups_in_folders_are_tested() {
     fs::write(&archive, good).unwrap();
     finish(&mut service, 4 * month + 2 * DAY);
     assert!(known(&service).flaw.is_none(), "it's good again");
+    assert_eq!(service.rule_now(1), keep);
 }
 /// What was read before the PC went off isn't read again. What was written down about it comes from a file: if that makes no sense, or is far too large, everything begins anew, and nothing worse happens.
 #[test]

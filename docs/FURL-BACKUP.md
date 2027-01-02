@@ -86,7 +86,7 @@ From then on the server refuses the old PC. Its versions stay, and so do the rul
 
 ## Old versions
 
-**7 days, 4 weeks, 12 months** means: one version for each of the last 7 days, one for each of the last 4 weeks, and one for each of the last 12 months. Days without a backup don't count. Everything from the last 24 hours stays as well, so you can go back to any backup of today.
+**7 days, 4 weeks, 12 months** means: one version for each of the last 7 days, one for each of the last 4 weeks, and one for each of the last 12 months. Days without a backup don't count. Everything from the last 24 hours stays as well, so you can go back to any backup of today. If a test finds damage in a backup, all of its old versions stay until you've looked at the warning on your backup server. For a backup in a folder, they stay until a later test finds it in order.
 
 **Backups that you start yourself with "Back up now" stay until you delete them,** whatever the rule says. They're marked as manual in the history and in Furl's list of versions, where you can also delete them. To let the rule decide about them too, turn off **Keep manual backups**. If somebody else who uses your PC starts a backup, the rule always decides about it, unless that person is an administrator. However many backups run in one day, Furl Backup keeps the last one, so they can't push out your older versions. Furl Backup deletes the others after the next successful backup. If a file couldn't be read this time, it deletes nothing, because an older version may have the last good copy.
 
