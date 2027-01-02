@@ -101,6 +101,15 @@ pub fn lock_up(folder: &Path, readers: &[&str], writers: &[&str], anew: bool) ->
         error => Err(io::Error::from_raw_os_error(error as i32)),
     }
 }
+/// Why an archive isn't added to, see `is_ours`.
+pub const PUT_THERE: &str = "Somebody without administrator rights has put this archive there and could read new backups in it, so nothing was added. If you trust this archive, put a copy of your own in its place.";
+/// The same for a single file in a folder that is locked now: whoever has put it there before can give himself all rights to it whenever he wants. `accounts`: whose files are fine as well (SID). Never a link.
+pub fn is_ours(file: &Path, accounts: &[&str]) -> io::Result<bool> {
+    let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    let access = READ_CONTROL | FILE_READ_ATTRIBUTES;
+    let there = std::fs::OpenOptions::new().access_mode(access).custom_flags(flags).open(file)?;
+    Ok(!there.metadata()?.file_type().is_symlink() && whose(&there, accounts)?.0)
+}
 /// What somebody has put into a folder before it was locked stays his, and he can go on changing it.
 pub fn are_all_ours(folder: &Path) -> io::Result<bool> {
     for entry in std::fs::read_dir(folder)? {
@@ -310,6 +319,14 @@ mod tests {
         std::fs::remove_dir_all(room.join("PC")).unwrap();
         assert!(are_all_ours(&room).unwrap(), "nothing is in there");
         std::fs::remove_dir_all(&room).unwrap();
+    }
+    /// The installer of Windows is an account like any other here.
+    #[test]
+    fn a_file_that_somebody_has_put_there() {
+        let of_windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\ntdll.dll");
+        let its = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+        assert!(!is_ours(&of_windows, &["S-1-5-21-1-2-3-1001"]).unwrap() && is_ours(&of_windows, &[its]).unwrap());
+        assert!(is_ours(Path::new(r"C:\no such file"), &[]).is_err());
     }
     #[test]
     fn where_a_program_can_lie() {

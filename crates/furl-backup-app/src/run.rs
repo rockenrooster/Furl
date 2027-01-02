@@ -156,6 +156,10 @@ fn prepare(
         if is_new && !archive.exists() {
             return Ok(held);
         }
+        #[cfg(windows)]
+        if held.is_some() {
+            belongs_to(archive, readers.unwrap_or_default())?;
+        }
     }
     // Also if there has been no good one so far: the PC may have gone off just after the first one. And somebody may have added a version by hand.
     let there = match open(archive, "", stop) {
@@ -178,6 +182,19 @@ fn prepare(
     }
     let detail = "This archive belongs to another backup, so nothing was changed. Choose another name or folder.";
     Err(Error::new(Errc::InvalidArgument, detail, archive))
+}
+/// An error if neither the system, an administrator nor one of these accounts has put the archive there. Before its folder was locked everybody could, and whoever has done that can read all that comes into it: everybody's files.
+#[cfg(windows)]
+fn belongs_to(archive: &Path, accounts: &[String]) -> Result<()> {
+    let accounts: Vec<&str> = accounts.iter().map(String::as_str).collect();
+    match crate::locked::is_ours(archive, &accounts) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Error::new(Errc::InvalidArgument, crate::locked::PUT_THERE, archive)),
+        Err(e) => {
+            let os_code = e.raw_os_error().unwrap_or(0) as u32;
+            Err(Error { code: Errc::Io, os_code, path: archive.into(), ..Default::default() })
+        }
+    }
 }
 
 /// `way`: to the server, if that has the archive. Then `archive` only is a name for it here. `had_one`: there has been a good backup before. `shadow_copy`: the service always wants them; tests never, as they are about real drives. `readers`: accounts that may read a new archive, besides the system and administrators, who alone may change it. None in tests: whoever runs them could not clean up.
@@ -467,6 +484,17 @@ mod tests {
         snapshot(&room.archive(), &[room.0.join("Work").into()], &by_hand, None, &StopToken::new()).unwrap();
         let done = room.run(&Profile { keep: room.profile(1).keep, ..ours }, true).unwrap();
         assert_eq!((done.version, done.forgotten, room.versions()), (4, 2, vec![3, 4]));
+    }
+    /// Somebody has put an archive there that says it's ours, before the folder was locked.
+    #[test]
+    fn an_archive_that_somebody_has_put_there() {
+        // what belongs to the installer of Windows belongs to no administrator
+        let of_windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\ntdll.dll");
+        let e = belongs_to(&of_windows, &["S-1-5-21-1-2-3-1001".into()]).unwrap_err();
+        assert!(e.code == Errc::InvalidArgument && e.to_string().contains("put a copy of your own"), "{e}");
+        let its = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+        belongs_to(&of_windows, &[its.into()]).unwrap();
+        assert_eq!(belongs_to(Path::new(r"C:\no such file"), &[]).unwrap_err().code, Errc::Io);
     }
     /// As long as a file cannot be read no version goes, as an old one may be the last that has it.
     #[test]

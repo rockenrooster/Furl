@@ -10,6 +10,8 @@ use crate::changes::{self, Evidence, Header, Since, Starts, Why};
 use crate::history::{self, Ended, Run};
 use crate::job::{End, Job, Order, Report};
 use crate::keeper::{Keeper, Now};
+#[cfg(windows)]
+use crate::locked;
 use crate::log;
 use crate::model::HowFar;
 use crate::network::Way;
@@ -581,8 +583,14 @@ impl Service {
             // Accounts of another Windows are nobody here. Without this, whoever continues it couldn't open it.
             let same = self.profiles.iter().filter(|x| x.target == profile.target && x.pc == profile.pc);
             let readers = same.map(|x| &x.reader[..]).chain([&profile.reader[..]]).filter(|x| !x.is_empty());
-            let folder = folder.join(&profile.pc);
-            crate::locked::lock_up(&folder, &readers.collect::<Vec<_>>(), &[], true).map_err(StoreTrouble::Disk)?;
+            let (archive, folder) = (archive_in(folder, &profile), folder.join(&profile.pc));
+            let readers: Vec<&str> = readers.collect();
+            // before anything is changed, and `run` looks once more
+            let is_ours = || Ok(!locked::knows_rights(&folder)? || locked::is_ours(&archive, &readers)?);
+            if !is_ours().map_err(StoreTrouble::Disk)? {
+                return Err(Refusal::No(locked::PUT_THERE));
+            }
+            locked::lock_up(&folder, &readers, &[], true).map_err(StoreTrouble::Disk)?;
         }
         self.set(profile)
     }

@@ -134,6 +134,13 @@ $services = {
     $x = Save-Now 1
     Say ($x -eq 'good' -and (Get-Acl $folder).Access.Count -eq 4) "but what an administrator allows stays: $x"
     icacls.exe $folder /remove Anna | Out-Null
+    # as if she had put it there herself, before the folder was locked
+    icacls.exe "$folder\Work.furl" /setowner Anna | Out-Null
+    Act @{ do = 'back up'; id = 1 } | Out-Null
+    Say (Wait-For 60 { "$((Get-Backup 1).state.why)" -like '*put this archive there*' }) "nothing is added to an archive that is hers: $((Get-Backup 1).state.why)"
+    icacls.exe "$folder\Work.furl" /setowner Administrators | Out-Null
+    $x = Save-Now 1
+    Say ($x -eq 'good') "and it goes on as soon as it's an administrator's again: $x"
     $before = (Get-Acl "E:\Anna first\$env:COMPUTERNAME").Sddl
     Act (New-Profile 'First' @{ folder = 'E:\Anna first' } 'C:\Work') | Out-Null; $id = Get-Number 'First'
     Act @{ do = 'back up'; id = $id } | Out-Null
