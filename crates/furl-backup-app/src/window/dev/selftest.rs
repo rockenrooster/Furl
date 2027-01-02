@@ -1045,13 +1045,21 @@ fn rights(r: &Report) {
     );
     let resume = t.card(8);
     r.check(!resume.main.enabled() && resume.main.tooltip() == words::ONLY_ADMINISTRATORS, "changing is not");
-    t.click("more");
-    t.pause(0.2);
-    let menu = t.app().ui().top().expect("the menu");
-    let entries: Vec<_> = menu.items().map(|i| menu.item(i)).filter(|x| x.role == Role::MenuItem).collect();
-    let all_off = entries.iter().all(|x| !x.enabled && x.name.contains("Needs administrator rights"));
-    r.check(entries.len() == 3 && all_off, "nor is anything in the menu, which says why");
-    t.key(key::ESCAPE);
+    // whoever has set a backup up sees its history, and nobody else without rights: the names of files can be in there
+    for (card, is_his) in [(other, false), (his, true)] {
+        t.click_at(card.more.rect().centre());
+        t.pause(0.2);
+        let menu = t.app().ui().top().expect("the menu");
+        let entries: Vec<_> = menu.items().map(|i| menu.item(i)).filter(|x| x.role == Role::MenuItem).collect();
+        let [history, rest @ ..] = &entries[..] else { panic!("an empty menu") };
+        let all_off = rest.iter().all(|x| !x.enabled && x.name.contains("Needs administrator rights"));
+        r.check(rest.len() == 3 && all_off, "nor is anything in the menu that changes it, which says why");
+        let says_why = history.name.contains("the person who set up this backup can see its history");
+        let is_right = history.name.starts_with("History") && history.enabled == is_his && says_why != is_his;
+        r.check(is_right, format!("the history, if he has set it up: {is_his}"));
+        t.key(key::ESCAPE);
+        t.pause(0.3);
+    }
     t.chord(key::of('N'), Mods::CTRL);
     t.pause(0.2);
     r.check(t.app().place() == Place::Backups, "Ctrl+N does nothing");
