@@ -218,6 +218,8 @@ const
   // what --install ends with, see crates\furl-backup-app\src\windows.rs
   ProgramNotSafe = $20000001;
   SettingsNotSafe = $20000002;
+  // what --remove ends with if its services are gone from Windows, but one of them still runs
+  StillRuns = $20000003;
 
 var
   // the program of the service, if it was there before
@@ -319,7 +321,12 @@ end;
 
 procedure RemoveBackup(const App: String);
 begin
-  DeleteFile(App);
+  if FileExists(App) and not DeleteFile(App) then
+    try
+      RestartReplace(App, '');
+    except
+      Log(GetExceptionMessage);
+    end;
   // in a folder of its own
   if CompareText(RemoveBackslashUnlessRoot(ExtractFilePath(App)), ExpandConstant('{commonpf}\Furl Backup')) = 0 then
   begin
@@ -377,12 +384,15 @@ begin
   else if FileExists(BackupBefore) then
   begin
     // The box was cleared. As long as Windows still has one of the services, the program stays, and goes on at the end.
-    if AskBackup(BackupBefore, '--remove') = 0 then
+    Code := AskBackup(BackupBefore, '--remove');
+    if (Code = 0) or (Code = StillRuns) then
     begin
       BackupStopped := False;
       RemoveBackup(BackupBefore);
       DeleteFile(ExpandConstant('{autoprograms}\Furl Backup.lnk'));
       DeleteFile(BackupIcon);
+      if Code = StillRuns then
+        SuppressibleMsgBox('Furl is installed and Furl Backup is removed, but part of it is still running. Restart your PC to end it. Your backups stay where they are.', mbInformation, MB_OK, IDOK);
     end
     else
       SuppressibleMsgBox('Furl is installed, but Windows couldn''t remove Furl Backup, so your backups go on. To remove Furl Backup, restart your PC, run Setup again and clear its box.', mbError, MB_OK, IDOK);

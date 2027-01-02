@@ -300,6 +300,8 @@ impl Service {
 /// What `install` ends with if people without administrator rights can change the folder of the program, or have made that for the settings. The installer has words for both (`installer/Furl.iss`).
 const PROGRAM_NOT_SAFE: i32 = 0x2000_0001;
 const SETTINGS_NOT_SAFE: i32 = 0x2000_0002;
+/// What `remove` ends with if Windows has neither of the services any more, but one of them still runs. The installer has words for that as well.
+const STILL_RUNS: i32 = 0x2000_0003;
 /// Enters both services, or tells Windows where the program lies now, and starts the first one. Only administrators can do that.
 pub fn install() -> io::Result<()> {
     let program = std::env::current_exe()?;
@@ -418,27 +420,44 @@ impl Service {
 pub fn stop() -> io::Result<()> {
     tray::send_all_away();
     // the first one would start the other again
-    for name in [SERVICE, SERVER] {
-        match Service::open(name, SERVICE_STOP | SERVICE_QUERY_STATUS) {
-            Err(e) if e.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => {}
-            service => service?.stop()?,
-        }
-    }
-    Ok(())
+    [SERVICE, SERVER].into_iter().try_for_each(stop_one)
 }
-/// Takes both out of Windows. Settings and backups stay.
-pub fn remove() -> io::Result<()> {
-    stop()?;
-    tray::start_at_sign_in(None);
-    let_others_in(false)?;
-    for name in [SERVICE, SERVER] {
-        let service = match Service::open(name, SERVICE_ALL_ACCESS) {
-            Err(e) if e.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => continue,
-            service => service?,
-        };
-        check(unsafe { DeleteService(service.0) })?;
+fn stop_one(name: &str) -> io::Result<()> {
+    with(name, SERVICE_STOP | SERVICE_QUERY_STATUS, Service::stop)
+}
+/// Does nothing if there is no such service.
+fn with(name: &str, rights: u32, act: impl FnOnce(&Service) -> io::Result<()>) -> io::Result<()> {
+    match Service::open(name, rights) {
+        Err(e) if e.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => Ok(()),
+        service => act(&service?),
     }
-    Ok(())
+}
+/// Takes both out of Windows, and ends everything that runs of this program. Settings and backups stay.
+pub fn remove() -> io::Result<()> {
+    // so that nobody gets another icon meanwhile
+    tray::start_at_sign_in(None);
+    let delete = |name: &str| with(name, SERVICE_ALL_ACCESS, |x| check(unsafe { DeleteService(x.0) }));
+    let done = take_out(&stop_one, &delete, &|| let_others_in(false));
+    if let Ok(program) = std::env::current_exe() {
+        tray::end_all(&program);
+    }
+    done
+}
+/// Whatever goes wrong on the way, the rest still goes. An error says at the end what is left: a service, or only one that hasn't ended.
+fn take_out(
+    stop: &dyn Fn(&str) -> io::Result<()>, delete: &dyn Fn(&str) -> io::Result<()>, close: &dyn Fn() -> io::Result<()>,
+) -> io::Result<()> {
+    // the first one would start the other again
+    let all = [SERVICE, SERVER];
+    let stopped = all.map(stop);
+    let closed = close();
+    // Windows deletes one that still runs as soon as it has ended
+    let deleted = all.map(delete);
+    deleted.into_iter().collect::<io::Result<()>>()?;
+    if stopped.iter().any(Result::is_err) {
+        return Err(io::Error::from_raw_os_error(STILL_RUNS));
+    }
+    closed
 }
 
 // ---- what the two do
@@ -629,6 +648,34 @@ impl Desk for Closed {
 mod tests {
     use super::*;
 
+    /// One that hangs keeps nothing else in Windows, and whoever has asked for it hears what is left.
+    #[test]
+    fn whatever_goes_wrong_the_rest_goes() {
+        let no = || Err(io::Error::from_raw_os_error(5));
+        for (hangs, stays, code) in [
+            ("", "", None),
+            (SERVICE, "", Some(STILL_RUNS)),
+            (SERVER, "", Some(STILL_RUNS)),
+            (SERVICE, SERVICE, Some(5)),
+        ] {
+            let did = std::cell::RefCell::new(Vec::new());
+            let note = |what: &str, name: &str, fails: &str| {
+                did.borrow_mut().push(format!("{what} {name}"));
+                if name == fails { no() } else { Ok(()) }
+            };
+            let done =
+                take_out(&|x| note("stop", x, hangs), &|x| note("delete", x, stays), &|| note("close", "firewall", ""));
+            assert_eq!(done.err().and_then(|e| e.raw_os_error()), code, "{hangs} {stays}");
+            let all = [
+                "stop FurlBackup",
+                "stop FurlBackupServer",
+                "close firewall",
+                "delete FurlBackup",
+                "delete FurlBackupServer",
+            ];
+            assert_eq!(*did.borrow(), all, "{hangs} {stays}");
+        }
+    }
     #[test]
     fn what_this_pc_says() {
         let now = now();

@@ -380,8 +380,13 @@ $installer = {
     Remove-Item $desktop; Install C:\furl\setup.exe | Out-Null
     Say ((Get-State) -eq $there -and !(Test-Path $desktop)) "an update doesn't bring back a shortcut that somebody has deleted: $(Get-State)"
     Install C:\furl\setup.exe '/TASKS="*backup"' | Out-Null
+    # somebody has the window open, and the icon is there as well
+    Register-ScheduledTask furl-open -Action (New-ScheduledTaskAction -Execute $app) -Principal (New-ScheduledTaskPrincipal -UserId Furl -LogonType Interactive) -Force | Out-Null; Start-ScheduledTask furl-open
+    Say (Wait-For 60 { @(Get-Process FurlBackup -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -ne 0 }).Count -ge 2 }) 'a window is open beside the icon'
+    Unregister-ScheduledTask furl-open -Confirm:$false
     Start-Process "$folder\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
     Say (Wait-For 60 { !(Test-Path "$folder\furl.exe") }) 'uninstalled'
+    Say (!(Get-Process FurlBackup -ErrorAction SilentlyContinue) -and !(Test-Path $app)) 'no window and no icon stays, and so the program goes as well'
     Say ((Get-State) -eq $gone -and !(Test-Path $desktop) -and !(Get-Service FurlBackup*) -and !(Get-NetFirewallRule -DisplayName 'Furl Backup Server' -ErrorAction SilentlyContinue)) "nothing of Furl Backup is left in Windows: $(Get-State)"
     Say (Test-Path 'E:\Furl Backups\FURLTEST\There.furl') 'but the backups'
 

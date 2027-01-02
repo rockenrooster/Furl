@@ -24,6 +24,7 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::*;
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::*;
@@ -123,17 +124,48 @@ pub fn show_to_all() {
 fn name_of_bell(process: u32) -> Vec<u16> {
     wide(format!(r"Global\FurlBackupIcon-{process}"))
 }
+/// The session that it runs in, which is 0 for services. None if it's gone.
+fn session_of(process: u32) -> Option<u32> {
+    let mut session = 0;
+    (unsafe { ProcessIdToSessionId(process, &mut session) } != 0).then_some(session)
+}
+/// The processes of this program that people have: never this one, and never the services, the backups and the tests, which Windows keeps in session 0. Anybody can make an event that is called like the bell of any process, so a bell alone says nothing.
+fn of_people(program: &Path) -> Vec<u32> {
+    let mut all = running(program);
+    all.retain(|x| *x != std::process::id() && session_of(*x).is_some_and(|session| session != 0));
+    all
+}
+fn rings_at(process: u32) -> bool {
+    unsafe {
+        let bell = owned(OpenEventW(EVENT_MODIFY_STATE, 0, name_of_bell(process).as_ptr()));
+        bell.is_some_and(|bell| SetEvent(bell.as_raw_handle()) != 0)
+    }
+}
 /// Takes the icons of everybody away, as the program is about to be replaced. Their windows belong to other people and lie on other desktops, which no message reaches.
 pub fn send_all_away() {
     let Ok(program) = std::env::current_exe() else { return };
-    let knock = |process: &u32| unsafe {
-        let bell = owned(OpenEventW(EVENT_MODIFY_STATE, 0, name_of_bell(*process).as_ptr()))?;
-        let there = owned(OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, *process))?;
-        SetEvent(bell.as_raw_handle());
-        Some(there)
-    };
-    let all: Vec<OwnedHandle> = running(&program).iter().filter_map(knock).collect();
-    let until = Instant::now() + TO_GO;
+    let all: Vec<u32> = of_people(&program).into_iter().filter(|x| rings_at(*x)).collect();
+    end(&all, TO_GO);
+}
+/// Before the program is removed: no process of anybody stays, whatever it shows, or its file would stay as well. Nobody asks the windows first, as people want to be rid of all of it.
+pub fn end_all(program: &Path) {
+    // somebody may just be starting one
+    for _ in 0..3 {
+        let all = of_people(program);
+        if all.is_empty() {
+            return;
+        }
+        let (icons, others): (Vec<u32>, Vec<u32>) = all.into_iter().partition(|x| rings_at(*x));
+        end(&others, Duration::ZERO);
+        // the icon takes itself out of the taskbar if it gets the time for that
+        end(&icons, Duration::from_secs(3));
+    }
+}
+/// Waits for so long until these have ended, and then ends them.
+fn end(processes: &[u32], patience: Duration) {
+    let open = |x: &u32| owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, *x) });
+    let all: Vec<OwnedHandle> = processes.iter().filter_map(open).collect();
+    let until = Instant::now() + patience;
     for there in all {
         let left = until.saturating_duration_since(Instant::now()).as_millis() as u32;
         unsafe {
@@ -223,6 +255,8 @@ fn with<T>(f: impl FnOnce(&mut Tray) -> T) -> Option<T> {
 
 /// Shows it until somebody has hidden it, or it has to go. `arguments`: those behind `TRAY`.
 pub fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
+    // before anything else: whoever rings it may already be there
+    let bell = bell();
     let arguments: Vec<OsString> = arguments.collect();
     let has = |word: &str| arguments.iter().position(|x| x == word);
     let settings = has(SETTINGS).and_then(|i| arguments.get(i..i + 2)).unwrap_or_default().to_vec();
@@ -232,7 +266,7 @@ pub fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
         return Ok(());
     }
     let turn = owned(unsafe { CreateMutexW(null(), 0, w!("Local\\FurlBackupIcon")) });
-    let Some(turn) = turn.filter(take) else { return Ok(()) };
+    let Some(turn) = turn.filter(|turn| take(turn, bell.as_ref())) else { return Ok(()) };
     if !is_on(file.as_deref()) {
         return Ok(());
     }
@@ -247,7 +281,7 @@ pub fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
     let news = Heard::default();
     let (its, place, own) = (news.clone(), window as isize, file.clone());
     std::thread::Builder::new().name("furl icon".into()).spawn(move || talk(&*backend, &asked, &its, place, own))?;
-    if let Some(bell) = bell() {
+    if let Some(bell) = bell {
         std::thread::Builder::new().name("furl bell".into()).spawn(move || unsafe {
             if WaitForSingleObject(bell.as_raw_handle(), INFINITE) == WAIT_OBJECT_0 {
                 PostMessageW(place as HWND, WM_CLOSE, 0, 0);
@@ -286,9 +320,10 @@ pub fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
     }
     Ok(())
 }
-/// One for each person who is signed in. The one before may be just about to go.
-fn take(turn: &OwnedHandle) -> bool {
-    let waited = unsafe { WaitForSingleObject(turn.as_raw_handle(), 3000) };
+/// One for each person who is signed in. The one before may be just about to go. Not if it has to go itself.
+fn take(turn: &OwnedHandle, bell: Option<&OwnedHandle>) -> bool {
+    let all: Vec<HANDLE> = [Some(turn), bell].into_iter().flatten().map(|x| x.as_raw_handle()).collect();
+    let waited = unsafe { WaitForMultipleObjects(all.len() as u32, all.as_ptr(), 0, 3000) };
     waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED
 }
 /// Nobody ever sees this one. It isn't one of those that only get messages, as Windows doesn't tell them when Explorer begins anew or when everything ends.
@@ -639,6 +674,35 @@ fn icon_of(pixels: &[[u8; 4]], n: usize) -> HICON {
 mod tests {
     use super::*;
 
+    /// Any other program stands for ours. Nothing of it stays, whether it has a bell or not, and nobody else has to go.
+    #[test]
+    fn nothing_stays() {
+        let room = std::env::temp_dir().join(format!("furl-nothing-stays-{}", std::process::id()));
+        std::fs::create_dir_all(&room).unwrap();
+        let (its, copy) =
+            (PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\ping.exe"), room.join("ping.exe"));
+        std::fs::copy(&its, &copy).unwrap();
+        let start = |program: &Path| {
+            let mut command = std::process::Command::new(program);
+            command.args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null());
+            command.creation_flags(CREATE_NO_WINDOW).spawn().unwrap()
+        };
+        let (mut ours, mut other) = ([start(&copy), start(&copy)], start(&its));
+        // one of them has a bell and doesn't listen, or somebody else has made that
+        let name = name_of_bell(ours[0].id());
+        let _bell = owned(unsafe { CreateEventW(null(), 1, 0, name.as_ptr()) }).unwrap();
+        assert!(session_of(u32::MAX).is_none());
+        end_all(&copy);
+        // on a PC where nobody is signed in, all of them may be in session 0
+        let is_service = session_of(std::process::id()) == Some(0);
+        assert!(ours.iter_mut().all(|x| x.try_wait().unwrap().is_some() != is_service), "all of ours");
+        assert!(other.try_wait().unwrap().is_none(), "the same program in another folder isn't ours");
+        for x in ours.iter_mut().chain([&mut other]) {
+            _ = x.kill();
+            _ = x.wait();
+        }
+        std::fs::remove_dir_all(&room).unwrap();
+    }
     /// Windows makes an icon of what was drawn, and has the same pixels for it.
     #[test]
     fn a_picture_for_windows() {
