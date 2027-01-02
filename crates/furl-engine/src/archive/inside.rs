@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use super::attributes::is_link;
 use super::container::Container;
-use super::contents::{Memory, Request, thread_count};
+use super::contents::{Memory, Request, Target, thread_count};
 use super::crypto::random;
 use super::group::Job;
 use super::index::Item;
@@ -16,7 +16,7 @@ use super::ledger::VERSIONS;
 use super::progress::Status;
 use super::read::decode_items;
 use super::same::Same;
-use crate::base::heap::Roomy;
+use crate::base::heap::{self, Roomy};
 use crate::base::pool::{Pool, attempt, lock};
 use crate::base::{Fault, Res, memory};
 use crate::*;
@@ -48,6 +48,18 @@ pub struct Inside {
     pub room: u64,
     /// Stretches that cannot be restored as a whole, because something in there is damaged in the archive around it.
     damaged: Mutex<Vec<Range<u64>>>,
+    /// What somebody is going to ask for, see `fetch`. Sorted.
+    early: Mutex<Vec<Arc<Part>>>,
+}
+/// Each item has a memory of its own.
+struct Memories(Vec<Memory>);
+impl Target for Memories {
+    unsafe fn write(&self, item: u32, offset: u64, data: &[u8]) -> Res {
+        self.0[item as usize].write(0, offset, data)
+    }
+    fn close(&self, _: u32, _: bool) -> Res {
+        Ok(())
+    }
 }
 impl Inside {
     /// None if there is no file of that name in this archive. `version`: if it keeps several.
@@ -60,7 +72,15 @@ impl Inside {
         let item = files().find(|x| x.path == name).or_else(|| files().find(|x| io::key_of(&x.path) == key)).cloned();
         let Some(item) = item else { return Ok(None) };
         let (pool, room) = (Pool::new(thread_count(0))?, (memory::available() / 8).min(MOST_KEPT));
-        Ok(Some(Self { c, item, pool, parts: Mutex::default(), room, damaged: Mutex::default() }))
+        Ok(Some(Self {
+            c,
+            item,
+            pool,
+            parts: Mutex::default(),
+            room,
+            damaged: Mutex::default(),
+            early: Mutex::default(),
+        }))
     }
     /// No part of a file has a checksum of its own, but every block of the archive has one.
     fn restore(&self, from: u64, size: u64) -> Res<Arc<Part>> {
@@ -105,6 +125,52 @@ impl Inside {
         }
         self.restore(at, wanted)
     }
+    /// Gets stretches from all over the file at once, each from where it begins and with its size. One after the other, each of them would take the time of a whole block of the archive, and only few threads would have anything to do. They stay until `forget_early`.
+    /// Nothing happens if that is too much, or if something in there is damaged: then it goes the usual way, which finds out what is still good.
+    pub fn fetch(&self, mut wanted: Vec<(u64, u64)>, stop: &StopToken) -> Res {
+        /// What lies so near to each other comes together.
+        const NEAR: u64 = 64 << 10;
+        wanted.retain(|x| x.1 != 0 && x.0.checked_add(x.1).is_some_and(|end| end <= self.item.size));
+        wanted.sort_unstable();
+        let mut all: Vec<Range<u64>> = Vec::new();
+        for (from, size) in wanted {
+            match all.last_mut() {
+                Some(x) if from <= x.end + NEAR => x.end = x.end.max(from + size),
+                _ => all.add(from..from + size),
+            }
+        }
+        let sum: u64 = all.iter().map(|x| x.end - x.start).sum();
+        if sum == 0 || sum > self.room / 2 {
+            return Ok(());
+        }
+        let size = |x: &Range<u64>| x.end - x.start;
+        let item = |x: &Range<u64>| Item { start: self.item.start + x.start, size: size(x), ..Default::default() };
+        let items: Vec<Item> = heap::gather(all.iter().map(item));
+        let memories = Memories(heap::gather(all.iter().map(|x| Memory::new(size(x) as usize))));
+        let status = Status::new(Phase::Extracting, stop);
+        let job = Job { pool: &self.pool, stop, bytes_done: &status.bytes_done };
+        let which = heap::gather(0..items.len() as u32);
+        let limit = all.iter().map(size).max();
+        let request = Request { items: which, target: &memories, job, status: &status, limit };
+        // this thread remembers `stop` until the end of it, and not for whatever it does next
+        match attempt(|| decode_items(&self.c, &items, self.c.index.level >= Level::Maximum, request)) {
+            Err(e) if e.is_damage() => return Ok(()),
+            r => r?,
+        }
+        let mut early = lock(&self.early);
+        early.add_each(all.iter().zip(memories.0).map(|(x, m)| Arc::new(Part { from: x.start, data: m.take() })));
+        early.sort_unstable_by_key(|x| x.from);
+        Ok(())
+    }
+    pub fn forget_early(&self) {
+        lock(&self.early).clear();
+    }
+    /// What `fetch` has from this place on.
+    fn early_at(&self, at: u64) -> Option<Arc<Part>> {
+        let early = lock(&self.early);
+        // the last one that begins in front of it may not be the only one that has it, but another one is only worth some time
+        early[..early.partition_point(|x| x.from <= at)].last().filter(|x| at < x.end()).cloned()
+    }
     /// So much is kept at the moment.
     pub fn kept(&self) -> u64 {
         size_of(&lock(&self.parts))
@@ -122,6 +188,13 @@ impl MadeUp for Inside {
         let mut done = 0;
         while done < size {
             let (at, rest) = (offset + done as u64, &mut to[done..size]);
+            if let Some(part) = self.early_at(at) {
+                let there = &part.data[(at - part.from) as usize..];
+                let n = there.len().min(rest.len());
+                rest[..n].copy_from_slice(&there[..n]);
+                done += n;
+                continue;
+            }
             let part = attempt(|| self.part_at(at, rest.len() as u64)).map_err(|e| {
                 let (is_damage, e) = (e.is_damage(), e.into_error(self.c.file.path()));
                 // like a place that a disk does not read: everything else can still be had
@@ -266,11 +339,17 @@ pub fn open_there(
     random(&mut number)?;
     let hidden = format!("|{:032x}|", u128::from_le_bytes(number));
     let mount = Mount(around.join(hidden).join(path.file_name().unwrap_or_default()));
+    // Whoever opens the image of a disk reads the table of all files, and then something small for some of them, one after the other.
+    let fetched = attempt(|| crate::image::fetch_lists(&file, path, stop));
+    if matches!(fetched, Err(Fault::Cancelled)) {
+        return Err(Fault::Cancelled);
+    }
     io::mount(&mount.0, file.clone());
     let archive = open(&mount.0, None).map_err(|e| match e {
         Fault::Error(e) => as_told(*e, &mount.0, path).into(),
         e => e,
     })?;
+    file.forget_early();
     let info = ArchiveInfo { can_change: false, ..archive.info().clone() };
     Ok(Box::new(Within { archive, mount, file, path: path.to_path_buf(), info }))
 }

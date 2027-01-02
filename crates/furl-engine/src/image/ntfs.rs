@@ -526,6 +526,31 @@ impl Ntfs {
         }
         format!("?{path}")
     }
+    /// Where the table of all files lies: beginnings and sizes, in bytes.
+    pub fn table_places(&self) -> Vec<(u64, u64)> {
+        places_of(&self.table, self.cluster)
+    }
+    /// Where the rights lie, which all files have in common. A list of all files needs these besides that table. They aren't much, but they grow a little at a time, so they lie in hundreds of places all over the disk.
+    pub fn rights_places(&self) -> Res<Vec<(u64, u64)>> {
+        const RIGHTS: u64 = 9;
+        const NUMBER: u64 = (1 << 48) - 1;
+        let mut all = Vec::new();
+        self.each_entry(&mut |n, entry| {
+            if &entry[..4] != b"FILE" || entry[22] & 1 == 0 {
+                return Ok(());
+            }
+            // what doesn't fit into an entry stands in others, which say whose they are
+            if n != RIGHTS && number(entry, 32, 8)? & NUMBER != RIGHTS {
+                return Ok(());
+            }
+            mend(entry)?;
+            for a in attributes(entry)?.iter().filter(|a| a.is(DATA, "$SDS") && !a.is_resident()) {
+                all.add_each(places_of(&a.places(self.clusters)?, self.cluster));
+            }
+            Ok(())
+        })?;
+        Ok(all)
+    }
     /// What people call the volume. Nothing if they do not.
     pub fn label(&self) -> Res<String> {
         let entry = self.read_entry(ABOUT)?.ok_or(Fault::Damaged)?;
@@ -648,6 +673,9 @@ impl Ntfs {
             _ => None, // it is so small that it lies in its entry
         })
     }
+}
+fn places_of(runs: &Runs, cluster: u64) -> Vec<(u64, u64)> {
+    heap::gather(runs.0.iter().filter_map(|r| Some((r.at? * cluster, r.count * cluster))))
 }
 /// Of a name as entries of files and of folders have it.
 pub fn name_of(value: &[u8]) -> Res<String> {

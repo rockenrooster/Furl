@@ -1483,6 +1483,17 @@ fn any_place_of_a_file_in_an_archive() {
                 scope.spawn(|| some.iter().for_each(|&(at, size)| is_right(at, size)));
             }
         });
+        // the same if some of it was fetched at once: places that lie over each other, side by side, nowhere, and behind the end
+        let size = data.len() as u64;
+        let mut early =
+            vec![(0, 10), (10, 90_000), (50_000, 9), (200_000, 0), (size - 3, 3), (size - 3, 4), (u64::MAX, 2)];
+        early.extend((0..40).map(|_| (c.rng.below(data.len()) as u64, c.rng.size(20_000) as u64)));
+        good(file.fetch(early.clone(), &never()).map_err(|e| e.into_error(&archive)), "fetch");
+        for (at, size) in early.into_iter().filter(|x| x.0 < size) {
+            is_right(at as usize, size as usize);
+            is_right((at as usize).saturating_sub(5), size as usize + 100_000);
+        }
+        file.forget_early();
         // from the front to the back, as somebody copies it
         (0..data.len()).step_by(70_001).for_each(|at| is_right(at, 70_001));
         is_right(0, data.len() + 5);

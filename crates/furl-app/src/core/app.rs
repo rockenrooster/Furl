@@ -648,7 +648,13 @@ impl App {
                 let open = |number| engine::open(&file, &secret, Some(number), stop);
                 let inside = |name: &str| {
                     let open = |number| engine::open(&path_within(&file, name), &secret, Some(number), stop);
-                    Ok([open(first)?, open(second)?])
+                    // With hundreds of thousands of files each takes seconds, so both at the same time. Without memory for a thread, one after the other.
+                    std::thread::scope(|scope| {
+                        let one = std::thread::Builder::new().spawn_scoped(scope, || open(first));
+                        let other = open(second);
+                        let one = one.ok().and_then(|one| one.join().ok()).unwrap_or_else(|| open(first));
+                        Ok([one?, other?])
+                    })
                 };
                 Changes::between(&*open(first)?, &*open(second)?, inside, stop)
             }))

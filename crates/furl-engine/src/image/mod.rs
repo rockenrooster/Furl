@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::archive::crypto::random;
+use crate::archive::inside::Inside;
 use crate::archive::io::{File, Found, MadeUp, facts_of, is_about_refused, now};
 #[cfg(windows)]
 use crate::archive::io::{Place, paths_of, places_of, volumes};
@@ -712,6 +713,29 @@ fn open_it(drive: &Path, looks: Option<&[Position]>) -> Result<(Image, ImageInfo
         Ok((image, ImageInfo { name, ..about }))
     };
     attempt(open).map_err(|e| e.into_error(drive))
+}
+
+/// Whoever is going to list the files in an image that lies in an archive gets what that takes at once, and not in hundreds of small pieces. An error, or an image that looks different, does no harm: then it just takes longer.
+pub fn fetch_lists(file: &Arc<Inside>, path: &Path, stop: &StopToken) -> Res {
+    let made = File::made_up(file.clone(), path);
+    if !Vhdx::is_one(&made) {
+        return Ok(());
+    }
+    let disk = Arc::new(Vhdx::open(made)?);
+    let Layout::Parts(parts) = table::look(&*disk)?.layout else { return Ok(()) };
+    for part in parts {
+        let mut boot = [0; 512];
+        if part.size < 512 || disk.read(part.at, &mut boot).is_err() || !Ntfs::is_one(&boot) {
+            continue;
+        }
+        let volume = Ntfs::open(Arc::new(Section { disk: disk.clone(), at: part.at, size: part.size }))?;
+        let in_file = |all: Vec<(u64, u64)>| {
+            heap::gather(all.into_iter().flat_map(|(at, size)| disk.places_of(part.at + at, size)))
+        };
+        file.fetch(in_file(volume.table_places()), stop)?;
+        file.fetch(in_file(volume.rights_places()?), stop)?;
+    }
+    Ok(())
 }
 
 /// The volume that is meant, the way Windows wants to have it, if this is not the name of a file: "C:\" for "C:" or "c:\".

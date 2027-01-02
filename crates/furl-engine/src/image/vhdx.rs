@@ -209,6 +209,20 @@ pub struct Vhdx {
     places: Vec<u64>,
 }
 impl Vhdx {
+    /// Where a stretch of the disk lies in the file, without what has nothing in it.
+    pub fn places_of(&self, mut at: u64, size: u64) -> Vec<(u64, u64)> {
+        let (mut all, end) = (Vec::new(), at.saturating_add(size).min(self.size));
+        while at < end {
+            let inside = at % self.block;
+            let n = (self.block - inside).min(end - at);
+            let place = self.places[(at / self.block) as usize];
+            if place != 0 {
+                all.add((place + inside, n));
+            }
+            at += n;
+        }
+        all
+    }
     pub fn is_one(file: &File) -> bool {
         let mut start = [0; 8];
         file.read_at(0, &mut start).is_ok_and(|n| n == 8) && &start == NAME
