@@ -554,7 +554,8 @@ impl Facts {
     }
 }
 
-const SIGNATURE: &[u8; 8] = b"FurlSnc1";
+/// Another number if what was written down before can't be relied on. With the first one, digests could be about something else than what went into the archive.
+const SIGNATURE: &[u8; 8] = b"FurlSnc2";
 /// All images of a version.
 pub fn write(all: &[Kept]) -> Vec<u8> {
     let mut w = ByteWriter::new();
