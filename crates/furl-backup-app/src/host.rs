@@ -525,13 +525,25 @@ impl Host {
             return Err(HAS_CHANGED.into());
         }
         self.end_test_of(&archive);
-        // The PC may begin a new one at once, and nothing that was said about this one goes for that.
+        // The PC may begin a new one at once, and nobody has looked at that or tested it. What is suspected stays until this one is gone: without that, good versions would go if it can't be deleted.
+        let (confirmed, tested) = {
+            let settings = lock(&self.settings);
+            (settings.confirmed.get(&name).copied(), settings.tested.get(&name).copied())
+        };
         self.change(|x| {
             x.confirmed.remove(&name);
-            x.suspects.remove(&name);
             x.tested.remove(&name);
         })?;
         let done = self.server.delete_backup(&archive).map_err(|e| in_words(&e));
+        // if that can't be written, people only hear of something once more
+        _ = self.change(|x| {
+            if done.is_ok() {
+                x.suspects.remove(&name);
+                return;
+            }
+            x.confirmed.extend(confirmed.map(|n| (name.clone(), n)));
+            x.tested.extend(tested.map(|t| (name.clone(), t)));
+        });
         let how = done.as_ref().err().map_or(String::new(), |why| format!(", and can't, {why}"));
         log::note(&format!("\"{name}\", deletes all of it, as its owner wants{how}"));
         if done.is_ok() {

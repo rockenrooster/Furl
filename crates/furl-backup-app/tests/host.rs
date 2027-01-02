@@ -392,6 +392,42 @@ fn versions_that_the_owner_deletes() {
     assert_eq!((held(&keeps_now(&again)), versions(&archive)), (5, vec![1, 5]), "the good version stays");
 }
 
+/// A version is held back only because another one was deleted, so nothing but the settings knows that. That stays if deleting doesn't work: because somebody reads the backup, or because the service ends.
+#[test]
+fn what_is_held_back_stays_so() {
+    let (room, stop) = (Room::new("owner-fails"), StopToken::new());
+    let (host, address) = room.host().unwrap();
+    let (office, archive) = connected(&room, &host, address);
+    let fingerprint = keeps_now(&host).pcs[0].fingerprint.clone();
+    let delete = |host: &Host, versions: &[u32]| {
+        let (fingerprint, backup) = (fingerprint.clone(), "Daily".into());
+        act(host, Command::DeleteVersions { fingerprint, backup, versions: versions.into() })
+    };
+    (0..8).for_each(|i| room.noise(&format!("{i}"), 100 + i, 100_000));
+    assert_eq!(back_up(&office), State::Good);
+    room.noise("new", 50, 1000);
+    assert_eq!(back_up(&office), State::Good);
+    // the server hears a moment later that the PC has gone
+    while matches!(delete(&host, &[2]), Answer::No(why) if why.contains("right now")) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!((held(&finish(&host)), versions(&archive)), (3, vec![1, 3]));
+
+    let far = read_it(&room);
+    let (its, backup) = (fingerprint.clone(), "Daily".into());
+    let all = act(&*host, Command::DeleteBackup { fingerprint: its, backup, versions: 2 });
+    assert!(matches!(all, Answer::No(why) if why.contains("right now")));
+    drop(far);
+    // without the suspicion only the last version of the day would stay
+    act(&*host, Command::SetRule { keep: Keep { days: 1, ..Default::default() }, limit: 0 });
+    let much_later = time() + 400 * DAY;
+    let stays = |host: &Host| {
+        host.look_after(much_later, &stop);
+        assert_eq!((held(&keeps_now(host)), versions(&archive)), (3, vec![1, 3]), "the good version stays");
+    };
+    stays(&host);
+}
+
 /// The PC begins a new one, because the owner has said so, and only then.
 #[test]
 fn a_whole_backup_that_the_owner_deletes() {
